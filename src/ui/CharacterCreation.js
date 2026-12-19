@@ -12,7 +12,7 @@ const PANTS_COLORS = ['#111827', '#1f2937', '#1e3a8a', '#3f3f46', '#78350f'];
 
 const OUTFIT_PRESETS = [
   { id: 'allblack', ar: 'أسود كامل', de: 'All-Black', en: 'All-Black', shirt: '#111827', pants: '#111827' },
-  { id: 'campus', ar: 'كاجوال كحلي', de: 'Campus', en: 'Campus', shirt: '#1e3a5f', pants: '#1f2937' },
+  { id: 'campus', ar: 'كحلي كاجوال', de: 'Campus', en: 'Campus', shirt: '#1e3a5f', pants: '#1f2937' },
   { id: 'clean', ar: 'أبيض ورمادي', de: 'Clean', en: 'Clean', shirt: '#f1f5f9', pants: '#3f3f46' },
   { id: 'street', ar: 'زيتي وجينز', de: 'Street', en: 'Street', shirt: '#14532d', pants: '#1e3a8a' }
 ];
@@ -56,15 +56,15 @@ export class CharacterCreation {
     this._textures = [];
 
     // Smooth camera & spin physics
-    this._targetRotY = 0.25;
-    this._currentRotY = 0.25;
+    this._targetRotY = 0.22;
+    this._currentRotY = 0.22;
     this._rotVelocity = 0;
     this._isDragging = false;
     this._lastDragX = 0;
-    this._camPos = new THREE.Vector3(0, 1.06, 3.0);
-    this._camLook = new THREE.Vector3(0, 0.92, 0);
+    this._camPos = new THREE.Vector3(0, 1.02, 3.15);
+    this._camLook = new THREE.Vector3(0, 0.86, 0);
     this._clock = new THREE.Clock();
-    this._blinkTimer = 2.6;
+    this._blinkTimer = 2.4;
     this._blinkProgress = 0;
 
     this._unsubLang = eventBus.on('i18n:changed', () => {
@@ -77,8 +77,19 @@ export class CharacterCreation {
   }
 
   _lang() {
-    const l = gameState.state.settings?.language || 'ar';
-    return l.startsWith('de') ? 'de' : l.startsWith('en') ? 'en' : 'ar';
+    const sample = String(i18n.t('creation.title') || '');
+    if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
+    const raw = String(
+      i18n.lang ||
+      i18n.currentLang ||
+      i18n.language ||
+      document.documentElement.lang ||
+      gameState.state.settings?.language ||
+      'ar'
+    ).toLowerCase();
+    if (raw.startsWith('ar') || document.documentElement.dir === 'rtl') return 'ar';
+    if (raw.startsWith('de')) return 'de';
+    return 'en';
   }
 
   _tr(ar, de, en) {
@@ -87,17 +98,18 @@ export class CharacterCreation {
   }
 
   _injectStyles() {
-    if (document.getElementById('cc-pro-styles')) return;
+    document.getElementById('cc-pro-styles')?.remove();
     const style = document.createElement('style');
     style.id = 'cc-pro-styles';
     style.textContent = `
       .cc-studio-root {
         position: fixed;
         inset: 0;
-        z-index: 45;
+        z-index: 9999;
+        pointer-events: auto !important;
         display: flex;
         flex-direction: row;
-        background: radial-gradient(circle at 26% 48%, #1e293b 0%, #0b1222 58%, #040711 100%);
+        background: radial-gradient(circle at 72% 45%, #1e293b 0%, #0d162a 55%, #050914 100%);
         color: #f8fafc;
         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
         overflow: hidden;
@@ -105,7 +117,11 @@ export class CharacterCreation {
         -webkit-user-select: none;
       }
 
-      /* Left: 3D Stage */
+      .cc-studio-root * {
+        box-sizing: border-box;
+      }
+
+      /* 3D Stage */
       .cc-stage {
         position: relative;
         flex: 0 0 46%;
@@ -113,19 +129,21 @@ export class CharacterCreation {
         overflow: hidden;
         touch-action: none;
         cursor: grab;
+        pointer-events: auto !important;
       }
       .cc-stage:active { cursor: grabbing; }
       .cc-stage canvas {
         width: 100% !important;
         height: 100% !important;
         display: block;
+        pointer-events: none;
       }
 
       .cc-stage-badge {
         position: absolute;
         top: calc(12px + env(safe-area-inset-top, 0px));
         left: 14px;
-        background: rgba(15, 23, 42, 0.72);
+        background: rgba(15, 23, 42, 0.78);
         border: 1px solid rgba(56, 189, 248, 0.35);
         backdrop-filter: blur(10px);
         padding: 6px 12px;
@@ -135,6 +153,7 @@ export class CharacterCreation {
         gap: 8px;
         font-size: 0.78rem;
         pointer-events: none;
+        z-index: 4;
       }
       .cc-stage-dot {
         width: 8px;
@@ -146,7 +165,7 @@ export class CharacterCreation {
       .cc-stage-name {
         font-weight: 700;
         color: #f8fafc;
-        max-width: 140px;
+        max-width: 130px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -158,62 +177,66 @@ export class CharacterCreation {
 
       .cc-stage-controls {
         position: absolute;
-        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-        left: 50%;
-        transform: translateX(-50%);
+        top: calc(12px + env(safe-area-inset-top, 0px));
+        right: 12px;
         display: flex;
         align-items: center;
-        gap: 8px;
-        z-index: 4;
+        gap: 6px;
+        z-index: 5;
+        pointer-events: auto !important;
       }
       .cc-pill-btn {
-        background: rgba(15, 23, 42, 0.78);
-        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: rgba(15, 23, 42, 0.84);
+        border: 1px solid rgba(148, 163, 184, 0.34);
         color: #e2e8f0;
         backdrop-filter: blur(10px);
-        padding: 7px 12px;
+        padding: 6px 11px;
         border-radius: 999px;
         font-size: 0.74rem;
-        font-weight: 600;
+        font-weight: 700;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
         gap: 5px;
-        transition: all 0.18s ease;
+        transition: all 0.16s ease;
         white-space: nowrap;
+        pointer-events: auto !important;
       }
-      .cc-pill-btn:hover, .cc-pill-btn.active {
+      .cc-pill-btn:active { transform: scale(0.95); }
+      .cc-pill-btn.active {
         border-color: #38bdf8;
-        background: rgba(14, 165, 233, 0.22);
+        background: rgba(14, 165, 233, 0.28);
         color: #fff;
       }
+
       .cc-drag-hint {
         position: absolute;
-        bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
         left: 50%;
         transform: translateX(-50%);
         font-size: 0.7rem;
-        color: rgba(148, 163, 184, 0.85);
-        background: rgba(2, 6, 23, 0.5);
-        padding: 3px 10px;
+        color: rgba(203, 213, 225, 0.85);
+        background: rgba(2, 6, 23, 0.58);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        padding: 3px 11px;
         border-radius: 999px;
         pointer-events: none;
         transition: opacity 0.4s ease;
         white-space: nowrap;
       }
 
-      /* Right: Pro Glass Panel */
+      /* Panel */
       .cc-panel {
         flex: 1;
         height: 100%;
         display: flex;
         flex-direction: column;
-        background: linear-gradient(160deg, rgba(15, 23, 42, 0.88), rgba(9, 14, 28, 0.95));
-        border-left: 1px solid rgba(148, 163, 184, 0.16);
+        background: linear-gradient(160deg, rgba(15, 23, 42, 0.92), rgba(8, 13, 26, 0.97));
+        border-inline-start: 1px solid rgba(148, 163, 184, 0.18);
         backdrop-filter: blur(18px);
         padding: calc(12px + env(safe-area-inset-top, 0px)) 16px calc(12px + env(safe-area-inset-bottom, 0px)) 16px;
-        box-sizing: border-box;
         min-width: 0;
+        pointer-events: auto !important;
       }
 
       .cc-panel-header {
@@ -226,9 +249,8 @@ export class CharacterCreation {
       }
       .cc-panel-title {
         margin: 0;
-        font-size: 1.02rem;
+        font-size: 1.05rem;
         font-weight: 800;
-        letter-spacing: -0.01em;
         background: linear-gradient(90deg, #f8fafc, #7dd3fc);
         -webkit-background-clip: text;
         -webkit-text-fill-color: transparent;
@@ -238,45 +260,46 @@ export class CharacterCreation {
         font-weight: 700;
         color: #38bdf8;
         background: rgba(56, 189, 248, 0.12);
-        border: 1px solid rgba(56, 189, 248, 0.28);
-        padding: 3px 8px;
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        padding: 3px 9px;
         border-radius: 999px;
       }
 
-      /* Segmented Tabs */
+      /* Tabs */
       .cc-tabs {
         display: grid;
         grid-template-columns: repeat(3, 1fr);
         gap: 6px;
-        background: rgba(2, 6, 23, 0.55);
+        background: rgba(2, 6, 23, 0.6);
         padding: 4px;
         border-radius: 12px;
-        border: 1px solid rgba(148, 163, 184, 0.14);
-        margin-bottom: 12px;
+        border: 1px solid rgba(148, 163, 184, 0.16);
+        margin-bottom: 11px;
         flex-shrink: 0;
       }
       .cc-tab {
         border: none;
         background: transparent;
         color: #94a3b8;
-        font-size: 0.78rem;
+        font-size: 0.8rem;
         font-weight: 700;
-        padding: 7px 6px;
+        padding: 8px 6px;
         border-radius: 9px;
         cursor: pointer;
-        transition: all 0.2s ease;
+        transition: all 0.18s ease;
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 5px;
+        pointer-events: auto !important;
       }
       .cc-tab.active {
         background: linear-gradient(135deg, #0284c7, #2563eb);
         color: #ffffff;
-        box-shadow: 0 4px 14px rgba(2, 132, 199, 0.35);
+        box-shadow: 0 4px 14px rgba(2, 132, 199, 0.38);
       }
 
-      /* Tab Body */
+      /* Body */
       .cc-tab-body {
         flex: 1;
         overflow-y: auto;
@@ -284,8 +307,7 @@ export class CharacterCreation {
         display: flex;
         flex-direction: column;
         gap: 11px;
-        scrollbar-width: thin;
-        scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+        -webkit-overflow-scrolling: touch;
       }
       .cc-field {
         display: flex;
@@ -293,12 +315,9 @@ export class CharacterCreation {
         gap: 5px;
       }
       .cc-label {
-        font-size: 0.74rem;
+        font-size: 0.75rem;
         font-weight: 600;
         color: #94a3b8;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
       }
       .cc-row {
         display: flex;
@@ -306,24 +325,25 @@ export class CharacterCreation {
       }
       .cc-input {
         width: 100%;
-        box-sizing: border-box;
-        background: rgba(15, 23, 42, 0.9);
-        border: 1px solid rgba(148, 163, 184, 0.24);
+        background: rgba(15, 23, 42, 0.94);
+        border: 1px solid rgba(148, 163, 184, 0.28);
         border-radius: 10px;
         padding: 9px 12px;
         color: #f8fafc;
-        font-size: 0.86rem;
+        font-size: 0.88rem;
         font-weight: 600;
         outline: none;
-        transition: border-color 0.2s, box-shadow 0.2s;
+        user-select: text !important;
+        -webkit-user-select: text !important;
+        pointer-events: auto !important;
       }
       .cc-input:focus {
         border-color: #38bdf8;
-        box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.18);
+        box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.2);
       }
       .cc-input.error {
         border-color: #ef4444;
-        box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
+        box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.22);
       }
       .cc-err-msg {
         color: #f87171;
@@ -332,62 +352,59 @@ export class CharacterCreation {
         display: none;
       }
 
-      /* Choice Pills (Gender, Living, Hair) */
       .cc-chip-grid {
         display: grid;
         gap: 7px;
       }
       .cc-chip-grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
-      .cc-chip-grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
       .cc-chip-grid.cols-4 { grid-template-columns: repeat(4, 1fr); }
 
       .cc-chip {
-        background: rgba(30, 41, 59, 0.65);
-        border: 1px solid rgba(148, 163, 184, 0.2);
+        background: rgba(30, 41, 59, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.22);
         border-radius: 10px;
         padding: 8px 6px;
         color: #cbd5e1;
-        font-size: 0.76rem;
+        font-size: 0.77rem;
         font-weight: 700;
         cursor: pointer;
         text-align: center;
-        transition: all 0.18s ease;
+        transition: all 0.16s ease;
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 2px;
+        pointer-events: auto !important;
       }
       .cc-chip.active {
-        background: rgba(14, 165, 233, 0.18);
+        background: rgba(14, 165, 233, 0.22);
         border-color: #38bdf8;
         color: #ffffff;
-        box-shadow: 0 0 14px rgba(56, 189, 248, 0.2);
+        box-shadow: 0 0 14px rgba(56, 189, 248, 0.22);
       }
       .cc-chip-sub {
-        font-size: 0.64rem;
+        font-size: 0.65rem;
         font-weight: 500;
         color: #94a3b8;
       }
       .cc-chip.active .cc-chip-sub { color: #bae6fd; }
 
-      /* Swatches */
       .cc-swatches {
         display: flex;
         flex-wrap: wrap;
-        gap: 9px;
+        gap: 10px;
         align-items: center;
       }
       .cc-swatch {
-        width: 30px;
-        height: 30px;
+        width: 31px;
+        height: 31px;
         border-radius: 50%;
-        border: 2px solid rgba(255, 255, 255, 0.18);
+        border: 2px solid rgba(255, 255, 255, 0.22);
         cursor: pointer;
-        position: relative;
-        transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+        transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease;
         padding: 0;
+        pointer-events: auto !important;
       }
-      .cc-swatch:hover { transform: scale(1.08); }
       .cc-swatch.active {
         transform: scale(1.14);
         border-color: #ffffff;
@@ -400,23 +417,24 @@ export class CharacterCreation {
         gap: 10px;
         padding-top: 10px;
         margin-top: 8px;
-        border-top: 1px solid rgba(148, 163, 184, 0.14);
+        border-top: 1px solid rgba(148, 163, 184, 0.16);
         flex-shrink: 0;
       }
       .cc-btn {
         border: none;
         border-radius: 11px;
         padding: 10px 14px;
-        font-size: 0.85rem;
+        font-size: 0.86rem;
         font-weight: 800;
         cursor: pointer;
-        transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.2s ease;
+        transition: transform 0.14s ease, filter 0.14s ease;
+        pointer-events: auto !important;
       }
       .cc-btn:active { transform: scale(0.97); }
       .cc-btn-back {
         flex: 1;
-        background: rgba(30, 41, 59, 0.85);
-        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(30, 41, 59, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.28);
         color: #e2e8f0;
       }
       .cc-btn-start {
@@ -425,14 +443,12 @@ export class CharacterCreation {
         color: #020617;
         box-shadow: 0 6px 20px rgba(56, 189, 248, 0.35);
       }
-      .cc-btn-start:hover { filter: brightness(1.08); }
 
-      /* Portrait fallback */
       @media (orientation: portrait) and (max-width: 720px) {
         .cc-studio-root { flex-direction: column; }
-        .cc-stage { flex: 0 0 42%; width: 100%; }
+        .cc-stage { flex: 0 0 44%; width: 100%; }
         .cc-panel {
-          border-left: none;
+          border-inline-start: none;
           border-top: 1px solid rgba(148, 163, 184, 0.18);
           border-radius: 20px 20px 0 0;
         }
@@ -455,7 +471,6 @@ export class CharacterCreation {
             <span class="cc-stage-name" id="cc-badge-name">${this._escape(this.draft.name) || 'Azubi'}</span>
             <span class="cc-stage-sub" id="cc-badge-sub">${this.draft.age} · ${this.draft.living.toUpperCase()}</span>
           </div>
-          <div class="cc-drag-hint" id="cc-drag-hint">↔ ${this._tr('اسحب لتدوير الشخصية', 'Ziehen zum Drehen', 'Drag to rotate')}</div>
           <div class="cc-stage-controls">
             <button type="button" class="cc-pill-btn" id="cc-zoom-btn">
               🔍 <span id="cc-zoom-lbl">${this._tr('الوجه', 'Gesicht', 'Face')}</span>
@@ -464,6 +479,7 @@ export class CharacterCreation {
               🎲 <span>${this._tr('عشوائي', 'Zufällig', 'Random')}</span>
             </button>
           </div>
+          <div class="cc-drag-hint" id="cc-drag-hint">↔ ${this._tr('اسحب لتدوير الشخصية', 'Ziehen zum Drehen', 'Drag to rotate')}</div>
         </div>
 
         <div class="cc-panel" dir="${isRtl ? 'rtl' : 'ltr'}">
@@ -473,9 +489,9 @@ export class CharacterCreation {
           </div>
 
           <div class="cc-tabs" id="cc-tabs">
-            <button type="button" class="cc-tab active" data-tab="identity">🪪 ${this._tr('الهوية', 'Profil', 'Identity')}</button>
-            <button type="button" class="cc-tab" data-tab="look">✂️ ${this._tr('المظهر', 'Aussehen', 'Look')}</button>
-            <button type="button" class="cc-tab" data-tab="outfit">👕 ${this._tr('الملابس', 'Outfit', 'Outfit')}</button>
+            <button type="button" class="cc-tab active" data-tab="identity">🪪 <span id="cc-tab-id">${this._tr('الهوية', 'Profil', 'Identity')}</span></button>
+            <button type="button" class="cc-tab" data-tab="look">✂️ <span id="cc-tab-look">${this._tr('المظهر', 'Aussehen', 'Look')}</span></button>
+            <button type="button" class="cc-tab" data-tab="outfit">👕 <span id="cc-tab-out">${this._tr('الملابس', 'Outfit', 'Outfit')}</span></button>
           </div>
 
           <div class="cc-tab-body" id="cc-tab-body"></div>
@@ -509,12 +525,18 @@ export class CharacterCreation {
     if (!this._rootEl) return;
     const panel = this._rootEl.querySelector('.cc-panel');
     if (panel) panel.dir = this._lang() === 'ar' ? 'rtl' : 'ltr';
-    const title = this._rootEl.querySelector('#cc-title');
-    if (title) title.textContent = i18n.t('creation.title');
-    const back = this._rootEl.querySelector('#cc-back');
-    if (back) back.textContent = i18n.t('menu.back');
-    const start = this._rootEl.querySelector('#cc-start');
-    if (start) start.textContent = `${i18n.t('creation.start')} 🚀`;
+    const set = (sel, txt) => {
+      const el = this._rootEl.querySelector(sel);
+      if (el) el.textContent = txt;
+    };
+    set('#cc-title', i18n.t('creation.title'));
+    set('#cc-back', i18n.t('menu.back'));
+    set('#cc-start', `${i18n.t('creation.start')} 🚀`);
+    set('#cc-tab-id', this._tr('الهوية', 'Profil', 'Identity'));
+    set('#cc-tab-look', this._tr('المظهر', 'Aussehen', 'Look'));
+    set('#cc-tab-out', this._tr('الملابس', 'Outfit', 'Outfit'));
+    set('#cc-drag-hint', `↔ ${this._tr('اسحب لتدوير الشخصية', 'Ziehen zum Drehen', 'Drag to rotate')}`);
+    this._setZoom(this._zoomFace);
     this._renderTabBody();
   }
 
@@ -732,25 +754,19 @@ export class CharacterCreation {
   }
 
   _bindGlobalControls() {
-    // Tabs
     this.container.querySelectorAll('.cc-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
         this._activeTab = btn.dataset.tab;
-        // Auto-frame face when editing hair/skin, full body otherwise
         this._setZoom(this._activeTab === 'look');
         this._renderTabBody();
       });
     });
 
-    // Zoom button
-    const zoomBtn = this.container.querySelector('#cc-zoom-btn');
-    zoomBtn.addEventListener('click', () => {
+    this.container.querySelector('#cc-zoom-btn').addEventListener('click', () => {
       this._setZoom(!this._zoomFace);
     });
 
-    // Randomize button
-    const randBtn = this.container.querySelector('#cc-rand-btn');
-    randBtn.addEventListener('click', () => {
+    this.container.querySelector('#cc-rand-btn').addEventListener('click', () => {
       const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
       this.draft.appearance.skinTone = pick(SKIN_TONES);
       this.draft.appearance.hairColor = pick(HAIR_COLORS);
@@ -764,12 +780,10 @@ export class CharacterCreation {
       this._renderTabBody();
     });
 
-    // Back button
     this.container.querySelector('#cc-back').addEventListener('click', () => {
       eventBus.emit('ui:navigate', { screen: 'menu' });
     });
 
-    // Start button
     this.container.querySelector('#cc-start').addEventListener('click', async () => {
       const trimmed = this.draft.name.trim();
       if (!trimmed) {
@@ -799,7 +813,7 @@ export class CharacterCreation {
       eventBus.emit('ui:navigate', { screen: 'gameplay' });
     });
 
-    // 360° Drag rotation on 3D stage
+    // 360° Drag rotation
     const stage = this._stageEl;
     const onDown = (e) => {
       if (e.target.closest('button')) return;
@@ -848,8 +862,29 @@ export class CharacterCreation {
   }
 
   /* ------------------------------------------------------------------ */
-  /*  3D Studio & Stylized Character                                     */
+  /*  3D Studio & Clean Stylized Character                               */
   /* ------------------------------------------------------------------ */
+
+  _makeFabricBumpTex() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const g = c.getContext('2d');
+    g.fillStyle = '#808080';
+    g.fillRect(0, 0, 64, 64);
+    for (let y = 0; y < 64; y += 2) {
+      for (let x = 0; x < 64; x += 2) {
+        const v = (x + y) % 4 === 0 ? 142 : 114;
+        g.fillStyle = `rgb(${v},${v},${v})`;
+        g.fillRect(x, y, 2, 2);
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(6, 6);
+    this._textures.push(tex);
+    return tex;
+  }
 
   _init3DStudio() {
     const stage = this._stageEl;
@@ -860,7 +895,7 @@ export class CharacterCreation {
 
     this._scene = new THREE.Scene();
 
-    this._camera = new THREE.PerspectiveCamera(36, w / h, 0.1, 30);
+    this._camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 30);
     this._camera.position.copy(this._camPos);
     this._camera.lookAt(this._camLook);
 
@@ -873,34 +908,33 @@ export class CharacterCreation {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.12;
+    this._renderer.toneMappingExposure = 1.2;
     stage.insertBefore(this._renderer.domElement, stage.firstChild);
 
-    // 3-Point Studio Lighting
-    const hemi = new THREE.HemisphereLight('#e0f2fe', '#0f172a', 0.85);
+    // Studio Lighting (bright & clean so dark outfits show crisp folds & edges)
+    const hemi = new THREE.HemisphereLight('#f0f9ff', '#1e293b', 1.05);
     this._scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#fff7ed', 1.65);
-    keyLight.position.set(2.4, 3.6, 3.2);
+    const keyLight = new THREE.DirectionalLight('#fffaf0', 1.75);
+    keyLight.position.set(2.2, 3.4, 3.5);
     this._scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight('#bae6fd', 0.75);
-    fillLight.position.set(-2.6, 2.0, 2.0);
+    const fillLight = new THREE.DirectionalLight('#cbd5e1', 0.95);
+    fillLight.position.set(-2.8, 1.9, 2.4);
     this._scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight('#38bdf8', 1.55);
-    rimLight.position.set(-1.6, 2.5, -2.8);
+    const rimLight = new THREE.DirectionalLight('#38bdf8', 1.85);
+    rimLight.position.set(-1.5, 2.6, -2.8);
     this._scene.add(rimLight);
 
-    const backWarm = new THREE.PointLight('#6366f1', 0.8, 6);
-    backWarm.position.set(1.8, 1.4, -2.0);
-    this._scene.add(backWarm);
+    const warmRim = new THREE.DirectionalLight('#e2e8f0', 0.95);
+    warmRim.position.set(2.0, 2.0, -2.5);
+    this._scene.add(warmRim);
 
     this._buildPedestal();
     this._buildMaterials();
     this._rebuildCharacter();
 
-    // Responsive resize
     if (typeof ResizeObserver !== 'undefined') {
       this._resizeObserver = new ResizeObserver(() => this._onResize());
       this._resizeObserver.observe(stage);
@@ -928,18 +962,10 @@ export class CharacterCreation {
 
   _buildPedestal() {
     const ped = new THREE.Group();
-    ped.position.y = -0.06;
+    ped.position.y = -0.05;
 
-    const baseMat = new THREE.MeshStandardMaterial({
-      color: '#0f172a',
-      roughness: 0.35,
-      metalness: 0.7
-    });
-    const topMat = new THREE.MeshStandardMaterial({
-      color: '#1e293b',
-      roughness: 0.45,
-      metalness: 0.45
-    });
+    const baseMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.35, metalness: 0.72 });
+    const topMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.42, metalness: 0.45 });
     const ringMat = new THREE.MeshStandardMaterial({
       color: '#38bdf8',
       emissive: '#0ea5e9',
@@ -947,76 +973,113 @@ export class CharacterCreation {
       roughness: 0.2
     });
 
-    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.66, 0.74, 0.08, 40), baseMat);
+    const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.7, 0.07, 44), baseMat);
     lower.position.y = -0.02;
     ped.add(lower);
 
-    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.62, 0.05, 40), topMat);
-    plate.position.y = 0.035;
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.59, 0.045, 44), topMat);
+    plate.position.y = 0.03;
     ped.add(plate);
 
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.61, 0.012, 10, 48), ringMat);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.575, 0.011, 10, 48), ringMat);
     ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.058;
+    ring.position.y = 0.052;
     this._pedestalRing = ring;
     ped.add(ring);
 
-    // Soft contact shadow disc
+    // Soft contact shadow
     const c = document.createElement('canvas');
     c.width = 128;
     c.height = 128;
     const ctx = c.getContext('2d');
     const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
     g.addColorStop(0, 'rgba(2, 6, 23, 0.65)');
-    g.addColorStop(0.55, 'rgba(2, 6, 23, 0.25)');
+    g.addColorStop(0.55, 'rgba(2, 6, 23, 0.24)');
     g.addColorStop(1, 'rgba(2, 6, 23, 0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 128, 128);
     const shadowTex = new THREE.CanvasTexture(c);
     this._textures.push(shadowTex);
     const shadowDisc = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.95, 0.95),
+      new THREE.PlaneGeometry(0.88, 0.88),
       new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
     );
     shadowDisc.rotation.x = -Math.PI / 2;
-    shadowDisc.position.y = 0.062;
+    shadowDisc.position.y = 0.054;
     ped.add(shadowDisc);
+
+    // Subtle studio halo behind character so dark clothes pop
+    const bc = document.createElement('canvas');
+    bc.width = 256;
+    bc.height = 256;
+    const bg = bc.getContext('2d');
+    const rg = bg.createRadialGradient(128, 128, 10, 128, 128, 122);
+    rg.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
+    rg.addColorStop(0.5, 'rgba(30, 58, 138, 0.12)');
+    rg.addColorStop(1, 'rgba(15, 23, 42, 0)');
+    bg.fillStyle = rg;
+    bg.fillRect(0, 0, 256, 256);
+    const haloTex = new THREE.CanvasTexture(bc);
+    this._textures.push(haloTex);
+    const halo = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.6, 2.8),
+      new THREE.MeshBasicMaterial({ map: haloTex, transparent: true, depthWrite: false })
+    );
+    halo.position.set(0, 1.05, -1.1);
+    this._scene.add(halo);
 
     this._scene.add(ped);
   }
 
   _buildMaterials() {
     const a = this.draft.appearance;
+    const fabricBump = this._makeFabricBumpTex();
     this._mats = {
-      skin: new THREE.MeshStandardMaterial({ color: a.skinTone, roughness: 0.62, metalness: 0.02 }),
-      lip: new THREE.MeshStandardMaterial({ color: '#b57b6c', roughness: 0.7 }),
-      hair: new THREE.MeshStandardMaterial({ color: a.hairColor, roughness: 0.72, metalness: 0.06 }),
-      shirt: new THREE.MeshStandardMaterial({ color: a.shirtColor, roughness: 0.82, metalness: 0.04 }),
-      shirtAccent: new THREE.MeshStandardMaterial({ color: a.shirtColor, roughness: 0.9 }),
-      pants: new THREE.MeshStandardMaterial({ color: a.pantsColor, roughness: 0.85, metalness: 0.03 }),
-      belt: new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.45, metalness: 0.3 }),
-      buckle: new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.25, metalness: 0.85 }),
-      sole: new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.55 }),
-      shoeUpper: new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 }),
-      eyeWhite: new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.15 }),
-      eyeIris: new THREE.MeshStandardMaterial({ color: '#3b2416', roughness: 0.2 }),
-      eyePupil: new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.1 }),
-      cord: new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.8 })
+      skin: new THREE.MeshStandardMaterial({ color: a.skinTone, roughness: 0.56, metalness: 0.02 }),
+      skinShade: new THREE.MeshStandardMaterial({ color: a.skinTone, roughness: 0.65 }),
+      lip: new THREE.MeshStandardMaterial({ color: '#b07264', roughness: 0.6 }),
+      hair: new THREE.MeshStandardMaterial({ color: a.hairColor, roughness: 0.62, metalness: 0.08 }),
+      shirt: new THREE.MeshStandardMaterial({
+        color: a.shirtColor,
+        roughness: 0.78,
+        metalness: 0.06,
+        bumpMap: fabricBump,
+        bumpScale: 0.004
+      }),
+      shirtRib: new THREE.MeshStandardMaterial({ color: a.shirtColor, roughness: 0.85, metalness: 0.05 }),
+      innerTee: new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.82 }),
+      pants: new THREE.MeshStandardMaterial({
+        color: a.pantsColor,
+        roughness: 0.8,
+        metalness: 0.05,
+        bumpMap: fabricBump,
+        bumpScale: 0.005
+      }),
+      sole: new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.45 }),
+      shoeUpper: new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.45, metalness: 0.08 }),
+      shoeAccent: new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.4 }),
+      eyeWhite: new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.12 }),
+      eyeIris: new THREE.MeshStandardMaterial({ color: '#3b2416', roughness: 0.18 }),
+      eyePupil: new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.08 }),
+      lash: new THREE.MeshStandardMaterial({ color: '#18181b', roughness: 0.6 })
     };
     this._syncAccentShades();
   }
 
   _syncAccentShades() {
-    if (!this._mats.shirtAccent || !this._mats.lip) return;
+    if (!this._mats.shirtRib || !this._mats.lip) return;
+    // Slight contrast on ribbed cuffs/hood so even black hoodie has visible depth
     const shirtCol = new THREE.Color(this.draft.appearance.shirtColor);
     const hsl = {};
     shirtCol.getHSL(hsl);
-    this._mats.shirtAccent.color.setHSL(hsl.h, hsl.s, Math.max(0.04, hsl.l * 0.78));
+    const ribL = hsl.l < 0.16 ? hsl.l + 0.065 : Math.max(0.05, hsl.l * 0.82);
+    this._mats.shirtRib.color.setHSL(hsl.h, hsl.s, ribL);
 
     const skinCol = new THREE.Color(this.draft.appearance.skinTone);
     const shsl = {};
     skinCol.getHSL(shsl);
-    this._mats.lip.color.setHSL(shsl.h, Math.min(1, shsl.s * 1.15), Math.max(0.18, shsl.l * 0.74));
+    this._mats.skinShade.color.setHSL(shsl.h, Math.min(1, shsl.s * 1.05), Math.max(0.16, shsl.l * 0.88));
+    this._mats.lip.color.setHSL(shsl.h, Math.min(1, shsl.s * 1.15), Math.max(0.18, shsl.l * 0.72));
   }
 
   _applyColors() {
@@ -1039,157 +1102,234 @@ export class CharacterCreation {
 
     const M = this._mats;
     const isFemale = this.draft.gender === 'female';
-    const torsoW = isFemale ? 0.34 : 0.40;
+    const shoulderHalf = isFemale ? 0.165 : 0.195;
 
     this._charRoot = new THREE.Group();
     this._scene.add(this._charRoot);
 
-    // Shoes (two-tone modern sneakers)
+    /* ---- 1. Sneakers (sleek low-top streetwear sneakers) ---- */
     [-0.105, 0.105].forEach((x) => {
+      const side = x < 0 ? -1 : 1;
       const shoe = new THREE.Group();
       shoe.position.set(x, 0, 0);
-      const sole = new THREE.Mesh(new RoundedBoxGeometry(0.115, 0.034, 0.235, 2, 0.012), M.sole);
-      sole.position.set(0, 0.017, 0.032);
-      const upper = new THREE.Mesh(new RoundedBoxGeometry(0.104, 0.072, 0.19, 3, 0.026), M.shoeUpper);
-      upper.position.set(0, 0.06, 0.014);
-      const toeCap = new THREE.Mesh(new RoundedBoxGeometry(0.098, 0.038, 0.075, 2, 0.016), M.sole);
-      toeCap.position.set(0, 0.042, 0.098);
-      const laces = new THREE.Mesh(new RoundedBoxGeometry(0.06, 0.012, 0.065, 2, 0.005), M.cord);
-      laces.position.set(0, 0.092, 0.045);
-      laces.rotation.x = 0.25;
-      shoe.add(sole, upper, toeCap, laces);
+      shoe.rotation.y = side * -0.1; // natural slight outward stance
+
+      const sole = new THREE.Mesh(new RoundedBoxGeometry(0.108, 0.032, 0.235, 3, 0.012), M.sole);
+      sole.position.set(0, 0.016, 0.032);
+      const upper = new THREE.Mesh(new RoundedBoxGeometry(0.096, 0.062, 0.185, 4, 0.025), M.shoeUpper);
+      upper.position.set(0, 0.056, 0.012);
+      const toeBox = new THREE.Mesh(new THREE.SphereGeometry(0.048, 14, 10), M.sole);
+      toeBox.scale.set(0.95, 0.62, 1.35);
+      toeBox.position.set(0, 0.042, 0.092);
+      const tongue = new THREE.Mesh(new RoundedBoxGeometry(0.058, 0.055, 0.022, 2, 0.008), M.shoeAccent);
+      tongue.position.set(0, 0.088, 0.042);
+      tongue.rotation.x = -0.35;
+      const stripe = new THREE.Mesh(new RoundedBoxGeometry(0.102, 0.016, 0.09, 2, 0.005), M.sole);
+      stripe.position.set(0, 0.052, 0.015);
+      stripe.rotation.x = -0.15;
+
+      shoe.add(sole, upper, toeBox, tongue, stripe);
       this._charRoot.add(shoe);
     });
 
-    // Relaxed / tapered trousers
+    /* ---- 2. Relaxed / Baggy Straight Trousers ---- */
     [-0.105, 0.105].forEach((x) => {
-      const leg = new THREE.Mesh(new RoundedBoxGeometry(0.15, 0.72, 0.165, 3, 0.048), M.pants);
-      leg.position.set(x, 0.45, 0);
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.068, 0.035, 16), M.pants);
-      cuff.position.set(x, 0.105, 0);
-      this._charRoot.add(leg, cuff);
+      const side = x < 0 ? -1 : 1;
+      const legGroup = new THREE.Group();
+      legGroup.position.set(x, 0, 0);
+      legGroup.rotation.z = side * 0.018;
+
+      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.082, 0.078, 0.42, 18), M.pants);
+      thigh.position.set(0, 0.62, 0);
+      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.078, 0.072, 0.36, 18), M.pants);
+      shin.position.set(0, 0.25, 0.005);
+      const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.044, 0.08, 14), M.sole);
+      ankle.position.set(0, 0.085, 0); // white socks peeking subtly
+      legGroup.add(thigh, shin, ankle);
+      this._charRoot.add(legGroup);
     });
 
-    const hips = new THREE.Mesh(new RoundedBoxGeometry(isFemale ? 0.37 : 0.36, 0.18, 0.215, 3, 0.055), M.pants);
-    hips.position.set(0, 0.82, 0);
-    const belt = new THREE.Mesh(new RoundedBoxGeometry(isFemale ? 0.375 : 0.368, 0.036, 0.222, 2, 0.01), M.belt);
-    belt.position.set(0, 0.895, 0);
-    const buckle = new THREE.Mesh(new RoundedBoxGeometry(0.052, 0.042, 0.016, 2, 0.005), M.buckle);
-    buckle.position.set(0, 0.895, 0.114);
-    this._charRoot.add(hips, belt, buckle);
+    const pelvis = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.14, 10, 18), M.pants);
+    pelvis.rotation.z = Math.PI / 2;
+    pelvis.scale.set(1.0, 1.0, 0.92);
+    pelvis.position.set(0, 0.815, 0);
+    this._charRoot.add(pelvis);
 
-    // Upper body (animated breathing)
+    /* ---- 3. Upper Body (Sculpted Layered Hoodie + White Inner Tee) ---- */
     this._upperBody = new THREE.Group();
-    this._upperBody.position.set(0, 0.9, 0);
+    this._upperBody.position.set(0, 0.86, 0);
     this._charRoot.add(this._upperBody);
 
-    const torso = new THREE.Mesh(new RoundedBoxGeometry(torsoW, 0.48, 0.23, 4, 0.068), M.shirt);
-    torso.position.set(0, 0.24, 0);
+    // Crisp white tee peeking at bottom hem (breaks up all-black cleanly)
+    const teeHem = new THREE.Mesh(new THREE.CylinderGeometry(0.168, 0.175, 0.045, 22), M.innerTee);
+    teeHem.scale.set(isFemale ? 0.92 : 1.04, 1, 0.66);
+    teeHem.position.set(0, 0.005, 0);
+    this._upperBody.add(teeHem);
+
+    // Sculpted athletic/casual torso using LatheGeometry
+    const torsoPts = [
+      new THREE.Vector2(0.0, 0.02),
+      new THREE.Vector2(0.168, 0.02),
+      new THREE.Vector2(0.176, 0.07),
+      new THREE.Vector2(isFemale ? 0.155 : 0.172, 0.20),
+      new THREE.Vector2(isFemale ? 0.178 : 0.198, 0.38),
+      new THREE.Vector2(isFemale ? 0.165 : 0.185, 0.45),
+      new THREE.Vector2(0.085, 0.49),
+      new THREE.Vector2(0.0, 0.49)
+    ];
+    const torsoGeo = new THREE.LatheGeometry(torsoPts, 28);
+    const torso = new THREE.Mesh(torsoGeo, M.shirt);
+    torso.scale.set(1.04, 1.0, 0.64);
     this._upperBody.add(torso);
 
-    // Ribbed hem + kangaroo pocket + folded hood + drawstrings
-    const hem = new THREE.Mesh(new RoundedBoxGeometry(torsoW - 0.01, 0.048, 0.228, 2, 0.018), M.shirtAccent);
-    hem.position.set(0, 0.025, 0);
-    const pocket = new THREE.Mesh(new RoundedBoxGeometry(0.21, 0.125, 0.032, 3, 0.014), M.shirtAccent);
-    pocket.position.set(0, 0.135, 0.108);
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.102, 0.035, 10, 22), M.shirtAccent);
-    collar.rotation.x = Math.PI / 2 + 0.22;
-    collar.position.set(0, 0.468, -0.018);
-    const hoodBack = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.11, 0.09, 3, 0.04), M.shirt);
-    hoodBack.position.set(0, 0.44, -0.11);
-    hoodBack.rotation.x = -0.35;
-    this._upperBody.add(hem, pocket, collar, hoodBack);
+    // Ribbed bottom band
+    const ribBand = new THREE.Mesh(new THREE.CylinderGeometry(0.175, 0.171, 0.042, 24), M.shirtRib);
+    ribBand.scale.set(1.04, 1.0, 0.65);
+    ribBand.position.set(0, 0.04, 0);
+    this._upperBody.add(ribBand);
 
-    [-0.042, 0.042].forEach((cx) => {
-      const cord = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 0.13, 8), M.cord);
-      cord.position.set(cx, 0.365, 0.118);
-      this._upperBody.add(cord);
-    });
+    // Subtle folded collar & relaxed hood resting on shoulders
+    const whiteNeck = new THREE.Mesh(new THREE.TorusGeometry(0.068, 0.015, 10, 22), M.innerTee);
+    whiteNeck.rotation.x = Math.PI / 2 + 0.18;
+    whiteNeck.position.set(0, 0.478, 0.005);
 
-    // Arms
+    const hoodCollar = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.032, 12, 24), M.shirtRib);
+    hoodCollar.rotation.x = Math.PI / 2 + 0.24;
+    hoodCollar.position.set(0, 0.465, -0.012);
+
+    const hoodBack = new THREE.Mesh(new THREE.SphereGeometry(0.115, 18, 14), M.shirtRib);
+    hoodBack.scale.set(1.15, 0.62, 0.72);
+    hoodBack.position.set(0, 0.43, -0.10);
+    this._upperBody.add(whiteNeck, hoodCollar, hoodBack);
+
+    /* ---- 4. Organic Relaxed Arms (CapsuleGeometry + Natural Elbow Bend) ---- */
     const buildArm = (side) => {
-      const pivot = new THREE.Group();
-      pivot.position.set(side * (torsoW / 2 + 0.056), 0.425, 0);
-      pivot.rotation.z = side * 0.095;
+      const shoulderPivot = new THREE.Group();
+      shoulderPivot.position.set(side * shoulderHalf, 0.425, 0);
+      shoulderPivot.rotation.z = side * 0.13;
+      shoulderPivot.rotation.x = 0.04;
 
-      const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.068, 14, 12), M.shirt);
-      const sleeve = new THREE.Mesh(new RoundedBoxGeometry(0.112, 0.40, 0.114, 3, 0.042), M.shirt);
-      sleeve.position.set(0, -0.20, 0);
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.042, 0.036, 14), M.shirtAccent);
-      cuff.position.set(0, -0.405, 0);
-      const hand = new THREE.Mesh(new RoundedBoxGeometry(0.064, 0.088, 0.072, 3, 0.025), M.skin);
-      hand.position.set(0, -0.455, 0.008);
+      const shoulderCap = new THREE.Mesh(new THREE.SphereGeometry(0.066, 16, 14), M.shirt);
+      const upperArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.16, 8, 16), M.shirt);
+      upperArm.position.set(0, -0.11, 0);
 
-      pivot.add(shoulder, sleeve, cuff, hand);
-      return pivot;
+      // Forearm bends slightly inward & forward for natural human posture
+      const elbow = new THREE.Group();
+      elbow.position.set(0, -0.22, 0);
+      elbow.rotation.x = -0.16;
+      elbow.rotation.z = -side * 0.06;
+
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.049, 0.15, 8, 16), M.shirt);
+      forearm.position.set(0, -0.095, 0);
+
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.043, 0.039, 0.036, 16), M.shirtRib);
+      cuff.position.set(0, -0.195, 0);
+
+      const palm = new THREE.Mesh(new THREE.CapsuleGeometry(0.031, 0.04, 8, 12), M.skin);
+      palm.scale.set(0.85, 1.0, 1.1);
+      palm.position.set(0, -0.242, 0.008);
+
+      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.011, 0.022, 6, 8), M.skin);
+      thumb.position.set(-side * 0.022, -0.23, 0.026);
+      thumb.rotation.set(0.4, 0, side * 0.35);
+
+      elbow.add(forearm, cuff, palm, thumb);
+      shoulderPivot.add(shoulderCap, upperArm, elbow);
+      return shoulderPivot;
     };
+
     this._leftArm = buildArm(-1);
     this._rightArm = buildArm(1);
     this._upperBody.add(this._leftArm, this._rightArm);
 
-    // Head & Expressive Face
+    /* ---- 5. Sculpted Head & Friendly Clean Face ---- */
     this._headGroup = new THREE.Group();
-    this._headGroup.position.set(0, 0.49, 0);
+    this._headGroup.position.set(0, 0.495, 0);
     this._upperBody.add(this._headGroup);
 
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.066, 0.115, 16), M.skin);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.058, 0.115, 18), M.skin);
     neck.position.set(0, 0.045, 0);
     this._headGroup.add(neck);
 
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 26, 22), M.skin);
-    head.scale.set(0.93, 1.07, 0.97);
-    head.position.set(0, 0.195, 0);
-    this._headGroup.add(head);
+    // Sculpted head with tapered chin/jaw (center at y = 0.21)
+    const headCenter = new THREE.Group();
+    headCenter.position.set(0, 0.21, 0.005);
+    this._headGroup.add(headCenter);
+
+    const headPts = [
+      new THREE.Vector2(0.0, -0.132),
+      new THREE.Vector2(0.045, -0.125),
+      new THREE.Vector2(0.088, -0.095),
+      new THREE.Vector2(0.118, -0.045),
+      new THREE.Vector2(0.129, 0.015),
+      new THREE.Vector2(0.131, 0.068),
+      new THREE.Vector2(0.114, 0.116),
+      new THREE.Vector2(0.072, 0.144),
+      new THREE.Vector2(0.0, 0.152)
+    ];
+    const headMesh = new THREE.Mesh(new THREE.LatheGeometry(headPts, 28), M.skin);
+    headMesh.scale.set(0.96, 1.0, 1.02);
+    headCenter.add(headMesh);
 
     // Ears
-    [-0.132, 0.132].forEach((ex) => {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 10), M.skin);
-      ear.scale.set(0.55, 1.05, 0.8);
-      ear.position.set(ex, 0.185, -0.005);
-      this._headGroup.add(ear);
+    [-0.122, 0.122].forEach((ex) => {
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 10), M.skin);
+      ear.scale.set(0.48, 1.08, 0.78);
+      ear.position.set(ex, -0.006, -0.006);
+      headCenter.add(ear);
     });
 
-    // Nose & subtle friendly mouth
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.017, 12, 10), M.skin);
-    nose.scale.set(0.85, 1.15, 1.1);
-    nose.position.set(0, 0.178, 0.138);
-    const mouth = new THREE.Mesh(new RoundedBoxGeometry(0.046, 0.011, 0.012, 2, 0.005), M.lip);
-    mouth.position.set(0, 0.126, 0.126);
-    this._headGroup.add(nose, mouth);
+    // Nose (subtle sculpted bridge)
+    const nose = new THREE.Mesh(new THREE.CapsuleGeometry(0.012, 0.018, 6, 10), M.skinShade);
+    nose.position.set(0, -0.022, 0.128);
+    nose.rotation.x = -0.22;
+    headCenter.add(nose);
 
-    // Eyes (grouped for natural blinking)
+    // Subtle warm smile arc
+    const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.0045, 8, 16, Math.PI * 0.62), M.lip);
+    mouth.position.set(0, -0.044, 0.116);
+    mouth.rotation.z = Math.PI + Math.PI * 0.19;
+    headCenter.add(mouth);
+
+    // Eyes (bright, expressive, cleanly positioned on the front surface)
     this._eyesGroup = new THREE.Group();
-    this._eyesGroup.position.set(0, 0.205, 0);
-    this._headGroup.add(this._eyesGroup);
+    this._eyesGroup.position.set(0, 0.006, 0);
+    headCenter.add(this._eyesGroup);
 
-    [-0.05, 0.05].forEach((ex) => {
+    [-0.044, 0.044].forEach((ex) => {
       const eye = new THREE.Group();
-      eye.position.set(ex, 0, 0.122);
+      eye.position.set(ex, 0, 0.116);
+      eye.rotation.y = ex < 0 ? -0.18 : 0.18;
 
-      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.022, 14, 12), M.eyeWhite);
-      sclera.scale.set(1.08, 1.0, 0.52);
-      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.014, 14, 12), M.eyeIris);
-      iris.scale.set(1.0, 1.0, 0.55);
-      iris.position.set(0, 0, 0.008);
-      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 12, 10), M.eyePupil);
-      pupil.scale.set(1.0, 1.0, 0.55);
-      pupil.position.set(0, 0, 0.012);
-      const gleam = new THREE.Mesh(new THREE.SphereGeometry(0.0042, 8, 8), M.eyeWhite);
-      gleam.position.set(0.0055, 0.0055, 0.0155);
+      const sclera = new THREE.Mesh(new THREE.SphereGeometry(0.019, 14, 12), M.eyeWhite);
+      sclera.scale.set(1.12, 0.92, 0.45);
+      const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0125, 14, 12), M.eyeIris);
+      iris.scale.set(1.0, 1.0, 0.48);
+      iris.position.set(0, 0, 0.006);
+      const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0072, 12, 10), M.eyePupil);
+      pupil.scale.set(1.0, 1.0, 0.48);
+      pupil.position.set(0, 0, 0.0095);
+      const gleam = new THREE.Mesh(new THREE.SphereGeometry(0.0036, 8, 8), M.eyeWhite);
+      gleam.position.set(0.0045, 0.0045, 0.0125);
 
-      eye.add(sclera, iris, pupil, gleam);
+      // Crisp upper eyelid arc
+      const lid = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.0028, 6, 14, Math.PI * 0.78), M.lash);
+      lid.position.set(0, 0.003, 0.005);
+      lid.rotation.z = Math.PI * 0.11;
+
+      eye.add(sclera, iris, pupil, gleam, lid);
       this._eyesGroup.add(eye);
 
-      // Eyebrow
-      const brow = new THREE.Mesh(new RoundedBoxGeometry(0.046, 0.011, 0.014, 2, 0.004), M.hair);
-      brow.position.set(ex, 0.24, 0.126);
-      brow.rotation.z = ex < 0 ? 0.08 : -0.08;
-      this._headGroup.add(brow);
+      // Eyebrow cleanly above the eye
+      const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.0052, 0.032, 6, 10), M.hair);
+      brow.rotation.z = Math.PI / 2 + (ex < 0 ? 0.08 : -0.08);
+      brow.position.set(ex, 0.038, 0.12);
+      headCenter.add(brow);
     });
 
+    // Hair anchor (never overlaps face!)
     this._hairGroup = new THREE.Group();
-    this._hairGroup.position.set(0, 0.195, 0);
-    this._headGroup.add(this._hairGroup);
+    headCenter.add(this._hairGroup);
     this._buildHair(this.draft.appearance.hairStyle);
   }
 
@@ -1202,64 +1342,91 @@ export class CharacterCreation {
 
     const mat = this._mats.hair;
 
-    // Base crown skullcap
-    const addCap = (r, phiLen, sx = 0.98, sy = 1.08, sz = 1.01, y = 0.01, z = -0.008) => {
-      const mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(r, 22, 16, 0, Math.PI * 2, 0, phiLen),
+    // Back-tilted crown dome: sits strictly ABOVE forehead hairline (y >= 0.072 in front)
+    // and hugs the back of the head cleanly down to the nape
+    const addCrown = (radius = 0.136, tilt = -0.44, y = 0.012, z = -0.012) => {
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(radius, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.54),
         mat
       );
-      mesh.scale.set(sx, sy, sz);
-      mesh.position.set(0, y, z);
-      this._hairGroup.add(mesh);
-      return mesh;
+      cap.scale.set(0.98, 1.08, 1.04);
+      cap.position.set(0, y, z);
+      cap.rotation.x = tilt;
+      this._hairGroup.add(cap);
+    };
+
+    // Clean back nape & sideburns (stays behind ears)
+    const addNapeAndSides = (thick = 1.0) => {
+      const back = new THREE.Mesh(new THREE.SphereGeometry(0.112 * thick, 18, 14), mat);
+      back.scale.set(1.06, 0.92, 0.7);
+      back.position.set(0, -0.005, -0.068);
+      this._hairGroup.add(back);
+
+      [-0.114, 0.114].forEach((sx) => {
+        const temple = new THREE.Mesh(new THREE.CapsuleGeometry(0.022 * thick, 0.068, 6, 10), mat);
+        temple.position.set(sx, 0.045, -0.015);
+        temple.rotation.x = -0.25;
+        this._hairGroup.add(temple);
+      });
     };
 
     if (style === 'buzz') {
-      addCap(0.148, Math.PI * 0.58, 0.96, 1.08, 0.99, 0.005, -0.006);
-      const back = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.11, 0.1, 3, 0.04), mat);
-      back.position.set(0, -0.02, -0.105);
-      this._hairGroup.add(back);
+      addCrown(0.135, -0.46, 0.012, -0.01);
+      addNapeAndSides(0.95);
     } else if (style === 'short') {
-      addCap(0.15, Math.PI * 0.6, 0.98, 1.09, 1.02, 0.008, -0.01);
-      // Textured modern quiff / sweep
-      const topMain = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.085, 0.24, 4, 0.038), mat);
-      topMain.position.set(0.01, 0.135, 0.02);
-      topMain.rotation.set(-0.14, 0.08, -0.06);
-      const frontWave = new THREE.Mesh(new RoundedBoxGeometry(0.19, 0.06, 0.11, 3, 0.028), mat);
-      frontWave.position.set(0.02, 0.115, 0.105);
-      frontWave.rotation.set(0.25, 0.12, -0.1);
-      const backFade = new THREE.Mesh(new RoundedBoxGeometry(0.23, 0.13, 0.1, 3, 0.042), mat);
-      backFade.position.set(0, -0.01, -0.108);
-      this._hairGroup.add(topMain, frontWave, backFade);
-    } else if (style === 'medium') {
-      addCap(0.156, Math.PI * 0.66, 1.03, 1.12, 1.06, 0.012, -0.012);
-      // Side locks & bangs
-      [-0.125, 0.125].forEach((sx) => {
-        const side = new THREE.Mesh(new RoundedBoxGeometry(0.075, 0.21, 0.16, 3, 0.032), mat);
-        side.position.set(sx, 0.005, -0.02);
-        side.rotation.z = sx < 0 ? 0.1 : -0.1;
-        this._hairGroup.add(side);
+      // Modern clean fade + swept textured top
+      addCrown(0.138, -0.45, 0.015, -0.012);
+      addNapeAndSides(0.98);
+
+      const strands = [
+        [0.0, 0.148, 0.022, 0.048, 0.11, -0.18, 0.0, 1.45],
+        [-0.05, 0.138, 0.032, 0.038, 0.095, -0.1, 0.18, 1.38],
+        [0.055, 0.138, 0.026, 0.04, 0.095, -0.15, -0.15, 1.4],
+        [0.015, 0.125, 0.088, 0.032, 0.085, 0.25, -0.22, 1.55],
+        [-0.042, 0.116, 0.085, 0.028, 0.07, 0.22, 0.2, 1.42]
+      ];
+      strands.forEach(([x, y, z, r, len, rx, ry, rz]) => {
+        const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 8, 12), mat);
+        m.position.set(x, y, z);
+        m.rotation.set(rx, ry, rz);
+        this._hairGroup.add(m);
       });
-      const bangL = new THREE.Mesh(new RoundedBoxGeometry(0.14, 0.065, 0.09, 3, 0.026), mat);
-      bangL.position.set(-0.045, 0.11, 0.105);
-      bangL.rotation.set(0.3, -0.18, 0.18);
-      const bangR = new THREE.Mesh(new RoundedBoxGeometry(0.12, 0.06, 0.085, 3, 0.025), mat);
-      bangR.position.set(0.06, 0.11, 0.102);
-      bangR.rotation.set(0.28, 0.22, -0.2);
-      const backHair = new THREE.Mesh(new RoundedBoxGeometry(0.27, 0.22, 0.13, 4, 0.05), mat);
-      backHair.position.set(0, -0.03, -0.11);
-      this._hairGroup.add(bangL, bangR, backHair);
+    } else if (style === 'medium') {
+      // Flowing medium style with side locks & parted curtain fringe (above eyes!)
+      addCrown(0.144, -0.42, 0.018, -0.014);
+      addNapeAndSides(1.12);
+
+      // Longer back flow
+      const backFlow = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.11, 10, 16), mat);
+      backFlow.scale.set(1.25, 1.0, 0.72);
+      backFlow.position.set(0, -0.035, -0.088);
+      this._hairGroup.add(backFlow);
+
+      // Curtain bangs parted gently above eyebrows
+      [-1, 1].forEach((side) => {
+        const lock = new THREE.Mesh(new THREE.CapsuleGeometry(0.03, 0.088, 8, 12), mat);
+        lock.position.set(side * 0.055, 0.105, 0.088);
+        lock.rotation.set(0.32, side * 0.25, side * -0.95);
+        this._hairGroup.add(lock);
+
+        const sideLock = new THREE.Mesh(new THREE.CapsuleGeometry(0.034, 0.14, 8, 12), mat);
+        sideLock.position.set(side * 0.12, -0.015, -0.025);
+        sideLock.rotation.z = side * 0.1;
+        this._hairGroup.add(sideLock);
+      });
     } else if (style === 'curly') {
-      addCap(0.15, Math.PI * 0.58, 0.99, 1.09, 1.02, 0.008, -0.01);
+      // Volumetric modern curly top + clean tapered sides
+      addCrown(0.138, -0.46, 0.014, -0.012);
+      addNapeAndSides(1.0);
+
       const curls = [
-        [0, 0.165, 0.03, 0.054], [-0.075, 0.155, 0.04, 0.048], [0.075, 0.155, 0.04, 0.048],
-        [-0.045, 0.14, 0.11, 0.044], [0.045, 0.14, 0.11, 0.044], [0, 0.125, 0.132, 0.04],
-        [-0.115, 0.115, 0.07, 0.042], [0.115, 0.115, 0.07, 0.042],
-        [-0.125, 0.095, -0.01, 0.045], [0.125, 0.095, -0.01, 0.045],
-        [-0.06, 0.16, -0.055, 0.05], [0.06, 0.16, -0.055, 0.05],
-        [0, 0.135, -0.115, 0.048], [-0.09, 0.105, -0.105, 0.045], [0.09, 0.105, -0.105, 0.045],
-        [-0.05, 0.045, -0.135, 0.044], [0.05, 0.045, -0.135, 0.044],
-        [-0.11, 0.04, -0.09, 0.04], [0.11, 0.04, -0.09, 0.04]
+        [0.0, 0.165, 0.025, 0.044], [-0.062, 0.156, 0.035, 0.04], [0.062, 0.156, 0.035, 0.04],
+        [-0.035, 0.132, 0.095, 0.035], [0.035, 0.132, 0.095, 0.035], [0.0, 0.118, 0.112, 0.032],
+        [-0.095, 0.12, 0.055, 0.035], [0.095, 0.12, 0.055, 0.035],
+        [-0.108, 0.095, -0.01, 0.038], [0.108, 0.095, -0.01, 0.038],
+        [-0.055, 0.158, -0.05, 0.042], [0.055, 0.158, -0.05, 0.042],
+        [0.0, 0.132, -0.102, 0.042], [-0.082, 0.095, -0.095, 0.038], [0.082, 0.095, -0.095, 0.038],
+        [-0.042, 0.042, -0.122, 0.036], [0.042, 0.042, -0.122, 0.036]
       ];
       curls.forEach(([x, y, z, r]) => {
         const c = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), mat);
@@ -1273,7 +1440,6 @@ export class CharacterCreation {
     const dt = Math.min(this._clock.getDelta(), 0.05);
     const t = this._clock.elapsedTime;
 
-    // Inertial rotation
     if (!this._isDragging) {
       this._targetRotY += this._rotVelocity;
       this._rotVelocity *= Math.pow(0.08, dt);
@@ -1283,25 +1449,25 @@ export class CharacterCreation {
       this._charRoot.rotation.y = this._currentRotY;
     }
 
-    // Subtle breathing & idle motion
+    // Subtle breathing & natural idle pose
     if (this._upperBody) {
-      this._upperBody.position.y = 0.9 + Math.sin(t * 2.1) * 0.008;
+      this._upperBody.position.y = 0.86 + Math.sin(t * 2.0) * 0.006;
     }
     if (this._headGroup) {
-      this._headGroup.rotation.y = Math.sin(t * 0.8) * 0.045;
-      this._headGroup.rotation.x = Math.sin(t * 1.15) * 0.02;
+      this._headGroup.rotation.y = Math.sin(t * 0.75) * 0.045;
+      this._headGroup.rotation.x = Math.sin(t * 1.1) * 0.018;
     }
     if (this._leftArm && this._rightArm) {
-      const sway = Math.sin(t * 2.1) * 0.015;
-      this._leftArm.rotation.z = -0.095 - sway;
-      this._rightArm.rotation.z = 0.095 + sway;
+      const sway = Math.sin(t * 2.0) * 0.014;
+      this._leftArm.rotation.z = -0.13 - sway;
+      this._rightArm.rotation.z = 0.13 + sway;
     }
 
     // Natural blinking
     if (this._eyesGroup) {
       this._blinkTimer -= dt;
       if (this._blinkTimer <= 0) {
-        this._blinkProgress += dt * 11;
+        this._blinkProgress += dt * 12;
         const scaleY = Math.max(0.08, Math.abs(Math.cos(this._blinkProgress)));
         this._eyesGroup.scale.y = scaleY;
         if (this._blinkProgress >= Math.PI) {
@@ -1313,15 +1479,14 @@ export class CharacterCreation {
     }
 
     // Smooth camera lerp (Full Body <-> Face Close-up)
-    const goalPos = this._zoomFace ? new THREE.Vector3(0, 1.56, 1.08) : new THREE.Vector3(0, 1.06, 3.0);
-    const goalLook = this._zoomFace ? new THREE.Vector3(0, 1.54, 0) : new THREE.Vector3(0, 0.92, 0);
+    const goalPos = this._zoomFace ? new THREE.Vector3(0, 1.56, 1.02) : new THREE.Vector3(0, 1.02, 3.15);
+    const goalLook = this._zoomFace ? new THREE.Vector3(0, 1.54, 0) : new THREE.Vector3(0, 0.86, 0);
     const alpha = Math.min(1, dt * 6.5);
     this._camPos.lerp(goalPos, alpha);
     this._camLook.lerp(goalLook, alpha);
     this._camera.position.copy(this._camPos);
     this._camera.lookAt(this._camLook);
 
-    // Subtle pedestal glow pulse
     if (this._pedestalRing?.material) {
       this._pedestalRing.material.emissiveIntensity = 1.25 + Math.sin(t * 2.4) * 0.3;
     }
