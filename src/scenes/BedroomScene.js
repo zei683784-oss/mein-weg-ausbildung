@@ -567,22 +567,35 @@ export class BedroomScene {
 
         this._character = fbx;
         this._playerRoot.add(fbx);
-
         // Setup animations if present
         if (fbx.animations && fbx.animations.length > 0) {
           this._mixer = new THREE.AnimationMixer(fbx);
-          const findClip = (keywords) =>
-            fbx.animations.find((clip) =>
-              keywords.some((kw) => clip.name.toLowerCase().includes(kw))
-            );
+          const badWords = ['gun', 'shoot', 'sword', 'punch', 'attack', 'aim', 'weapon', 'death', 'hit'];
+          const isClean = (name) => !badWords.some((w) => name.includes(w));
 
-          const idleClip = findClip(['idle', 'stand']) || fbx.animations[0];
-          const walkClip = findClip(['walk', 'run']) || fbx.animations[0];
+          const findCleanClip = (keywords) => {
+            const cleanClips = fbx.animations.filter((c) => isClean(c.name.toLowerCase()));
+            const exact = cleanClips.find((c) => {
+              const shortName = c.name.toLowerCase().split('|').pop();
+              return keywords.includes(shortName);
+            });
+            if (exact) return exact;
+            return (
+              cleanClips.find((c) => keywords.some((kw) => c.name.toLowerCase().includes(kw))) ||
+              cleanClips[0] ||
+              fbx.animations[0]
+            );
+          };
+
+          const idleClip = findCleanClip(['idle', 'stand', 'breathing']);
+          const walkClip = findCleanClip(['walk', 'run']);
 
           this._actions.idle = this._mixer.clipAction(idleClip);
           this._actions.walk = this._mixer.clipAction(walkClip);
           this._playAction('idle');
         }
+        
+
       },
       undefined,
       (err) => {
