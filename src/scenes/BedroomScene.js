@@ -9,6 +9,7 @@ import { eventBus } from '../core/EventBus.js';
 import { audioAndPhone } from '../systems/AudioAndPhone.js';
 import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.js';
 import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
+import { FPSHandsModule } from '../player/FPSHandsModule.js';
 
 export class BedroomScene {
   constructor() {
@@ -67,6 +68,7 @@ export class BedroomScene {
 
     this._setupLighting();
     this._apartment = new ApartmentModule(this.scene, this._textures);
+    this._hands = new FPSHandsModule(this.camera, this.scene);
     this._ensureNeedsState();
     this._updateCamera();
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
@@ -442,7 +444,6 @@ export class BedroomScene {
             }
 
             if (result.returnedHome) {
-              // رجع لمدخل بنايته (Nr. 14) -> يصعد الدرج ويفتح باب الشقة طبيعي
               this._modalOpen = true;
               this._openStairwell('bottom');
             } else {
@@ -621,7 +622,7 @@ export class BedroomScene {
     window.addEventListener('pointercancel', this._onPointerUp);
   }
 
-  update(dt = 0.016) {
+    update(dt = 0.016) {
     const safeDt = Math.min(dt, 0.05);
     this._apartment?.update?.(safeDt);
 
@@ -638,6 +639,14 @@ export class BedroomScene {
 
     this._updateMovement(safeDt);
     this._updateCamera();
+
+    const spd = Math.hypot(this._velocity.x, this._velocity.y);
+    this._hands?.update(safeDt, {
+      moving: spd > 0.05,
+      speed: spd * this._baseMoveSpeed,
+      bobTime: this._bobTime
+    });
+
     this._checkInteractions();
     this._updateNeedsLive(safeDt);
     this._savePosition();
@@ -655,6 +664,7 @@ export class BedroomScene {
   destroy() {
     destroyStairwell();
     destroyDoorCommute();
+    this._hands?.dispose();
     if (this._active) this._savePosition();
     if (this._extrasMounted) audioAndPhone.unmount();
     if (this._unsubTime) this._unsubTime();
