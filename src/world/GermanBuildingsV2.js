@@ -39,13 +39,13 @@ export function createAltbauBuilding({
   const sillMat = new THREE.MeshStandardMaterial({ color: '#e8e4dc', roughness: 0.65 });
   const railingMat = new THREE.MeshStandardMaterial({ color: '#2c3140', roughness: 0.4, metalness: 0.6 });
 
-  // Stone Base (Sockel)
+  // Sockel
   const baseH = 1.3;
   const base = new THREE.Mesh(new THREE.BoxGeometry(width + 0.08, baseH, depth + 0.08), baseMat);
   base.position.y = baseH / 2;
   group.add(base);
 
-  // Main Body (Putz)
+  // Body
   const bodyH = height - baseH;
   const body = new THREE.Mesh(new THREE.BoxGeometry(width, bodyH, depth), facadeMat);
   body.position.y = baseH + bodyH / 2;
@@ -56,9 +56,8 @@ export function createAltbauBuilding({
 
   // Cornices
   for (let i = 1; i < floorCount; i++) {
-    const y = baseH + i * floorH;
     const cornice = new THREE.Mesh(new THREE.BoxGeometry(width + 0.14, 0.09, depth + 0.14), trimMat);
-    cornice.position.y = y - 0.02;
+    cornice.position.y = baseH + i * floorH - 0.02;
     group.add(cornice);
   }
   const topCornice = new THREE.Mesh(new THREE.BoxGeometry(width + 0.22, 0.16, depth + 0.22), trimMat);
@@ -71,9 +70,10 @@ export function createAltbauBuilding({
   const cols = Math.max(2, Math.floor(width / 2.3));
   const winZ = facingSign * (depth / 2 + 0.015);
 
-  let firstGlassMat = new THREE.MeshStandardMaterial({
+  const defaultGlassMat = new THREE.MeshStandardMaterial({
     color: '#1a2634', roughness: 0.12, metalness: 0.15
   });
+  let sampleLitGlassMat = defaultGlassMat;
 
   for (let r = 0; r < floorCount; r++) {
     for (let c = 0; c < cols; c++) {
@@ -85,15 +85,17 @@ export function createAltbauBuilding({
       frame.position.set(wx, wy, winZ);
       group.add(frame);
 
-      const isLit = litWindows && rng() > 0.3;
-      const glassMat = new THREE.MeshStandardMaterial({
-        color: isLit ? '#fef3c7' : '#1a2634',
-        emissive: isLit ? '#f59e0b' : '#000000',
-        emissiveIntensity: isLit ? 0.9 : 0,
-        roughness: 0.12,
-        metalness: 0.15
-      });
-      if (r === 0 && c === 0) firstGlassMat = glassMat;
+      const isLit = litWindows && rng() > 0.35;
+      const glassMat = isLit
+        ? new THREE.MeshStandardMaterial({
+            color: '#fef3c7',
+            emissive: '#f59e0b',
+            emissiveIntensity: 0.85,
+            roughness: 0.15
+          })
+        : defaultGlassMat;
+
+      if (r === 0 && c === 0 && isLit) sampleLitGlassMat = glassMat;
 
       const glass = new THREE.Mesh(new THREE.BoxGeometry(winW, winH, 0.14), glassMat);
       glass.position.set(wx, wy, winZ + facingSign * 0.025);
@@ -117,27 +119,28 @@ export function createAltbauBuilding({
     }
   }
 
-  // Pitched Roof
+  // Pitched Roof (روofGroup محلي فوق height)
   const roofH = 2.8;
   const roofGroup = new THREE.Group();
-  roofGroup.position.y = height + 0.1;
+  roofGroup.position.y = height + 0.08;
 
-  const halfDepth = depth / 2 + 0.3;
+  const halfDepth = depth / 2 + 0.35;
   const slopeAngle = Math.atan2(roofH, halfDepth);
   const slopeLen = Math.hypot(roofH, halfDepth);
   const roofW = width + 0.6;
 
   [-1, 1].forEach((side) => {
-    const roofPlane = new THREE.Mesh(new THREE.BoxGeometry(roofW, 0.1, slopeLen), roofMat);
-    roofPlane.position.set(0, roofH / 2, side * halfDepth / 2);
-    roofPlane.rotation.x = -side * slopeAngle;
+    const roofPlane = new THREE.Mesh(new THREE.BoxGeometry(roofW, 0.12, slopeLen), roofMat);
+    roofPlane.position.set(0, roofH / 2, side * (halfDepth / 2));
+    roofPlane.rotation.x = side * slopeAngle; // ميلان صح نحو الأسفل
     roofGroup.add(roofPlane);
   });
 
-  const ridge = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.1, 0.14, 0.22), roofMat);
-  ridge.position.y = roofH + 0.03;
+  const ridge = new THREE.Mesh(new THREE.BoxGeometry(roofW + 0.1, 0.16, 0.24), roofMat);
+  ridge.position.y = roofH + 0.02;
   roofGroup.add(ridge);
 
+  // Gables (مثلثات الجنب)
   [-1, 1].forEach((side) => {
     const shape = new THREE.Shape();
     shape.moveTo(-halfDepth, 0);
@@ -153,58 +156,62 @@ export function createAltbauBuilding({
     roofGroup.add(gable);
   });
 
-  // Dormers
+  // Dachgauben (نوافذ السقف) — محلياً داخل roofGroup (بدون height إضافي!)
   if (hasDormer) {
     const dormerCount = width > 9 ? 2 : 1;
     for (let d = 0; d < dormerCount; d++) {
       const dx = dormerCount === 1 ? 0 : (d === 0 ? -width * 0.22 : width * 0.22);
-      const dW = 1.0, dH = 1.1, dD = 0.8;
-      const dormerY = height + roofH * 0.35;
-      const dormerZ = facingSign * (halfDepth * 0.55);
+      const dW = 1.0, dH = 1.0, dD = 0.75;
+      const dormerY = roofH * 0.34; // محلي!
+      const dormerZ = facingSign * (halfDepth * 0.50);
 
       const dormerBody = new THREE.Mesh(new THREE.BoxGeometry(dW, dH, dD), facadeMat);
       dormerBody.position.set(dx, dormerY, dormerZ);
       roofGroup.add(dormerBody);
 
-      const dormerWin = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.8, 0.06), firstGlassMat);
-      dormerWin.position.set(dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.01));
+      const dormerWin = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.72, 0.06), sampleLitGlassMat);
+      dormerWin.position.set(dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.015));
       roofGroup.add(dormerWin);
 
-      const dormerFrame = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.95, 0.05), frameMat);
-      dormerFrame.position.set(dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.02));
+      const dormerFrame = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.86, 0.04), frameMat);
+      dormerFrame.position.set(dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.008));
       roofGroup.add(dormerFrame);
 
       const droofShape = new THREE.Shape();
-      droofShape.moveTo(-dW / 2 - 0.15, 0);
-      droofShape.lineTo(dW / 2 + 0.15, 0);
-      droofShape.lineTo(0, 0.6);
-      droofShape.lineTo(-dW / 2 - 0.15, 0);
-      const droof = new THREE.Mesh(new THREE.ShapeGeometry(droofShape), roofMat);
+      droofShape.moveTo(-dW / 2 - 0.12, 0);
+      droofShape.lineTo(dW / 2 + 0.12, 0);
+      droofShape.lineTo(0, 0.55);
+      droofShape.lineTo(-dW / 2 - 0.12, 0);
+      const droof = new THREE.Mesh(
+        new THREE.ShapeGeometry(droofShape),
+        new THREE.MeshStandardMaterial({ color: roofColor, roughness: 0.85, side: THREE.DoubleSide })
+      );
       droof.rotation.y = facingSign > 0 ? 0 : Math.PI;
-      droof.position.set(dx, dormerY + dH / 2 + 0.02, dormerZ + facingSign * (dD / 2));
+      droof.position.set(dx, dormerY + dH / 2 + 0.01, dormerZ + facingSign * (dD / 2));
       roofGroup.add(droof);
     }
   }
+
   group.add(roofGroup);
 
   // Chimney
   const chimney = new THREE.Mesh(
-    new THREE.BoxGeometry(0.55, 1.6, 0.55),
-    new THREE.MeshStandardMaterial({ color: '#8b4513', roughness: 0.92 })
+    new THREE.BoxGeometry(0.55, 1.5, 0.55),
+    new THREE.MeshStandardMaterial({ color: '#7c4a32', roughness: 0.92 })
   );
-  chimney.position.set(width * 0.28, height + roofH * 0.75, -depth * 0.12);
+  chimney.position.set(width * 0.26, height + roofH * 0.82, 0);
   group.add(chimney);
 
   const cap = new THREE.Mesh(
     new THREE.BoxGeometry(0.65, 0.1, 0.65),
     new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.6 })
   );
-  cap.position.set(width * 0.28, height + roofH * 0.75 + 0.85, -depth * 0.12);
+  cap.position.set(width * 0.26, height + roofH * 0.82 + 0.78, 0);
   group.add(cap);
 
   // Rainpipe
   const rainPipe = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.06, 0.06, height, 10),
+    new THREE.CylinderGeometry(0.055, 0.055, height, 10),
     new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.35, metalness: 0.7 })
   );
   rainPipe.position.set(width / 2 - 0.12, height / 2, facingSign * (depth / 2 + 0.09));
@@ -212,8 +219,8 @@ export function createAltbauBuilding({
 
   // Balcony
   if (hasBalcony) {
-    const balcY = baseH + floorH + 0.5;
-    const balcW = 2.2, balcD = 1.0;
+    const balcY = baseH + floorH + 0.35;
+    const balcW = 2.2, balcD = 0.95;
     const balcX = -width / 2 + 2.6;
 
     const balcFloor = new THREE.Mesh(
@@ -223,20 +230,20 @@ export function createAltbauBuilding({
     balcFloor.position.set(balcX, balcY, facingSign * (depth / 2 + balcD / 2));
     group.add(balcFloor);
 
-    const balcRailZ = facingSign * (depth / 2 + balcD);
+    const balcRailZ = facingSign * (depth / 2 + balcD - 0.04);
     const topRail = new THREE.Mesh(new THREE.BoxGeometry(balcW, 0.05, 0.05), railingMat);
-    topRail.position.set(balcX, balcY + 0.95, balcRailZ);
+    topRail.position.set(balcX, balcY + 0.92, balcRailZ);
     group.add(topRail);
 
     for (let i = 0; i <= 10; i++) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.95, 0.03), railingMat);
-      bar.position.set(balcX - balcW / 2 + i * (balcW / 10), balcY + 0.475, balcRailZ);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.92, 0.03), railingMat);
+      bar.position.set(balcX - balcW / 2 + i * (balcW / 10), balcY + 0.46, balcRailZ);
       group.add(bar);
     }
 
     [-1, 1].forEach((side) => {
       const sideTop = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, balcD), railingMat);
-      sideTop.position.set(balcX + side * balcW / 2, balcY + 0.95, facingSign * (depth / 2 + balcD / 2));
+      sideTop.position.set(balcX + side * balcW / 2, balcY + 0.92, facingSign * (depth / 2 + balcD / 2));
       group.add(sideTop);
     });
   }
