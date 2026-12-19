@@ -48,7 +48,7 @@ export class HUD {
           <div class="need-item">
             <span dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
             <div class="need-bar">
-              <div class="need-fill" style="width: ${val}%;"></div>
+              <div class="need-fill" data-need="${k}" style="width: ${val}%;"></div>
             </div>
           </div>
         `;
@@ -153,7 +153,7 @@ export class HUD {
         unicode-bidi: plaintext;
       ">
         <span id="hud-interact-icon" style="font-size: 1.2rem; line-height: 1;">✨</span>
-        <span id="hud-interact-label" style="unicode-bidi: plaintext;">تفاعل</span>
+        <span id="hud-interact-label" style="unicode-bidi: plaintext;">${String(i18n.t('hud.interact'))}</span>
       </button>
 
       <div class="hud-bottom">
@@ -192,7 +192,7 @@ export class HUD {
 
     if (target) {
       iconEl.textContent = target.icon || '✨';
-      labelEl.textContent = String(target.label || 'تفاعل');
+      labelEl.textContent = String(target.label || i18n.t('hud.interact'));
       btn.style.opacity = '1';
       btn.style.transform = 'translateY(0) scale(1)';
       btn.style.pointerEvents = 'auto';
@@ -303,7 +303,17 @@ export class HUD {
     eventBus.emit('input:move', { x, y });
   }
 
+  _updateNeeds() {
+    const needs = gameState.state.player.needs;
+    if (!needs) return;
+    this.container.querySelectorAll('.need-fill').forEach((el) => {
+      const v = Math.max(0, Math.min(100, Math.round(needs[el.dataset.need] ?? 50)));
+      el.style.width = v + '%';
+    });
+  }
+
   _updateClock() {
+    this._updateNeeds();
     const el = this.container.querySelector('#hud-clock');
     if (el) {
       const formattedDate = String(timeSystem.getFormattedDate());
@@ -342,4 +352,3 @@ export class HUD {
     this.container.innerHTML = '';
   }
 }
-
