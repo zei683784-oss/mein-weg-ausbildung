@@ -6,6 +6,7 @@ export class LaptopUI {
   constructor() {
     this._el = null;
     this._activeTab = 'mail';
+    this._heaterLevel = 3;
     this._emails = [
       {
         id: 1,
@@ -59,10 +60,22 @@ export class LaptopUI {
       }
     ];
     this._reportSubmittedToday = false;
+
+    // Listen directly for radiator & bed without touching other files
+    if (window.__azubiRoomUnsub) window.__azubiRoomUnsub();
+    window.__azubiRoomUnsub = eventBus.on('interaction:trigger', (target) => {
+      if (!target || this._el) return;
+      if (target.id === 'radiator') {
+        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
+        this.openRadiator();
+      } else if (target.id === 'bed') {
+        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
+        this.openSleep();
+      }
+    });
   }
 
-  open() {
-    if (this._el) return;
+  _createOverlay() {
     this._el = document.createElement('div');
     this._el.id = 'azubi-os-overlay';
     this._el.style.cssText = `
@@ -72,8 +85,120 @@ export class LaptopUI {
       display: flex; align-items: center; justify-content: center;
       padding: 14px; font-family: system-ui, sans-serif; color: #f8fafc;
     `;
+    // Prevent 3D camera from rotating while modal is open
+    this._el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this._el.addEventListener('pointermove', (e) => e.stopPropagation());
     document.body.appendChild(this._el);
+  }
+
+  open() {
+    if (this._el) return;
+    this._createOverlay();
     this._render();
+  }
+
+  openRadiator() {
+    if (this._el) return;
+    this._createOverlay();
+    const temps = ['14°C (مطفأة)', '16°C (باردة)', '18°C (معتدلة)', '20°C (مثالية)', '22°C (دافئة)', '25°C (حارة)'];
+
+    const renderHeater = () => {
+      this._el.innerHTML = `
+        <div style="
+          width: 100%; max-width: 420px; background: #0f172a;
+          border: 1.5px solid #334155; border-radius: 16px; padding: 18px;
+          box-shadow: 0 20px 50px rgba(0,0,0,0.65); text-align: center;
+        ">
+          <div style="font-size: 1.3rem; font-weight: 800; margin-bottom: 6px;">🔥 التحكم بالتدفئة (Heizung)</div>
+          <div style="font-size: 0.9rem; color: #94a3b8; margin-bottom: 14px;">
+            الحرارة الحالية: <strong style="color:#fb923c;">${temps[this._heaterLevel]}</strong>
+          </div>
+          <div style="display:flex; justify-content:center; gap:8px; margin-bottom: 18px;">
+            ${[0, 1, 2, 3, 4, 5].map((lvl) => `
+              <button data-lvl="${lvl}" style="
+                width: 46px; height: 46px; border-radius: 12px; border: none; cursor: pointer;
+                font-weight: 800; font-size: 1rem;
+                background: ${this._heaterLevel === lvl ? '#ea580c' : '#1e293b'};
+                color: #fff; box-shadow: ${this._heaterLevel === lvl ? '0 0 12px #ea580c88' : 'none'};
+              ">${lvl}</button>
+            `).join('')}
+          </div>
+          <button id="modal-close" style="
+            width: 100%; padding: 10px; border-radius: 10px; border: none;
+            background: #334155; color: #fff; font-weight: 700; cursor: pointer;
+          ">حفظ وإغلاق</button>
+        </div>
+      `;
+
+      this._el.querySelectorAll('[data-lvl]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this._heaterLevel = Number(btn.dataset.lvl);
+          const needs = gameState.state.player.needs;
+          if (needs && this._heaterLevel === 3) {
+            needs.stress = Math.max(0, (needs.stress ?? 15) - 3);
+            eventBus.emit('hud:refresh');
+          }
+          renderHeater();
+        });
+      });
+
+      this._el.querySelector('#modal-close').addEventListener('click', () => {
+        this.close();
+        eventBus.emit('ui:toast', `🔥 تم ضبط التدفئة على الدرجة ${this._heaterLevel}`);
+      });
+    };
+
+    renderHeater();
+  }
+
+  openSleep() {
+    if (this._el) return;
+    this._createOverlay();
+    const energy = Math.round(gameState.state.player.needs?.energy ?? 90);
+
+    this._el.innerHTML = `
+      <div style="
+        width: 100%; max-width: 420px; background: #0f172a;
+        border: 1.5px solid #334155; border-radius: 16px; padding: 20px;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.65); text-align: center;
+      ">
+        <div style="font-size: 2rem; margin-bottom: 6px;">🛏️</div>
+        <div style="font-size: 1.25rem; font-weight: 800; margin-bottom: 6px;">النوم حتى صباح الغد؟</div>
+        <div style="font-size: 0.88rem; color: #94a3b8; margin-bottom: 16px; line-height: 1.5;">
+          طاقتك الحالية: <strong style="color:#38bdf8;">${energy}%</strong><br>
+          سيتم شحن الطاقة لـ 100% وتقليل التوتر والانتقال لليوم التالي (07:00).
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="sleep-confirm" style="
+            flex: 1; padding: 11px; border-radius: 10px; border: none;
+            background: #0284c7; color: #fff; font-weight: 700; cursor: pointer;
+          ">نعم، نم الآن 🌙</button>
+          <button id="sleep-cancel" style="
+            flex: 1; padding: 11px; border-radius: 10px; border: none;
+            background: #334155; color: #fff; font-weight: 700; cursor: pointer;
+          ">إلغاء</button>
+        </div>
+      </div>
+    `;
+    this._el.querySelector('#sleep-cancel').addEventListener('click', () => this.close());
+    this._el.querySelector('#sleep-confirm').addEventListener('click', () => {
+      const needs = gameState.state.player.needs;
+      if (needs) {
+        needs.energy = 100;
+        needs.stress = Math.max(0, (needs.stress ?? 15) - 20);
+        needs.hunger = Math.max(15, (needs.hunger ?? 80) - 15);
+      }
+      if (gameState.state.time) {
+        gameState.state.time.day = (gameState.state.time.day ?? 1) + 1;
+        gameState.state.time.hour = 7;
+        gameState.state.time.minute = 0;
+      }
+      this._reportSubmittedToday = false;
+      this.close();
+      eventBus.emit('time:tick');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '☀️ صباح الخير! يوم جديد وطاقة 100%');
+    });
   }
 
   close() {
@@ -103,7 +228,6 @@ export class LaptopUI {
         display: flex; flex-direction: column; overflow: hidden;
         box-shadow: 0 20px 50px rgba(0,0,0,0.65);
       ">
-        <!-- Top Bar -->
         <div style="
           display: flex; align-items: center; justify-content: space-between;
           padding: 10px 16px; background: #1e293b; border-bottom: 1px solid #334155;
@@ -121,9 +245,7 @@ export class LaptopUI {
           ">إغلاق ✕</button>
         </div>
 
-        <!-- Body -->
         <div style="display: flex; flex: 1; overflow: hidden;">
-          <!-- Sidebar -->
           <div style="
             width: 155px; background: #162032; border-left: 1px solid #334155;
             padding: 10px; display: flex; flex-direction: column; gap: 8px;
@@ -141,7 +263,6 @@ export class LaptopUI {
             `).join('')}
           </div>
 
-          <!-- Content -->
           <div id="os-content" style="flex: 1; padding: 14px; overflow-y: auto;">
             ${this._renderTabContent()}
           </div>
@@ -230,7 +351,6 @@ export class LaptopUI {
       `).join('');
     }
 
-    // Bank tab
     const money = gameState.state.player.money ?? 850;
     return `
       <div style="padding:16px; border-radius:12px; background:linear-gradient(135deg,#0f766e,#0284c7); margin-bottom:12px;">
@@ -307,3 +427,5 @@ export class LaptopUI {
   }
 }
 
+
+    
