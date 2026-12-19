@@ -42,13 +42,13 @@ export class BedroomScene {
 
     this._activeInteractId = null;
     this._modalOpen = false;
+    this._doorTransition = false;
     this._roomTemp = 20;
     this._needsDecayAccum = 0;
     this._lowEnergyWarned = false;
     this._sleeping = false;
     this._lastCookAt = 0;
 
-    // اللعب الفعلي بيبدأ لما يظهر الـ HUD (مش بقائمة البداية)
     this._active = false;
     this._extrasMounted = false;
     this._routineBox = null;
@@ -67,8 +67,6 @@ export class BedroomScene {
 
     this._setupLighting();
     this._apartment = new ApartmentModule(this.scene, this._textures);
-    // الجسم مخفي بنظام الشخص الأول (للخطوة الجاية)
-    // this._buildPlayerCharacter();
     this._ensureNeedsState();
     this._updateCamera();
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
@@ -77,12 +75,9 @@ export class BedroomScene {
     this._bindEvents();
   }
 
-  /* ---------------- activation (gameplay only) ---------------- */
-
   _activate() {
     this._active = true;
 
-    // استرجاع الموقع والاتجاه والمهام من الحفظ (إذا موجودين)
     const p = gameState.state.player;
     const pos = p.pos;
     if (pos && typeof pos.x === 'number' && typeof pos.z === 'number') {
@@ -139,46 +134,6 @@ export class BedroomScene {
     }
   }
 
-  _buildPlayerCharacter() {
-    const skinMat = new THREE.MeshStandardMaterial({ color: '#e5b899', roughness: 0.72 });
-    const hoodieMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.82 });
-    const pantsMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.85 });
-    const shoeMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.65 });
-
-    const charGroup = new THREE.Group();
-    charGroup.position.set(-0.75, 0, -0.85);
-    charGroup.rotation.y = 0.62;
-
-    const torso = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.56, 0.24, 3, 0.05), hoodieMat);
-    torso.position.y = 1.14;
-    torso.castShadow = true;
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 16), skinMat);
-    head.position.y = 1.58;
-    head.castShadow = true;
-
-    const legGeo = new RoundedBoxGeometry(0.15, 0.76, 0.16, 2, 0.03);
-    const leftLeg = new THREE.Mesh(legGeo, pantsMat);
-    leftLeg.position.set(-0.11, 0.48, 0);
-    const rightLeg = new THREE.Mesh(legGeo, pantsMat);
-    rightLeg.position.set(0.11, 0.48, 0);
-
-    const shoeGeo = new RoundedBoxGeometry(0.16, 0.1, 0.26, 2, 0.02);
-    const leftShoe = new THREE.Mesh(shoeGeo, shoeMat);
-    leftShoe.position.set(-0.11, 0.05, 0.05);
-    const rightShoe = new THREE.Mesh(shoeGeo, shoeMat);
-    rightShoe.position.set(0.11, 0.05, 0.05);
-
-    const armGeo = new RoundedBoxGeometry(0.11, 0.48, 0.12, 2, 0.03);
-    const leftArm = new THREE.Mesh(armGeo, hoodieMat);
-    leftArm.position.set(-0.28, 1.16, 0);
-    const rightArm = new THREE.Mesh(armGeo, hoodieMat);
-    rightArm.position.set(0.28, 1.16, 0);
-
-    charGroup.add(torso, head, leftLeg, rightLeg, leftShoe, rightShoe, leftArm, rightArm);
-    this._playerRoot.add(charGroup);
-  }
-
   _setupLighting() {
     this._sunLight = new THREE.DirectionalLight('#fff2d6', 1.35);
     this._sunLight.position.set(1.2, 3.4, -5.2);
@@ -192,8 +147,6 @@ export class BedroomScene {
     const fillLight = new THREE.HemisphereLight('#fffaf0', '#b89f82', 0.65);
     this.scene.add(fillLight);
   }
-
-  /* ---------------- routine widget ---------------- */
 
   _mountRoutineWidget() {
     document.getElementById('azubi-routine-box')?.remove();
@@ -266,8 +219,6 @@ export class BedroomScene {
     });
   }
 
-  /* ---------------- atmosphere & needs ---------------- */
-
   _updateAtmosphere() {
     const t = timeSystem.getNormalizedDayTime();
     const hour = t * 24;
@@ -324,10 +275,7 @@ export class BedroomScene {
     if (needs.stress > 80) {
       needs.focus = Math.max(0, (needs.focus ?? 75) - 1.5);
     }
-    // الـ HUD بيحدّث الأشرطة لحاله مع كل time:tick
   }
-
-  /* ---------------- movement & camera ---------------- */
 
   _updateMovement(dt) {
     const needs = gameState.state.player?.needs;
@@ -385,12 +333,9 @@ export class BedroomScene {
     this.camera.rotation.x = this._camPitch;
   }
 
-  /* ---------------- interactions ---------------- */
-
   _checkInteractions() {
     const px = this._playerRoot.position.x;
     const pz = this._playerRoot.position.z;
-    // اتجاه النظر على المستوى الأفقي
     const fx = -Math.sin(this._camYaw);
     const fz = -Math.cos(this._camYaw);
 
@@ -403,7 +348,7 @@ export class BedroomScene {
       const d = Math.hypot(dx, dz);
       if (d > item.radius) continue;
       const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 1;
-      if (dot < 0.5) continue; // لازم يكون قدامك (حوالي 60 درجة)
+      if (dot < 0.5) continue;
       const score = dot * 2 - d / item.radius;
       if (score > bestScore) {
         bestScore = score;
@@ -469,6 +414,45 @@ export class BedroomScene {
         eventBus.emit('ui:toast', '🛏️ نمت جيداً! الطاقة 100%');
       }, 900);
     }, 1000);
+  }
+
+  _openStairwell(startAt, onBackToApartmentCb) {
+    launchStairwell({
+      startAt,
+      onBackToApartment: () => {
+        this._modalOpen = false;
+        this._doorTransition = false;
+        this._apartment?.setFrontDoorOpen?.(false);
+        eventBus.emit('hud:refresh');
+        if (typeof onBackToApartmentCb === 'function') onBackToApartmentCb();
+      },
+      onReachStreet: () => {
+        this._apartment?.setFrontDoorOpen?.(false);
+        launchDoorCommute({
+          onClose: (result = {}) => {
+            if (result.worked) {
+              this._dailyTasks.work = true;
+            }
+            this._renderRoutineWidget();
+            this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+            this._updateAtmosphere();
+            eventBus.emit('hud:refresh');
+            if (typeof timeSystem.triggerAutoSave === 'function') {
+              timeSystem.triggerAutoSave();
+            }
+
+            if (result.returnedHome) {
+              // رجع لمدخل بنايته (Nr. 14) -> يصعد الدرج ويفتح باب الشقة طبيعي
+              this._modalOpen = true;
+              this._openStairwell('bottom');
+            } else {
+              this._modalOpen = false;
+              this._doorTransition = false;
+            }
+          }
+        });
+      }
+    });
   }
 
   _handleRoomAction(targetId) {
@@ -568,37 +552,19 @@ export class BedroomScene {
     }
 
     if (targetId === 'door') {
+      if (this._doorTransition) return;
+      this._doorTransition = true;
       this._modalOpen = true;
       this._moveInput.x = 0;
       this._moveInput.y = 0;
 
-      launchStairwell({
-        onBackToApartment: () => {
-          this._modalOpen = false;
-          eventBus.emit('hud:refresh');
-        },
-        onReachStreet: () => {
-          launchDoorCommute({
-            onClose: (result = {}) => {
-              this._modalOpen = false;
-              if (result.worked) {
-                this._dailyTasks.work = true;
-              }
-              this._renderRoutineWidget();
-              this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
-              this._updateAtmosphere();
-              eventBus.emit('hud:refresh');
-              if (typeof timeSystem.triggerAutoSave === 'function') {
-                timeSystem.triggerAutoSave();
-              }
-            }
-          });
-        }
-      });
+      this._apartment?.setFrontDoorOpen?.(true);
+
+      setTimeout(() => {
+        this._openStairwell('top');
+      }, 650);
     }
   }
-
-  /* ---------------- events ---------------- */
 
   _bindEvents() {
     this._unsubTime = eventBus.on('time:tick', () => {
@@ -655,19 +621,17 @@ export class BedroomScene {
     window.addEventListener('pointercancel', this._onPointerUp);
   }
 
-  /* ---------------- loop ---------------- */
-
   update(dt = 0.016) {
-    // أول ما يظهر الـ HUD بنبدأ اللعب الفعلي
+    const safeDt = Math.min(dt, 0.05);
+    this._apartment?.update?.(safeDt);
+
     if (!this._active && document.getElementById('hud-interact-btn')) {
       this._activate();
     }
 
     if (this._modalOpen) return;
-    const safeDt = Math.min(dt, 0.05);
 
     if (!this._active) {
-      // قائمة البداية: بس كاميرا ثابتة بدون احتياجات ولا تفاعلات
       this._updateCamera();
       return;
     }
