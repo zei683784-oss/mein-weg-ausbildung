@@ -617,20 +617,26 @@ export class BedroomScene {
     }
   }
 
-  _bindEvents() {
+    _bindEvents() {
+    this._modalOpen = false;
+
     this._unsubTime = eventBus.on('time:tick', () => {
       this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
     });
 
     this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
+      if (this._modalOpen) return;
       this._moveInput.x = x || 0;
       this._moveInput.y = y || 0;
     });
 
     this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
-      if (!target) return;
+      if (!target || this._modalOpen) return;
       if (target.id === 'laptop') {
-        eventBus.emit('ui:toast', '💻 جاري تشغيل Azubi OS...');
+        this._modalOpen = true;
+        this._moveInput.x = 0;
+        this._moveInput.y = 0;
+        eventBus.emit('laptop:open');
       } else if (target.id === 'radiator') {
         eventBus.emit('ui:toast', '🔥 التدفئة حالياً على الدرجة 3 (20°C)');
       } else if (target.id === 'bed') {
@@ -640,7 +646,12 @@ export class BedroomScene {
       }
     });
 
+    this._unsubLaptopClose = eventBus.on('laptop:close', () => {
+      this._modalOpen = false;
+    });
+
     this._onPointerDown = (e) => {
+      if (this._modalOpen) return;
       if (e.target.closest('button, #joy-base, .hud-pill')) return;
       if (this._isDragging) return;
       this._isDragging = true;
@@ -649,6 +660,7 @@ export class BedroomScene {
     };
 
     this._onPointerMove = (e) => {
+      if (this._modalOpen) return;
       if (!this._isDragging || e.pointerId !== this._dragPointerId) return;
       const dx = e.clientX - this._lastPointer.x;
       const dy = e.clientY - this._lastPointer.y;
@@ -671,6 +683,7 @@ export class BedroomScene {
   }
 
   update(dt = 0.016) {
+    if (this._modalOpen) return;
     const safeDt = Math.min(dt, 0.05);
     this._updateMovement(safeDt);
     this._updateCamera();
@@ -690,6 +703,7 @@ export class BedroomScene {
     if (this._unsubTime) this._unsubTime();
     if (this._unsubMove) this._unsubMove();
     if (this._unsubTrigger) this._unsubTrigger();
+    if (this._unsubLaptopClose) this._unsubLaptopClose();
     window.removeEventListener('pointerdown', this._onPointerDown);
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
@@ -701,4 +715,3 @@ export class BedroomScene {
     this.destroy();
   }
 }
-
