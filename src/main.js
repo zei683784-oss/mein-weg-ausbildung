@@ -10,6 +10,8 @@ import { MainMenu } from './ui/MainMenu.js';
 import { SettingsScreen } from './ui/SettingsScreen.js';
 import { CharacterCreation } from './ui/CharacterCreation.js';
 import { HUD } from './ui/HUD.js';
+import { feedback } from './ui/Feedback.js';
+import { polish } from './ui/Polish.js';
 
 class App {
   constructor() {
@@ -56,6 +58,8 @@ class App {
       }
     });
 
+    feedback.start();
+    polish.start();
     this.navigate('menu');
     this._loop();
   }
@@ -138,6 +142,7 @@ class App {
 
     if (this.activeScene) {
       this.activeScene.update(dt);
+      polish.update(this.activeScene, dt);
       this.renderer.render(this.activeScene.scene, this.activeScene.camera);
     }
 
