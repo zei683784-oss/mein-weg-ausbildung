@@ -9,56 +9,67 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   const g = new THREE.Group();
   const s = isRight ? 1 : -1;
 
-  // Forearm (sleeve)
+  // Forearm (sleeve) extending back towards bottom corner
   const forearm = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.038, 0.30, 4, 8),
+    new THREE.CylinderGeometry(0.042, 0.052, 0.34, 12),
     sleeveMat
   );
   forearm.rotation.x = Math.PI / 2;
-  forearm.position.set(0, 0, 0.14);
+  forearm.position.set(s * 0.015, -0.015, 0.14);
   g.add(forearm);
 
   // Cuff
   const cuff = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.044, 0.044, 0.04, 12),
+    new THREE.CylinderGeometry(0.045, 0.045, 0.035, 12),
     cuffMat
   );
   cuff.rotation.x = Math.PI / 2;
-  cuff.position.set(0, 0, -0.025);
+  cuff.position.set(s * 0.01, -0.01, -0.02);
   g.add(cuff);
 
-  // Palm
-  const palm = new THREE.Mesh(
-    new THREE.SphereGeometry(0.045, 12, 10),
+  // Wrist
+  const wrist = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.032, 0.04, 3, 8),
     skinMat
   );
-  palm.scale.set(1.0, 0.72, 1.15);
-  palm.position.set(0, -0.004, -0.085);
+  wrist.rotation.x = Math.PI / 2;
+  wrist.position.set(0, -0.004, -0.055);
+  g.add(wrist);
+
+  // Back of hand / Palm (flattened rounded box, pointing forward -Z)
+  const palm = new THREE.Mesh(
+    new THREE.BoxGeometry(0.075, 0.028, 0.095),
+    skinMat
+  );
+  palm.position.set(0, -0.004, -0.115);
+  palm.rotation.x = -0.12;
   g.add(palm);
 
-  // Fingers (capsules)
+  // 4 Fingers pointing forward (-Z) and slightly curled down
   for (let i = 0; i < 4; i++) {
+    const fx = -0.027 + i * 0.018;
+    const len = i === 3 ? 0.05 : 0.058 + (1 - Math.abs(i - 1.5) / 2) * 0.012;
     const finger = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.0095, 0.062, 3, 6),
+      new THREE.CapsuleGeometry(0.0088, len, 3, 6),
       skinMat
     );
-    finger.position.set(-0.028 + i * 0.019, -0.004, -0.17);
-    finger.rotation.x = -0.32 - i * 0.025;
-    if (i === 3) finger.scale.setScalar(0.85);
+    // Capsule default along Y -> rotate -PI/2 to point along -Z, extra -0.35 to curl down
+    finger.rotation.x = -Math.PI / 2 - 0.35 - i * 0.02;
+    finger.position.set(fx, -0.016, -0.165 - i * 0.002);
     g.add(finger);
   }
 
-  // Thumb
+  // Thumb on inner side
   const thumb = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.011, 0.045, 3, 6),
+    new THREE.CapsuleGeometry(0.01, 0.042, 3, 6),
     skinMat
   );
-  thumb.position.set(-s * 0.043, -0.002, -0.10);
-  thumb.rotation.set(-0.35, s * 0.55, 0);
+  thumb.rotation.set(-Math.PI / 2 - 0.25, 0, -s * 0.55);
+  thumb.position.set(-s * 0.045, -0.012, -0.105);
   g.add(thumb);
 
   const anchor = new THREE.Group();
-  const off = TUNING.heldItems.anchorOffset;
+  const off = TUNING.heldItems.anchorOffset || { x: 0, y: -0.02, z: -0.16 };
   anchor.position.set(off.x, off.y, off.z);
   g.add(anchor);
   g.userData.holdAnchor = anchor;
@@ -75,23 +86,20 @@ export class FPSHandsModule {
     this._sway = 0;
     this._heldRight = null;
     this._heldLeft = null;
+    this._buildingsPatched = false;
 
-    this._opts = { ...TUNING.hands, ...options };
+    this._opts = {
+      ...TUNING.hands,
+      ...options,
+      // pose أفضل افتراضياً
+      rightPos: { x: 0.22, y: -0.24, z: -0.34 },
+      leftPos:  { x: -0.22, y: -0.24, z: -0.34 },
+      rightRot: { x: 0.06, y: -0.18, z: -0.10 },
+      leftRot:  { x: 0.06, y: 0.18, z: 0.10 }
+    };
 
     if (camera.parent !== scene) {
       scene.add(camera);
-    }
-
-    // === AUTO-PATCH German street buildings ===
-    if (scene && typeof scene._buildGermanBuildings === 'function') {
-      scene._buildGermanBuildings = (litWindows) => {
-        buildGermanStreetBuildingsV2(
-          scene._streetGroup,
-          scene._canvasTex?.bind(scene),
-          scene._textures,
-          litWindows
-        );
-      };
     }
 
     this.root = new THREE.Group();
@@ -101,34 +109,28 @@ export class FPSHandsModule {
     inventory.ensureMounted();
 
     this.skinMat = new THREE.MeshStandardMaterial({
-      color: this._opts.skinColor,
-      roughness: this._opts.skinRoughness,
-      metalness: 0.02,
+      color: this._opts.skinColor || '#e5b899',
+      roughness: this._opts.skinRoughness ?? 0.62,
+      metalness: 0.02
     });
     this.sleeveMat = new THREE.MeshStandardMaterial({
-      color: this._opts.sleeveColor,
-      roughness: 0.88,
+      color: this._opts.sleeveColor || '#1f2937',
+      roughness: 0.88
     });
     this.cuffMat = new THREE.MeshStandardMaterial({
-      color: this._opts.sleeveCuff,
-      roughness: 0.85,
+      color: this._opts.sleeveCuff || '#0f172a',
+      roughness: 0.85
     });
 
     this.rightHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, true);
-    this.rightHand.scale.setScalar(this._opts.scale);
+    this.rightHand.scale.setScalar(this._opts.scale || 1);
     this.rightHand.position.set(this._opts.rightPos.x, this._opts.rightPos.y, this._opts.rightPos.z);
     this.rightHand.rotation.set(this._opts.rightRot.x, this._opts.rightRot.y, this._opts.rightRot.z);
 
     this.leftHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, false);
-    this.leftHand.scale.setScalar(this._opts.scale);
+    this.leftHand.scale.setScalar(this._opts.scale || 1);
     this.leftHand.position.set(this._opts.leftPos.x, this._opts.leftPos.y, this._opts.leftPos.z);
     this.leftHand.rotation.set(this._opts.leftRot.x, this._opts.leftRot.y, this._opts.leftRot.z);
-
-    if (this._opts.shadow) {
-      [this.rightHand, this.leftHand].forEach((h) =>
-        h.traverse((x) => { if (x.isMesh) x.castShadow = true; })
-      );
-    }
 
     this.root.add(this.rightHand, this.leftHand);
     this.root.visible = this._opts.visible !== false;
@@ -146,6 +148,35 @@ export class FPSHandsModule {
         if (mesh) this.setHeld('right', mesh);
       }
     });
+  }
+
+  _tryPatchBuildings() {
+    if (this._buildingsPatched || !this.scene) return;
+
+    const oldBuildings = [];
+    this.scene.traverse((obj) => {
+      if (
+        obj.isGroup &&
+        obj.children.some(
+          (c) => c.isMesh && c.geometry && c.geometry.type === 'ConeGeometry'
+        )
+      ) {
+        oldBuildings.push(obj);
+      }
+    });
+
+    if (oldBuildings.length === 0) return;
+    this._buildingsPatched = true;
+
+    const parent = oldBuildings[0].parent || this.scene;
+    oldBuildings.forEach((g) => {
+      g.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+      });
+      parent.remove(g);
+    });
+
+    buildGermanStreetBuildingsV2(parent, true);
   }
 
   setHeld(hand, mesh) {
@@ -174,6 +205,10 @@ export class FPSHandsModule {
   update(dt, state = {}) {
     if (this._disposed) return;
 
+    if (!this._buildingsPatched) {
+      this._tryPatchBuildings();
+    }
+
     const o = this._opts;
     const moving = !!state.moving;
     const speed = state.speed || 0;
@@ -185,8 +220,8 @@ export class FPSHandsModule {
     }
 
     const bobFactor = moving ? Math.min(1, speed / 1.5) : 0;
-    const y = Math.sin(bt) * o.bobAmp * bobFactor;
-    const z = Math.abs(Math.cos(bt)) * 0.010 * bobFactor;
+    const y = Math.sin(bt) * (o.bobAmp || 0.014) * bobFactor;
+    const z = Math.abs(Math.cos(bt)) * 0.01 * bobFactor;
 
     let swayTarget = 0;
     if (typeof state.yawDelta === 'number') {
@@ -211,7 +246,10 @@ export class FPSHandsModule {
 
   dispose() {
     this._disposed = true;
-    if (this._unsubInv) { this._unsubInv(); this._unsubInv = null; }
+    if (this._unsubInv) {
+      this._unsubInv();
+      this._unsubInv = null;
+    }
     if (this.root && this.root.parent) this.root.parent.remove(this.root);
 
     const disposeTree = (obj) => {
