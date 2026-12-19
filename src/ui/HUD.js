@@ -3,6 +3,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { LaptopUI } from './LaptopUI.js';
 
 export class HUD {
   constructor(container) {
@@ -12,6 +13,7 @@ export class HUD {
     this._joyActive = false;
     this._joyPointerId = null;
     this._currentTarget = null;
+    this._laptop = new LaptopUI();
 
     this._unsubTime = eventBus.on('time:tick', () => this._updateClock());
     this._unsubLang = eventBus.on('i18n:changed', () => this.render());
@@ -19,6 +21,8 @@ export class HUD {
       this._updateInteractButton(target);
     });
     this._unsubToast = eventBus.on('ui:toast', (msg) => this._showToast(msg));
+    this._unsubLaptopOpen = eventBus.on('laptop:open', () => this._laptop.open());
+    this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
 
     this._onKeyDown = (e) => this._handleKey(e, true);
     this._onKeyUp = (e) => this._handleKey(e, false);
@@ -270,6 +274,7 @@ export class HUD {
   }
 
   _handleKey(e, isDown) {
+    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
     const k = e.key.toLowerCase();
     if (k === 'e' && isDown && this._currentTarget) {
       eventBus.emit('interaction:trigger', this._currentTarget);
@@ -318,6 +323,9 @@ export class HUD {
     if (this._unsubLang) this._unsubLang();
     if (this._unsubInteract) this._unsubInteract();
     if (this._unsubToast) this._unsubToast();
+    if (this._unsubLaptopOpen) this._unsubLaptopOpen();
+    if (this._unsubRefresh) this._unsubRefresh();
+    this._laptop.close();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
     eventBus.emit('input:move', { x: 0, y: 0 });
@@ -325,4 +333,3 @@ export class HUD {
     this.container.innerHTML = '';
   }
 }
-
