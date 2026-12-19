@@ -332,31 +332,39 @@ export class BedroomScene {
     this.camera.rotation.y = this._camYaw;
     this.camera.rotation.x = this._camPitch;
   }
+_checkInteractions() {
+  const px = this._playerRoot.position.x;
+  const pz = this._playerRoot.position.z;
+  // اتجاه النظر على المستوى الأفقي
+  const fx = -Math.sin(this._camYaw);
+  const fz = -Math.cos(this._camYaw);
 
-  _checkInteractions() {
-    const px = this._playerRoot.position.x;
-    const pz = this._playerRoot.position.z;
+  let best = null;
+  let bestScore = -Infinity;
 
-    let nearest = null;
-    let minDist = Infinity;
-
-    for (const item of this._apartment.interactables) {
-      const d = Math.hypot(px - item.x, pz - item.z);
-      if (d <= item.radius && d < minDist) {
-        minDist = d;
-        nearest = {
-          ...item,
-          label: i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback
-        };
-      }
-    }
-
-    const nextId = nearest ? nearest.id : null;
-    if (nextId !== this._activeInteractId) {
-      this._activeInteractId = nextId;
-      eventBus.emit('interaction:available', nearest);
+  for (const item of this._apartment.interactables) {
+    const dx = item.x - px;
+    const dz = item.z - pz;
+    const d = Math.hypot(dx, dz);
+    if (d > item.radius) continue;
+    const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 1;
+    if (dot < 0.5) continue; // لازم يكون قدامك تقريباً (حوالي 60 درجة)
+    const score = dot * 2 - d / item.radius;
+    if (score > bestScore) {
+      bestScore = score;
+      best = {
+        ...item,
+        label: i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback
+      };
     }
   }
+
+  const nextId = best ? best.id : null;
+  if (nextId !== this._activeInteractId) {
+    this._activeInteractId = nextId;
+    eventBus.emit('interaction:available', best);
+  }
+}
 
   _sleep() {
     if (this._sleeping) return;
