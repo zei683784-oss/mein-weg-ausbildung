@@ -5,7 +5,8 @@ function createDefaultState() {
     meta: {
       version: 1,
       saveSlot: 1,
-      lastSaved: null
+      lastSaved: null,
+      updatedAt: null
     },
     settings: {
       language: 'de',
@@ -40,7 +41,9 @@ function createDefaultState() {
         energy: 90,
         hygiene: 85,
         stress: 15,
-        focus: 75
+        focus: 75,
+        mood: 80,
+        bladder: 85
       }
     }
   };
@@ -59,15 +62,23 @@ class GameState {
   }
 
   serialize() {
-    return JSON.parse(JSON.stringify(this.state));
+    const data = JSON.parse(JSON.stringify(this.state));
+    data.meta = data.meta || {};
+    const now = new Date().toISOString();
+    data.meta.lastSaved = now;
+    data.meta.updatedAt = now;
+    return data;
   }
 
   deserialize(data) {
-    if (!data || typeof data !== 'object') return;
+    if (!data || typeof data !== 'object') return false;
     const base = createDefaultState();
+    const currentSettings = this.state?.settings || base.settings;
+
     this.state = {
       meta: { ...base.meta, ...(data.meta || {}) },
-      settings: { ...base.settings, ...(data.settings || {}) },
+      // الإعدادات (لغة، صوت، جرافيكس) بتضل متل ما هي عند اللاعب، مش من الحفظ
+      settings: { ...base.settings, ...currentSettings },
       time: { ...base.time, ...(data.time || {}) },
       player: {
         ...base.player,
@@ -83,6 +94,12 @@ class GameState {
       }
     };
     eventBus.emit('state:loaded', this.state);
+    return true;
+  }
+
+  // الاسم اللي بيستعمله SaveSystem
+  loadFromObject(data) {
+    return this.deserialize(data);
   }
 }
 
