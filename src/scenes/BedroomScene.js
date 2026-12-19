@@ -7,6 +7,7 @@ import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { audioAndPhone } from '../systems/AudioAndPhone.js';
+import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.js';
 
 export class BedroomScene {
   constructor() {
@@ -566,10 +567,28 @@ export class BedroomScene {
     }
 
     if (targetId === 'door') {
-      eventBus.emit('ui:toast', '🏫 Berufsschule / Firma — المرحلة القادمة');
+      this._modalOpen = true;
+      this._moveInput.x = 0;
+      this._moveInput.y = 0;
+      launchDoorCommute({
+        onClose: (result = {}) => {
+          this._modalOpen = false;
+          if (result.worked) {
+            this._dailyTasks.work = true;
+          }
+          this._renderRoutineWidget();
+          this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+          this._updateAtmosphere();
+          eventBus.emit('hud:refresh');
+          if (typeof timeSystem.triggerAutoSave === 'function') {
+            timeSystem.triggerAutoSave();
+          }
+        }
+      });
     }
   }
-/* ---------------- events ---------------- */
+
+  /* ---------------- events ---------------- */
 
   _bindEvents() {
     this._unsubTime = eventBus.on('time:tick', () => {
@@ -660,6 +679,7 @@ export class BedroomScene {
   }
 
   destroy() {
+    destroyDoorCommute();
     if (this._active) this._savePosition();
     if (this._extrasMounted) audioAndPhone.unmount();
     if (this._unsubTime) this._unsubTime();
@@ -681,4 +701,3 @@ export class BedroomScene {
     this.destroy();
   }
 }
-  
