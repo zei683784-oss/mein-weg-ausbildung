@@ -1,0 +1,72 @@
+{
+  "app": {
+    "title": "طريقي – تدريب تكنولوجيا المعلومات",
+    "subtitle": "محاكاة الحياة المهنية في ألمانيا",
+    "loading": "جارٍ تجهيز العالم..."
+  },
+  "menu": {
+    "continue": "متابعة اللعب",
+    "newGame": "بداية جديدة",
+    "loadGame": "تحميل حفظ",
+    "settings": "الإعدادات",
+    "exit": "خروج",
+    "noSaves": "لا توجد ملفات حفظ بعد",
+    "slot": "خانة الحفظ {{slot}}",
+    "emptySlot": "خانة فارغة",
+    "day": "اليوم {{day}}",
+    "delete": "حذف",
+    "back": "رجوع"
+  },
+  "settings": {
+    "title": "الإعدادات",
+    "language": "اللغة",
+    "graphics": "جودة الرسوميات",
+    "graphicsLow": "منخفضة",
+    "graphicsMedium": "متوسطة",
+    "graphicsHigh": "عالية",
+    "showFps": "إظهار عداد الإطارات (FPS)",
+    "masterVolume": "الصوت العام",
+    "musicVolume": "الموسيقى",
+    "sfxVolume": "المؤثرات الصوتية",
+    "vibration": "الاهتزاز",
+    "reset": "استعادة الافتراضي",
+    "save": "حفظ ورجوع"
+  },
+  "creation": {
+    "title": "إنشاء الشخصية",
+    "name": "الاسم",
+    "namePlaceholder": "اكتب اسمك...",
+    "age": "العمر",
+    "gender": "الجنس",
+    "male": "ذكر",
+    "female": "أنثى",
+    "diverse": "متنوع",
+    "skinTone": "لون البشرة",
+    "hairStyle": "تسريحة الشعر",
+    "hairShort": "قصير",
+    "hairMedium": "متوسط",
+    "hairCurly": "مجعد",
+    "hairBuzz": "محلوق",
+    "hairColor": "لون الشعر",
+    "shirtColor": "لون القميص",
+    "pantsColor": "لون البنطال",
+    "living": "وضع السكن",
+    "livingWg": "سكن مشترك (WG)",
+    "livingAlone": "شقة مستقلة",
+    "livingParents": "مع العائلة",
+    "start": "ابدأ رحلتك",
+    "nameRequired": "يرجى إدخال اسم الشخصية"
+  },
+  "hud": {
+    "locationBedroom": "غرفة النوم",
+    "money": "{{amount}} €",
+    "hunger": "الجوع",
+    "energy": "الطاقة",
+    "hygiene": "النظافة",
+    "stress": "التوتر",
+    "focus": "التركيز",
+    "save": "حفظ",
+    "saved": "تم الحفظ!",
+    "menu": "القائمة"
+  }
+}
