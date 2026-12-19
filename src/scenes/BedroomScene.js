@@ -730,10 +730,13 @@ export class BedroomScene {
     this._updateMovement(safeDt);
     this._updateCamera(1 - Math.exp(-10 * safeDt));
   }
-
   resize(width, height) {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+  }
+
+  onResize(width, height) {
+    this.resize(width, height);
   }
 
   destroy() {
@@ -745,4 +748,9 @@ export class BedroomScene {
     window.removeEventListener('pointercancel', this._onPointerUp);
     this._textures.forEach((t) => t.dispose());
   }
+
+  dispose() {
+    this.destroy();
+  }
 }
+
