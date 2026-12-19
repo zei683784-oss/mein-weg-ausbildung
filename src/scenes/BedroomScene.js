@@ -44,6 +44,12 @@ export class BedroomScene {
     this._needsDecayAccum = 0;
     this._lowEnergyWarned = false;
     this._sleeping = false;
+    this._lastCookAt = 0;
+
+    // اللعب الفعلي بيبدأ لما يظهر الـ HUD (مش بقائمة البداية)
+    this._active = false;
+    this._extrasMounted = false;
+    this._routineBox = null;
 
     this._dailyTasks = {
       wake: true,
@@ -59,7 +65,7 @@ export class BedroomScene {
 
     this._setupLighting();
     this._apartment = new ApartmentModule(this.scene, this._textures);
-    // الجسم مخفي بنظام الشخص الأول. بنستعمله بالخطوة الجاية (الشخصية).
+    // الجسم مخفي بنظام الشخص الأول (للخطوة الجاية)
     // this._buildPlayerCharacter();
     this._ensureNeedsState();
     this._updateCamera();
@@ -67,8 +73,47 @@ export class BedroomScene {
     this._updateAtmosphere();
 
     this._bindEvents();
+  }
+
+  /* ---------------- activation (gameplay only) ---------------- */
+
+  _activate() {
+    this._active = true;
+
+    // استرجاع الموقع والاتجاه والمهام من الحفظ (إذا موجودين)
+    const p = gameState.state.player;
+    const pos = p.pos;
+    if (pos && typeof pos.x === 'number' && typeof pos.z === 'number') {
+      if (this._apartment.canMoveTo(pos.x, pos.z, this._playerRadius)) {
+        this._playerRoot.position.set(pos.x, 0, pos.z);
+      }
+      if (typeof pos.yaw === 'number') this._camYaw = pos.yaw;
+      if (typeof pos.pitch === 'number') this._camPitch = pos.pitch;
+    }
+
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    if (meta.dailyTasks && typeof meta.dailyTasks === 'object') {
+      this._dailyTasks = { ...this._dailyTasks, ...meta.dailyTasks };
+    }
+    meta.dailyTasks = this._dailyTasks;
+
     this._mountRoutineWidget();
     audioAndPhone.mount();
+    this._extrasMounted = true;
+    this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+    this._updateAtmosphere();
+  }
+
+  _savePosition() {
+    const p = gameState.state.player;
+    if (!p) return;
+    p.pos = {
+      x: this._playerRoot.position.x,
+      z: this._playerRoot.position.z,
+      yaw: this._camYaw,
+      pitch: this._camPitch
+    };
+    if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
   }
 
   _ensureNeedsState() {
@@ -146,6 +191,8 @@ export class BedroomScene {
     this.scene.add(fillLight);
   }
 
+  /* ---------------- routine widget ---------------- */
+
   _mountRoutineWidget() {
     document.getElementById('azubi-routine-box')?.remove();
     const box = document.createElement('div');
@@ -217,6 +264,8 @@ export class BedroomScene {
     });
   }
 
+  /* ---------------- atmosphere & needs ---------------- */
+
   _updateAtmosphere() {
     const t = timeSystem.getNormalizedDayTime();
     const hour = t * 24;
@@ -257,7 +306,6 @@ export class BedroomScene {
       this._roomTemp = Math.min(20, this._roomTemp + 0.4);
     }
 
-    // جوع شديد أو نظافة سيئة بيأثروا على المزاج
     if ((needs.hunger ?? 80) < 20 || (needs.hygiene ?? 85) < 20) {
       needs.mood = Math.max(0, (needs.mood ?? 80) - 1);
     }
@@ -274,8 +322,10 @@ export class BedroomScene {
     if (needs.stress > 80) {
       needs.focus = Math.max(0, (needs.focus ?? 75) - 1.5);
     }
-    // ملاحظة: الـ HUD بيحدّث الأشرطة لحاله مع كل time:tick، فما منحتاج hud:refresh هون.
+    // الـ HUD بيحدّث الأشرطة لحاله مع كل time:tick
   }
+
+  /* ---------------- movement & camera ---------------- */
 
   _updateMovement(dt) {
     const needs = gameState.state.player?.needs;
@@ -321,7 +371,7 @@ export class BedroomScene {
     const bobOffset = this._bobTime > 0 ? Math.sin(this._bobTime) * 0.032 : 0;
 
     const needs = gameState.state.player?.needs;
-    const blurPx = (needs?.energy ?? 90) < 20 ? 1.8 : 0;
+    const blurPx = this._active && (needs?.energy ?? 90) < 20 ? 1.8 : 0;
     const canvasEl = document.querySelector('#app canvas');
     if (canvasEl) {
       canvasEl.style.filter = blurPx ? `blur(${blurPx}px)` : 'none';
@@ -332,39 +382,42 @@ export class BedroomScene {
     this.camera.rotation.y = this._camYaw;
     this.camera.rotation.x = this._camPitch;
   }
-_checkInteractions() {
-  const px = this._playerRoot.position.x;
-  const pz = this._playerRoot.position.z;
-  // اتجاه النظر على المستوى الأفقي
-  const fx = -Math.sin(this._camYaw);
-  const fz = -Math.cos(this._camYaw);
 
-  let best = null;
-  let bestScore = -Infinity;
+  /* ---------------- interactions ---------------- */
 
-  for (const item of this._apartment.interactables) {
-    const dx = item.x - px;
-    const dz = item.z - pz;
-    const d = Math.hypot(dx, dz);
-    if (d > item.radius) continue;
-    const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 1;
-    if (dot < 0.5) continue; // لازم يكون قدامك تقريباً (حوالي 60 درجة)
-    const score = dot * 2 - d / item.radius;
-    if (score > bestScore) {
-      bestScore = score;
-      best = {
-        ...item,
-        label: i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback
-      };
+  _checkInteractions() {
+    const px = this._playerRoot.position.x;
+    const pz = this._playerRoot.position.z;
+    // اتجاه النظر على المستوى الأفقي
+    const fx = -Math.sin(this._camYaw);
+    const fz = -Math.cos(this._camYaw);
+
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (const item of this._apartment.interactables) {
+      const dx = item.x - px;
+      const dz = item.z - pz;
+      const d = Math.hypot(dx, dz);
+      if (d > item.radius) continue;
+      const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 1;
+      if (dot < 0.5) continue; // لازم يكون قدامك (حوالي 60 درجة)
+      const score = dot * 2 - d / item.radius;
+      if (score > bestScore) {
+        bestScore = score;
+        best = {
+          ...item,
+          label: i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback
+        };
+      }
+    }
+
+    const nextId = best ? best.id : null;
+    if (nextId !== this._activeInteractId) {
+      this._activeInteractId = nextId;
+      eventBus.emit('interaction:available', best);
     }
   }
-
-  const nextId = best ? best.id : null;
-  if (nextId !== this._activeInteractId) {
-    this._activeInteractId = nextId;
-    eventBus.emit('interaction:available', best);
-  }
-}
 
   _sleep() {
     if (this._sleeping) return;
@@ -390,7 +443,6 @@ _checkInteractions() {
     requestAnimationFrame(() => { fade.style.opacity = '1'; });
 
     setTimeout(() => {
-      // تخطي 8 ساعات إذا TimeSystem فيه الدالة (آمن إذا مش موجودة)
       if (typeof timeSystem.advanceHours === 'function') {
         timeSystem.advanceHours(8);
       }
@@ -437,8 +489,19 @@ _checkInteractions() {
     }
 
     if (targetId === 'fridge') {
-      this._apartment.toggleFridge();
+      const open = this._apartment.toggleFridge();
+      if (!open) {
+        eventBus.emit('ui:toast', '🧊 أغلقت الثلاجة');
+        return;
+      }
+      const now = Date.now();
+      if (this._lastCookAt && now - this._lastCookAt < 4000) return;
+      if ((needs.hunger ?? 80) > 85) {
+        eventBus.emit('ui:toast', '😌 لست جائعاً الآن');
+        return;
+      }
       if ((player.money ?? 0) >= 8) {
+        this._lastCookAt = now;
         player.money -= 8;
         needs.hunger = Math.min(100, (needs.hunger ?? 80) + 32);
         needs.energy = Math.min(100, (needs.energy ?? 90) + 10);
@@ -506,6 +569,7 @@ _checkInteractions() {
       eventBus.emit('ui:toast', '🏫 Berufsschule / Firma — المرحلة القادمة');
     }
   }
+/* ---------------- events ---------------- */
 
   _bindEvents() {
     this._unsubTime = eventBus.on('time:tick', () => {
@@ -520,7 +584,7 @@ _checkInteractions() {
     });
 
     this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
-      if (!target || this._modalOpen || this._sleeping) return;
+      if (!this._active || !target || this._modalOpen || this._sleeping) return;
       if (target.id === 'radiator') return;
       this._handleRoomAction(target.id);
     });
@@ -562,13 +626,28 @@ _checkInteractions() {
     window.addEventListener('pointercancel', this._onPointerUp);
   }
 
+  /* ---------------- loop ---------------- */
+
   update(dt = 0.016) {
+    // أول ما يظهر الـ HUD بنبدأ اللعب الفعلي
+    if (!this._active && document.getElementById('hud-interact-btn')) {
+      this._activate();
+    }
+
     if (this._modalOpen) return;
     const safeDt = Math.min(dt, 0.05);
+
+    if (!this._active) {
+      // قائمة البداية: بس كاميرا ثابتة بدون احتياجات ولا تفاعلات
+      this._updateCamera();
+      return;
+    }
+
     this._updateMovement(safeDt);
     this._updateCamera();
     this._checkInteractions();
     this._updateNeedsLive(safeDt);
+    this._savePosition();
   }
 
   resize(width, height) {
@@ -581,7 +660,8 @@ _checkInteractions() {
   }
 
   destroy() {
-    audioAndPhone.unmount();
+    if (this._active) this._savePosition();
+    if (this._extrasMounted) audioAndPhone.unmount();
     if (this._unsubTime) this._unsubTime();
     if (this._unsubMove) this._unsubMove();
     if (this._unsubTrigger) this._unsubTrigger();
@@ -601,3 +681,4 @@ _checkInteractions() {
     this.destroy();
   }
 }
+  
