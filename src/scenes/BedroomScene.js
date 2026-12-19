@@ -1,14 +1,11 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { LightingRig } from './LightingRig.js';
-import { buildCharacter } from './CharacterBuilder.js';
 import {
   createWoodTexture,
   createPlasterTexture,
   createFabricTexture
 } from '../assets/ProceduralTextures.js';
-import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
 
@@ -18,15 +15,16 @@ export class BedroomScene {
     this.scene.background = new THREE.Color('#cfd8e3');
 
     this.camera = new THREE.PerspectiveCamera(
-      54,
+      60,
       window.innerWidth / window.innerHeight,
       0.1,
       60
     );
 
-    // Player & movement state
+    // Player & movement state (First-Person)
     this._playerRoot = new THREE.Group();
     this._playerRoot.position.set(0, 0, 0.7);
+    this._playerRoot.visible = false;
     this.scene.add(this._playerRoot);
 
     this._moveInput = { x: 0, y: 0 };
@@ -34,19 +32,23 @@ export class BedroomScene {
     this._moveSpeed = 2.15;
     this._playerRadius = 0.28;
 
-    // Animation state (for FBX)
-    this._mixer = null;
-    this._actions = { idle: null, walk: null };
-    this._activeAction = null;
-
-    // Third-person follow camera state
-    this._camTarget = new THREE.Vector3(0, 1.25, 0.7);
-    this._camAngle = 0; // behind player looking toward back window
-    this._camPitch = 0.28;
-    this._camDistance = 2.55;
+    // First-person camera state
+    this._eyeHeight = 1.62;
+    this._camYaw = 0; // looking toward the back window
+    this._camPitch = -0.05;
+    this._bobTime = 0;
     this._isDragging = false;
     this._dragPointerId = null;
     this._lastPointer = { x: 0, y: 0 };
+
+    // Interactive spots in the bedroom
+    this._interactables = [
+      { id: 'laptop', icon: '💻', label: 'استخدام اللابتوب', x: 1.5, z: -0.35, radius: 1.25 },
+      { id: 'radiator', icon: '🔥', label: 'ضبط التدفئة', x: 0, z: -2.1, radius: 1.25 },
+      { id: 'bed', icon: '🛏️', label: 'النوم', x: -1.1, z: -0.85, radius: 1.2 },
+      { id: 'door', icon: '🚪', label: 'الخروج من الغرفة', x: 1.2, z: 2.2, radius: 1.15 }
+    ];
+    this._activeInteractId = null;
 
     // Obstacles AABB [minX, maxX, minZ, maxZ]
     this._obstacles = [
@@ -59,12 +61,10 @@ export class BedroomScene {
 
     this._textures = [];
     this._lighting = new LightingRig(this.scene);
-    this._character = null;
 
     this._setupWarmWindowLight();
     this._buildRoom();
-    this._spawnCharacter();
-    this._updateCamera(1);
+    this._updateCamera();
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
 
     this._bindEvents();
@@ -527,95 +527,13 @@ export class BedroomScene {
     const chairPole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.38, 10), chromeMat);
     chairPole.position.y = 0.25;
     const chairSeat = new THREE.Mesh(new RoundedBoxGeometry(0.48, 0.08, 0.46, 3, 0.03), darkMetalMat);
-    chairSeat.position.y = 0.46;
+        chairSeat.position.y = 0.46;
     chairSeat.castShadow = true;
-        const chairBack = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.52, 0.07, 3, 0.03), darkMetalMat);
+    const chairBack = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.52, 0.07, 3, 0.03), darkMetalMat);
     chairBack.position.set(0, 0.75, -0.2);
     chairBack.castShadow = true;
     chairGroup.add(chairBase, chairPole, chairSeat, chairBack);
     this.scene.add(chairGroup);
-  }
-
-  _spawnCharacter() {
-    const loader = new FBXLoader();
-    loader.load(
-      './models/player.fbx',
-      (fbx) => {
-        if (this._character) {
-          this._playerRoot.remove(this._character);
-        }
-
-        // Normalize model height to ~1.72m and place feet on y = 0
-        const box = new THREE.Box3().setFromObject(fbx);
-        const size = new THREE.Vector3();
-        box.getSize(size);
-        if (size.y > 0.001) {
-          const scale = 1.72 / size.y;
-          fbx.scale.setScalar(scale);
-        }
-
-        fbx.updateMatrixWorld(true);
-        const scaledBox = new THREE.Box3().setFromObject(fbx);
-        fbx.position.y = -scaledBox.min.y;
-
-        fbx.traverse((child) => {
-          if (child.isMesh) {
-            child.castShadow = true;
-            child.receiveShadow = true;
-          }
-        });
-
-        this._character = fbx;
-        this._playerRoot.add(fbx);
-        // Setup animations if present
-        if (fbx.animations && fbx.animations.length > 0) {
-          this._mixer = new THREE.AnimationMixer(fbx);
-          const badWords = ['gun', 'shoot', 'sword', 'punch', 'attack', 'aim', 'weapon', 'death', 'hit'];
-          const isClean = (name) => !badWords.some((w) => name.includes(w));
-
-          const findCleanClip = (keywords) => {
-            const cleanClips = fbx.animations.filter((c) => isClean(c.name.toLowerCase()));
-            const exact = cleanClips.find((c) => {
-              const shortName = c.name.toLowerCase().split('|').pop();
-              return keywords.includes(shortName);
-            });
-            if (exact) return exact;
-            return (
-              cleanClips.find((c) => keywords.some((kw) => c.name.toLowerCase().includes(kw))) ||
-              cleanClips[0] ||
-              fbx.animations[0]
-            );
-          };
-
-          const idleClip = findCleanClip(['idle', 'stand', 'breathing']);
-          const walkClip = findCleanClip(['walk', 'run']);
-
-          this._actions.idle = this._mixer.clipAction(idleClip);
-          this._actions.walk = this._mixer.clipAction(walkClip);
-          this._playAction('idle');
-        }
-        
-
-      },
-      undefined,
-      (err) => {
-        console.warn('FBX load failed, using fallback character:', err);
-        const appearance = gameState.state.player?.appearance || {};
-        this._character = buildCharacter(appearance);
-        this._playerRoot.add(this._character);
-      }
-    );
-  }
-
-  _playAction(name) {
-    const next = this._actions[name];
-    if (!next || this._activeAction === next) return;
-
-    next.reset().fadeIn(0.18).play();
-    if (this._activeAction) {
-      this._activeAction.fadeOut(0.18);
-    }
-    this._activeAction = next;
   }
 
   _canMoveTo(x, z) {
@@ -632,21 +550,19 @@ export class BedroomScene {
   }
 
   _updateMovement(dt) {
-    // Smooth acceleration/deceleration
     const smooth = 1 - Math.exp(-12 * dt);
     this._velocity.x = THREE.MathUtils.lerp(this._velocity.x, this._moveInput.x, smooth);
     this._velocity.y = THREE.MathUtils.lerp(this._velocity.y, this._moveInput.y, smooth);
 
     const speedMag = Math.hypot(this._velocity.x, this._velocity.y);
     if (speedMag > 0.04) {
-      // Camera-relative movement direction
-      const sinA = Math.sin(this._camAngle);
-      const cosA = Math.cos(this._camAngle);
+      const sinY = Math.sin(this._camYaw);
+      const cosY = Math.cos(this._camYaw);
 
-      const forwardX = -sinA;
-      const forwardZ = -cosA;
-      const rightX = cosA;
-      const rightZ = -sinA;
+      const forwardX = -sinY;
+      const forwardZ = -cosY;
+      const rightX = cosY;
+      const rightZ = -sinY;
 
       const moveX = (rightX * this._velocity.x + forwardX * -this._velocity.y) * this._moveSpeed * dt;
       const moveZ = (rightZ * this._velocity.x + forwardZ * -this._velocity.y) * this._moveSpeed * dt;
@@ -661,39 +577,44 @@ export class BedroomScene {
         this._playerRoot.position.z = nextZ;
       }
 
-      // Smoothly rotate character toward movement direction
-      const targetAngle = Math.atan2(moveX, moveZ);
-      let diff = targetAngle - this._playerRoot.rotation.y;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      this._playerRoot.rotation.y += diff * (1 - Math.exp(-12 * dt));
-
-      this._playAction('walk');
+      this._bobTime += dt * 9.5 * Math.min(speedMag, 1);
     } else {
-      this._playAction('idle');
+      this._bobTime = 0;
     }
   }
 
-  _updateCamera(lerpFactor = 0.14) {
-    const desiredTarget = new THREE.Vector3(
+  _updateCamera() {
+    const bobOffset = this._bobTime > 0 ? Math.sin(this._bobTime) * 0.032 : 0;
+    this.camera.position.set(
       this._playerRoot.position.x,
-      1.25,
+      this._eyeHeight + bobOffset,
       this._playerRoot.position.z
     );
-    this._camTarget.lerp(desiredTarget, lerpFactor);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this._camYaw;
+    this.camera.rotation.x = this._camPitch;
+  }
 
-    const horizDist = Math.cos(this._camPitch) * this._camDistance;
-    let cx = this._camTarget.x + Math.sin(this._camAngle) * horizDist;
-    let cy = this._camTarget.y + Math.sin(this._camPitch) * this._camDistance;
-    let cz = this._camTarget.z + Math.cos(this._camAngle) * horizDist;
+  _checkInteractions() {
+    const px = this._playerRoot.position.x;
+    const pz = this._playerRoot.position.z;
 
-    // Keep camera safely inside room walls
-    cx = THREE.MathUtils.clamp(cx, -2.18, 2.18);
-    cz = THREE.MathUtils.clamp(cz, -2.18, 2.18);
-    cy = THREE.MathUtils.clamp(cy, 0.75, 2.55);
+    let nearest = null;
+    let minDist = Infinity;
 
-    this.camera.position.set(cx, cy, cz);
-    this.camera.lookAt(this._camTarget);
+    for (const item of this._interactables) {
+      const d = Math.hypot(px - item.x, pz - item.z);
+      if (d <= item.radius && d < minDist) {
+        minDist = d;
+        nearest = item;
+      }
+    }
+
+    const nextId = nearest ? nearest.id : null;
+    if (nextId !== this._activeInteractId) {
+      this._activeInteractId = nextId;
+      eventBus.emit('interaction:available', nearest);
+    }
   }
 
   _bindEvents() {
@@ -706,8 +627,20 @@ export class BedroomScene {
       this._moveInput.y = y || 0;
     });
 
+    this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
+      if (!target) return;
+      if (target.id === 'laptop') {
+        eventBus.emit('ui:toast', '💻 جاري تشغيل Azubi OS...');
+      } else if (target.id === 'radiator') {
+        eventBus.emit('ui:toast', '🔥 التدفئة حالياً على الدرجة 3 (20°C)');
+      } else if (target.id === 'bed') {
+        eventBus.emit('ui:toast', '🛏️ النوم لصباح اليوم التالي (قريباً)');
+      } else if (target.id === 'door') {
+        eventBus.emit('ui:toast', '🚪 العالم الخارجي (المرحلة القادمة)');
+      }
+    });
+
     this._onPointerDown = (e) => {
-      // Ignore UI buttons or joystick touches
       if (e.target.closest('button, #joy-base, .hud-pill')) return;
       if (this._isDragging) return;
       this._isDragging = true;
@@ -721,8 +654,8 @@ export class BedroomScene {
       const dy = e.clientY - this._lastPointer.y;
       this._lastPointer = { x: e.clientX, y: e.clientY };
 
-      this._camAngle -= dx * 0.0065;
-      this._camPitch = THREE.MathUtils.clamp(this._camPitch + dy * 0.0045, 0.08, 0.65);
+      this._camYaw -= dx * 0.0055;
+      this._camPitch = THREE.MathUtils.clamp(this._camPitch - dy * 0.0045, -1.05, 1.05);
     };
 
     this._onPointerUp = (e) => {
@@ -739,10 +672,11 @@ export class BedroomScene {
 
   update(dt = 0.016) {
     const safeDt = Math.min(dt, 0.05);
-    if (this._mixer) this._mixer.update(safeDt);
     this._updateMovement(safeDt);
-    this._updateCamera(1 - Math.exp(-10 * safeDt));
+    this._updateCamera();
+    this._checkInteractions();
   }
+
   resize(width, height) {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -755,6 +689,7 @@ export class BedroomScene {
   destroy() {
     if (this._unsubTime) this._unsubTime();
     if (this._unsubMove) this._unsubMove();
+    if (this._unsubTrigger) this._unsubTrigger();
     window.removeEventListener('pointerdown', this._onPointerDown);
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
