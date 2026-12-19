@@ -8,6 +8,7 @@ import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { audioAndPhone } from '../systems/AudioAndPhone.js';
 import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.js';
+import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
 
 export class BedroomScene {
   constructor() {
@@ -570,19 +571,28 @@ export class BedroomScene {
       this._modalOpen = true;
       this._moveInput.x = 0;
       this._moveInput.y = 0;
-      launchDoorCommute({
-        onClose: (result = {}) => {
+
+      launchStairwell({
+        onBackToApartment: () => {
           this._modalOpen = false;
-          if (result.worked) {
-            this._dailyTasks.work = true;
-          }
-          this._renderRoutineWidget();
-          this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
-          this._updateAtmosphere();
           eventBus.emit('hud:refresh');
-          if (typeof timeSystem.triggerAutoSave === 'function') {
-            timeSystem.triggerAutoSave();
-          }
+        },
+        onReachStreet: () => {
+          launchDoorCommute({
+            onClose: (result = {}) => {
+              this._modalOpen = false;
+              if (result.worked) {
+                this._dailyTasks.work = true;
+              }
+              this._renderRoutineWidget();
+              this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+              this._updateAtmosphere();
+              eventBus.emit('hud:refresh');
+              if (typeof timeSystem.triggerAutoSave === 'function') {
+                timeSystem.triggerAutoSave();
+              }
+            }
+          });
         }
       });
     }
@@ -679,6 +689,7 @@ export class BedroomScene {
   }
 
   destroy() {
+    destroyStairwell();
     destroyDoorCommute();
     if (this._active) this._savePosition();
     if (this._extrasMounted) audioAndPhone.unmount();
