@@ -1,0 +1,72 @@
+{
+  "app": {
+    "title": "Mein Weg – IT Ausbildung",
+    "subtitle": "Life Simulation in Germany",
+    "loading": "Loading world..."
+  },
+  "menu": {
+    "continue": "Continue",
+    "newGame": "New Game",
+    "loadGame": "Load Game",
+    "settings": "Settings",
+    "exit": "Exit",
+    "noSaves": "No save files yet",
+    "slot": "Save Slot {{slot}}",
+    "emptySlot": "Empty Slot",
+    "day": "Day {{day}}",
+    "delete": "Delete",
+    "back": "Back"
+  },
+  "settings": {
+    "title": "Settings",
+    "language": "Language",
+    "graphics": "Graphics Quality",
+    "graphicsLow": "Low",
+    "graphicsMedium": "Medium",
+    "graphicsHigh": "High",
+    "showFps": "Show FPS Counter",
+    "masterVolume": "Master Volume",
+    "musicVolume": "Music",
+    "sfxVolume": "Sound Effects",
+    "vibration": "Vibration",
+    "reset": "Reset to Defaults",
+    "save": "Save & Back"
+  },
+  "creation": {
+    "title": "Create Character",
+    "name": "Name",
+    "namePlaceholder": "Enter your name...",
+    "age": "Age",
+    "gender": "Gender",
+    "male": "Male",
+    "female": "Female",
+    "diverse": "Diverse",
+    "skinTone": "Skin Tone",
+    "hairStyle": "Hair Style",
+    "hairShort": "Short",
+    "hairMedium": "Medium",
+    "hairCurly": "Curly",
+    "hairBuzz": "Buzz Cut",
+    "hairColor": "Hair Color",
+    "shirtColor": "Shirt Color",
+    "pantsColor": "Pants Color",
+    "living": "Living Situation",
+    "livingWg": "Shared Flat (WG)",
+    "livingAlone": "Own Apartment",
+    "livingParents": "With Parents",
+    "start": "Start Journey",
+    "nameRequired": "Please enter a character name"
+  },
+  "hud": {
+    "locationBedroom": "Bedroom",
+    "money": "{{amount}} €",
+    "hunger": "Hunger",
+    "energy": "Energy",
+    "hygiene": "Hygiene",
+    "stress": "Stress",
+    "focus": "Focus",
+    "save": "Save",
+    "saved": "Saved!",
+    "menu": "Menu"
+  }
+}
