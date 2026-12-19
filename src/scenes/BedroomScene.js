@@ -42,6 +42,8 @@ export class BedroomScene {
     this._modalOpen = false;
     this._roomTemp = 20;
     this._needsDecayAccum = 0;
+    this._lowEnergyWarned = false;
+    this._sleeping = false;
 
     this._dailyTasks = {
       wake: true,
@@ -57,10 +59,12 @@ export class BedroomScene {
 
     this._setupLighting();
     this._apartment = new ApartmentModule(this.scene, this._textures);
-    this._buildPlayerCharacter();
+    // الجسم مخفي بنظام الشخص الأول. بنستعمله بالخطوة الجاية (الشخصية).
+    // this._buildPlayerCharacter();
     this._ensureNeedsState();
     this._updateCamera();
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+    this._updateAtmosphere();
 
     this._bindEvents();
     this._mountRoutineWidget();
@@ -249,16 +253,28 @@ export class BedroomScene {
     if (this._apartment?.windowOpen) {
       this._roomTemp = Math.max(12, this._roomTemp - 0.6);
       needs.stress = Math.min(100, (needs.stress ?? 15) + 0.4);
+    } else {
+      this._roomTemp = Math.min(20, this._roomTemp + 0.4);
+    }
+
+    // جوع شديد أو نظافة سيئة بيأثروا على المزاج
+    if ((needs.hunger ?? 80) < 20 || (needs.hygiene ?? 85) < 20) {
+      needs.mood = Math.max(0, (needs.mood ?? 80) - 1);
     }
 
     if (needs.energy < 20) {
-      eventBus.emit('ui:toast', '😴 طاقتك منخفضة جداً! المشي أبطأ والرؤية مشوشة');
+      if (!this._lowEnergyWarned) {
+        this._lowEnergyWarned = true;
+        eventBus.emit('ui:toast', '😴 طاقتك منخفضة جداً! المشي أبطأ والرؤية مشوشة');
+      }
+    } else if (needs.energy >= 30) {
+      this._lowEnergyWarned = false;
     }
+
     if (needs.stress > 80) {
       needs.focus = Math.max(0, (needs.focus ?? 75) - 1.5);
     }
-
-    eventBus.emit('hud:refresh');
+    // ملاحظة: الـ HUD بيحدّث الأشرطة لحاله مع كل time:tick، فما منحتاج hud:refresh هون.
   }
 
   _updateMovement(dt) {
@@ -342,9 +358,65 @@ export class BedroomScene {
     }
   }
 
+  _sleep() {
+    if (this._sleeping) return;
+    const needs = gameState.state.player.needs;
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const isDaytime = hour >= 7 && hour < 21;
+
+    if ((needs.energy ?? 90) > 85 && isDaytime) {
+      eventBus.emit('ui:toast', '😌 لست متعباً الآن');
+      return;
+    }
+
+    this._sleeping = true;
+    this._moveInput.x = 0;
+    this._moveInput.y = 0;
+
+    const fade = document.createElement('div');
+    fade.style.cssText = `
+      position: fixed; inset: 0; background: #000; opacity: 0;
+      z-index: 90; pointer-events: none; transition: opacity 0.9s ease;
+    `;
+    document.body.appendChild(fade);
+    requestAnimationFrame(() => { fade.style.opacity = '1'; });
+
+    setTimeout(() => {
+      // تخطي 8 ساعات إذا TimeSystem فيه الدالة (آمن إذا مش موجودة)
+      if (typeof timeSystem.advanceHours === 'function') {
+        timeSystem.advanceHours(8);
+      }
+
+      needs.energy = 100;
+      needs.stress = Math.max(0, (needs.stress ?? 15) - 20);
+      needs.hunger = Math.max(0, (needs.hunger ?? 80) - 15);
+      needs.bladder = Math.max(0, (needs.bladder ?? 85) - 20);
+      needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+
+      this._dailyTasks.sleep = true;
+      this._lowEnergyWarned = false;
+      this._renderRoutineWidget();
+      this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+      this._updateAtmosphere();
+      eventBus.emit('hud:refresh');
+
+      fade.style.opacity = '0';
+      setTimeout(() => {
+        fade.remove();
+        this._sleeping = false;
+        eventBus.emit('ui:toast', '🛏️ نمت جيداً! الطاقة 100%');
+      }, 900);
+    }, 1000);
+  }
+
   _handleRoomAction(targetId) {
     const player = gameState.state.player;
     const needs = player.needs;
+
+    if (targetId === 'bed') {
+      this._sleep();
+      return;
+    }
 
     if (targetId === 'laptop') {
       this._modalOpen = true;
@@ -362,7 +434,7 @@ export class BedroomScene {
         player.money -= 8;
         needs.hunger = Math.min(100, (needs.hunger ?? 80) + 32);
         needs.energy = Math.min(100, (needs.energy ?? 90) + 10);
-        if ((gameState.state.time?.hour ?? 8) < 12) {
+        if ((timeSystem.getNormalizedDayTime() * 24) < 12) {
           this._dailyTasks.breakfast = true;
         } else {
           this._dailyTasks.dinner = true;
@@ -409,6 +481,7 @@ export class BedroomScene {
     if (targetId === 'wardrobe') {
       this._apartment.toggleLamp();
       needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+      this._updateAtmosphere();
       eventBus.emit('ui:toast', '👔 غيّرت ملابسك وضبطت الإضاءة');
       return;
     }
@@ -433,20 +506,19 @@ export class BedroomScene {
     });
 
     this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
-      if (this._modalOpen) return;
+      if (this._modalOpen || this._sleeping) return;
       this._moveInput.x = x || 0;
       this._moveInput.y = y || 0;
     });
 
     this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
-      if (!target || this._modalOpen) return;
-      if (target.id === 'radiator' || target.id === 'bed') return;
+      if (!target || this._modalOpen || this._sleeping) return;
+      if (target.id === 'radiator') return;
       this._handleRoomAction(target.id);
     });
 
     this._unsubLaptopClose = eventBus.on('laptop:close', () => {
       this._modalOpen = false;
-      this._dailyTasks.sleep = true;
       this._renderRoutineWidget();
     });
 
@@ -510,6 +582,8 @@ export class BedroomScene {
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerUp);
+    const canvasEl = document.querySelector('#app canvas');
+    if (canvasEl) canvasEl.style.filter = 'none';
     this._routineBox?.remove();
     this._apartment?.dispose();
     this._textures.forEach((t) => t.dispose());
