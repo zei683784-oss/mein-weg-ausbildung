@@ -18,6 +18,23 @@ class TimeSystem {
     return this._speed;
   }
 
+  _ensureTime() {
+    if (!gameState.state.time) {
+      gameState.state.time = { day: 1, month: 9, year: 2026, hour: 7, minute: 0 };
+    }
+    const t = gameState.state.time;
+    if (typeof t.hour !== 'number' || Number.isNaN(t.hour)) {
+      t.hour = typeof t.hours === 'number' ? t.hours : 7;
+    }
+    if (typeof t.minute !== 'number' || Number.isNaN(t.minute)) {
+      t.minute = typeof t.minutes === 'number' ? t.minutes : 0;
+    }
+    if (typeof t.day !== 'number' || Number.isNaN(t.day)) t.day = 1;
+    if (typeof t.month !== 'number' || Number.isNaN(t.month)) t.month = 9;
+    if (typeof t.year !== 'number' || Number.isNaN(t.year)) t.year = 2026;
+    return t;
+  }
+
   pause() {
     this._paused = true;
     eventBus.emit('time:paused', true);
@@ -34,19 +51,19 @@ class TimeSystem {
   }
 
   getNormalizedDayTime() {
-    const { hour, minute } = gameState.state.time;
+    const { hour, minute } = this._ensureTime();
     return (hour + minute / 60) / 24;
   }
 
   getFormattedTime() {
-    const { hour, minute } = gameState.state.time;
+    const { hour, minute } = this._ensureTime();
     const hh = String(hour).padStart(2, '0');
     const mm = String(minute).padStart(2, '0');
     return `${hh}:${mm}`;
   }
 
   getFormattedDate() {
-    const { day, month, year } = gameState.state.time;
+    const { day, month, year } = this._ensureTime();
     const dd = String(day).padStart(2, '0');
     const mm = String(month).padStart(2, '0');
     return `${dd}.${mm}.${year}`;
@@ -64,7 +81,7 @@ class TimeSystem {
   }
 
   advanceMinutes(minutes) {
-    const t = gameState.state.time;
+    const t = this._ensureTime();
     const prevDay = t.day;
 
     t.minute += minutes;
@@ -102,4 +119,3 @@ class TimeSystem {
 }
 
 export const timeSystem = new TimeSystem();
-
