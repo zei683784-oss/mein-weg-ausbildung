@@ -37,13 +37,19 @@ class App {
   }
 
   async init() {
-    await settingsSystem.load();
-    i18n.setLanguage(settingsSystem.settings.language || 'de');
-    this._applyGraphicsSettings(settingsSystem.settings);
+    const loaded = await settingsSystem.load();
+    const currentSettings =
+      settingsSystem.settings ||
+      (typeof settingsSystem.getAll === 'function' ? settingsSystem.getAll() : null) ||
+      (loaded && typeof loaded === 'object' ? loaded : null) ||
+      { language: 'de', graphicsQuality: 'medium', showFps: false };
+
+    i18n.setLanguage(currentSettings.language || 'de');
+    this._applyGraphicsSettings(currentSettings);
 
     window.addEventListener('resize', () => this._onResize());
 
-    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s));
+    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s || {}));
 
     eventBus.on('ui:navigate', ({ screen, returnTo }) => {
       this.navigate(screen, { returnTo });
@@ -59,7 +65,7 @@ class App {
     this._loop();
   }
 
-  _applyGraphicsSettings(settings) {
+  _applyGraphicsSettings(settings = {}) {
     const quality = settings.graphicsQuality || 'medium';
     const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(window.devicePixelRatio, 2) : 1.5;
     this.renderer.setPixelRatio(maxDpr);
