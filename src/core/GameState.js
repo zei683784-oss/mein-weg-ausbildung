@@ -7,6 +7,15 @@ function createDefaultState() {
       saveSlot: 1,
       lastSaved: null
     },
+    settings: {
+      language: 'de',
+      graphics: 'medium',
+      shadows: true,
+      showFps: false,
+      musicVolume: 0.5,
+      sfxVolume: 0.7,
+      sensitivity: 1.0
+    },
     time: {
       day: 1,
       month: 9,
@@ -43,7 +52,9 @@ class GameState {
   }
 
   reset() {
+    const savedSettings = { ...this.state.settings };
     this.state = createDefaultState();
+    this.state.settings = savedSettings;
     eventBus.emit('state:reset', this.state);
   }
 
@@ -56,6 +67,7 @@ class GameState {
     const base = createDefaultState();
     this.state = {
       meta: { ...base.meta, ...(data.meta || {}) },
+      settings: { ...base.settings, ...(data.settings || {}) },
       time: { ...base.time, ...(data.time || {}) },
       player: {
         ...base.player,
