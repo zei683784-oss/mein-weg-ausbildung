@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { LightingRig } from './LightingRig.js';
 import { buildCharacter } from './CharacterBuilder.js';
 import {
@@ -17,19 +18,44 @@ export class BedroomScene {
     this.scene.background = new THREE.Color('#cfd8e3');
 
     this.camera = new THREE.PerspectiveCamera(
-      52,
+      54,
       window.innerWidth / window.innerHeight,
       0.1,
       60
     );
 
-    // Orbit camera state (kept safely inside the room)
-    this._camTarget = new THREE.Vector3(0, 1.05, -0.2);
-    this._camAngle = Math.PI * 0.22;
-    this._camPitch = 0.26;
-    this._camDistance = 3.2;
+    // Player & movement state
+    this._playerRoot = new THREE.Group();
+    this._playerRoot.position.set(0, 0, 0.7);
+    this.scene.add(this._playerRoot);
+
+    this._moveInput = { x: 0, y: 0 };
+    this._velocity = new THREE.Vector2(0, 0);
+    this._moveSpeed = 2.15;
+    this._playerRadius = 0.28;
+
+    // Animation state (for FBX)
+    this._mixer = null;
+    this._actions = { idle: null, walk: null };
+    this._activeAction = null;
+
+    // Third-person follow camera state
+    this._camTarget = new THREE.Vector3(0, 1.25, 0.7);
+    this._camAngle = 0; // behind player looking toward back window
+    this._camPitch = 0.28;
+    this._camDistance = 2.55;
     this._isDragging = false;
+    this._dragPointerId = null;
     this._lastPointer = { x: 0, y: 0 };
+
+    // Obstacles AABB [minX, maxX, minZ, maxZ]
+    this._obstacles = [
+      { minX: -2.28, maxX: -0.98, minZ: -1.96, maxZ: 0.26 }, // Bed
+      { minX: -2.35, maxX: -1.78, minZ: -2.38, maxZ: -1.84 }, // Nightstand
+      { minX: 1.18, maxX: 2.35, minZ: -2.35, maxZ: -1.62 }, // Wardrobe
+      { minX: 1.44, maxX: 2.35, minZ: -1.18, maxZ: 0.48 }, // Desk
+      { minX: 0.85, maxX: 1.45, minZ: -0.65, maxZ: -0.05 } // Chair
+    ];
 
     this._textures = [];
     this._lighting = new LightingRig(this.scene);
@@ -38,14 +64,13 @@ export class BedroomScene {
     this._setupWarmWindowLight();
     this._buildRoom();
     this._spawnCharacter();
-    this._updateCamera();
+    this._updateCamera(1);
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
 
     this._bindEvents();
   }
 
   _setupWarmWindowLight() {
-    // Soft warm sunlight streaming through the back window
     this._sunLight = new THREE.DirectionalLight('#fff2d6', 1.35);
     this._sunLight.position.set(1.2, 3.2, -5.2);
     this._sunLight.target.position.set(-0.2, 0.2, 0.8);
@@ -61,8 +86,7 @@ export class BedroomScene {
     this.scene.add(this._sunLight);
     this.scene.add(this._sunLight.target);
 
-    // Subtle warm bounce light inside the room
-    const fillLight = new THREE.HemisphereLight('#fffaf0', '#b89f82', 0.55);
+    const fillLight = new THREE.HemisphereLight('#fffaf0', '#b89f82', 0.65);
     this.scene.add(fillLight);
   }
 
@@ -72,14 +96,12 @@ export class BedroomScene {
     canvas.height = 512;
     const ctx = canvas.getContext('2d');
 
-    // Sky gradient
     const sky = ctx.createLinearGradient(0, 0, 0, 320);
     sky.addColorStop(0, '#93c5fd');
     sky.addColorStop(1, '#e0f2fe');
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, 512, 512);
 
-    // German Altbau style buildings
     const buildings = [
       { x: 0, w: 130, h: 280, color: '#e6ccb2', roof: '#9c4221' },
       { x: 130, w: 140, h: 310, color: '#f3d5b5', roof: '#7f1d1d' },
@@ -92,11 +114,9 @@ export class BedroomScene {
       ctx.fillStyle = b.color;
       ctx.fillRect(b.x, topY, b.w, b.h);
 
-      // Sloped roof strip
       ctx.fillStyle = b.roof;
       ctx.fillRect(b.x, topY - 26, b.w, 26);
 
-      // Windows
       ctx.fillStyle = '#f8fafc';
       for (let row = 0; row < 4; row++) {
         for (let col = 0; col < 3; col++) {
@@ -110,7 +130,6 @@ export class BedroomScene {
       }
     });
 
-    // Green tree tops in foreground
     ctx.fillStyle = '#65a30d';
     ctx.beginPath();
     ctx.arc(85, 450, 70, 0, Math.PI * 2);
@@ -178,7 +197,6 @@ export class BedroomScene {
   }
 
   _buildRoom() {
-    // Textures
     const woodFloorTex = createWoodTexture('#c49a6c', '#9c7248', 4, 4);
     const oakWoodTex = createWoodTexture('#b08354', '#875f36', 2, 2);
     const wallTex = createPlasterTexture('#ebe6dc', 2, 2);
@@ -189,7 +207,6 @@ export class BedroomScene {
     const posterTex = this._createPosterTexture();
     this._textures.push(woodFloorTex, oakWoodTex, wallTex, beddingTex, rugTex);
 
-    // Materials (reused for 60 FPS)
     const floorMat = new THREE.MeshStandardMaterial({ map: woodFloorTex, roughness: 0.68, metalness: 0.02 });
     const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.92 });
     const ceilingMat = new THREE.MeshStandardMaterial({ color: '#f5f2eb', roughness: 0.95 });
@@ -208,11 +225,11 @@ export class BedroomScene {
       roughness: 0.2
     });
 
-    const W = 4.8; // room width
-    const D = 4.8; // room depth
-    const H = 2.8; // room height
+    const W = 4.8;
+    const D = 4.8;
+    const H = 2.8;
 
-    // --- Floor & Ceiling ---
+    // Floor & Ceiling
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D), floorMat);
     floor.rotation.x = -Math.PI / 2;
     floor.receiveShadow = true;
@@ -223,7 +240,6 @@ export class BedroomScene {
     ceiling.position.y = H;
     this.scene.add(ceiling);
 
-    // Ceiling lamp
     const ceilingLamp = new THREE.Mesh(
       new THREE.CylinderGeometry(0.22, 0.22, 0.06, 20),
       new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#fff7ed', emissiveIntensity: 0.35 })
@@ -231,26 +247,23 @@ export class BedroomScene {
     ceilingLamp.position.set(0, H - 0.03, 0);
     this.scene.add(ceilingLamp);
 
-    // --- 4 Enclosed Walls (with REAL window cutout on Back Wall) ---
-    // Left Wall
+    // Walls
     const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, H, D), wallMat);
     leftWall.position.set(-W / 2, H / 2, 0);
     leftWall.receiveShadow = true;
     this.scene.add(leftWall);
 
-    // Right Wall
     const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.12, H, D), wallMat);
     rightWall.position.set(W / 2, H / 2, 0);
     rightWall.receiveShadow = true;
     this.scene.add(rightWall);
 
-    // Front Wall (with Door)
     const frontWall = new THREE.Mesh(new THREE.BoxGeometry(W, H, 0.12), wallMat);
     frontWall.position.set(0, H / 2, D / 2);
     frontWall.receiveShadow = true;
     this.scene.add(frontWall);
 
-    // Room Door on Front Wall
+    // Door
     const door = new THREE.Mesh(new RoundedBoxGeometry(0.92, 2.1, 0.06, 2, 0.015), oakMat);
     door.position.set(1.2, 1.05, D / 2 - 0.07);
     this.scene.add(door);
@@ -258,7 +271,7 @@ export class BedroomScene {
     doorHandle.position.set(0.84, 1.02, D / 2 - 0.12);
     this.scene.add(doorHandle);
 
-    // Back Wall built from 4 segments around the window opening (x: -0.75 to 0.75, y: 1.05 to 2.35)
+    // Back Wall around window
     const backZ = -D / 2;
     const backLeft = new THREE.Mesh(new THREE.BoxGeometry(1.65, H, 0.14), wallMat);
     backLeft.position.set(-1.575, H / 2, backZ);
@@ -280,12 +293,12 @@ export class BedroomScene {
     backTop.receiveShadow = true;
     this.scene.add(backTop);
 
-    // Window Frame, Sill, Mullion & Glass
+    // Window
     const winGroup = new THREE.Group();
     winGroup.position.set(0, 1.7, backZ);
     const frameTop = new THREE.Mesh(new THREE.BoxGeometry(1.54, 0.07, 0.18), trimMat);
     frameTop.position.y = 0.65;
-    const frameBot = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.06, 0.26), trimMat); // Window sill
+    const frameBot = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.06, 0.26), trimMat);
     frameBot.position.set(0, -0.65, 0.05);
     const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.32, 0.18), trimMat);
     frameL.position.x = -0.75;
@@ -306,7 +319,6 @@ export class BedroomScene {
     winGroup.add(glass);
     this.scene.add(winGroup);
 
-    // German Street Backdrop outside the window
     const streetBackdrop = new THREE.Mesh(
       new THREE.PlaneGeometry(5.5, 4.2),
       new THREE.MeshBasicMaterial({ map: streetTex })
@@ -314,7 +326,7 @@ export class BedroomScene {
     streetBackdrop.position.set(0, 1.8, backZ - 2.6);
     this.scene.add(streetBackdrop);
 
-    // Skirting boards (baseboards)
+    // Skirting boards
     const skirtBack = new THREE.Mesh(new THREE.BoxGeometry(W, 0.09, 0.03), trimMat);
     skirtBack.position.set(0, 0.045, backZ + 0.08);
     const skirtLeft = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.09, D), trimMat);
@@ -323,7 +335,7 @@ export class BedroomScene {
     skirtRight.position.set(W / 2 - 0.07, 0.045, 0);
     this.scene.add(skirtBack, skirtLeft, skirtRight);
 
-    // Radiator under the window
+    // Radiator
     const radGroup = new THREE.Group();
     radGroup.position.set(0, 0.45, backZ + 0.14);
     for (let i = -5; i <= 5; i++) {
@@ -334,13 +346,13 @@ export class BedroomScene {
     }
     this.scene.add(radGroup);
 
-    // --- Rug ---
+    // Rug
     const rug = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.025, 1.5, 2, 0.01), rugMat);
     rug.position.set(0.1, 0.012, 0.25);
     rug.receiveShadow = true;
     this.scene.add(rug);
 
-    // --- Single Bed (Left side) ---
+    // Single Bed
     const bedGroup = new THREE.Group();
     bedGroup.position.set(-1.62, 0, -0.85);
 
@@ -350,7 +362,6 @@ export class BedroomScene {
     bedFrame.receiveShadow = true;
     bedGroup.add(bedFrame);
 
-    // Bed legs
     const bedLegGeo = new THREE.CylinderGeometry(0.035, 0.03, 0.12, 10);
     [[-0.52, -0.96], [0.52, -0.96], [-0.52, 0.96], [0.52, 0.96]].forEach(([lx, lz]) => {
       const leg = new THREE.Mesh(bedLegGeo, oakMat);
@@ -358,13 +369,11 @@ export class BedroomScene {
       bedGroup.add(leg);
     });
 
-    // Headboard
     const headboard = new THREE.Mesh(new RoundedBoxGeometry(1.18, 0.88, 0.08, 3, 0.025), oakMat);
     headboard.position.set(0, 0.54, -1.0);
     headboard.castShadow = true;
     bedGroup.add(headboard);
 
-    // Mattress & Blanket
     const mattress = new THREE.Mesh(new RoundedBoxGeometry(1.1, 0.2, 1.98, 4, 0.05), sheetMat);
     mattress.position.set(0, 0.41, 0.02);
     mattress.castShadow = true;
@@ -382,17 +391,16 @@ export class BedroomScene {
     pillow.rotation.x = 0.14;
     pillow.castShadow = true;
     bedGroup.add(pillow);
-
     this.scene.add(bedGroup);
 
-    // Bedside table (back-left corner)
+    // Nightstand
     const nightstand = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.52, 0.42, 3, 0.02), oakMat);
     nightstand.position.set(-2.05, 0.26, -2.1);
     nightstand.castShadow = true;
     nightstand.receiveShadow = true;
     this.scene.add(nightstand);
 
-    // Poster on Left Wall
+    // Poster
     const poster = new THREE.Mesh(
       new THREE.PlaneGeometry(0.68, 0.9),
       new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.7 })
@@ -401,7 +409,7 @@ export class BedroomScene {
     poster.position.set(-W / 2 + 0.07, 1.65, -0.4);
     this.scene.add(poster);
 
-    // --- Wardrobe (Back-Right) ---
+    // Wardrobe
     const wardrobeGroup = new THREE.Group();
     wardrobeGroup.position.set(1.75, 0, -1.98);
     const wBody = new THREE.Mesh(new RoundedBoxGeometry(1.05, 2.05, 0.6, 3, 0.02), oakMat);
@@ -410,7 +418,6 @@ export class BedroomScene {
     wBody.receiveShadow = true;
     wardrobeGroup.add(wBody);
 
-    // Wardrobe handles
     [-0.06, 0.06].forEach((hx) => {
       const handle = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.22, 0.04), darkMetalMat);
       handle.position.set(hx, 1.08, 0.31);
@@ -418,7 +425,7 @@ export class BedroomScene {
     });
     this.scene.add(wardrobeGroup);
 
-    // --- IT Study Desk (Right Wall) ---
+    // Desk
     const deskGroup = new THREE.Group();
     deskGroup.position.set(1.88, 0, -0.35);
     deskGroup.rotation.y = -Math.PI / 2;
@@ -429,13 +436,11 @@ export class BedroomScene {
     deskTop.receiveShadow = true;
     deskGroup.add(deskTop);
 
-    // Drawer unit on right side of desk
     const drawers = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.72, 0.66, 2, 0.02), oakMat);
     drawers.position.set(0.52, 0.36, 0);
     drawers.castShadow = true;
     deskGroup.add(drawers);
 
-    // Left legs
     const legGeo = new THREE.BoxGeometry(0.05, 0.72, 0.05);
     [[-0.7, -0.3], [-0.7, 0.3]].forEach(([lx, lz]) => {
       const leg = new THREE.Mesh(legGeo, darkMetalMat);
@@ -444,7 +449,6 @@ export class BedroomScene {
       deskGroup.add(leg);
     });
 
-    // Monitor
     const monitor = new THREE.Mesh(new RoundedBoxGeometry(0.64, 0.38, 0.035, 2, 0.01), darkMetalMat);
     monitor.position.set(0.18, 1.08, -0.18);
     monitor.castShadow = true;
@@ -456,7 +460,6 @@ export class BedroomScene {
     monStand.position.set(0.18, 0.85, -0.18);
     deskGroup.add(monStand);
 
-    // Laptop
     const lapBase = new THREE.Mesh(new RoundedBoxGeometry(0.36, 0.018, 0.25, 2, 0.006), chromeMat);
     lapBase.position.set(-0.36, 0.79, -0.02);
     lapBase.rotation.y = 0.25;
@@ -472,7 +475,6 @@ export class BedroomScene {
     lapScreen.rotation.x = -0.22;
     deskGroup.add(lapScreen);
 
-    // Keyboard & Mouse
     const keyboard = new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.018, 0.13, 2, 0.006), darkMetalMat);
     keyboard.position.set(0.18, 0.79, 0.08);
     deskGroup.add(keyboard);
@@ -480,7 +482,6 @@ export class BedroomScene {
     mouse.position.set(0.46, 0.79, 0.08);
     deskGroup.add(mouse);
 
-    // Coffee Mug
     const mug = new THREE.Mesh(
       new THREE.CylinderGeometry(0.04, 0.036, 0.09, 14),
       new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.3 })
@@ -488,7 +489,6 @@ export class BedroomScene {
     mug.position.set(-0.08, 0.825, 0.14);
     deskGroup.add(mug);
 
-    // Desk Lamp
     const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.02, 14), darkMetalMat);
     lampBase.position.set(-0.62, 0.79, -0.2);
     const lampArm = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.36, 8), darkMetalMat);
@@ -498,10 +498,9 @@ export class BedroomScene {
     lampHead.position.set(-0.55, 1.12, -0.2);
     lampHead.rotation.z = 0.5;
     deskGroup.add(lampBase, lampArm, lampHead);
-
     this.scene.add(deskGroup);
 
-    // Wall Shelf with Books above Desk
+    // Wall Shelf
     const shelf = new THREE.Mesh(new RoundedBoxGeometry(0.06, 0.04, 0.9, 2, 0.01), oakMat);
     shelf.scale.x = 4;
     shelf.position.set(W / 2 - 0.18, 1.68, -0.35);
@@ -518,7 +517,7 @@ export class BedroomScene {
       this.scene.add(book);
     });
 
-    // --- Office Chair ---
+    // Office Chair
     const chairGroup = new THREE.Group();
     chairGroup.position.set(1.15, 0, -0.35);
     chairGroup.rotation.y = Math.PI * 0.65;
@@ -528,102 +527,222 @@ export class BedroomScene {
     const chairPole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.38, 10), chromeMat);
     chairPole.position.y = 0.25;
     const chairSeat = new THREE.Mesh(new RoundedBoxGeometry(0.48, 0.08, 0.46, 3, 0.03), darkMetalMat);
-        chairSeat.position.y = 0.46;
+    chairSeat.position.y = 0.46;
     chairSeat.castShadow = true;
-    const chairBack = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.52, 0.07, 3, 0.03), darkMetalMat);
-    chairBack.position.set(0, 0.76, -0.2);
+        const chairBack = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.52, 0.07, 3, 0.03), darkMetalMat);
+    chairBack.position.set(0, 0.75, -0.2);
     chairBack.castShadow = true;
     chairGroup.add(chairBase, chairPole, chairSeat, chairBack);
     this.scene.add(chairGroup);
-
-    // --- Backpack next to desk ---
-    const backpack = new THREE.Mesh(
-      new RoundedBoxGeometry(0.3, 0.42, 0.2, 4, 0.06),
-      new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.85 })
-    );
-    backpack.position.set(1.92, 0.21, 0.75);
-    backpack.rotation.y = -0.3;
-    backpack.castShadow = true;
-    this.scene.add(backpack);
   }
 
   _spawnCharacter() {
-    if (this._character) {
-      this.scene.remove(this._character);
+    const loader = new FBXLoader();
+    loader.load(
+      './models/player.fbx',
+      (fbx) => {
+        if (this._character) {
+          this._playerRoot.remove(this._character);
+        }
+
+        // Normalize model height to ~1.72m and place feet on y = 0
+        const box = new THREE.Box3().setFromObject(fbx);
+        const size = new THREE.Vector3();
+        box.getSize(size);
+        if (size.y > 0.001) {
+          const scale = 1.72 / size.y;
+          fbx.scale.setScalar(scale);
+        }
+
+        fbx.updateMatrixWorld(true);
+        const scaledBox = new THREE.Box3().setFromObject(fbx);
+        fbx.position.y = -scaledBox.min.y;
+
+        fbx.traverse((child) => {
+          if (child.isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+          }
+        });
+
+        this._character = fbx;
+        this._playerRoot.add(fbx);
+
+        // Setup animations if present
+        if (fbx.animations && fbx.animations.length > 0) {
+          this._mixer = new THREE.AnimationMixer(fbx);
+          const findClip = (keywords) =>
+            fbx.animations.find((clip) =>
+              keywords.some((kw) => clip.name.toLowerCase().includes(kw))
+            );
+
+          const idleClip = findClip(['idle', 'stand']) || fbx.animations[0];
+          const walkClip = findClip(['walk', 'run']) || fbx.animations[0];
+
+          this._actions.idle = this._mixer.clipAction(idleClip);
+          this._actions.walk = this._mixer.clipAction(walkClip);
+          this._playAction('idle');
+        }
+      },
+      undefined,
+      (err) => {
+        console.warn('FBX load failed, using fallback character:', err);
+        const appearance = gameState.state.player?.appearance || {};
+        this._character = buildCharacter(appearance);
+        this._playerRoot.add(this._character);
+      }
+    );
+  }
+
+  _playAction(name) {
+    const next = this._actions[name];
+    if (!next || this._activeAction === next) return;
+
+    next.reset().fadeIn(0.18).play();
+    if (this._activeAction) {
+      this._activeAction.fadeOut(0.18);
     }
-    const appearance = gameState.state.player?.appearance || {};
-    this._character = buildCharacter(appearance);
-    this._character.position.set(0.05, 0, 0.25);
-    this._character.rotation.y = Math.PI * 0.15;
-    this.scene.add(this._character);
+    this._activeAction = next;
+  }
+
+  _canMoveTo(x, z) {
+    const limit = 2.25 - this._playerRadius;
+    if (x < -limit || x > limit || z < -limit || z > limit) return false;
+
+    const r = this._playerRadius;
+    for (const o of this._obstacles) {
+      if (x + r > o.minX && x - r < o.maxX && z + r > o.minZ && z - r < o.maxZ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _updateMovement(dt) {
+    // Smooth acceleration/deceleration
+    const smooth = 1 - Math.exp(-12 * dt);
+    this._velocity.x = THREE.MathUtils.lerp(this._velocity.x, this._moveInput.x, smooth);
+    this._velocity.y = THREE.MathUtils.lerp(this._velocity.y, this._moveInput.y, smooth);
+
+    const speedMag = Math.hypot(this._velocity.x, this._velocity.y);
+    if (speedMag > 0.04) {
+      // Camera-relative movement direction
+      const sinA = Math.sin(this._camAngle);
+      const cosA = Math.cos(this._camAngle);
+
+      const forwardX = -sinA;
+      const forwardZ = -cosA;
+      const rightX = cosA;
+      const rightZ = -sinA;
+
+      const moveX = (rightX * this._velocity.x + forwardX * -this._velocity.y) * this._moveSpeed * dt;
+      const moveZ = (rightZ * this._velocity.x + forwardZ * -this._velocity.y) * this._moveSpeed * dt;
+
+      const nextX = this._playerRoot.position.x + moveX;
+      const nextZ = this._playerRoot.position.z + moveZ;
+
+      if (this._canMoveTo(nextX, this._playerRoot.position.z)) {
+        this._playerRoot.position.x = nextX;
+      }
+      if (this._canMoveTo(this._playerRoot.position.x, nextZ)) {
+        this._playerRoot.position.z = nextZ;
+      }
+
+      // Smoothly rotate character toward movement direction
+      const targetAngle = Math.atan2(moveX, moveZ);
+      let diff = targetAngle - this._playerRoot.rotation.y;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      this._playerRoot.rotation.y += diff * (1 - Math.exp(-12 * dt));
+
+      this._playAction('walk');
+    } else {
+      this._playAction('idle');
+    }
+  }
+
+  _updateCamera(lerpFactor = 0.14) {
+    const desiredTarget = new THREE.Vector3(
+      this._playerRoot.position.x,
+      1.25,
+      this._playerRoot.position.z
+    );
+    this._camTarget.lerp(desiredTarget, lerpFactor);
+
+    const horizDist = Math.cos(this._camPitch) * this._camDistance;
+    let cx = this._camTarget.x + Math.sin(this._camAngle) * horizDist;
+    let cy = this._camTarget.y + Math.sin(this._camPitch) * this._camDistance;
+    let cz = this._camTarget.z + Math.cos(this._camAngle) * horizDist;
+
+    // Keep camera safely inside room walls
+    cx = THREE.MathUtils.clamp(cx, -2.18, 2.18);
+    cz = THREE.MathUtils.clamp(cz, -2.18, 2.18);
+    cy = THREE.MathUtils.clamp(cy, 0.75, 2.55);
+
+    this.camera.position.set(cx, cy, cz);
+    this.camera.lookAt(this._camTarget);
   }
 
   _bindEvents() {
+    this._unsubTime = eventBus.on('time:tick', () => {
+      this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+    });
+
+    this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
+      this._moveInput.x = x || 0;
+      this._moveInput.y = y || 0;
+    });
+
     this._onPointerDown = (e) => {
-      if (e.target.id !== 'game-canvas') return;
+      // Ignore UI buttons or joystick touches
+      if (e.target.closest('button, #joy-base, .hud-pill')) return;
+      if (this._isDragging) return;
       this._isDragging = true;
-      this._lastPointer.x = e.clientX;
-      this._lastPointer.y = e.clientY;
+      this._dragPointerId = e.pointerId;
+      this._lastPointer = { x: e.clientX, y: e.clientY };
     };
 
     this._onPointerMove = (e) => {
-      if (!this._isDragging) return;
+      if (!this._isDragging || e.pointerId !== this._dragPointerId) return;
       const dx = e.clientX - this._lastPointer.x;
       const dy = e.clientY - this._lastPointer.y;
-      this._lastPointer.x = e.clientX;
-      this._lastPointer.y = e.clientY;
+      this._lastPointer = { x: e.clientX, y: e.clientY };
 
-      this._camAngle -= dx * 0.007;
-      this._camPitch = Math.max(0.08, Math.min(0.65, this._camPitch + dy * 0.005));
-      this._updateCamera();
+      this._camAngle -= dx * 0.0065;
+      this._camPitch = THREE.MathUtils.clamp(this._camPitch + dy * 0.0045, 0.08, 0.65);
     };
 
-    this._onPointerUp = () => {
+    this._onPointerUp = (e) => {
+      if (e.pointerId !== this._dragPointerId) return;
       this._isDragging = false;
-    };
-
-    this._onTimeTick = ({ normalized }) => {
-      this._lighting.updateByTime(normalized);
+      this._dragPointerId = null;
     };
 
     window.addEventListener('pointerdown', this._onPointerDown);
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
-    this._unsubTime = eventBus.on('time:tick', this._onTimeTick);
+    window.addEventListener('pointercancel', this._onPointerUp);
   }
 
-  _updateCamera() {
-    let x = this._camTarget.x + Math.sin(this._camAngle) * Math.cos(this._camPitch) * this._camDistance;
-    let y = this._camTarget.y + Math.sin(this._camPitch) * this._camDistance;
-    let z = this._camTarget.z + Math.cos(this._camAngle) * Math.cos(this._camPitch) * this._camDistance;
-
-    // Keep camera strictly inside the 4 walls & below ceiling (no wall clipping)
-    x = Math.max(-2.15, Math.min(2.15, x));
-    y = Math.max(0.45, Math.min(2.55, y));
-    z = Math.max(-2.15, Math.min(2.15, z));
-
-    this.camera.position.set(x, y, z);
-    this.camera.lookAt(this._camTarget);
+  update(dt = 0.016) {
+    const safeDt = Math.min(dt, 0.05);
+    if (this._mixer) this._mixer.update(safeDt);
+    this._updateMovement(safeDt);
+    this._updateCamera(1 - Math.exp(-10 * safeDt));
   }
 
-  onResize(width, height) {
+  resize(width, height) {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
   }
 
-  update(dt) {
-    timeSystem.update(dt);
-    if (this._character) {
-      this._character.position.y = Math.sin(performance.now() * 0.0025) * 0.012;
-    }
-  }
-
-  dispose() {
+  destroy() {
+    if (this._unsubTime) this._unsubTime();
+    if (this._unsubMove) this._unsubMove();
     window.removeEventListener('pointerdown', this._onPointerDown);
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
-    if (this._unsubTime) this._unsubTime();
-    this._lighting.dispose();
+    window.removeEventListener('pointercancel', this._onPointerUp);
     this._textures.forEach((t) => t.dispose());
   }
 }
