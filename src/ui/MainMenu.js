@@ -38,10 +38,21 @@ export class MainMenu {
     `;
 
     const continueBtn = this.container.querySelector('#btn-continue');
-    if (continueBtn && latestSlot) {
+    if (continueBtn) {
       continueBtn.addEventListener('click', async () => {
-        const ok = await saveSystem.load(latestSlot);
-        if (ok) eventBus.emit('ui:navigate', { screen: 'gameplay' });
+        let slotNum =
+          typeof latestSlot === 'object' && latestSlot !== null
+            ? latestSlot.slot
+            : latestSlot;
+
+        if (slotNum === null || slotNum === undefined) {
+          const slots = await saveSystem.listSlots();
+          const firstValid = slots.find((s) => !s.empty);
+          slotNum = firstValid ? firstValid.slot : 1;
+        }
+
+        const ok = await saveSystem.load(slotNum);
+        if (ok !== false) eventBus.emit('ui:navigate', { screen: 'gameplay' });
       });
     }
 
@@ -105,7 +116,7 @@ export class MainMenu {
       btn.addEventListener('click', async () => {
         const slot = Number(btn.getAttribute('data-load'));
         const ok = await saveSystem.load(slot);
-        if (ok) eventBus.emit('ui:navigate', { screen: 'gameplay' });
+        if (ok !== false) eventBus.emit('ui:navigate', { screen: 'gameplay' });
       });
     });
 
