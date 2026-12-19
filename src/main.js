@@ -1,0 +1,148 @@
+import * as THREE from 'three';
+import './ui/styles.css';
+
+import { eventBus } from './core/EventBus.js';
+import { settingsSystem } from './systems/SettingsSystem.js';
+import { i18n } from './systems/I18nSystem.js';
+import { BedroomScene } from './scenes/BedroomScene.js';
+import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
+import { MainMenu } from './ui/MainMenu.js';
+import { SettingsScreen } from './ui/SettingsScreen.js';
+import { CharacterCreation } from './ui/CharacterCreation.js';
+import { HUD } from './ui/HUD.js';
+
+class App {
+  constructor() {
+    this.canvas = document.getElementById('game-canvas');
+    this.uiRoot = document.getElementById('ui-root');
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+
+    this.activeScene = null;
+    this.activeUI = null;
+    this._lastTime = performance.now();
+
+    // FPS Counter
+    this._fpsEl = null;
+    this._fpsFrames = 0;
+    this._fpsLastUpdate = performance.now();
+  }
+
+  async init() {
+    await settingsSystem.load();
+    i18n.setLanguage(settingsSystem.settings.language || 'de');
+    this._applyGraphicsSettings(settingsSystem.settings);
+
+    window.addEventListener('resize', () => this._onResize());
+
+    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s));
+
+    eventBus.on('ui:navigate', ({ screen, returnTo }) => {
+      this.navigate(screen, { returnTo });
+    });
+
+    eventBus.on('creation:appearanceChanged', (appearance) => {
+      if (this.activeScene && typeof this.activeScene.updateAppearance === 'function') {
+        this.activeScene.updateAppearance(appearance);
+      }
+    });
+
+    this.navigate('menu');
+    this._loop();
+  }
+
+  _applyGraphicsSettings(settings) {
+    const quality = settings.graphicsQuality || 'medium';
+    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(window.devicePixelRatio, 2) : 1.5;
+    this.renderer.setPixelRatio(maxDpr);
+    this.renderer.shadowMap.enabled = quality !== 'low';
+
+    if (settings.showFps) {
+      if (!this._fpsEl) {
+        this._fpsEl = document.createElement('div');
+        this._fpsEl.className = 'fps-badge';
+        this._fpsEl.textContent = 'FPS: --';
+        document.body.appendChild(this._fpsEl);
+      }
+    } else if (this._fpsEl) {
+      this._fpsEl.remove();
+      this._fpsEl = null;
+    }
+  }
+
+  _clearActive() {
+    if (this.activeUI) {
+      this.activeUI.destroy();
+      this.activeUI = null;
+    }
+    if (this.activeScene) {
+      this.activeScene.dispose();
+      this.activeScene = null;
+    }
+  }
+
+  navigate(screen, options = {}) {
+    this._clearActive();
+
+    if (screen === 'menu') {
+      this.activeScene = new BedroomScene();
+      this.activeUI = new MainMenu(this.uiRoot);
+      this.activeUI.render();
+    } else if (screen === 'settings') {
+      this.activeScene = new BedroomScene();
+      this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
+      this.activeUI.render();
+    } else if (screen === 'creation') {
+      this.activeUI = new CharacterCreation(this.uiRoot);
+      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
+      this.activeUI.render();
+    } else if (screen === 'gameplay') {
+      this.activeScene = new BedroomScene();
+      this.activeUI = new HUD(this.uiRoot);
+      this.activeUI.render();
+    }
+  }
+
+  _onResize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.renderer.setSize(w, h);
+    if (this.activeScene) {
+      this.activeScene.onResize(w, h);
+    }
+  }
+
+  _loop() {
+    requestAnimationFrame(() => this._loop());
+
+    const now = performance.now();
+    const dt = Math.min((now - this._lastTime) / 1000, 0.1);
+    this._lastTime = now;
+
+    if (this.activeScene) {
+      this.activeScene.update(dt);
+      this.renderer.render(this.activeScene.scene, this.activeScene.camera);
+    }
+
+    if (this._fpsEl) {
+      this._fpsFrames++;
+      if (now - this._fpsLastUpdate >= 500) {
+        const fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastUpdate));
+        this._fpsEl.textContent = `FPS: ${fps}`;
+        this._fpsFrames = 0;
+        this._fpsLastUpdate = now;
+      }
+    }
+  }
+}
+
+const app = new App();
+app.init();
