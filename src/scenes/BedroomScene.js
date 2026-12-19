@@ -6,6 +6,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { audioAndPhone } from '../systems/AudioAndPhone.js';
 
 export class BedroomScene {
   constructor() {
@@ -63,6 +64,7 @@ export class BedroomScene {
 
     this._bindEvents();
     this._mountRoutineWidget();
+    audioAndPhone.mount();
   }
 
   _ensureNeedsState() {
@@ -212,7 +214,7 @@ export class BedroomScene {
   }
 
   _updateAtmosphere() {
-    const t = timeSystem.getNormalizedDayTime(); // 0..1
+    const t = timeSystem.getNormalizedDayTime();
     const hour = t * 24;
     const lampActive = this._apartment?.lampOn ?? true;
 
@@ -499,6 +501,7 @@ export class BedroomScene {
   }
 
   destroy() {
+    audioAndPhone.unmount();
     if (this._unsubTime) this._unsubTime();
     if (this._unsubMove) this._unsubMove();
     if (this._unsubTrigger) this._unsubTrigger();
