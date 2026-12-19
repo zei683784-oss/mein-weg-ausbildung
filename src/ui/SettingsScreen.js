@@ -1,0 +1,137 @@
+import { settingsSystem } from '../systems/SettingsSystem.js';
+import { i18n } from '../systems/I18nSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export class SettingsScreen {
+  constructor(container, returnTo = 'menu') {
+    this.container = container;
+    this.returnTo = returnTo;
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+  }
+
+  render() {
+    const s = settingsSystem.settings;
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('settings.title')}</h2>
+
+          <div class="field">
+            <label>${i18n.t('settings.language')}</label>
+            <select class="select" id="set-lang">
+              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
+              <option value="ar" ${s.language === 'ar' ? 'selected' : ''}>العربية</option>
+              <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.graphics')}</label>
+            <select class="select" id="set-graphics">
+              <option value="low" ${s.graphicsQuality === 'low' ? 'selected' : ''}>${i18n.t('settings.graphicsLow')}</option>
+              <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>${i18n.t('settings.graphicsMedium')}</option>
+              <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>${i18n.t('settings.graphicsHigh')}</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.masterVolume')}: <span id="val-master">${Math.round((s.masterVolume ?? 0.8) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.masterVolume ?? 0.8) * 100)}" id="set-master" style="width:100%;" />
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.musicVolume')}: <span id="val-music">${Math.round((s.musicVolume ?? 0.6) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.musicVolume ?? 0.6) * 100)}" id="set-music" style="width:100%;" />
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.sfxVolume')}: <span id="val-sfx">${Math.round((s.sfxVolume ?? 0.8) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.sfxVolume ?? 0.8) * 100)}" id="set-sfx" style="width:100%;" />
+          </div>
+
+          <div class="field row">
+            <label style="margin:0;">${i18n.t('settings.showFps')}</label>
+            <input type="checkbox" id="set-fps" ${s.showFps ? 'checked' : ''} />
+          </div>
+
+          <div class="field row">
+            <label style="margin:0;">${i18n.t('settings.vibration')}</label>
+            <input type="checkbox" id="set-vib" ${s.vibration !== false ? 'checked' : ''} />
+          </div>
+
+          <div class="btn-stack" style="margin-top: 18px;">
+            <button class="btn btn-primary" id="btn-save">${i18n.t('settings.save')}</button>
+            <button class="btn btn-danger" id="btn-reset">${i18n.t('settings.reset')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    const langEl = this.container.querySelector('#set-lang');
+    const gfxEl = this.container.querySelector('#set-graphics');
+    const masterEl = this.container.querySelector('#set-master');
+    const musicEl = this.container.querySelector('#set-music');
+    const sfxEl = this.container.querySelector('#set-sfx');
+    const fpsEl = this.container.querySelector('#set-fps');
+    const vibEl = this.container.querySelector('#set-vib');
+
+    langEl.addEventListener('change', async () => {
+      const lang = langEl.value;
+      await settingsSystem.update({ language: lang });
+      i18n.setLanguage(lang);
+    });
+
+    gfxEl.addEventListener('change', async () => {
+      await settingsSystem.update({ graphicsQuality: gfxEl.value });
+    });
+
+    masterEl.addEventListener('input', () => {
+      this.container.querySelector('#val-master').textContent = `${masterEl.value}%`;
+    });
+    masterEl.addEventListener('change', async () => {
+      await settingsSystem.update({ masterVolume: Number(masterEl.value) / 100 });
+    });
+
+    musicEl.addEventListener('input', () => {
+      this.container.querySelector('#val-music').textContent = `${musicEl.value}%`;
+    });
+    musicEl.addEventListener('change', async () => {
+      await settingsSystem.update({ musicVolume: Number(musicEl.value) / 100 });
+    });
+
+    sfxEl.addEventListener('input', () => {
+      this.container.querySelector('#val-sfx').textContent = `${sfxEl.value}%`;
+    });
+    sfxEl.addEventListener('change', async () => {
+      await settingsSystem.update({ sfxVolume: Number(sfxEl.value) / 100 });
+    });
+
+    fpsEl.addEventListener('change', async () => {
+      await settingsSystem.update({ showFps: fpsEl.checked });
+    });
+
+    vibEl.addEventListener('change', async () => {
+      await settingsSystem.update({ vibration: vibEl.checked });
+    });
+
+    this.container.querySelector('#btn-reset').addEventListener('click', async () => {
+      await settingsSystem.reset();
+      i18n.setLanguage(settingsSystem.settings.language);
+      this.render();
+    });
+
+    this.container.querySelector('#btn-save').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: this.returnTo });
+    });
+  }
+
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
+  }
+}
