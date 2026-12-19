@@ -1,0 +1,130 @@
+import { i18n } from '../systems/I18nSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export class MainMenu {
+  constructor(container) {
+    this.container = container;
+    this._mode = 'main'; // 'main' | 'load'
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+  }
+
+  async render() {
+    if (this._mode === 'load') {
+      await this._renderLoadMenu();
+      return;
+    }
+
+    const hasSave = await saveSystem.hasAnySave();
+    const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h1 class="title">${i18n.t('app.title')}</h1>
+          <p class="subtitle">${i18n.t('app.subtitle')}</p>
+          <div class="btn-stack">
+            ${
+              hasSave
+                ? `<button class="btn btn-primary" id="btn-continue">${i18n.t('menu.continue')}</button>`
+                : ''
+            }
+            <button class="btn ${hasSave ? '' : 'btn-primary'}" id="btn-new">${i18n.t('menu.newGame')}</button>
+            <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
+            <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const continueBtn = this.container.querySelector('#btn-continue');
+    if (continueBtn && latestSlot) {
+      continueBtn.addEventListener('click', async () => {
+        const ok = await saveSystem.load(latestSlot);
+        if (ok) eventBus.emit('ui:navigate', { screen: 'gameplay' });
+      });
+    }
+
+    this.container.querySelector('#btn-new').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'creation' });
+    });
+
+    this.container.querySelector('#btn-load').addEventListener('click', () => {
+      this._mode = 'load';
+      this.render();
+    });
+
+    this.container.querySelector('#btn-settings').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'settings', returnTo: 'menu' });
+    });
+  }
+
+  async _renderLoadMenu() {
+    const slots = await saveSystem.listSlots();
+
+    const slotsHtml = slots
+      .map((s) => {
+        if (s.empty) {
+          return `
+            <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+              <div>
+                <strong>${i18n.t('menu.slot', { slot: s.slot })}</strong>
+                <div style="font-size: 0.82rem; color: var(--text-muted);">${i18n.t('menu.emptySlot')}</div>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+            <div>
+              <strong>${s.playerName}</strong>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">
+                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" data-load="${s.slot}">${i18n.t('menu.continue')}</button>
+              <button class="btn btn-danger btn-sm" data-del="${s.slot}">${i18n.t('menu.delete')}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('menu.loadGame')}</h2>
+          <div style="margin: 14px 0 18px;">${slotsHtml}</div>
+          <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
+        </div>
+      </div>
+    `;
+
+    this.container.querySelectorAll('[data-load]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-load'));
+        const ok = await saveSystem.load(slot);
+        if (ok) eventBus.emit('ui:navigate', { screen: 'gameplay' });
+      });
+    });
+
+    this.container.querySelectorAll('[data-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-del'));
+        await saveSystem.delete(slot);
+        this.render();
+      });
+    });
+
+    this.container.querySelector('#btn-back').addEventListener('click', () => {
+      this._mode = 'main';
+      this.render();
+    });
+  }
+
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
+  }
+}
