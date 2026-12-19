@@ -12,6 +12,7 @@ import { CharacterCreation } from './ui/CharacterCreation.js';
 import { HUD } from './ui/HUD.js';
 import { feedback } from './ui/Feedback.js';
 import { polish } from './ui/Polish.js';
+import { autoSave } from './ui/AutoSave.js';
 
 class App {
   constructor() {
@@ -60,6 +61,7 @@ class App {
 
     feedback.start();
     polish.start();
+    autoSave.start();
     this.navigate('menu');
     this._loop();
   }
