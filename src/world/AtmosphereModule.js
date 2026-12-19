@@ -1,0 +1,413 @@
+import * as THREE from 'three';
+import { timeSystem } from '../systems/TimeSystem.js';
+
+/* ==================================================================== */
+/*  Hour keyframes: sky top/horizon, sun color/intensity, hemi, fog,    */
+/*  night factor (0..1 => lamp/window/star strength)                    */
+/* ==================================================================== */
+
+const HOUR_KEYS = [
+  { h: 0,    top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 },
+  { h: 4.5,  top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 },
+  { h: 5.6,  top: '#1c2949', hor: '#7a4b55', sun: '#d29a72', sunI: 0.50, hs: '#5c5f79', hg: '#282530', hi: 0.45, fogN: 14, fogF: 50, night: 0.85 },
+  { h: 6.6,  top: '#3a5a8c', hor: '#eba06a', sun: '#ffb877', sunI: 0.85, hs: '#9aa0b8', hg: '#3f3a36', hi: 0.65, fogN: 14, fogF: 52, night: 0.35 },
+  { h: 8.0,  top: '#4f7fc0', hor: '#f2d5ae', sun: '#ffe0a8', sunI: 1.15, hs: '#c9d3e4', hg: '#57534b', hi: 0.85, fogN: 22, fogF: 74, night: 0.05 },
+  { h: 12.0, top: '#3d7ac9', hor: '#c8e0f5', sun: '#fff7e8', sunI: 1.35, hs: '#dbe8f7', hg: '#6b675c', hi: 1.00, fogN: 26, fogF: 82, night: 0.00 },
+  { h: 16.5, top: '#4a79b8', hor: '#e9d4b3', sun: '#ffe5b5', sunI: 1.20, hs: '#ced8e7', hg: '#605b51', hi: 0.90, fogN: 24, fogF: 78, night: 0.02 },
+  { h: 18.6, top: '#5b4a80', hor: '#f38f52', sun: '#ff9d52', sunI: 0.90, hs: '#b9a9ba', hg: '#4a3f3c', hi: 0.70, fogN: 18, fogF: 64, night: 0.25 },
+  { h: 19.8, top: '#34275c', hor: '#c96a5a', sun: '#e58a5e', sunI: 0.60, hs: '#80718e', hg: '#383031', hi: 0.50, fogN: 16, fogF: 58, night: 0.60 },
+  { h: 21.0, top: '#0a0f22', hor: '#1a1e3d', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 0.95 },
+  { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 },
+];
+
+function lerpKeys(hour) {
+  let a = HOUR_KEYS[0];
+  let b = HOUR_KEYS[HOUR_KEYS.length - 1];
+  for (let i = 0; i < HOUR_KEYS.length - 1; i++) {
+    if (hour >= HOUR_KEYS[i].h && hour <= HOUR_KEYS[i + 1].h) {
+      a = HOUR_KEYS[i];
+      b = HOUR_KEYS[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(0.0001, b.h - a.h);
+  const t = THREE.MathUtils.clamp((hour - a.h) / span, 0, 1);
+  const c = (ca, cb) => new THREE.Color(ca).lerp(new THREE.Color(cb), t);
+
+  return {
+    top: c(a.top, b.top),
+    hor: c(a.hor, b.hor),
+    sunCol: c(a.sun, b.sun),
+    sunI: THREE.MathUtils.lerp(a.sunI, b.sunI, t),
+    hemiSky: c(a.hs, b.hs),
+    hemiGround: c(a.hg, b.hg),
+    hemiI: THREE.MathUtils.lerp(a.hi, b.hi, t),
+    fogNear: THREE.MathUtils.lerp(a.fogN, b.fogN, t),
+    fogFar: THREE.MathUtils.lerp(a.fogF, b.fogF, t),
+    night: THREE.MathUtils.lerp(a.night, b.night, t),
+  };
+}
+
+/* ==================================================================== */
+
+export class AtmosphereModule {
+  constructor(scene) {
+    this.scene = scene;
+    this._disposed = false;
+    this._lastUpdate = 0;
+
+    this._rootEl = document.querySelector('.gs-root');
+    this._sunLight = null;
+    this._hemiLight = null;
+    this._windowMats = [];
+    this._lampBulbMats = [];
+    this._lampLights = [];
+
+    this._collectLights();
+    this._collectMaterials();
+    this._buildSky();
+    this._buildSunMoon();
+    this._buildStars();
+    this._buildLampLights();
+
+    // نخلي السما الجديدة هي المسيطرة (بدل background القديم الثابت)
+    this.scene.background = null;
+
+    this._applyTime();
+
+    this._tick = this._tick.bind(this);
+    this._rafId = requestAnimationFrame(this._tick);
+  }
+
+  static tryAttach(scene) {
+    if (!scene || !scene.isScene) return null;
+    const prev = scene.userData?._atmosphere;
+    if (prev && !prev._disposed) return prev;
+
+    // نشتغل على الشارع فقط: عنده ضباب بمدى بعيد (72)
+    const fog = scene.fog;
+    if (!fog || fog.far < 50) return null;
+
+    try {
+      const atm = new AtmosphereModule(scene);
+      scene.userData._atmosphere = atm;
+      return atm;
+    } catch (e) {
+      console.warn('[Atmosphere] init failed', e);
+      return null;
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+
+  _collectLights() {
+    this.scene.traverse((o) => {
+      if (o.isDirectionalLight && !this._sunLight) this._sunLight = o;
+      if (o.isHemisphereLight && !this._hemiLight) this._hemiLight = o;
+    });
+  }
+
+  _collectMaterials() {
+    const winSet = new Set();
+    const bulbSet = new Set();
+
+    this.scene.traverse((o) => {
+      if (!o.isMesh || !o.material || !o.material.isMeshStandardMaterial) return;
+      const m = o.material;
+      const emHex = m.emissive ? m.emissive.getHex() : 0;
+      const ei = typeof m.emissiveIntensity === 'number' ? m.emissiveIntensity : 0;
+
+      // نوافذ المباني الجديدة (f59e0b + 0.85) أو القديمة (facc15 + >0.5)
+      const v2Win = emHex === 0xf59e0b && Math.abs(ei - 0.85) < 0.1;
+      const legacyWin = emHex === 0xfacc15 && ei > 0.5;
+
+      if (v2Win || legacyWin) winSet.add(m);
+      else if (emHex === 0xfde047) bulbSet.add(m); // لمبات أعمدة الإنارة
+    });
+
+    this._windowMats = [...winSet].map((m) => {
+      m.userData._nightColor = m.color.clone();
+      m.userData._dayColor = new THREE.Color('#1a2634');
+      m.userData._baseEmissiveI = m.emissiveIntensity || 0.85;
+      return m;
+    });
+
+    this._lampBulbMats = [...bulbSet];
+  }
+
+  _buildSky() {
+    const geo = new THREE.SphereGeometry(70, 24, 16);
+    this._skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      fog: false,
+      uniforms: {
+        topColor: { value: new THREE.Color('#3d7ac9') },
+        horizonColor: { value: new THREE.Color('#c8e0f5') },
+        bottomColor: { value: new THREE.Color('#7d8898') },
+      },
+      vertexShader: `
+        varying vec3 vPos;
+        void main() {
+          vPos = position;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        uniform vec3 bottomColor;
+        varying vec3 vPos;
+        void main() {
+          float h = normalize(vPos).y;
+          vec3 col;
+          if (h >= 0.0) {
+            col = mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.55));
+          } else {
+            col = mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.6));
+          }
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this._skyMesh = new THREE.Mesh(geo, this._skyMat);
+    this._skyMesh.renderOrder = -1000;
+    this._skyMesh.frustumCulled = false;
+    this.scene.add(this._skyMesh);
+  }
+
+  _makeGlowTexture(inner, outer) {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+    g.addColorStop(0, inner);
+    g.addColorStop(0.45, outer);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+
+  _buildSunMoon() {
+    const sunTex = this._makeGlowTexture('rgba(255,250,230,1)', 'rgba(255,210,130,0.75)');
+    const moonTex = this._makeGlowTexture('rgba(235,240,255,1)', 'rgba(170,195,235,0.55)');
+
+    this._sunSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: sunTex,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+        blending: THREE.AdditiveBlending,
+        opacity: 0.95,
+      })
+    );
+    this._sunSprite.scale.set(15, 15, 1);
+    this._sunSprite.position.set(40, 40, 20);
+    this.scene.add(this._sunSprite);
+
+    this._moonSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: moonTex,
+        transparent: true,
+        depthWrite: false,
+        fog: false,
+        blending: THREE.AdditiveBlending,
+        opacity: 0,
+      })
+    );
+    this._moonSprite.scale.set(8, 8, 1);
+    this._moonSprite.position.set(-30, 35, -20);
+    this.scene.add(this._moonSprite);
+  }
+
+  _buildStars() {
+    const count = 480;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(0.08 + Math.random() * 0.88); // فوق الأفق
+      const r = 66;
+      pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      pos[i * 3 + 1] = r * Math.cos(phi);
+      pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+
+    const mat = new THREE.PointsMaterial({
+      color: '#e6ecf5',
+      size: 0.55,
+      sizeAttenuation: true,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      fog: false,
+    });
+
+    this._stars = new THREE.Points(geo, mat);
+    this._stars.frustumCulled = false;
+    this._stars.visible = false;
+    this.scene.add(this._stars);
+  }
+
+  _buildLampLights() {
+    const xs = [-20, -9, 1, 14, 24]; // مواقع أعمدة الإنارة الأصلية
+    for (const x of xs) {
+      const l = new THREE.PointLight('#ffe6b0', 0, 14, 1.7);
+      l.position.set(x, 4.55, 1.35);
+      this.scene.add(l);
+      this._lampLights.push(l);
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
+
+  _applyTime() {
+    if (this._disposed) return;
+
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const k = lerpKeys(hour);
+
+    // Sky uniforms
+    if (this._skyMat) {
+      this._skyMat.uniforms.topColor.value.copy(k.top);
+      this._skyMat.uniforms.horizonColor.value.copy(k.hor);
+      this._skyMat.uniforms.bottomColor.value.copy(k.hor).multiplyScalar(0.55);
+    }
+
+    // Fog
+    if (this.scene.fog) {
+      this.scene.fog.color.copy(k.hor);
+      this.scene.fog.near = k.fogNear;
+      this.scene.fog.far = k.fogFar;
+    }
+
+    // Sun / Moon direction
+    const sunPhase = ((hour - 6) / 12) * Math.PI;
+    const elev = Math.sin(sunPhase);
+    const azim = Math.cos(sunPhase);
+
+    if (this._sunLight) {
+      this._sunLight.color.copy(k.sunCol);
+      this._sunLight.intensity = k.sunI;
+
+      let dir;
+      if (elev > 0.06) {
+        dir = new THREE.Vector3(azim * 0.8, Math.max(elev, 0.18), 0.42).normalize();
+      } else if (elev > -0.25) {
+        // شمس منخفضة (شفق)
+        dir = new THREE.Vector3(azim * 0.8, 0.22, 0.42).normalize();
+      } else {
+        // ضوء القمر
+        dir = new THREE.Vector3(-azim * 0.55, 0.75, 0.35).normalize();
+      }
+      this._sunLight.position.copy(dir).multiplyScalar(60);
+    }
+
+    if (this._hemiLight) {
+      this._hemiLight.color.copy(k.hemiSky);
+      this._hemiLight.groundColor.copy(k.hemiGround);
+      this._hemiLight.intensity = k.hemiI;
+    }
+
+    // Sun sprite
+    if (this._sunSprite) {
+      const sunDir = new THREE.Vector3(azim * 0.85, elev, 0.35).normalize();
+      this._sunSprite.position.copy(sunDir).multiplyScalar(64);
+      const dayVis = THREE.MathUtils.smoothstep(elev, -0.22, 0.02);
+      this._sunSprite.material.opacity = 0.95 * dayVis;
+      this._sunSprite.visible = dayVis > 0.02;
+    }
+
+    // Moon sprite
+    if (this._moonSprite) {
+      const moonDir = new THREE.Vector3(-azim * 0.6, Math.max(0.35, -elev * 0.8), -0.4).normalize();
+      this._moonSprite.position.copy(moonDir).multiplyScalar(64);
+      const moonVis = THREE.MathUtils.smoothstep(k.night, 0.35, 0.85);
+      this._moonSprite.material.opacity = 0.9 * moonVis;
+      this._moonSprite.visible = moonVis > 0.02;
+    }
+
+    // Stars
+    if (this._stars) {
+      const so = THREE.MathUtils.smoothstep(k.night, 0.45, 0.9) * 0.9;
+      this._stars.material.opacity = so;
+      this._stars.visible = so > 0.02;
+    }
+
+    // Window lights (fade smoothly by night factor)
+    const night = k.night;
+    for (const m of this._windowMats) {
+      m.color.copy(m.userData._dayColor).lerp(m.userData._nightColor, night);
+      m.emissiveIntensity = (m.userData._baseEmissiveI || 0.85) * night;
+    }
+
+    // Street lamps
+    for (const m of this._lampBulbMats) {
+      m.emissiveIntensity = 0.15 + 1.9 * night;
+    }
+    for (const l of this._lampLights) {
+      l.intensity = 1.5 * night;
+    }
+  }
+
+  _tick() {
+    if (this._disposed) return;
+    const now = performance.now();
+
+    if (now - this._lastUpdate > 90) {
+      this._lastUpdate = now;
+
+      // إذا اختفى جذر الشارع، نعتبر المشهد انتهى وننظف
+      if (this._rootEl && !this._rootEl.isConnected) {
+        this.dispose();
+        return;
+      }
+      this._applyTime();
+    }
+
+    this._rafId = requestAnimationFrame(this._tick);
+  }
+
+  dispose() {
+    if (this._disposed) return;
+    this._disposed = true;
+
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+
+    const disposeObj = (obj) => {
+      if (!obj) return;
+      this.scene.remove(obj);
+      if (obj.geometry) obj.geometry.dispose();
+      if (obj.material) {
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        }
+      }
+    };
+
+    disposeObj(this._skyMesh);
+    disposeObj(this._sunSprite);
+    disposeObj(this._moonSprite);
+    disposeObj(this._stars);
+
+    for (const l of this._lampLights) this.scene.remove(l);
+    this._lampLights = [];
+    this._windowMats = [];
+    this._lampBulbMats = [];
+
+    if (this.scene.userData?._atmosphere === this) {
+      delete this.scene.userData._atmosphere;
+    }
+  }
+}
