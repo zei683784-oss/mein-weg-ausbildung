@@ -1,75 +1,95 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { TUNING } from '../Tuning.js';
 import { inventory } from './InventoryModule.js';
 import { createHeldItem } from './HeldItems.js';
 import { eventBus } from '../core/EventBus.js';
 import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
 
+const UP = new THREE.Vector3(0, 1, 0);
+
+function orientAlong(mesh, dir) {
+  const d = dir.clone().normalize();
+  mesh.quaternion.setFromUnitVectors(UP, d);
+}
+
 function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   const g = new THREE.Group();
   const s = isRight ? 1 : -1;
 
-  // Forearm (sleeve) extending back towards bottom corner
+  // Forearm / Sleeve (يمتد للخلف لكن يبقى قدّام الكاميرا، ما يدخل خلف near plane)
+  const forearmDir = new THREE.Vector3(s * 0.08, -0.05, 1);
   const forearm = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.042, 0.052, 0.34, 12),
+    new THREE.CylinderGeometry(0.050, 0.036, 0.24, 16),
     sleeveMat
   );
-  forearm.rotation.x = Math.PI / 2;
-  forearm.position.set(s * 0.015, -0.015, 0.14);
+  orientAlong(forearm, forearmDir);
+  forearm.position.set(s * 0.014, -0.014, 0.065);
   g.add(forearm);
 
   // Cuff
   const cuff = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.045, 0.045, 0.035, 12),
+    new THREE.CylinderGeometry(0.039, 0.041, 0.035, 16),
     cuffMat
   );
-  cuff.rotation.x = Math.PI / 2;
-  cuff.position.set(s * 0.01, -0.01, -0.02);
+  orientAlong(cuff, forearmDir);
+  cuff.position.set(s * 0.006, -0.006, -0.045);
   g.add(cuff);
 
-  // Wrist
+  // Wrist / back of hand (كرة مفلطحة)
   const wrist = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.032, 0.04, 3, 8),
+    new THREE.SphereGeometry(0.040, 16, 12),
     skinMat
   );
-  wrist.rotation.x = Math.PI / 2;
-  wrist.position.set(0, -0.004, -0.055);
+  wrist.scale.set(1.0, 0.58, 1.25);
+  wrist.position.set(0, -0.002, -0.105);
   g.add(wrist);
 
-  // Back of hand / Palm (flattened rounded box, pointing forward -Z)
+  // Palm / knuckles (RoundedBox ناعم)
   const palm = new THREE.Mesh(
-    new THREE.BoxGeometry(0.075, 0.028, 0.095),
+    new RoundedBoxGeometry(0.078, 0.028, 0.078, 4, 0.012),
     skinMat
   );
-  palm.position.set(0, -0.004, -0.115);
-  palm.rotation.x = -0.12;
+  palm.position.set(0, -0.006, -0.158);
+  palm.rotation.x = -0.08;
   g.add(palm);
 
-  // 4 Fingers pointing forward (-Z) and slightly curled down
+  // 4 Fingers (Capsule موجهة لقدام -Z مع ميلان خفيف للأسفل)
+  const fingerX = [-0.028, -0.0095, 0.0095, 0.028].map((x) => x * s);
+  const fingerLen = [0.052, 0.058, 0.054, 0.043];
+  const fingerCurl = [0.22, 0.25, 0.28, 0.32];
+
   for (let i = 0; i < 4; i++) {
-    const fx = -0.027 + i * 0.018;
-    const len = i === 3 ? 0.05 : 0.058 + (1 - Math.abs(i - 1.5) / 2) * 0.012;
+    const r = 0.0088;
+    const len = fingerLen[i];
+    const dir = new THREE.Vector3(0, -fingerCurl[i], -1);
     const finger = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.0088, len, 3, 6),
+      new THREE.CapsuleGeometry(r, len, 4, 8),
       skinMat
     );
-    // Capsule default along Y -> rotate -PI/2 to point along -Z, extra -0.35 to curl down
-    finger.rotation.x = -Math.PI / 2 - 0.35 - i * 0.02;
-    finger.position.set(fx, -0.016, -0.165 - i * 0.002);
+    orientAlong(finger, dir);
+
+    const base = new THREE.Vector3(fingerX[i], -0.010, -0.188);
+    finger.position.copy(base).addScaledVector(dir.normalize(), len / 2 + r * 0.8);
     g.add(finger);
   }
 
-  // Thumb on inner side
+  // Thumb (على الجهة الداخلية)
+  const thumbR = 0.0102;
+  const thumbLen = 0.036;
+  const thumbDir = new THREE.Vector3(-s * 0.62, -0.16, -0.77);
   const thumb = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.01, 0.042, 3, 6),
+    new THREE.CapsuleGeometry(thumbR, thumbLen, 4, 8),
     skinMat
   );
-  thumb.rotation.set(-Math.PI / 2 - 0.25, 0, -s * 0.55);
-  thumb.position.set(-s * 0.045, -0.012, -0.105);
+  orientAlong(thumb, thumbDir);
+  const thumbBase = new THREE.Vector3(-s * 0.036, -0.008, -0.118);
+  thumb.position.copy(thumbBase).addScaledVector(thumbDir.normalize(), thumbLen / 2 + thumbR * 0.8);
   g.add(thumb);
 
+  // Anchor للشيء المحمول
   const anchor = new THREE.Group();
-  const off = TUNING.heldItems.anchorOffset || { x: 0, y: -0.02, z: -0.16 };
+  const off = TUNING.heldItems?.anchorOffset || { x: 0, y: -0.005, z: -0.17 };
   anchor.position.set(off.x, off.y, off.z);
   g.add(anchor);
   g.userData.holdAnchor = anchor;
@@ -91,11 +111,12 @@ export class FPSHandsModule {
     this._opts = {
       ...TUNING.hands,
       ...options,
-      // pose أفضل افتراضياً
-      rightPos: { x: 0.22, y: -0.24, z: -0.34 },
-      leftPos:  { x: -0.22, y: -0.24, z: -0.34 },
-      rightRot: { x: 0.06, y: -0.18, z: -0.10 },
-      leftRot:  { x: 0.06, y: 0.18, z: 0.10 }
+      // مكان آمن: بعيد عن near plane (0.08 - 0.1) بكثير
+      rightPos: { x: 0.25, y: -0.24, z: -0.44 },
+      leftPos:  { x: -0.25, y: -0.24, z: -0.44 },
+      rightRot: { x: -0.10, y: -0.15, z: -0.06 },
+      leftRot:  { x: -0.10, y: 0.15, z: 0.06 },
+      scale: 1.0
     };
 
     if (camera.parent !== scene) {
@@ -106,15 +127,20 @@ export class FPSHandsModule {
     this.root.name = 'fps-hands-root';
     camera.add(this.root);
 
+    // إضاءة خفيفة جداً للكاميرا حتى ما تطلع الإيدين سودا أو برتقالية غريبة
+    this._fillLight = new THREE.PointLight('#fff2e0', 0.55, 1.4, 2);
+    this._fillLight.position.set(0, 0.12, -0.2);
+    this.root.add(this._fillLight);
+
     inventory.ensureMounted();
 
     this.skinMat = new THREE.MeshStandardMaterial({
-      color: this._opts.skinColor || '#e5b899',
-      roughness: this._opts.skinRoughness ?? 0.62,
-      metalness: 0.02
+      color: this._opts.skinColor || '#dfb295',
+      roughness: this._opts.skinRoughness ?? 0.65,
+      metalness: 0.0
     });
     this.sleeveMat = new THREE.MeshStandardMaterial({
-      color: this._opts.sleeveColor || '#1f2937',
+      color: this._opts.sleeveColor || '#1e293b',
       roughness: 0.88
     });
     this.cuffMat = new THREE.MeshStandardMaterial({
@@ -123,12 +149,12 @@ export class FPSHandsModule {
     });
 
     this.rightHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, true);
-    this.rightHand.scale.setScalar(this._opts.scale || 1);
+    this.rightHand.scale.setScalar(this._opts.scale);
     this.rightHand.position.set(this._opts.rightPos.x, this._opts.rightPos.y, this._opts.rightPos.z);
     this.rightHand.rotation.set(this._opts.rightRot.x, this._opts.rightRot.y, this._opts.rightRot.z);
 
     this.leftHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, false);
-    this.leftHand.scale.setScalar(this._opts.scale || 1);
+    this.leftHand.scale.setScalar(this._opts.scale);
     this.leftHand.position.set(this._opts.leftPos.x, this._opts.leftPos.y, this._opts.leftPos.z);
     this.leftHand.rotation.set(this._opts.leftRot.x, this._opts.leftRot.y, this._opts.leftRot.z);
 
@@ -221,7 +247,7 @@ export class FPSHandsModule {
 
     const bobFactor = moving ? Math.min(1, speed / 1.5) : 0;
     const y = Math.sin(bt) * (o.bobAmp || 0.014) * bobFactor;
-    const z = Math.abs(Math.cos(bt)) * 0.01 * bobFactor;
+    const z = Math.abs(Math.cos(bt)) * 0.009 * bobFactor;
 
     let swayTarget = 0;
     if (typeof state.yawDelta === 'number') {
@@ -230,18 +256,18 @@ export class FPSHandsModule {
     this._sway += (swayTarget - this._sway) * Math.min(1, dt * 8);
 
     this.rightHand.position.set(
-      this._rBasePos.x + this._sway * 0.02,
+      this._rBasePos.x + this._sway * 0.018,
       this._rBasePos.y + y,
       this._rBasePos.z + z
     );
     this.leftHand.position.set(
-      this._lBasePos.x + this._sway * 0.02,
+      this._lBasePos.x + this._sway * 0.018,
       this._lBasePos.y - y,
       this._lBasePos.z + z
     );
 
-    this.rightHand.rotation.z = this._rBaseRotZ + this._sway * 0.15;
-    this.leftHand.rotation.z = this._lBaseRotZ + this._sway * 0.15;
+    this.rightHand.rotation.z = this._rBaseRotZ + this._sway * 0.12;
+    this.leftHand.rotation.z = this._lBaseRotZ + this._sway * 0.12;
   }
 
   dispose() {
