@@ -1,12 +1,16 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { settingsSystem } from './SettingsSystem.js';
 
 class AudioAndPhoneSystem {
   constructor() {
     this._ctx = null;
+    this._sfxBus = null;
     this._ambientGain = null;
+    this._noiseBuffer = null;
     this._initialized = false;
     this._unsubs = [];
+    this._unlockHandler = null;
     this._phoneBtn = null;
     this._modal = null;
 
@@ -44,120 +48,215 @@ class AudioAndPhoneSystem {
     ];
   }
 
+  /* ---------------- volumes ---------------- */
+
+  _norm(v) {
+    if (typeof v !== 'number' || Number.isNaN(v)) return undefined;
+    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
+  }
+
   _getVolumes() {
-    const s = gameState.state.settings || {};
-    const master = typeof s.masterVolume === 'number' ? s.masterVolume : 0.8;
-    const sfx = typeof s.sfxVolume === 'number' ? s.sfxVolume : 0.8;
-    const music = typeof s.musicVolume === 'number' ? s.musicVolume : 0.4;
+    const a = gameState.state?.settings || {};
+    const b = settingsSystem?.settings || {};
+    const s = { ...a, ...b };
+
+    const master = this._norm(s.masterVolume ?? s.master ?? s.volumeMaster ?? s.volume) ?? 0.8;
+    const sfx = this._norm(s.sfxVolume ?? s.sfx ?? s.volumeSfx) ?? 0.8;
+    const music = this._norm(s.musicVolume ?? s.music ?? s.volumeMusic) ?? 0.5;
     const muted = Boolean(s.muted);
+
     return {
-      sfx: muted ? 0 : Math.max(0, Math.min(1, master * sfx)),
-      music: muted ? 0 : Math.max(0, Math.min(1, master * music))
+      sfx: muted ? 0 : master * sfx,
+      music: muted ? 0 : master * music
     };
   }
+
+  /* ---------------- audio context ---------------- */
 
   _ensureContext() {
     if (this._initialized) return this._ctx;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
-    this._ctx = new AudioCtx();
-    this._ambientGain = this._ctx.createGain();
+
+    try {
+      this._ctx = new AudioCtx();
+    } catch {
+      return null;
+    }
+    const ctx = this._ctx;
+
+    this._sfxBus = ctx.createGain();
+    this._sfxBus.gain.value = 1;
+    this._sfxBus.connect(ctx.destination);
+
+    this._ambientGain = ctx.createGain();
     this._ambientGain.gain.value = 0;
-    this._ambientGain.connect(this._ctx.destination);
-    this._startAmbientHum();
+    this._ambientGain.connect(ctx.destination);
+
+    // buffer ضجيج مشترك (ثانيتين)
+    const len = Math.floor(ctx.sampleRate * 2);
+    this._noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = this._noiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+
     this._initialized = true;
-    return this._ctx;
+    this._startAmbient();
+    return ctx;
   }
 
-  _startAmbientHum() {
-    if (!this._ctx || !this._ambientGain) return;
-    const osc = this._ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.value = 58;
-    const filter = this._ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 140;
-    osc.connect(filter);
-    filter.connect(this._ambientGain);
-    osc.start();
+  _resume() {
+    const ctx = this._ensureContext();
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx;
+  }
+
+  _startAmbient() {
+    const ctx = this._ctx;
+    if (!ctx) return;
+
+    // شارع بعيد: ضجيج مفلتر بشكل ناعم
+    const street = ctx.createBufferSource();
+    street.buffer = this._noiseBuffer;
+    street.loop = true;
+    const streetFilter = ctx.createBiquadFilter();
+    streetFilter.type = 'lowpass';
+    streetFilter.frequency.value = 520;
+    const streetGain = ctx.createGain();
+    streetGain.gain.value = 0.5;
+    street.connect(streetFilter);
+    streetFilter.connect(streetGain);
+    streetGain.connect(this._ambientGain);
+    street.start();
+
+    // طنين الثلاجة (يُسمع على السماعات لأنه بتردد أعلى)
+    const hum = ctx.createOscillator();
+    hum.type = 'sawtooth';
+    hum.frequency.value = 120;
+    const humFilter = ctx.createBiquadFilter();
+    humFilter.type = 'lowpass';
+    humFilter.frequency.value = 260;
+    const humGain = ctx.createGain();
+    humGain.gain.value = 0.12;
+    hum.connect(humFilter);
+    humFilter.connect(humGain);
+    humGain.connect(this._ambientGain);
+    hum.start();
+
     this.syncVolumes();
   }
 
   syncVolumes() {
+    if (!this._ctx || !this._ambientGain) return;
     const { music } = this._getVolumes();
-    if (this._ambientGain && this._ctx) {
-      this._ambientGain.gain.setTargetAtTime(music * 0.04, this._ctx.currentTime, 0.1);
-    }
+    this._ambientGain.gain.setTargetAtTime(music * 0.16, this._ctx.currentTime, 0.15);
+  }
+
+  /* ---------------- sound helpers ---------------- */
+
+  _noise(ctx, { when = 0, dur = 0.1, type = 'bandpass', freq = 800, q = 1, gain = 0.3, attack = 0.005, freqEnd = null }) {
+    const t0 = ctx.currentTime + when;
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.setValueAtTime(freq, t0);
+    if (freqEnd) filter.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
+    filter.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this._sfxBus);
+    src.start(t0, Math.random() * 1.5);
+    src.stop(t0 + dur + 0.05);
+  }
+
+  _tone(ctx, { when = 0, dur = 0.1, freq = 880, freqEnd = null, type = 'sine', gain = 0.2 }) {
+    const t0 = ctx.currentTime + when;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.0002, gain), t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(this._sfxBus);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
   }
 
   playTone(type = 'click') {
     const { sfx } = this._getVolumes();
     if (sfx <= 0) return;
-    const ctx = this._ensureContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const ctx = this._resume();
+    if (!ctx || !this._noiseBuffer) return;
 
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+    const v = Math.min(1, sfx);
 
-    if (type === 'step') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(115, now);
-      osc.frequency.exponentialRampToValueAtTime(55, now + 0.06);
-      gain.gain.setValueAtTime(0.08 * sfx, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.08);
-    } else if (type === 'typing') {
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(520 + Math.random() * 140, now);
-      gain.gain.setValueAtTime(0.03 * sfx, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.04);
-    } else if (type === 'shower') {
-      const bufferSize = ctx.sampleRate * 0.25;
-      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * 0.35;
-      const noise = ctx.createBufferSource();
-      noise.buffer = buffer;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.value = 1100;
-      gain.gain.setValueAtTime(0.14 * sfx, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-      noise.connect(filter);
-      filter.connect(gain);
-      gain.connect(ctx.destination);
-      noise.start(now);
-    } else {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(620, now);
-      gain.gain.setValueAtTime(0.06 * sfx, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.09);
+    switch (type) {
+      case 'step':
+        this._noise(ctx, { dur: 0.09, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.55 * v, attack: 0.004 });
+        this._noise(ctx, { dur: 0.05, freq: 1400, q: 1.2, gain: 0.12 * v, attack: 0.002 });
+        break;
+
+      case 'typing':
+        for (let i = 0; i < 14; i++) {
+          this._noise(ctx, {
+            when: i * 0.07 + Math.random() * 0.04,
+            dur: 0.03,
+            freq: 2200 + Math.random() * 900,
+            q: 2,
+            gain: 0.22 * v,
+            attack: 0.002
+          });
+        }
+        break;
+
+      case 'shower':
+        this._noise(ctx, { dur: 1.4, type: 'bandpass', freq: 2200, q: 0.5, gain: 0.35 * v, attack: 0.15 });
+        break;
+
+      case 'flush':
+        this._noise(ctx, { dur: 1.8, type: 'lowpass', freq: 1800, freqEnd: 300, q: 0.7, gain: 0.5 * v, attack: 0.2 });
+        break;
+
+      case 'fridge':
+        this._noise(ctx, { dur: 0.12, type: 'lowpass', freq: 500, q: 0.8, gain: 0.6 * v, attack: 0.003 });
+        this._noise(ctx, { when: 0.1, dur: 0.05, type: 'highpass', freq: 3000, q: 1, gain: 0.15 * v, attack: 0.002 });
+        break;
+
+      case 'door':
+        this._noise(ctx, { dur: 0.18, type: 'lowpass', freq: 700, q: 0.8, gain: 0.7 * v, attack: 0.004 });
+        this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
+        break;
+
+      default: // click
+        this._tone(ctx, { dur: 0.09, freq: 880, freqEnd: 760, type: 'sine', gain: 0.22 * v });
+        break;
     }
   }
+
+  /* ---------------- mount / unmount ---------------- */
 
   mount() {
     this.unmount();
     this._mountButton();
+
+    // فتح الصوت بأول لمسة (شرط المتصفح/الـ WebView)
+    this._unlockHandler = () => this._resume();
+    ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
+      window.addEventListener(ev, this._unlockHandler, { passive: true })
+    );
 
     let lastStepAt = 0;
     this._unsubs.push(
       eventBus.on('input:move', ({ x, y }) => {
         if (Math.hypot(x || 0, y || 0) > 0.25) {
           const now = performance.now();
-          if (now - lastStepAt > 380) {
+          if (now - lastStepAt > 420) {
             lastStepAt = now;
             this.playTone('step');
           }
@@ -166,12 +265,21 @@ class AudioAndPhoneSystem {
       eventBus.on('laptop:open', () => this.playTone('typing')),
       eventBus.on('interaction:trigger', (t) => {
         if (!t) return;
-        if (t.id === 'shower' || t.id === 'sink') this.playTone('shower');
-        else if (t.id === 'laptop') this.playTone('typing');
-        else this.playTone('click');
+        const map = {
+          shower: 'shower',
+          sink: 'shower',
+          toilet: 'flush',
+          fridge: 'fridge',
+          door: 'door'
+        };
+        if (t.id === 'laptop') return; // laptop:open بيشغّل صوت الكتابة
+        this.playTone(map[t.id] || 'click');
       }),
       eventBus.on('settings:changed', () => this.syncVolumes())
     );
+
+    // جهّز الصوت فوراً (إذا في تفاعل سابق بيشتغل مباشرة)
+    this._resume();
   }
 
   _mountButton() {
@@ -180,8 +288,8 @@ class AudioAndPhoneSystem {
     btn.textContent = '📱 الهاتف والميزانية';
     btn.style.cssText = `
       position: fixed;
-      bottom: 84px;
-      right: 170px;
+      top: 72px;
+      left: 14px;
       z-index: 42;
       padding: 8px 12px;
       border-radius: 999px;
@@ -269,6 +377,7 @@ class AudioAndPhoneSystem {
         if (p.needs) {
           p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 80) + choice.mood));
         }
+        this.playTone('click');
         eventBus.emit('hud:refresh');
         eventBus.emit('ui:toast', '📩 تم إرسال الرد');
         this.closeModal();
@@ -290,11 +399,19 @@ class AudioAndPhoneSystem {
   unmount() {
     this._unsubs.forEach((u) => u && u());
     this._unsubs = [];
+    if (this._unlockHandler) {
+      ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
+        window.removeEventListener(ev, this._unlockHandler)
+      );
+      this._unlockHandler = null;
+    }
     this.closeModal();
     this._phoneBtn?.remove();
     this._phoneBtn = null;
+    if (this._ambientGain && this._ctx) {
+      this._ambientGain.gain.setTargetAtTime(0, this._ctx.currentTime, 0.05);
+    }
   }
 }
 
 export const audioAndPhone = new AudioAndPhoneSystem();
-
