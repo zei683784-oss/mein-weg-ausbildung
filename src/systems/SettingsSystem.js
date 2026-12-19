@@ -22,6 +22,10 @@ class SettingsSystem {
     return { ...this._settings };
   }
 
+  get settings() {
+    return this._settings;
+  }
+
   get(key) {
     return this._settings[key];
   }
