@@ -35,6 +35,10 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Lock screen to Landscape
+        run: |
+          sed -i 's/android:name=".MainActivity"/android:name=".MainActivity" android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
+
       - name: Build Debug APK
         run: |
           cd android
