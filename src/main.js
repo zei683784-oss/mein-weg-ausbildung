@@ -37,11 +37,10 @@ class App {
   }
 
   async init() {
-        const loaded = await settingsSystem.load();
+    const loaded = await settingsSystem.load();
     const s = settingsSystem.settings || loaded || { language: 'de', graphicsQuality: 'medium', showFps: false };
     i18n.setLanguage(s.language || 'de');
     this._applyGraphicsSettings(s);
-    
 
     window.addEventListener('resize', () => this._onResize());
 
@@ -92,6 +91,14 @@ class App {
   }
 
   navigate(screen, options = {}) {
+    const aliases = { game: 'gameplay', play: 'gameplay', continue: 'gameplay', newgame: 'creation' };
+    screen = aliases[screen] || screen;
+
+    if (!['menu', 'settings', 'creation', 'gameplay'].includes(screen)) {
+      console.error('[App] Unknown screen:', screen);
+      screen = 'menu';
+    }
+
     this._clearActive();
 
     if (screen === 'menu') {
