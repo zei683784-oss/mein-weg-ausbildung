@@ -1,159 +1,164 @@
-import * as THREE from 'three';
-import './ui/styles.css';
+import { i18n } from '../systems/I18nSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
 
-import { eventBus } from './core/EventBus.js';
-import { settingsSystem } from './systems/SettingsSystem.js';
-import { i18n } from './systems/I18nSystem.js';
-import { BedroomScene } from './scenes/BedroomScene.js';
-import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
-import { MainMenu } from './ui/MainMenu.js';
-import { SettingsScreen } from './ui/SettingsScreen.js';
-import { CharacterCreation } from './ui/CharacterCreation.js';
-import { HUD } from './ui/HUD.js';
-import { feedback } from './ui/Feedback.js';
+export class MainMenu {
+  constructor(container) {
+    this.container = container;
+    this._mode = 'main'; // 'main' | 'load'
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+  }
 
-class App {
-  constructor() {
-    this.canvas = document.getElementById('game-canvas');
-    this.uiRoot = document.getElementById('ui-root');
+  async render() {
+    if (this._mode === 'load') {
+      await this._renderLoadMenu();
+      return;
+    }
 
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: this.canvas,
-      antialias: true,
-      powerPreference: 'high-performance'
+    const hasSave = await saveSystem.hasAnySave();
+    const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h1 class="title">${i18n.t('app.title')}</h1>
+          <p class="subtitle">${i18n.t('app.subtitle')}</p>
+          <div class="btn-stack">
+            ${
+              hasSave
+                ? `<button class="btn btn-primary" id="btn-continue">${i18n.t('menu.continue')}</button>`
+                : ''
+            }
+            <button class="btn ${hasSave ? '' : 'btn-primary'}" id="btn-new">${i18n.t('menu.newGame')}</button>
+            <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
+            <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
+          </div>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    const continueBtn = this.container.querySelector('#btn-continue');
+    if (continueBtn) {
+      continueBtn.addEventListener('click', async () => {
+        let slotNum =
+          typeof latestSlot === 'object' && latestSlot !== null
+            ? latestSlot.slot
+            : latestSlot;
+
+        if (slotNum === null || slotNum === undefined) {
+          const slots = await saveSystem.listSlots();
+          const firstValid = slots.find((s) => !s.empty);
+          slotNum = firstValid ? firstValid.slot : 1;
+        }
+
+        await this._loadAndStart(slotNum);
+      });
+    }
+
+    this.container.querySelector('#btn-new').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'creation' });
     });
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
 
-    this.activeScene = null;
-    this.activeUI = null;
-    this._lastTime = performance.now();
-
-    // FPS Counter
-    this._fpsEl = null;
-    this._fpsFrames = 0;
-    this._fpsLastUpdate = performance.now();
-  }
-
-  async init() {
-    const loaded = await settingsSystem.load();
-    const s = settingsSystem.settings || loaded || { language: 'de', graphicsQuality: 'medium', showFps: false };
-    i18n.setLanguage(s.language || 'de');
-    this._applyGraphicsSettings(s);
-
-    window.addEventListener('resize', () => this._onResize());
-
-    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s));
-
-    eventBus.on('ui:navigate', ({ screen, returnTo }) => {
-      this.navigate(screen, { returnTo });
+    this.container.querySelector('#btn-load').addEventListener('click', () => {
+      this._mode = 'load';
+      this.render();
     });
 
-    eventBus.on('creation:appearanceChanged', (appearance) => {
-      if (this.activeScene && typeof this.activeScene.updateAppearance === 'function') {
-        this.activeScene.updateAppearance(appearance);
+    this.container.querySelector('#btn-settings').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'settings', returnTo: 'menu' });
+    });
+  }
+
+  _showError(message) {
+    const el = this.container.querySelector('#menu-error');
+    if (!el) return;
+    el.style.display = 'block';
+    el.textContent = String(message);
+  }
+
+  async _loadAndStart(slot) {
+    try {
+      const ok = await saveSystem.load(slot);
+      if (ok === false) {
+        this._showError(
+          `Load failed (slot ${slot}). Save is empty or incompatible. Start a new game and save again.`
+        );
+        return;
       }
+      eventBus.emit('ui:navigate', { screen: 'gameplay' });
+    } catch (err) {
+      console.error('[MainMenu] load/navigate error:', err);
+      this._showError(`Error: ${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async _renderLoadMenu() {
+    const slots = await saveSystem.listSlots();
+
+    const slotsHtml = slots
+      .map((s) => {
+        if (s.empty) {
+          return `
+            <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+              <div>
+                <strong>${i18n.t('menu.slot', { slot: s.slot })}</strong>
+                <div style="font-size: 0.82rem; color: var(--text-muted);">${i18n.t('menu.emptySlot')}</div>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+            <div>
+              <strong>${s.playerName}</strong>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">
+                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" data-load="${s.slot}">${i18n.t('menu.continue')}</button>
+              <button class="btn btn-danger btn-sm" data-del="${s.slot}">${i18n.t('menu.delete')}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('menu.loadGame')}</h2>
+          <div style="margin: 14px 0 18px;">${slotsHtml}</div>
+          <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    this.container.querySelectorAll('[data-load]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-load'));
+        await this._loadAndStart(slot);
+      });
     });
 
-    feedback.start();
-    this.navigate('menu');
-    this._loop();
+    this.container.querySelectorAll('[data-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-del'));
+        await saveSystem.delete(slot);
+        this.render();
+      });
+    });
+
+    this.container.querySelector('#btn-back').addEventListener('click', () => {
+      this._mode = 'main';
+      this.render();
+    });
   }
 
-  _applyGraphicsSettings(settings) {
-    const quality = settings.graphicsQuality || 'medium';
-    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(window.devicePixelRatio, 2) : 1.5;
-    this.renderer.setPixelRatio(maxDpr);
-    this.renderer.shadowMap.enabled = quality !== 'low';
-
-    if (settings.showFps) {
-      if (!this._fpsEl) {
-        this._fpsEl = document.createElement('div');
-        this._fpsEl.className = 'fps-badge';
-        this._fpsEl.textContent = 'FPS: --';
-        document.body.appendChild(this._fpsEl);
-      }
-    } else if (this._fpsEl) {
-      this._fpsEl.remove();
-      this._fpsEl = null;
-    }
-  }
-
-  _clearActive() {
-    if (this.activeUI) {
-      this.activeUI.destroy();
-      this.activeUI = null;
-    }
-    if (this.activeScene) {
-      this.activeScene.dispose();
-      this.activeScene = null;
-    }
-  }
-
-  navigate(screen, options = {}) {
-    const aliases = { game: 'gameplay', play: 'gameplay', continue: 'gameplay', newgame: 'creation' };
-    screen = aliases[screen] || screen;
-
-    if (!['menu', 'settings', 'creation', 'gameplay'].includes(screen)) {
-      console.error('[App] Unknown screen:', screen);
-      screen = 'menu';
-    }
-
-    this._clearActive();
-
-    if (screen === 'menu') {
-      this.activeScene = new BedroomScene();
-      this.activeUI = new MainMenu(this.uiRoot);
-      this.activeUI.render();
-    } else if (screen === 'settings') {
-      this.activeScene = new BedroomScene();
-      this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
-      this.activeUI.render();
-    } else if (screen === 'creation') {
-      this.activeUI = new CharacterCreation(this.uiRoot);
-      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
-      this.activeUI.render();
-    } else if (screen === 'gameplay') {
-      this.activeScene = new BedroomScene();
-      this.activeUI = new HUD(this.uiRoot);
-      this.activeUI.render();
-    }
-  }
-
-  _onResize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.renderer.setSize(w, h);
-    if (this.activeScene) {
-      this.activeScene.onResize(w, h);
-    }
-  }
-
-  _loop() {
-    requestAnimationFrame(() => this._loop());
-
-    const now = performance.now();
-    const dt = Math.min((now - this._lastTime) / 1000, 0.1);
-    this._lastTime = now;
-
-    if (this.activeScene) {
-      this.activeScene.update(dt);
-      this.renderer.render(this.activeScene.scene, this.activeScene.camera);
-    }
-
-    if (this._fpsEl) {
-      this._fpsFrames++;
-      if (now - this._fpsLastUpdate >= 500) {
-        const fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastUpdate));
-        this._fpsEl.textContent = `FPS: ${fps}`;
-        this._fpsFrames = 0;
-        this._fpsLastUpdate = now;
-      }
-    }
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
   }
 }
-
-const app = new App();
-app.init();
