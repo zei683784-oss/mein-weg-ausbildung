@@ -1,10 +1,27 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   createWoodTexture,
   createPlasterTexture,
   createFabricTexture
 } from '../assets/ProceduralTextures.js';
+
+const PI = Math.PI;
+const H = 2.8;
+
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const rbox = (w, h, d, r = 0.012) => new RoundedBoxGeometry(w, h, d, 2, r);
+const cyl = (rt, rb, h, s = 16) => new THREE.CylinderGeometry(rt, rb, h, s);
+const sph = (r, ws = 12, hs = 10) => new THREE.SphereGeometry(r, ws, hs);
+
+function makeRng(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
+}
 
 export class ApartmentModule {
   constructor(scene, texturesSink = []) {
@@ -22,104 +39,293 @@ export class ApartmentModule {
     this._mats = {};
     this._buildMaterials();
     this._buildLayout();
-    this._buildRoomsAndFurniture();
+    this._buildMainRoom();
+    this._buildKitchen();
+    this._buildBathroom();
+    this._buildFlur();
     this._buildLifeDetails();
+    this._buildLights();
+    this._mergeStatics();
     this._registerInteractables();
   }
 
+  /* ------------------------------------------------------------------ */
+  /*  Helpers                                                            */
+  /* ------------------------------------------------------------------ */
+
   _trackTex(tex) {
-    if (tex && Array.isArray(this._textures)) {
-      this._textures.push(tex);
-    }
+    if (tex && Array.isArray(this._textures)) this._textures.push(tex);
     return tex;
   }
 
-  _buildMaterials() {
-    const woodFloor = this._trackTex(createWoodTexture('#c49a6c', '#9c7248', 5, 5));
-    const oakTex = this._trackTex(createWoodTexture('#b08354', '#875f36', 2, 2));
-    const plaster = this._trackTex(createPlasterTexture('#ebe6dc', 3, 3));
-    const rugTex = this._trackTex(createFabricTexture('#d6d3d1', '#a8a29e', 4, 4));
-    const beddingTex = this._trackTex(createFabricTexture('#cbd5e1', '#94a3b8', 3, 3));
-    const fabricGreyTex = this._trackTex(createFabricTexture('#64748b', '#475569', 2, 2));
+  _canvasTex(w, h, draw, repeat = false) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return this._trackTex(t);
+  }
 
-    this._mats = {
-      floor: new THREE.MeshStandardMaterial({ map: woodFloor, roughness: 0.68, metalness: 0.02 }),
-      tile: new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.35, metalness: 0.05 }),
-      wall: new THREE.MeshStandardMaterial({ map: plaster, roughness: 0.92 }),
-      ceiling: new THREE.MeshStandardMaterial({ color: '#f5f2eb', roughness: 0.95 }),
-      trim: new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.5 }),
-      oak: new THREE.MeshStandardMaterial({ map: oakTex, roughness: 0.62 }),
-      darkMetal: new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.4, metalness: 0.55 }),
-      chrome: new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.22, metalness: 0.8 }),
-      rugLight: new THREE.MeshStandardMaterial({ map: rugTex, roughness: 0.95 }),
-      bedding: new THREE.MeshStandardMaterial({ map: beddingTex, roughness: 0.9 }),
-      sheet: new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.88 }),
-      chairFabric: new THREE.MeshStandardMaterial({ map: fabricGreyTex, roughness: 0.86 }),
-      ceramic: new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.18 }),
-      glass: new THREE.MeshStandardMaterial({
-        color: '#bae6fd',
-        transparent: true,
-        opacity: 0.22,
-        roughness: 0.05
-      }),
-      plant: new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.72 }),
-      binGreen: new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.6 }),
-      binYellow: new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.6 }),
-      binBlack: new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.65 })
-    };
+  _drawCode(g, seed) {
+    const rnd = makeRng(seed);
+    g.fillStyle = '#0b1220';
+    g.fillRect(0, 0, 256, 160);
+    g.fillStyle = '#111c33';
+    g.fillRect(0, 0, 256, 14);
+    ['#ef4444', '#eab308', '#22c55e'].forEach((c, i) => {
+      g.fillStyle = c;
+      g.beginPath();
+      g.arc(9 + i * 11, 7, 3, 0, PI * 2);
+      g.fill();
+    });
+    g.fillStyle = '#0f1a2e';
+    g.fillRect(0, 14, 22, 146);
+    const cols = ['#60a5fa', '#a78bfa', '#34d399', '#fbbf24', '#e5e7eb', '#f472b6'];
+    for (let i = 0; i < 11; i++) {
+      g.fillStyle = '#334155';
+      g.fillRect(6, 24 + i * 12, 9, 4);
+      let x = 30 + Math.floor(rnd() * 3) * 12;
+      const parts = 1 + Math.floor(rnd() * 3);
+      for (let k = 0; k < parts; k++) {
+        const w = 16 + Math.floor(rnd() * 56);
+        g.fillStyle = cols[Math.floor(rnd() * cols.length)];
+        g.fillRect(x, 24 + i * 12, w, 5);
+        x += w + 6;
+      }
+    }
+  }
+
+  _group(x, y, z, ry = 0, dynamic = false) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    g.rotation.y = ry;
+    if (dynamic) g.userData.dynamic = true;
+    this.group.add(g);
+    return g;
   }
 
   _addBox(geo, mat, pos, rot = null, cast = true, receive = true, parent = this.group) {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(pos[0], pos[1], pos[2]);
     if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
-    mesh.castShadow = cast;
+    geo.computeBoundingSphere();
+    // الأشياء الصغيرة ما بترمي ظل (أداء أفضل)
+    mesh.castShadow = cast && geo.boundingSphere.radius > 0.12;
     mesh.receiveShadow = receive;
     parent.add(mesh);
     return mesh;
+  }
+
+  _put(geo, mat, x, y, z, parent = this.group, rot = null, cast = true, receive = true) {
+    return this._addBox(geo, mat, [x, y, z], rot, cast, receive, parent);
   }
 
   _addObstacle(minX, maxX, minZ, maxZ) {
     this.obstacles.push({ minX, maxX, minZ, maxZ });
   }
 
+  _scaleUV(geo, su, sv) {
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+    uv.needsUpdate = true;
+  }
+
+  _tileFloor(w, d, x, z) {
+    const geo = new THREE.PlaneGeometry(w, d);
+    this._scaleUV(geo, w / 0.45, d / 0.45);
+    this._addBox(geo, this._mats.tile, [x, 0.006, z], [-PI / 2, 0, 0], false, true);
+  }
+
+  _tilePanel(w, h, x, y, z, ry) {
+    const geo = new THREE.PlaneGeometry(w, h);
+    this._scaleUV(geo, w / 0.3, h / 0.3);
+    this._addBox(geo, this._mats.wallTile, [x, y, z], [0, ry, 0], false, true);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Materials                                                          */
+  /* ------------------------------------------------------------------ */
+
+  _buildMaterials() {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
+
+    const woodFloor = this._trackTex(createWoodTexture('#c8a073', '#a07a4e', 5, 5));
+    const oakTex = this._trackTex(createWoodTexture('#b08354', '#875f36', 2, 2));
+    const plaster = this._trackTex(createPlasterTexture('#ece7dd', 3, 3));
+    const rugTex = this._trackTex(createFabricTexture('#d6d3d1', '#a8a29e', 4, 4));
+    const beddingTex = this._trackTex(createFabricTexture('#94a3b8', '#64748b', 3, 3));
+    const chairTex = this._trackTex(createFabricTexture('#64748b', '#475569', 2, 2));
+    const curtainTex = this._trackTex(createFabricTexture('#eadfcb', '#d8c8ae', 2, 3));
+
+    const tileTex = this._canvasTex(128, 128, (g, w, h) => {
+      g.fillStyle = '#c3ccd5';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#f4f7fa';
+      g.fillRect(3, 3, w - 6, h - 6);
+      g.fillStyle = 'rgba(255,255,255,0.7)';
+      g.fillRect(3, 3, w - 6, 8);
+    }, true);
+
+    const codeTex = this._canvasTex(256, 160, (g) => this._drawCode(g, 3));
+    const codeTex2 = this._canvasTex(256, 160, (g) => this._drawCode(g, 11));
+
+    const posterTex = this._canvasTex(256, 340, (g, w, h) => {
+      const gr = g.createLinearGradient(0, 0, w, h);
+      gr.addColorStop(0, '#1e3a8a');
+      gr.addColorStop(1, '#7c3aed');
+      g.fillStyle = gr;
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#f8fafc';
+      g.textAlign = 'center';
+      g.font = 'bold 70px monospace';
+      g.fillText('</>', w / 2, h * 0.46);
+      g.font = 'bold 20px sans-serif';
+      g.fillText('FACHINFORMATIKER', w / 2, h * 0.62);
+      g.fillStyle = 'rgba(255,255,255,0.35)';
+      for (let i = 0; i < 4; i++) g.fillRect(40, h * 0.72 + i * 14, 120 + (i % 2) * 50, 5);
+    });
+
+    const calendarTex = this._canvasTex(200, 240, (g, w, h) => {
+      g.fillStyle = '#f8fafc';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#dc2626';
+      g.fillRect(0, 0, w, 44);
+      g.fillStyle = '#ffffff';
+      g.textAlign = 'center';
+      g.font = 'bold 22px sans-serif';
+      g.fillText('SEP 2026', w / 2, 30);
+      g.fillStyle = '#334155';
+      g.font = '14px sans-serif';
+      const cw = w / 7;
+      for (let d = 1; d <= 30; d++) {
+        const pos = d; // 01.09.2026 = Dienstag
+        const col = pos % 7;
+        const row = Math.floor(pos / 7);
+        g.fillText(String(d), (col + 0.5) * cw, 74 + row * 32);
+      }
+      g.strokeStyle = '#dc2626';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.arc(1.5 * cw, 69, 12, 0, PI * 2);
+      g.stroke();
+    });
+
+    this._mats = {
+      floor: S({ map: woodFloor, roughness: 0.66, metalness: 0.02 }),
+      tile: S({ map: tileTex, roughness: 0.28, metalness: 0.05 }),
+      wallTile: S({ map: tileTex, roughness: 0.3 }),
+      wall: S({ map: plaster, roughness: 0.92 }),
+      ceiling: S({ color: '#f5f2eb', roughness: 0.95 }),
+      trim: S({ color: '#f8fafc', roughness: 0.5 }),
+      oak: S({ map: oakTex, roughness: 0.62 }),
+      oakDark: S({ color: '#8a6238', roughness: 0.7 }),
+      darkMetal: S({ color: '#1f2937', roughness: 0.4, metalness: 0.55 }),
+      chrome: S({ color: '#cbd5e1', roughness: 0.22, metalness: 0.8 }),
+      black: S({ color: '#111827', roughness: 0.5 }),
+      plastic: S({ color: '#1e293b', roughness: 0.55 }),
+      rugLight: S({ map: rugTex, roughness: 0.95 }),
+      rugInner: S({ color: '#e7e2d9', roughness: 0.95 }),
+      rugBorder: S({ color: '#94a3b8', roughness: 0.95 }),
+      bedding: S({ map: beddingTex, roughness: 0.9 }),
+      sheet: S({ color: '#f1f5f9', roughness: 0.88 }),
+      pillow: S({ color: '#ffffff', roughness: 0.9 }),
+      blanket: S({ color: '#d97706', roughness: 0.92 }),
+      chairFabric: S({ map: chairTex, roughness: 0.86 }),
+      hoodie: S({ color: '#475569', roughness: 0.9 }),
+      curtain: S({ map: curtainTex, roughness: 0.95 }),
+      ceramic: S({ color: '#ffffff', roughness: 0.18 }),
+      glass: S({ color: '#bae6fd', transparent: true, opacity: 0.22, roughness: 0.05 }),
+      plant: S({ color: '#22c55e', roughness: 0.72 }),
+      leafA: S({ color: '#16a34a', roughness: 0.7 }),
+      leafB: S({ color: '#15803d', roughness: 0.7 }),
+      terracotta: S({ color: '#c2410c', roughness: 0.8 }),
+      soil: S({ color: '#3f2d1d', roughness: 1 }),
+      binGreen: S({ color: '#16a34a', roughness: 0.6 }),
+      binYellow: S({ color: '#eab308', roughness: 0.6 }),
+      binBlack: S({ color: '#334155', roughness: 0.65 }),
+      cabinet: S({ color: '#f1efe9', roughness: 0.5 }),
+      cabinetDark: S({ color: '#d6d3d1', roughness: 0.55 }),
+      worktop: S({ color: '#52525b', roughness: 0.35 }),
+      appliance: S({ color: '#e5e7eb', roughness: 0.3, metalness: 0.15 }),
+      ovenGlass: S({ color: '#0b1020', roughness: 0.1, metalness: 0.3 }),
+      hobRing: S({ color: '#71717a', roughness: 0.4, metalness: 0.4 }),
+      fridgeInside: S({ color: '#f1f5f9', roughness: 0.6 }),
+      mirror: S({ color: '#dbeafe', roughness: 0.04, metalness: 0.9 }),
+      towel: S({ color: '#e0f2fe', roughness: 0.95 }),
+      towelBlue: S({ color: '#38bdf8', roughness: 0.95 }),
+      bathMat: S({ color: '#94a3b8', roughness: 0.95 }),
+      basket: S({ color: '#a8a29e', roughness: 0.9 }),
+      jacket: S({ color: '#334155', roughness: 0.85 }),
+      sneakerWhite: S({ color: '#f8fafc', roughness: 0.6 }),
+      sneakerRed: S({ color: '#dc2626', roughness: 0.6 }),
+      sneakerBlue: S({ color: '#2563eb', roughness: 0.6 }),
+      backpack: S({ color: '#1f2937', roughness: 0.85 }),
+      backpack2: S({ color: '#374151', roughness: 0.85 }),
+      bottleBlue: S({ color: '#38bdf8', roughness: 0.4 }),
+      bottleGreen: S({ color: '#22c55e', roughness: 0.4 }),
+      fruitRed: S({ color: '#dc2626', roughness: 0.5 }),
+      paper: S({ color: '#f8fafc', roughness: 0.9 }),
+      clockFace: S({ color: '#ffffff', roughness: 0.6 }),
+      poster: S({ map: posterTex, roughness: 0.7 }),
+      calendar: S({ map: calendarTex, roughness: 0.8 }),
+      screen: new THREE.MeshBasicMaterial({ map: codeTex }),
+      screenLaptop: new THREE.MeshBasicMaterial({ map: codeTex2 }),
+      bulb: S({ color: '#fef08a', emissive: '#facc15', emissiveIntensity: 1.2 }),
+      lampShade: S({ color: '#334155', roughness: 0.4, metalness: 0.5 }),
+      led: S({ color: '#fff7e6', emissive: '#fff1d6', emissiveIntensity: 0.9 }),
+      ledRed: S({ color: '#450a0a', emissive: '#ef4444', emissiveIntensity: 1.2 }),
+      ledBlue: S({ color: '#082f49', emissive: '#38bdf8', emissiveIntensity: 1.3 })
+    };
+
+    ['#dc2626', '#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0f766e', '#e11d48', '#475569'].forEach(
+      (c, i) => {
+        this._mats[`book${i}`] = S({ color: c, roughness: 0.8 });
+      }
+    );
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Layout: floors, walls, door, window                                */
+  /* ------------------------------------------------------------------ */
+
   _buildLayout() {
-    // Apartment bounds: X in [-3.4, 3.4] (6.8m), Z in [-3.4, 3.6] (7.0m), H = 2.8m
-    const H = 2.8;
+    const M = this._mats;
 
-    // Main wood floor
-    this._addBox(new THREE.PlaneGeometry(7.2, 7.4), this._mats.floor, [0, 0, 0.1], [-Math.PI / 2, 0, 0], false, true);
-
-    // Kitchen & Bathroom tile overlays
-    this._addBox(new THREE.PlaneGeometry(2.8, 3.2), this._mats.tile, [2.0, 0.004, 1.9], [-Math.PI / 2, 0, 0], false, true);
-    this._addBox(new THREE.PlaneGeometry(2.4, 2.8), this._mats.tile, [-2.2, 0.004, 2.1], [-Math.PI / 2, 0, 0], false, true);
+    // Floors
+    this._addBox(new THREE.PlaneGeometry(7.2, 7.4), M.floor, [0, 0, 0.1], [-PI / 2, 0, 0], false, true);
+    this._tileFloor(2.51, 3.38, 2.125, 1.89); // Küche
+    this._tileFloor(2.26, 2.86, -2.25, 2.15); // Bad
 
     // Ceiling
-    this._addBox(new THREE.PlaneGeometry(7.2, 7.4), this._mats.ceiling, [0, H, 0.1], [Math.PI / 2, 0, 0], false, false);
+    this._addBox(new THREE.PlaneGeometry(7.2, 7.4), M.ceiling, [0, H, 0.1], [PI / 2, 0, 0], false, false);
 
     // Outer walls
-    this._addBox(new THREE.BoxGeometry(0.14, H, 7.2), this._mats.wall, [-3.45, H / 2, 0.1]);
-    this._addBox(new THREE.BoxGeometry(0.14, H, 7.2), this._mats.wall, [3.45, H / 2, 0.1]);
-    this._addBox(new THREE.BoxGeometry(7.04, H, 0.14), this._mats.wall, [0, H / 2, 3.65]);
+    this._addBox(box(0.14, H, 7.2), M.wall, [-3.45, H / 2, 0.1]);
+    this._addBox(box(0.14, H, 7.2), M.wall, [3.45, H / 2, 0.1]);
+    this._addBox(box(7.04, H, 0.14), M.wall, [0, H / 2, 3.65]);
 
-    // Back wall with window opening (Main Room)
-    this._addBox(new THREE.BoxGeometry(2.65, H, 0.16), this._mats.wall, [-2.12, H / 2, -3.45]);
-    this._addBox(new THREE.BoxGeometry(2.65, H, 0.16), this._mats.wall, [2.12, H / 2, -3.45]);
-    this._addBox(new THREE.BoxGeometry(1.6, 1.05, 0.16), this._mats.wall, [0, 0.525, -3.45]);
-    this._addBox(new THREE.BoxGeometry(1.6, 0.45, 0.16), this._mats.wall, [0, 2.575, -3.45]);
+    // Back wall with window opening
+    this._addBox(box(2.65, H, 0.16), M.wall, [-2.12, H / 2, -3.45]);
+    this._addBox(box(2.65, H, 0.16), M.wall, [2.12, H / 2, -3.45]);
+    this._addBox(box(1.6, 1.05, 0.16), M.wall, [0, 0.525, -3.45]);
+    this._addBox(box(1.6, 0.45, 0.16), M.wall, [0, 2.575, -3.45]);
 
-    // Inner partition: Kitchen (right-front) & Flur doorway
-    this._addBox(new THREE.BoxGeometry(0.14, H, 1.6), this._mats.wall, [0.8, H / 2, 0.7]);
-    this._addBox(new THREE.BoxGeometry(0.14, H, 0.8), this._mats.wall, [0.8, H / 2, 3.2]);
-    this._addBox(new THREE.BoxGeometry(0.14, 0.65, 1.3), this._mats.wall, [0.8, 2.475, 2.15]);
+    // Kitchen partition (with doorway)
+    this._addBox(box(0.14, H, 1.6), M.wall, [0.8, H / 2, 0.7]);
+    this._addBox(box(0.14, H, 0.8), M.wall, [0.8, H / 2, 3.2]);
+    this._addBox(box(0.14, 0.65, 1.3), M.wall, [0.8, 2.475, 2.15]);
 
-    // Inner partition: Badezimmer (left-front) with doorway
-    this._addBox(new THREE.BoxGeometry(2.4, H, 0.14), this._mats.wall, [-2.2, H / 2, 0.65]);
-    this._addBox(new THREE.BoxGeometry(0.14, H, 1.4), this._mats.wall, [-1.05, H / 2, 1.35]);
-    this._addBox(new THREE.BoxGeometry(0.14, H, 0.5), this._mats.wall, [-1.05, H / 2, 3.35]);
-    this._addBox(new THREE.BoxGeometry(0.14, 0.65, 1.2), this._mats.wall, [-1.05, 2.475, 2.5]);
+    // Bathroom partition (with doorway)
+    this._addBox(box(2.4, H, 0.14), M.wall, [-2.2, H / 2, 0.65]);
+    this._addBox(box(0.14, H, 1.4), M.wall, [-1.05, H / 2, 1.35]);
+    this._addBox(box(0.14, H, 0.5), M.wall, [-1.05, H / 2, 3.35]);
+    this._addBox(box(0.14, 0.65, 1.2), M.wall, [-1.05, 2.475, 2.5]);
 
-    // Wall collision boxes (with doorway gaps)
+    // Collision (walls)
     this._addObstacle(-3.6, -3.28, -3.6, 3.8);
     this._addObstacle(3.28, 3.6, -3.6, 3.8);
     this._addObstacle(-3.6, 3.6, -3.6, -3.28);
@@ -130,178 +336,564 @@ export class ApartmentModule {
     this._addObstacle(-1.15, -0.95, 0.65, 2.05);
     this._addObstacle(-1.15, -0.95, 3.1, 3.6);
 
-    // Front Door (Flur)
-    this._addBox(new THREE.BoxGeometry(0.95, 2.12, 0.08), this._mats.oak, [0, 1.06, 3.55]);
-    this._addBox(new THREE.BoxGeometry(0.14, 0.03, 0.08), this._mats.chrome, [-0.36, 1.02, 3.49]);
+    // Skirting boards
+    const skirt = (x, z, w, d) => this._addBox(box(w, 0.09, d), M.trim, [x, 0.045, z], null, false, true);
+    skirt(-2.1, -3.355, 2.56, 0.03);
+    skirt(2.1, -3.355, 2.56, 0.03);
+    skirt(-3.365, -1.325, 0.03, 4.09);
+    skirt(3.365, 0.105, 0.03, 6.95);
 
-    // Window frame & hinged sash
-    const winGroup = new THREE.Group();
-    winGroup.position.set(0, 1.7, -3.45);
-    this._addBox(new THREE.BoxGeometry(1.64, 0.07, 0.2), this._mats.trim, [0, 0.65, 0], null, true, true, winGroup);
-    this._addBox(new THREE.BoxGeometry(1.72, 0.06, 0.28), this._mats.trim, [0, -0.65, 0.05], null, true, true, winGroup);
-    this._addBox(new THREE.BoxGeometry(0.07, 1.32, 0.2), this._mats.trim, [-0.79, 0, 0], null, true, true, winGroup);
-    this._addBox(new THREE.BoxGeometry(0.07, 1.32, 0.2), this._mats.trim, [0.79, 0, 0], null, true, true, winGroup);
+    // Front door with frame
+    const dx = -0.15;
+    const dz = 3.545;
+    this._put(box(1.0, 0.06, 0.1), M.trim, dx, 2.13, dz);
+    [-0.48, 0.48].forEach((s) => this._put(box(0.06, 2.1, 0.1), M.trim, dx + s, 1.05, dz));
+    this._put(rbox(0.9, 2.08, 0.05), M.oak, dx, 1.04, dz);
+    this._put(rbox(0.62, 0.8, 0.012, 0.004), M.oakDark, dx, 0.6, dz - 0.03);
+    this._put(rbox(0.62, 0.8, 0.012, 0.004), M.oakDark, dx, 1.5, dz - 0.03);
+    this._put(box(0.12, 0.02, 0.03), M.chrome, dx + 0.33, 1.0, dz - 0.045);
+    this._put(cyl(0.025, 0.025, 0.012, 12), M.chrome, dx + 0.36, 1.0, dz - 0.03, this.group, [PI / 2, 0, 0]);
+    this._put(cyl(0.012, 0.012, 0.01, 10), M.chrome, dx, 1.72, dz - 0.03, this.group, [PI / 2, 0, 0]);
+
+    // Window frame
+    const win = new THREE.Group();
+    win.position.set(0, 1.7, -3.45);
+    this.group.add(win);
+    this._put(box(1.64, 0.07, 0.2), M.trim, 0, 0.65, 0, win);
+    this._put(box(1.72, 0.06, 0.28), M.trim, 0, -0.65, 0.05, win);
+    this._put(box(0.07, 1.32, 0.2), M.trim, -0.79, 0, 0, win);
+    this._put(box(0.07, 1.32, 0.2), M.trim, 0.79, 0, 0, win);
+
+    // Sash (hinged on the left)
     this._windowSash = new THREE.Group();
     this._windowSash.position.set(-0.74, 0, 0);
-    this._addBox(new THREE.BoxGeometry(1.48, 1.22, 0.04), this._mats.glass, [0.74, 0, 0], null, false, false, this._windowSash);
-    winGroup.add(this._windowSash);
-    this.group.add(winGroup);
+    this._windowSash.userData.dynamic = true;
+    win.add(this._windowSash);
+    const sw = 1.48;
+    const sh = 1.22;
+    this._put(box(sw, 0.05, 0.05), M.trim, 0.74, sh / 2 - 0.025, 0, this._windowSash);
+    this._put(box(sw, 0.05, 0.05), M.trim, 0.74, -sh / 2 + 0.025, 0, this._windowSash);
+    this._put(box(0.05, sh, 0.05), M.trim, 0.025, 0, 0, this._windowSash);
+    this._put(box(0.05, sh, 0.05), M.trim, sw - 0.025, 0, 0, this._windowSash);
+    this._put(box(0.04, sh, 0.04), M.trim, 0.74, 0, 0, this._windowSash);
+    this._put(box(sw - 0.08, sh - 0.08, 0.01), M.glass, 0.74, 0, 0, this._windowSash, null, false, false);
+    this._put(box(0.02, 0.11, 0.03), M.chrome, sw - 0.1, -0.05, 0.04, this._windowSash);
   }
 
-  _buildRoomsAndFurniture() {
-    // Light grey/beige rug in main room
-    this._addBox(new RoundedBoxGeometry(2.4, 0.025, 1.8, 2, 0.01), this._mats.rugLight, [-0.3, 0.012, -0.75], null, false, true);
+  /* ------------------------------------------------------------------ */
+  /*  Main room (bedroom + office corner)                                */
+  /* ------------------------------------------------------------------ */
+
+  _buildMainRoom() {
+    const M = this._mats;
+    const rng = makeRng(42);
+
+    // Rug
+    this._put(rbox(2.4, 0.022, 1.8, 0.01), M.rugLight, -0.3, 0.011, -0.75, this.group, null, false, true);
+    this._put(rbox(2.06, 0.006, 1.46, 0.003), M.rugInner, -0.3, 0.024, -0.75, this.group, null, false, true);
+    [-0.7, 0.7].forEach((dx) =>
+      this._put(box(0.05, 0.008, 1.46), M.rugBorder, -0.3 + dx, 0.027, -0.75, this.group, null, false, true)
+    );
 
     // Bed
-    const bed = new THREE.Group();
-    bed.position.set(-2.15, 0, -1.75);
-    this._addBox(new RoundedBoxGeometry(1.3, 0.26, 2.1, 3, 0.03), this._mats.oak, [0, 0.22, 0], null, true, true, bed);
-    this._addBox(new RoundedBoxGeometry(1.3, 0.9, 0.09, 3, 0.025), this._mats.oak, [0, 0.56, -1.0], null, true, true, bed);
-    this._addBox(new RoundedBoxGeometry(1.2, 0.2, 1.98, 4, 0.05), this._mats.sheet, [0, 0.42, 0.02], null, true, true, bed);
-    this._addBox(new RoundedBoxGeometry(1.24, 0.14, 1.35, 4, 0.06), this._mats.bedding, [0, 0.49, 0.34], null, true, true, bed);
-    this._addBox(new RoundedBoxGeometry(0.72, 0.14, 0.42, 4, 0.06), this._mats.sheet, [0, 0.56, -0.72], [0.14, 0, 0], true, true, bed);
-    this.group.add(bed);
-    this._addObstacle(-2.85, -1.45, -2.85, -0.65);
+    const bed = this._group(-2.15, 0, -2.28);
+    [-0.6, 0.6].forEach((sx) =>
+      [-0.98, 0.98].forEach((sz) => this._put(box(0.06, 0.14, 0.06), M.oakDark, sx, 0.07, sz, bed))
+    );
+    [-0.625, 0.625].forEach((sx) => this._put(rbox(0.05, 0.2, 2.0), M.oak, sx, 0.24, 0, bed));
+    this._put(box(1.2, 0.04, 1.96), M.oakDark, 0, 0.27, 0, bed);
+    this._put(rbox(1.32, 0.95, 0.07), M.oak, 0, 0.55, -1.015, bed);
+    this._put(rbox(1.32, 0.42, 0.06), M.oak, 0, 0.33, 1.015, bed);
+    this._put(rbox(1.2, 0.2, 1.94, 0.05), M.sheet, 0, 0.39, 0, bed);
+    this._put(rbox(1.26, 0.12, 1.35, 0.05), M.bedding, 0, 0.52, 0.3, bed);
+    [-0.15, 0.2, 0.55].forEach((z) =>
+      this._put(cyl(0.035, 0.035, 1.18, 8), M.bedding, 0, 0.6, z, bed, [0, 0, PI / 2])
+    );
+    this._put(rbox(1.22, 0.05, 0.26, 0.02), M.sheet, 0, 0.595, -0.38, bed);
+    [-0.3, 0.3].forEach((px, i) =>
+      this._put(rbox(0.5, 0.13, 0.34, 0.06), M.pillow, px, 0.56, -0.72, bed, [0.1, i ? 0.04 : -0.04, 0])
+    );
+    this._put(rbox(1.02, 0.035, 0.42), M.blanket, 0.05, 0.62, 0.82, bed, [0, 0.05, 0]);
+    this._addObstacle(-3.4, -1.45, -3.4, -1.15);
+
+    // Nightstand + alarm clock + water glass
+    this._put(rbox(0.42, 0.5, 0.4), M.oak, -3.12, 0.25, -3.05);
+    this._put(box(0.36, 0.17, 0.01), M.oakDark, -3.12, 0.38, -2.845);
+    this._put(box(0.36, 0.17, 0.01), M.oakDark, -3.12, 0.17, -2.845);
+    this._put(sph(0.015, 8, 6), M.chrome, -3.12, 0.38, -2.835);
+    this._put(sph(0.015, 8, 6), M.chrome, -3.12, 0.17, -2.835);
+    this._put(rbox(0.11, 0.075, 0.05, 0.01), M.black, -3.05, 0.5375, -3.05);
+    this._put(box(0.07, 0.03, 0.005), M.ledRed, -3.05, 0.545, -3.024);
+    this._put(cyl(0.035, 0.03, 0.1, 12), M.glass, -3.22, 0.55, -2.95, this.group, null, false, false);
 
     // Wardrobe
-    this._addBox(new RoundedBoxGeometry(1.2, 2.1, 0.62, 3, 0.02), this._mats.oak, [2.45, 1.05, -2.9]);
-    this._addObstacle(1.8, 3.1, -3.25, -2.55);
+    this._put(rbox(1.2, 2.1, 0.62, 0.02), M.oakDark, 2.7, 1.05, -2.9);
+    [-0.2975, 0.2975].forEach((dx) => this._put(rbox(0.585, 1.98, 0.02, 0.008), M.oak, 2.7 + dx, 1.05, -2.58));
+    [-0.05, 0.05].forEach((dx) => this._put(box(0.018, 0.3, 0.025), M.chrome, 2.7 + dx, 1.0, -2.555));
+    this._put(box(1.26, 0.05, 0.68), M.oak, 2.7, 2.125, -2.9);
+    this._addObstacle(2.05, 3.35, -3.25, -2.55);
 
-    // Desk + Monitor + Laptop + Lamp
-    const desk = new THREE.Group();
-    desk.position.set(2.75, 0, -1.15);
-    desk.rotation.y = -Math.PI / 2;
-    this._addBox(new RoundedBoxGeometry(1.65, 0.06, 0.76, 3, 0.02), this._mats.oak, [0, 0.75, 0], null, true, true, desk);
-    this._addBox(new RoundedBoxGeometry(0.44, 0.72, 0.68, 2, 0.02), this._mats.oak, [0.56, 0.36, 0], null, true, true, desk);
-    this._addBox(new RoundedBoxGeometry(0.66, 0.38, 0.035, 2, 0.01), this._mats.darkMetal, [0.16, 1.08, -0.18], null, true, true, desk);
-    this._addBox(new RoundedBoxGeometry(0.36, 0.018, 0.25, 2, 0.006), this._mats.chrome, [-0.36, 0.79, -0.02], [0, 0.25, 0], true, true, desk);
-    this._lampBulb = this._addBox(new THREE.SphereGeometry(0.05, 12, 12), new THREE.MeshStandardMaterial({ color: '#fef08a', emissive: '#facc15', emissiveIntensity: 1.2 }), [-0.62, 1.08, -0.2], null, false, false, desk);
-    this.group.add(desk);
+    // Backpack leaning next to wardrobe
+    const bp = this._group(1.78, 0, -2.82, 0.4);
+    this._put(rbox(0.3, 0.44, 0.2, 0.07), M.backpack, 0, 0.22, 0, bp);
+    this._put(rbox(0.24, 0.2, 0.07, 0.03), M.backpack2, 0, 0.16, 0.12, bp);
+    this._put(rbox(0.3, 0.09, 0.21, 0.04), M.backpack2, 0, 0.4, 0.005, bp);
+    this._put(new THREE.TorusGeometry(0.05, 0.01, 6, 12), M.backpack2, 0, 0.47, 0, bp);
+
+    // Desk (long axis along world Z, user sits on the -X side)
+    const desk = this._group(2.75, 0, -1.15, -PI / 2);
+    this._put(rbox(1.65, 0.04, 0.76), M.oak, 0, 0.74, 0, desk);
+    this._put(rbox(0.04, 0.72, 0.7, 0.006), M.oak, -0.8, 0.36, 0, desk);
+    this._put(rbox(0.44, 0.7, 0.68), M.oak, 0.56, 0.35, 0, desk);
+    [0.12, 0.34, 0.56].forEach((y) => {
+      this._put(box(0.4, 0.2, 0.012), M.oakDark, 0.56, y, 0.345, desk);
+      this._put(box(0.12, 0.016, 0.016), M.chrome, 0.56, y + 0.05, 0.362, desk);
+    });
+    this._put(box(1.2, 0.4, 0.02), M.oakDark, -0.2, 0.5, -0.34, desk);
+    // PC tower under desk
+    this._put(rbox(0.2, 0.42, 0.44, 0.015), M.black, -0.35, 0.21, -0.05, desk);
+    this._put(box(0.012, 0.012, 0.004), M.ledBlue, -0.35, 0.34, 0.17, desk);
+
+     // Monitor
+    this._put(cyl(0.1, 0.11, 0.012, 16), M.black, 0.1, 0.766, -0.17, desk);
+    this._put(box(0.04, 0.22, 0.02), M.black, 0.1, 0.88, -0.2, desk);
+    this._put(rbox(0.66, 0.38, 0.035), M.black, 0.1, 1.1, -0.2, desk);
+    this._put(new THREE.PlaneGeometry(0.62, 0.34), M.screen, 0.1, 1.1, -0.18, desk, null, false, false);
+
+    // Laptop
+    this._put(rbox(0.32, 0.014, 0.22, 0.005), M.chrome, -0.45, 0.767, 0.08, desk);
+    this._put(rbox(0.32, 0.21, 0.01, 0.004), M.chrome, -0.45, 0.867, -0.03, desk, [-0.2, 0, 0]);
+    this._put(new THREE.PlaneGeometry(0.29, 0.18), M.screenLaptop, -0.45, 0.868, -0.0246, desk, [-0.2, 0, 0], false, false);
+
+    // Keyboard, mouse, mug, notebook, headphones, books
+    this._put(rbox(0.42, 0.015, 0.14, 0.005), M.black, 0.1, 0.7675, 0.2, desk);
+    this._put(box(0.4, 0.004, 0.12), M.plastic, 0.1, 0.777, 0.2, desk);
+    this._put(rbox(0.06, 0.025, 0.1, 0.01), M.black, 0.5, 0.7725, 0.2, desk);
+    this._put(cyl(0.04, 0.036, 0.09, 14), M.ceramic, 0.7, 0.805, -0.1, desk);
+    this._put(new THREE.TorusGeometry(0.025, 0.007, 6, 12), M.ceramic, 0.74, 0.805, -0.1, desk);
+    this._put(rbox(0.15, 0.02, 0.2, 0.004), M.book3, -0.2, 0.77, 0.26, desk, [0, 0.15, 0]);
+    const hp = new THREE.Group();
+    hp.position.set(0.62, 0.77, -0.3);
+    hp.rotation.y = 0.5;
+    desk.add(hp);
+    this._put(new THREE.TorusGeometry(0.075, 0.012, 8, 16, PI), M.black, 0, 0.06, 0, hp);
+    [-0.075, 0.075].forEach((x) => this._put(cyl(0.035, 0.035, 0.03, 12), M.black, x, 0.0, 0, hp, [0, 0, PI / 2]));
+    [0.77, 0.795, 0.82].forEach((y, i) =>
+      this._put(rbox(0.16, 0.022, 0.22, 0.004), M[`book${(i * 3 + 1) % 8}`], 0.7, y, 0.27, desk, [0, 0.1 * i - 0.1, 0])
+    );
+
+    // Desk lamp
+    this._put(cyl(0.07, 0.08, 0.02, 16), M.lampShade, -0.74, 0.77, -0.22, desk);
+    this._put(cyl(0.01, 0.01, 0.34, 8), M.chrome, -0.74, 0.94, -0.22, desk);
+    this._put(box(0.012, 0.012, 0.22), M.chrome, -0.74, 1.11, -0.12, desk);
+    this._put(cyl(0.03, 0.075, 0.1, 16), M.lampShade, -0.74, 1.07, -0.01, desk);
+    this._lampBulb = this._put(sph(0.03, 10, 8), M.bulb, -0.74, 1.02, -0.01, desk, null, false, false);
+    this._lampLight = new THREE.PointLight('#ffd9a0', 0.8, 3.5, 2);
+    this._lampLight.position.set(-0.74, 0.98, -0.01);
+    desk.add(this._lampLight);
     this._addObstacle(2.3, 3.2, -2.0, -0.3);
 
-    // Grey fabric office chair (padded seat, curved backrest, armrests, 5-star base + wheels)
-    const chair = new THREE.Group();
-    chair.position.set(1.85, 0, -1.15);
-    chair.rotation.y = Math.PI * 0.65;
-    const wheelGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.025, 12);
-    wheelGeo.rotateZ(Math.PI / 2);
+    // Office chair
+    const chair = this._group(1.85, 0, -1.15, PI * 0.65);
     for (let i = 0; i < 5; i++) {
-      const a = (i * Math.PI * 2) / 5;
-      this._addBox(new RoundedBoxGeometry(0.035, 0.025, 0.26, 2, 0.008), this._mats.chrome, [Math.sin(a) * 0.12, 0.085, Math.cos(a) * 0.12], [0, a, 0], true, true, chair);
-      this._addBox(wheelGeo, this._mats.darkMetal, [Math.sin(a) * 0.24, 0.03, Math.cos(a) * 0.24], [0, a, 0], true, true, chair);
+      const a = (i * PI * 2) / 5;
+      this._put(rbox(0.035, 0.025, 0.26, 0.008), M.chrome, Math.sin(a) * 0.12, 0.085, Math.cos(a) * 0.12, chair, [0, a, 0]);
+      this._put(sph(0.03, 8, 6), M.darkMetal, Math.sin(a) * 0.24, 0.03, Math.cos(a) * 0.24, chair);
     }
-    this._addBox(new THREE.CylinderGeometry(0.026, 0.026, 0.34, 12), this._mats.chrome, [0, 0.28, 0], null, true, true, chair);
-    this._addBox(new RoundedBoxGeometry(0.5, 0.09, 0.48, 4, 0.04), this._mats.chairFabric, [0, 0.47, 0], null, true, true, chair);
-    this._addBox(new RoundedBoxGeometry(0.46, 0.54, 0.07, 4, 0.035), this._mats.chairFabric, [0, 0.78, -0.21], [-0.12, 0, 0], true, true, chair);
-    [-0.25, 0.25].forEach((ax) => {
-      this._addBox(new THREE.CylinderGeometry(0.018, 0.018, 0.2, 8), this._mats.chrome, [ax, 0.58, 0.02], null, true, true, chair);
-      this._addBox(new RoundedBoxGeometry(0.05, 0.03, 0.28, 2, 0.01), this._mats.chairFabric, [ax, 0.69, 0.02], null, true, true, chair);
+    this._put(cyl(0.026, 0.026, 0.34, 12), M.chrome, 0, 0.26, 0, chair);
+    this._put(rbox(0.5, 0.08, 0.48, 0.035), M.chairFabric, 0, 0.47, 0, chair);
+    this._put(rbox(0.3, 0.5, 0.07, 0.03), M.chairFabric, 0, 0.78, -0.22, chair, [-0.1, 0, 0]);
+    [-1, 1].forEach((s) => this._put(rbox(0.1, 0.5, 0.07, 0.03), M.chairFabric, s * 0.19, 0.78, -0.2, chair, [-0.1, s * 0.35, 0]));
+    this._put(rbox(0.3, 0.12, 0.09, 0.03), M.chairFabric, 0, 0.68, -0.18, chair);
+    this._put(box(0.04, 0.1, 0.03), M.chrome, 0, 1.04, -0.24, chair);
+    this._put(rbox(0.26, 0.12, 0.06, 0.03), M.chairFabric, 0, 1.12, -0.25, chair, [-0.15, 0, 0]);
+    [-0.27, 0.27].forEach((ax) => {
+      this._put(cyl(0.016, 0.016, 0.2, 8), M.chrome, ax, 0.58, 0.0, chair);
+      this._put(rbox(0.06, 0.03, 0.28, 0.01), M.black, ax, 0.69, 0.02, chair);
     });
-    this.group.add(chair);
+    // Hoodie over the backrest
+    this._put(rbox(0.44, 0.1, 0.14, 0.04), M.hoodie, 0, 1.0, -0.26, chair, [0.1, 0, 0]);
+    this._put(rbox(0.4, 0.36, 0.05, 0.02), M.hoodie, 0, 0.82, -0.3, chair);
 
-    // Radiator
-    const rad = new THREE.Group();
-    rad.position.set(0, 0.45, -3.32);
-    for (let i = -5; i <= 5; i++) {
-      this._addBox(new RoundedBoxGeometry(0.06, 0.56, 0.1, 2, 0.015), this._mats.trim, [i * 0.085, 0, 0], null, true, true, rad);
+    // Radiator under the window
+    const rad = this._group(0, 0.45, -3.32);
+    for (let i = -5; i <= 5; i++) this._put(rbox(0.05, 0.56, 0.09, 0.012), M.trim, i * 0.085, 0, 0, rad);
+    this._put(box(0.96, 0.03, 0.11), M.trim, 0, 0.3, 0, rad);
+    this._put(box(0.96, 0.03, 0.11), M.trim, 0, -0.3, 0, rad);
+    this._put(cyl(0.03, 0.03, 0.05, 12), M.trim, 0.52, 0.34, 0, rad);
+    [-0.48, 0.48].forEach((x) => this._put(cyl(0.012, 0.012, 0.2, 8), M.chrome, x, -0.33, 0.03, rad));
+
+    // Curtains
+    this._put(cyl(0.012, 0.012, 2.6, 10), M.darkMetal, 0, 2.45, -3.2, this.group, [0, 0, PI / 2]);
+    [-1.3, 1.3].forEach((x) => this._put(sph(0.025, 8, 6), M.darkMetal, x, 2.45, -3.2));
+    [-1, 1].forEach((side) => {
+      for (let k = 0; k < 6; k++) {
+        const x = side * (0.55 + (k + 0.5) * 0.108);
+        this._put(rbox(0.108, 1.45, 0.03, 0.012), M.curtain, x, 1.69, -3.215 + (k % 2) * 0.025);
+      }
+    });
+
+    // Wall shelf with books (right wall, above the desk)
+    this._put(rbox(0.22, 0.03, 1.2, 0.008), M.oak, 3.27, 1.55, -1.15);
+    [-1.6, -0.7].forEach((z) => this._put(box(0.015, 0.14, 0.18), M.darkMetal, 3.3, 1.47, z));
+    let bz = -1.72;
+    for (let i = 0; i < 9; i++) {
+      const h = 0.18 + rng() * 0.09;
+      const t = 0.03 + rng() * 0.02;
+      this._put(box(0.16, h, t), M[`book${i % 8}`], 3.28, 1.565 + h / 2, bz + t / 2);
+      bz += t + 0.003;
     }
-    this.group.add(rad);
+    this._put(cyl(0.05, 0.04, 0.09, 12), M.terracotta, 3.28, 1.61, -0.8);
+    this._put(sph(0.07, 10, 8), M.plant, 3.28, 1.72, -0.8);
+    this._put(box(0.02, 0.14, 0.1), M.trim, 3.2, 1.635, -0.64, this.group, [0, 0, 0]);
 
-    // Küche (Kitchenette + Fridge + Dining table + Mülltrennung)
-    this._addBox(new RoundedBoxGeometry(2.1, 0.88, 0.62, 2, 0.02), this._mats.oak, [2.25, 0.44, 3.2]);
-    this._addBox(new THREE.CylinderGeometry(0.02, 0.02, 0.24, 10), this._mats.chrome, [1.85, 0.99, 3.2]);
-    this._addBox(new RoundedBoxGeometry(0.55, 0.02, 0.5, 2, 0.005), this._mats.darkMetal, [2.65, 0.89, 3.2]);
-    this._addObstacle(1.15, 3.3, 2.85, 3.55);
-
-    // Fridge (hinged door)
-    this._addBox(new RoundedBoxGeometry(0.68, 1.85, 0.65, 3, 0.02), this._mats.ceramic, [3.02, 0.925, 1.6]);
-    this._fridgeDoor = new THREE.Group();
-    this._fridgeDoor.position.set(2.7, 0.925, 1.28);
-    this._addBox(new RoundedBoxGeometry(0.06, 1.8, 0.64, 2, 0.015), this._mats.ceramic, [0, 0, 0.32], null, true, true, this._fridgeDoor);
-    this.group.add(this._fridgeDoor);
-    this._addObstacle(2.65, 3.4, 1.25, 2.0);
-
-    // Dining table & 2 chairs
-    this._addBox(new RoundedBoxGeometry(0.95, 0.05, 0.72, 2, 0.015), this._mats.oak, [1.65, 0.74, 1.8]);
-    this._addBox(new RoundedBoxGeometry(0.42, 0.44, 0.42, 2, 0.02), this._mats.oak, [1.3, 0.22, 1.45]);
-    this._addBox(new RoundedBoxGeometry(0.42, 0.44, 0.42, 2, 0.02), this._mats.oak, [2.0, 0.22, 1.45]);
-
-    // German Mülltrennung bins
-    this._addBox(new THREE.CylinderGeometry(0.14, 0.12, 0.42, 14), this._mats.binGreen, [1.1, 0.21, 3.25]);
-    this._addBox(new THREE.CylinderGeometry(0.14, 0.12, 0.42, 14), this._mats.binYellow, [1.4, 0.21, 3.25]);
-    this._addBox(new THREE.CylinderGeometry(0.14, 0.12, 0.42, 14), this._mats.binBlack, [1.7, 0.21, 3.25]);
-
-    // Badezimmer (Shower, Toilet, Sink + Mirror, Washing machine)
-    this._addBox(new RoundedBoxGeometry(0.95, 2.05, 0.95, 2, 0.02), this._mats.glass, [-2.85, 1.025, 1.25], null, false, false);
-    this._addBox(new THREE.CylinderGeometry(0.22, 0.18, 0.42, 14), this._mats.ceramic, [-3.05, 0.21, 2.35]);
-    this._addBox(new RoundedBoxGeometry(0.62, 0.84, 0.58, 2, 0.02), this._mats.ceramic, [-3.05, 0.42, 3.1]);
-    this._addBox(new RoundedBoxGeometry(0.56, 0.8, 0.55, 2, 0.02), this._mats.ceramic, [-1.55, 0.4, 3.2]);
-    this._addBox(new THREE.BoxGeometry(0.65, 0.72, 0.04), this._mats.chrome, [-1.55, 1.45, 3.46]);
-    this._addObstacle(-3.4, -2.35, 0.75, 3.5);
-    this._addObstacle(-1.9, -1.2, 2.85, 3.5);
-
-    // Flur shoe rack & mirror
-    this._addBox(new RoundedBoxGeometry(0.85, 0.46, 0.34, 2, 0.02), this._mats.oak, [0.45, 0.23, 3.35]);
-    this._addBox(new THREE.BoxGeometry(0.52, 1.05, 0.04), this._mats.chrome, [-0.55, 1.45, 3.46]);
+    // Big plant by the window
+    this._put(cyl(0.17, 0.13, 0.3, 16), M.terracotta, 1.2, 0.15, -3.05);
+    this._put(cyl(0.16, 0.16, 0.01, 16), M.soil, 1.2, 0.3, -3.05);
+    this._put(cyl(0.015, 0.02, 0.5, 8), M.leafB, 1.2, 0.55, -3.05);
+    for (let i = 0; i < 9; i++) {
+      const a = i * 2.4;
+      const r = 0.12 + 0.05 * (i % 3);
+      const leaf = this._put(
+        sph(0.1, 8, 6),
+        i % 2 ? M.leafA : M.leafB,
+        1.2 + Math.cos(a) * r,
+        0.5 + i * 0.07,
+        -3.05 + Math.sin(a) * r,
+        this.group,
+        [0, -a, -0.4]
+      );
+      leaf.scale.set(1.7, 0.18, 1);
+    }
+    this._addObstacle(0.98, 1.42, -3.3, -2.8);
   }
+
+  /* ------------------------------------------------------------------ */
+  /*  Kitchen                                                            */
+  /* ------------------------------------------------------------------ */
+
+  _buildKitchen() {
+    const M = this._mats;
+    const cx = 2.525;
+
+    // Base units
+    this._put(rbox(1.55, 0.8, 0.6, 0.01), M.cabinetDark, cx, 0.46, 3.2);
+    this._put(box(1.5, 0.06, 0.5), M.black, cx, 0.03, 3.21);
+    this._put(rbox(1.57, 0.04, 0.64, 0.008), M.worktop, cx, 0.88, 3.2);
+    [2.008, 2.525].forEach((x) => {
+      this._put(rbox(0.5, 0.74, 0.018, 0.006), M.cabinet, x, 0.47, 2.89);
+      this._put(box(0.16, 0.014, 0.016), M.chrome, x, 0.78, 2.872);
+    });
+    // Oven
+    this._put(rbox(0.5, 0.5, 0.018, 0.006), M.ovenGlass, 3.042, 0.42, 2.89);
+    this._put(box(0.4, 0.016, 0.02), M.chrome, 3.042, 0.62, 2.872);
+    this._put(rbox(0.5, 0.2, 0.018, 0.006), M.cabinet, 3.042, 0.76, 2.89);
+
+    // Sink + faucet
+    this._put(box(0.44, 0.008, 0.36), M.chrome, 2.0, 0.904, 3.2, this.group, null, false, true);
+    this._put(cyl(0.025, 0.025, 0.004, 12), M.black, 2.0, 0.909, 3.2);
+    this._put(cyl(0.02, 0.025, 0.04, 10), M.chrome, 2.0, 0.92, 3.42);
+    this._put(cyl(0.012, 0.012, 0.26, 10), M.chrome, 2.0, 1.05, 3.42);
+    this._put(box(0.012, 0.012, 0.18), M.chrome, 2.0, 1.17, 3.33);
+    this._put(box(0.07, 0.012, 0.012), M.chrome, 2.07, 0.96, 3.42);
+    this._put(cyl(0.025, 0.025, 0.1, 10), M.bottleBlue, 2.26, 0.95, 3.42);
+
+    // Hob + pot + pan
+    this._put(box(0.56, 0.008, 0.5), M.black, 3.0, 0.904, 3.2, this.group, null, false, true);
+    [[2.87, 3.09], [3.13, 3.09], [2.87, 3.31], [3.13, 3.31]].forEach(([x, z]) => {
+      this._put(cyl(0.075, 0.075, 0.002, 20), M.hobRing, x, 0.9095, z, this.group, null, false, true);
+      this._put(cyl(0.055, 0.055, 0.003, 20), M.black, x, 0.911, z, this.group, null, false, true);
+    });
+    this._put(cyl(0.095, 0.095, 0.12, 18), M.chrome, 2.87, 0.97, 3.09);
+    this._put(cyl(0.1, 0.1, 0.012, 18), M.chrome, 2.87, 1.034, 3.09);
+    this._put(cyl(0.1, 0.09, 0.03, 18), M.black, 3.13, 0.925, 3.09);
+    this._put(box(0.03, 0.015, 0.2), M.black, 3.13, 0.93, 2.93);
+
+    // Kettle + toaster
+    this._put(cyl(0.07, 0.085, 0.2, 14), M.chrome, 2.35, 1.0, 3.38);
+    this._put(new THREE.TorusGeometry(0.05, 0.008, 6, 12), M.black, 2.35, 1.02, 3.3, this.group, [0, PI / 2, 0]);
+    this._put(rbox(0.2, 0.17, 0.14, 0.04), M.appliance, 2.55, 0.985, 3.38);
+
+    // Upper cabinets + hood + backsplash
+    this._put(rbox(0.72, 0.7, 0.33, 0.01), M.cabinetDark, 2.14, 1.8, 3.415);
+    [-0.18, 0.18].forEach((dx) => {
+      this._put(rbox(0.35, 0.66, 0.015, 0.006), M.cabinet, 2.14 + dx, 1.8, 3.245);
+      this._put(box(0.012, 0.14, 0.016), M.chrome, 2.14 + (dx > 0 ? 0.03 : -0.03), 1.6, 3.232);
+    });
+    this._put(rbox(0.6, 0.1, 0.45, 0.01), M.chrome, 3.0, 1.62, 3.35);
+    this._put(box(0.22, 1.2, 0.16), M.chrome, 3.0, 2.2, 3.5);
+    this._tilePanel(1.55, 0.6, cx, 1.2, 3.576, PI);
+    this._addObstacle(1.7, 3.35, 2.85, 3.58);
+
+    // Fridge
+    this._put(rbox(0.62, 1.84, 0.64, 0.02), M.appliance, 3.03, 0.94, 1.6);
+    this._put(box(0.01, 1.7, 0.56), M.fridgeInside, 2.715, 0.95, 1.6);
+    [0.5, 0.85, 1.2, 1.55].forEach((y) => this._put(box(0.02, 0.012, 0.56), M.chrome, 2.71, y, 1.6));
+    this._fridgeDoor = this._group(2.68, 0, 1.28, 0, true);
+    this._put(rbox(0.035, 0.8, 0.64, 0.008), M.appliance, 0, 0.44, 0.32, this._fridgeDoor);
+    this._put(rbox(0.035, 0.99, 0.64, 0.008), M.appliance, 0, 1.365, 0.32, this._fridgeDoor);
+    this._put(box(0.025, 0.3, 0.025), M.chrome, -0.03, 1.1, 0.58, this._fridgeDoor);
+    this._put(box(0.025, 0.3, 0.025), M.chrome, -0.03, 0.62, 0.58, this._fridgeDoor);
+    this._put(cyl(0.07, 0.055, 0.1, 12), M.terracotta, 3.03, 1.91, 1.6);
+    this._put(sph(0.1, 10, 8), M.plant, 3.03, 2.04, 1.6);
+    this._addObstacle(2.65, 3.4, 1.25, 1.95);
+
+    // Dining table + chairs
+    this._put(rbox(0.9, 0.04, 0.7), M.oak, 1.6, 0.74, 1.45);
+    [[-0.4, -0.3], [0.4, -0.3], [-0.4, 0.3], [0.4, 0.3]].forEach(([x, z]) =>
+      this._put(cyl(0.02, 0.02, 0.72, 8), M.darkMetal, 1.6 + x, 0.36, 1.45 + z)
+    );
+    this._put(cyl(0.11, 0.09, 0.02, 18), M.ceramic, 1.6, 0.77, 1.58);
+    this._put(cyl(0.1, 0.06, 0.07, 16), M.ceramic, 1.35, 0.795, 1.3);
+    [[1.32, 1.3], [1.38, 1.28], [1.35, 1.34]].forEach(([x, z]) => this._put(sph(0.035, 8, 6), M.fruitRed, x, 0.85, z));
+    this._put(cyl(0.04, 0.036, 0.09, 12), M.ceramic, 1.85, 0.805, 1.3);
+    this._addObstacle(1.15, 2.05, 1.1, 1.8);
+
+    [[0.98, 0], [1.92, PI]].forEach(([z, ry]) => {
+      const c = this._group(1.6, 0, z, ry);
+      this._put(rbox(0.42, 0.05, 0.42, 0.02), M.oak, 0, 0.45, 0, c);
+      [-0.18, 0.18].forEach((x) =>
+        [-0.18, 0.18].forEach((zz) => this._put(cyl(0.018, 0.018, 0.43, 8), M.oakDark, x, 0.215, zz, c))
+      );
+      this._put(rbox(0.42, 0.38, 0.04, 0.015), M.oak, 0, 0.7, -0.2, c);
+      [-0.18, 0.18].forEach((x) => this._put(cyl(0.016, 0.016, 0.28, 8), M.oakDark, x, 0.6, -0.2, c));
+    });
+
+    // Mülltrennung bins
+    [[1.03, M.binGreen], [1.31, M.binYellow], [1.59, M.binBlack]].forEach(([x, mat]) => {
+      this._put(cyl(0.12, 0.1, 0.44, 14), mat, x, 0.22, 3.3);
+      this._put(cyl(0.125, 0.125, 0.025, 14), M.black, x, 0.455, 3.3);
+    });
+    this._addObstacle(0.88, 1.74, 3.08, 3.58);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Bathroom                                                           */
+  /* ------------------------------------------------------------------ */
+
+  _buildBathroom() {
+    const M = this._mats;
+
+    // Wall tiles
+    this._tilePanel(2.26, 1.5, -2.25, 0.75, 0.722, 0);
+    this._tilePanel(2.86, 1.5, -3.378, 0.75, 2.15, PI / 2);
+    this._tilePanel(2.26, 1.5, -2.25, 0.75, 3.578, PI);
+    this._tilePanel(1.33, 1.5, -1.122, 0.75, 1.385, -PI / 2);
+    this._tilePanel(0.48, 1.5, -1.122, 0.75, 3.34, -PI / 2);
+
+    // Shower
+    this._put(rbox(0.95, 0.06, 0.95, 0.015), M.ceramic, -2.9, 0.03, 1.2);
+    this._put(cyl(0.04, 0.04, 0.004, 14), M.chrome, -2.9, 0.062, 1.2);
+    this._put(box(0.012, 1.95, 0.95), M.glass, -2.425, 1.03, 1.2, this.group, null, false, false);
+    this._put(box(0.45, 1.95, 0.012), M.glass, -3.15, 1.03, 1.675, this.group, null, false, false);
+    this._put(box(0.5, 1.95, 0.012), M.glass, -2.675, 1.03, 1.675, this.group, null, false, false);
+    this._put(box(0.02, 1.98, 0.02), M.chrome, -2.425, 1.03, 1.675);
+    this._put(box(0.02, 0.02, 0.95), M.chrome, -2.425, 2.0, 1.2);
+    this._put(box(0.02, 0.2, 0.02), M.chrome, -2.9, 1.0, 1.685);
+    this._put(box(0.02, 0.02, 0.3), M.chrome, -3.1, 2.05, 0.87);
+    this._put(cyl(0.1, 0.1, 0.015, 20), M.chrome, -3.1, 2.03, 1.0);
+    this._put(cyl(0.03, 0.03, 0.05, 12), M.chrome, -2.8, 1.1, 0.745, this.group, [PI / 2, 0, 0]);
+    this._put(box(0.08, 0.015, 0.015), M.chrome, -2.8, 1.1, 0.77);
+    this._put(cyl(0.03, 0.03, 0.2, 10), M.bottleBlue, -3.3, 0.16, 0.85);
+    this._put(cyl(0.028, 0.028, 0.17, 10), M.bottleGreen, -3.22, 0.145, 0.85);
+    this._addObstacle(-3.4, -2.35, 0.72, 1.78);
+
+    // Toilet
+    this._put(cyl(0.1, 0.13, 0.3, 14), M.ceramic, -3.12, 0.15, 2.35);
+    const bowl = this._put(cyl(0.19, 0.13, 0.2, 20), M.ceramic, -3.0, 0.38, 2.35);
+    bowl.scale.set(1.3, 1, 1);
+    const lid = this._put(cyl(0.19, 0.19, 0.02, 20), M.ceramic, -3.0, 0.5, 2.35);
+    lid.scale.set(1.3, 1, 1);
+    this._put(rbox(0.2, 0.4, 0.4, 0.03), M.ceramic, -3.27, 0.62, 2.35);
+    this._put(rbox(0.22, 0.03, 0.42, 0.012), M.ceramic, -3.27, 0.83, 2.35);
+    this._put(cyl(0.03, 0.03, 0.015, 12), M.chrome, -3.27, 0.85, 2.35);
+    this._put(cyl(0.05, 0.05, 0.1, 12), M.paper, -3.32, 0.75, 1.9, this.group, [PI / 2, 0, 0]);
+    this._addObstacle(-3.4, -2.65, 2.1, 2.6);
+
+    // Washing machine
+    this._put(rbox(0.58, 0.85, 0.6, 0.02), M.appliance, -3.08, 0.425, 3.2);
+    this._put(new THREE.TorusGeometry(0.15, 0.03, 10, 24), M.chrome, -2.785, 0.42, 3.2, this.group, [0, PI / 2, 0]);
+    this._put(cyl(0.14, 0.14, 0.02, 24), M.ovenGlass, -2.79, 0.42, 3.2, this.group, [0, 0, PI / 2]);
+    this._put(box(0.01, 0.1, 0.54), M.plastic, -2.787, 0.78, 3.2);
+    this._put(cyl(0.03, 0.03, 0.02, 12), M.chrome, -2.78, 0.78, 3.35, this.group, [0, 0, PI / 2]);
+    this._put(box(0.01, 0.03, 0.08), M.ledBlue, -2.78, 0.78, 3.05);
+    this._put(rbox(0.4, 0.08, 0.3, 0.03), M.towel, -3.1, 0.89, 3.2);
+    this._addObstacle(-3.4, -2.75, 2.88, 3.58);
+
+    // Vanity + basin + mirror cabinet
+    this._put(rbox(0.6, 0.6, 0.42, 0.01), M.cabinet, -1.65, 0.34, 3.37);
+    this._put(rbox(0.62, 0.05, 0.44, 0.02), M.ceramic, -1.65, 0.665, 3.37);
+    this._put(cyl(0.025, 0.025, 0.004, 12), M.black, -1.65, 0.692, 3.4);
+    this._put(cyl(0.01, 0.01, 0.12, 8), M.chrome, -1.65, 0.75, 3.5);
+    this._put(box(0.012, 0.012, 0.1), M.chrome, -1.65, 0.8, 3.45);
+    [-0.15, 0.15].forEach((dx) => {
+      this._put(rbox(0.28, 0.52, 0.012, 0.004), M.cabinetDark, -1.65 + dx, 0.34, 3.155);
+      this._put(box(0.012, 0.1, 0.014), M.chrome, -1.65 + (dx > 0 ? 0.03 : -0.03), 0.52, 3.145);
+    });
+    this._put(box(0.64, 0.74, 0.1), M.trim, -1.65, 1.5, 3.53);
+    const mirror = new THREE.PlaneGeometry(0.58, 0.68);
+    this._addBox(mirror, M.mirror, [-1.65, 1.5, 3.478], [0, PI, 0], false, false);
+    this._put(box(0.5, 0.03, 0.04), M.led, -1.65, 1.92, 3.55);
+    this._put(cyl(0.025, 0.022, 0.08, 10), M.ceramic, -1.85, 0.715, 3.4);
+    [-0.01, 0.01].forEach((dx, i) =>
+      this._put(cyl(0.004, 0.004, 0.16, 6), i ? M.bottleBlue : M.bottleGreen, -1.85 + dx, 0.78, 3.4, this.group, [0, 0, dx * 12])
+    );
+    this._addObstacle(-1.95, -1.15, 3.0, 3.58);
+
+    // Towel on the wall, bath mat, laundry basket
+    this._put(sph(0.014, 8, 6), M.chrome, -1.13, 1.62, 3.34);
+    this._put(rbox(0.03, 0.6, 0.28, 0.01), M.towelBlue, -1.105, 1.32, 3.34);
+    this._put(rbox(0.6, 0.012, 0.4, 0.005), M.bathMat, -2.05, 0.012, 2.6, this.group, null, false, true);
+    this._put(cyl(0.17, 0.15, 0.4, 16), M.basket, -1.45, 0.2, 1.0);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Flur (hallway)                                                     */
+  /* ------------------------------------------------------------------ */
+
+  _buildFlur() {
+    const M = this._mats;
+
+    // Mirror
+    this._put(box(0.34, 1.1, 0.04), M.trim, -0.8, 1.4, 3.56);
+    this._addBox(new THREE.PlaneGeometry(0.28, 1.04), M.mirror, [-0.8, 1.4, 3.538], [0, PI, 0], false, false);
+
+    // Coat hooks + jacket
+    this._put(rbox(0.03, 0.12, 0.6, 0.01), M.oak, 0.715, 1.7, 3.2);
+    [3.0, 3.2, 3.4].forEach((z) => this._put(cyl(0.01, 0.01, 0.05, 8), M.chrome, 0.69, 1.68, z, this.group, [0, 0, PI / 2]));
+    this._put(rbox(0.1, 0.55, 0.34, 0.04), M.jacket, 0.65, 1.4, 3.2);
+
+    // Shoe rack + sneakers
+    const rack = this._group(0.52, 0, 3.43);
+    [-0.2, 0.2].forEach((x) => this._put(box(0.02, 0.4, 0.28), M.oakDark, x, 0.2, 0, rack));
+    [0.02, 0.2, 0.4].forEach((y) => this._put(box(0.42, 0.02, 0.3), M.oak, 0, y, 0, rack));
+    const sneaker = (x, y, mat) => {
+      this._put(rbox(0.1, 0.03, 0.26, 0.01), M.sneakerWhite, x, y + 0.015, 0, rack);
+      this._put(rbox(0.1, 0.08, 0.17, 0.03), mat, x, y + 0.07, 0.04, rack);
+    };
+    sneaker(-0.08, 0.03, M.sneakerRed);
+    sneaker(0.08, 0.03, M.sneakerRed);
+    sneaker(-0.08, 0.21, M.sneakerBlue);
+    sneaker(0.08, 0.21, M.sneakerBlue);
+    this._addObstacle(0.3, 0.74, 3.25, 3.58);
+
+    // Doormat
+    this._put(rbox(0.75, 0.015, 0.45, 0.006), M.chairFabric, -0.15, 0.0075, 3.05, this.group, null, false, true);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Life details (wall decor)                                          */
+  /* ------------------------------------------------------------------ */
 
   _buildLifeDetails() {
-    // Doormat at front door
-    this._addBox(new RoundedBoxGeometry(0.75, 0.02, 0.45, 2, 0.008), this._mats.chairFabric, [0, 0.01, 3.05], null, false, true);
-    // Mug & plate
-    this._addBox(new THREE.CylinderGeometry(0.04, 0.036, 0.09, 12), this._mats.ceramic, [2.72, 0.825, -0.95]);
-    this._addBox(new THREE.CylinderGeometry(0.11, 0.09, 0.02, 16), this._mats.ceramic, [1.65, 0.775, 1.8]);
-    // Books on desk
-    this._addBox(new THREE.BoxGeometry(0.18, 0.04, 0.24), this._mats.binYellow, [2.75, 0.8, -1.55]);
-    // Clothes on chair
-    this._addBox(new RoundedBoxGeometry(0.38, 0.06, 0.32, 2, 0.02), this._mats.bedding, [1.85, 0.54, -1.15]);
-    // Towel in bathroom
-    this._addBox(new RoundedBoxGeometry(0.32, 0.08, 0.14, 2, 0.02), this._mats.rugLight, [-2.35, 0.86, 3.35]);
-    // Small plant in kitchen
-    this._addBox(new THREE.CylinderGeometry(0.09, 0.07, 0.16, 12), this._mats.oak, [1.3, 0.96, 3.2]);
-    this._addBox(new THREE.SphereGeometry(0.14, 12, 12), this._mats.plant, [1.3, 1.12, 3.2]);
-    // Wall clock & poster
-    this._addBox(new THREE.CylinderGeometry(0.16, 0.16, 0.04, 18), this._mats.trim, [-0.95, 2.15, -3.36], [Math.PI / 2, 0, 0]);
-    this._addBox(new THREE.BoxGeometry(0.68, 0.9, 0.03), this._mats.oak, [-3.36, 1.65, -0.9], [0, Math.PI / 2, 0]);
+    const M = this._mats;
+
+    // Poster above the bed (left wall)
+    this._put(box(0.02, 0.72, 0.54), M.trim, -3.375, 1.65, -2.3);
+    this._addBox(new THREE.PlaneGeometry(0.5, 0.68), M.poster, [-3.362, 1.65, -2.3], [0, PI / 2, 0], false, false);
+
+    // Wall clock (back wall, left of window)
+    this._put(cyl(0.16, 0.16, 0.03, 24), M.darkMetal, -1.15, 2.1, -3.375, this.group, [PI / 2, 0, 0]);
+    this._addBox(new THREE.CircleGeometry(0.145, 24), M.clockFace, [-1.15, 2.1, -3.358], null, false, false);
+    // minute hand (10 min) and hour hand (10 o'clock)
+    this._put(box(0.012, 0.1, 0.004), M.black, -1.15 + 0.043, 2.1 + 0.025, -3.355, this.group, [0, 0, -PI / 3], false);
+    this._put(box(0.014, 0.07, 0.004), M.black, -1.15 - 0.029, 2.1 + 0.02, -3.355, this.group, [0, 0, -5.323], false);
+
+    // Calendar (right wall)
+    this._addBox(new THREE.PlaneGeometry(0.22, 0.26), M.calendar, [3.372, 1.6, -0.2], [0, -PI / 2, 0], false, false);
   }
+
+  /* ------------------------------------------------------------------ */
+  /*  Ceiling lights                                                     */
+  /* ------------------------------------------------------------------ */
+
+  _buildLights() {
+    const M = this._mats;
+    [[0, -0.8], [-0.1, 2.2], [2.1, 1.7], [-2.25, 2.15]].forEach(([x, z]) => {
+      this._put(cyl(0.23, 0.23, 0.015, 24), M.trim, x, H - 0.008, z, this.group, null, false, false);
+      this._put(cyl(0.2, 0.2, 0.03, 24), M.led, x, H - 0.03, z, this.group, null, false, false);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Performance: merge static meshes by material (fewer draw calls)    */
+  /* ------------------------------------------------------------------ */
+
+  _mergeStatics() {
+    const merge = BufferGeometryUtils.mergeGeometries || BufferGeometryUtils.mergeBufferGeometries;
+    if (typeof merge !== 'function') return;
+    this.group.updateMatrixWorld(true);
+
+    const buckets = new Map();
+    this.group.traverse((o) => {
+      if (!o.isMesh || !o.geometry || !o.material || Array.isArray(o.material)) return;
+      for (let p = o; p && p !== this.group; p = p.parent) {
+        if (p.userData && p.userData.dynamic) return;
+      }
+      const key = `${o.material.uuid}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}`;
+      if (!buckets.has(key)) {
+        buckets.set(key, { material: o.material, cast: o.castShadow, receive: o.receiveShadow, meshes: [] });
+      }
+      buckets.get(key).meshes.push(o);
+    });
+
+    buckets.forEach((b) => {
+      if (b.meshes.length < 2) return;
+      const geos = b.meshes.map((m) => {
+        const g = m.geometry.clone();
+        g.applyMatrix4(m.matrixWorld);
+        return g;
+      });
+      const merged = merge(geos, false);
+      geos.forEach((g) => g.dispose());
+      if (!merged) return;
+      b.meshes.forEach((m) => {
+        if (m.parent) m.parent.remove(m);
+        m.geometry.dispose();
+      });
+      const mesh = new THREE.Mesh(merged, b.material);
+      mesh.castShadow = b.cast;
+      mesh.receiveShadow = b.receive;
+      this.group.add(mesh);
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /*  Interactions                                                       */
+  /* ------------------------------------------------------------------ */
 
   _registerInteractables() {
     this.interactables = [
       { id: 'laptop', icon: '💻', key: 'interact.laptop', fallback: 'استخدام اللابتوب', x: 2.35, z: -1.15, radius: 1.35 },
-      { id: 'bed', icon: '🛏️', key: 'interact.bed', fallback: 'النوم', x: -1.35, z: -1.75, radius: 1.35 },
+      { id: 'bed', icon: '🛏️', key: 'interact.bed', fallback: 'النوم', x: -1.3, z: -1.9, radius: 1.5 },
       { id: 'radiator', icon: '🔥', key: 'interact.radiator', fallback: 'التدفئة', x: 0, z: -3.15, radius: 1.3 },
       { id: 'window', icon: '🪟', key: 'interact.window', fallback: 'النافذة', x: 0, z: -3.15, radius: 1.3 },
       { id: 'wardrobe', icon: '👔', key: 'interact.wardrobe', fallback: 'الخزانة', x: 2.2, z: -2.5, radius: 1.3 },
       { id: 'fridge', icon: '🧊', key: 'interact.fridge', fallback: 'الثلاجة / الطبخ', x: 2.6, z: 1.6, radius: 1.3 },
-      { id: 'trash', icon: '♻️', key: 'interact.trash', fallback: 'فرز النفايات', x: 1.4, z: 3.05, radius: 1.2 },
+      { id: 'trash', icon: '♻️', key: 'interact.trash', fallback: 'فرز النفايات', x: 1.3, z: 3.1, radius: 1.2 },
       { id: 'shower', icon: '🚿', key: 'interact.shower', fallback: 'الاستحمام', x: -2.4, z: 1.3, radius: 1.25 },
       { id: 'toilet', icon: '🚽', key: 'interact.toilet', fallback: 'المرحاض', x: -2.75, z: 2.35, radius: 1.2 },
-      { id: 'sink', icon: '🪥', key: 'interact.sink', fallback: 'تفريش الأسنان', x: -1.55, z: 2.8, radius: 1.2 },
-      { id: 'door', icon: '🚪', key: 'interact.door', fallback: 'الخروج (Berufsschule)', x: 0, z: 3.15, radius: 1.25 }
+      { id: 'sink', icon: '🪥', key: 'interact.sink', fallback: 'تفريش الأسنان', x: -1.65, z: 3.2, radius: 1.3 },
+      { id: 'door', icon: '🚪', key: 'interact.door', fallback: 'الخروج (Berufsschule)', x: -0.15, z: 3.15, radius: 1.25 }
     ];
   }
 
   toggleWindow() {
     this.windowOpen = !this.windowOpen;
-    if (this._windowSash) {
-      this._windowSash.rotation.y = this.windowOpen ? 0.65 : 0;
-    }
+    if (this._windowSash) this._windowSash.rotation.y = this.windowOpen ? 0.65 : 0;
     return this.windowOpen;
   }
 
   toggleLamp() {
     this.lampOn = !this.lampOn;
-    if (this._lampBulb && this._lampBulb.material) {
-      this._lampBulb.material.emissiveIntensity = this.lampOn ? 1.2 : 0;
-    }
+    if (this._mats.bulb) this._mats.bulb.emissiveIntensity = this.lampOn ? 1.2 : 0;
+    if (this._lampLight) this._lampLight.intensity = this.lampOn ? 0.8 : 0;
     return this.lampOn;
   }
 
   toggleFridge() {
     this.fridgeOpen = !this.fridgeOpen;
-    if (this._fridgeDoor) {
-      this._fridgeDoor.rotation.y = this.fridgeOpen ? -1.1 : 0;
-    }
+    if (this._fridgeDoor) this._fridgeDoor.rotation.y = this.fridgeOpen ? -1.1 : 0;
     return this.fridgeOpen;
   }
 
