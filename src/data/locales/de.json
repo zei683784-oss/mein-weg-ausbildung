@@ -1,0 +1,72 @@
+{
+  "app": {
+    "title": "Mein Weg – Ausbildung IT",
+    "subtitle": "Lebenssimulation in Deutschland",
+    "loading": "Welt wird geladen..."
+  },
+  "menu": {
+    "continue": "Fortsetzen",
+    "newGame": "Neues Spiel",
+    "loadGame": "Spiel laden",
+    "settings": "Einstellungen",
+    "exit": "Beenden",
+    "noSaves": "Noch keine Spielstände vorhanden",
+    "slot": "Speicherplatz {{slot}}",
+    "emptySlot": "Leerer Platz",
+    "day": "Tag {{day}}",
+    "delete": "Löschen",
+    "back": "Zurück"
+  },
+  "settings": {
+    "title": "Einstellungen",
+    "language": "Sprache",
+    "graphics": "Grafikqualität",
+    "graphicsLow": "Niedrig",
+    "graphicsMedium": "Mittel",
+    "graphicsHigh": "Hoch",
+    "showFps": "FPS-Zähler anzeigen",
+    "masterVolume": "Gesamtlautstärke",
+    "musicVolume": "Musik",
+    "sfxVolume": "Soundeffekte",
+    "vibration": "Vibration",
+    "reset": "Zurücksetzen",
+    "save": "Speichern & Zurück"
+  },
+  "creation": {
+    "title": "Charakter erstellen",
+    "name": "Name",
+    "namePlaceholder": "Gib deinen Namen ein...",
+    "age": "Alter",
+    "gender": "Geschlecht",
+    "male": "Männlich",
+    "female": "Weiblich",
+    "diverse": "Divers",
+    "skinTone": "Hautton",
+    "hairStyle": "Frisur",
+    "hairShort": "Kurz",
+    "hairMedium": "Mittel",
+    "hairCurly": "Lockig",
+    "hairBuzz": "Kurz rasiert",
+    "hairColor": "Haarfarbe",
+    "shirtColor": "Oberteilfarbe",
+    "pantsColor": "Hosenfarbe",
+    "living": "Wohnsituation",
+    "livingWg": "WG-Zimmer",
+    "livingAlone": "Eigene Wohnung",
+    "livingParents": "Bei den Eltern",
+    "start": "Reise starten",
+    "nameRequired": "Bitte gib einen Namen ein"
+  },
+  "hud": {
+    "locationBedroom": "Schlafzimmer",
+    "money": "{{amount}} €",
+    "hunger": "Hunger",
+    "energy": "Energie",
+    "hygiene": "Hygiene",
+    "stress": "Stress",
+    "focus": "Fokus",
+    "save": "Speichern",
+    "saved": "Gespeichert!",
+    "menu": "Menü"
+  }
+}
