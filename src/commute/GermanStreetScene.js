@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
+import { FPSHandsModule } from '../player/FPSHandsModule.js';
 
 export class GermanStreetScene {
   constructor(options = {}) {
@@ -610,6 +611,8 @@ export class GermanStreetScene {
     this._renderer.toneMappingExposure = dp === 'night' ? 0.85 : 1.08;
     wrap.appendChild(this._renderer.domElement);
 
+    this._hands = new FPSHandsModule(this._camera, this._scene);
+
     const isNight = dp === 'night';
     const isSunset = dp === 'sunset';
     const hemi = new THREE.HemisphereLight(
@@ -1092,7 +1095,6 @@ export class GermanStreetScene {
     car.add(cBody, cTop);
     this._streetGroup.add(car);
   }
-
   _build3DBus() {
     const bus = new THREE.Group();
     bus.position.set(-46, 0, -0.35);
@@ -1593,6 +1595,12 @@ export class GermanStreetScene {
     this._camera.rotation.x = this._pitch;
 
     this._checkInteractables();
+
+    this._hands?.update(dt, {
+      moving: len > 0.08 && !this._homeDoorOpening,
+      speed: len * 4.4,
+      bobTime: this._walkBob
+    });
   }
 
   _updateBusRide(dt) {
@@ -1636,6 +1644,7 @@ export class GermanStreetScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
         if (obj.geometry) obj.geometry.dispose();
