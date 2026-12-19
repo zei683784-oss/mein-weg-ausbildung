@@ -1,49 +1,60 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { TUNING } from '../Tuning.js';
 import { inventory } from './InventoryModule.js';
 import { createHeldItem } from './HeldItems.js';
 import { eventBus } from '../core/EventBus.js';
+import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
 
 function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   const g = new THREE.Group();
   const s = isRight ? 1 : -1;
 
+  // Forearm (sleeve)
   const forearm = new THREE.Mesh(
-    new RoundedBoxGeometry(0.075, 0.075, 0.34, 2, 0.02),
+    new THREE.CapsuleGeometry(0.038, 0.30, 4, 8),
     sleeveMat
   );
-  forearm.position.set(0, 0, 0.12);
+  forearm.rotation.x = Math.PI / 2;
+  forearm.position.set(0, 0, 0.14);
   g.add(forearm);
 
+  // Cuff
   const cuff = new THREE.Mesh(
-    new RoundedBoxGeometry(0.082, 0.082, 0.03, 2, 0.015),
+    new THREE.CylinderGeometry(0.044, 0.044, 0.04, 12),
     cuffMat
   );
-  cuff.position.set(0, 0, -0.05);
+  cuff.rotation.x = Math.PI / 2;
+  cuff.position.set(0, 0, -0.025);
   g.add(cuff);
 
+  // Palm
   const palm = new THREE.Mesh(
-    new RoundedBoxGeometry(0.09, 0.055, 0.11, 2, 0.022),
+    new THREE.SphereGeometry(0.045, 12, 10),
     skinMat
   );
-  palm.position.set(0, -0.004, -0.11);
+  palm.scale.set(1.0, 0.72, 1.15);
+  palm.position.set(0, -0.004, -0.085);
   g.add(palm);
 
-  const fingerGeo = new RoundedBoxGeometry(0.017, 0.022, 0.08, 2, 0.008);
+  // Fingers (capsules)
   for (let i = 0; i < 4; i++) {
-    const f = new THREE.Mesh(fingerGeo, skinMat);
-    f.position.set(-0.036 + i * 0.024, -0.004, -0.195);
-    f.rotation.x = -0.35;
-    g.add(f);
+    const finger = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.0095, 0.062, 3, 6),
+      skinMat
+    );
+    finger.position.set(-0.028 + i * 0.019, -0.004, -0.17);
+    finger.rotation.x = -0.32 - i * 0.025;
+    if (i === 3) finger.scale.setScalar(0.85);
+    g.add(finger);
   }
 
+  // Thumb
   const thumb = new THREE.Mesh(
-    new RoundedBoxGeometry(0.022, 0.024, 0.065, 2, 0.008),
+    new THREE.CapsuleGeometry(0.011, 0.045, 3, 6),
     skinMat
   );
-  thumb.position.set(-s * 0.048, -0.002, -0.115);
-  thumb.rotation.set(-0.4, s * 0.5, 0);
+  thumb.position.set(-s * 0.043, -0.002, -0.10);
+  thumb.rotation.set(-0.35, s * 0.55, 0);
   g.add(thumb);
 
   const anchor = new THREE.Group();
@@ -67,9 +78,20 @@ export class FPSHandsModule {
 
     this._opts = { ...TUNING.hands, ...options };
 
-    // ensure camera is in scene graph so hands render
     if (camera.parent !== scene) {
       scene.add(camera);
+    }
+
+    // === AUTO-PATCH German street buildings ===
+    if (scene && typeof scene._buildGermanBuildings === 'function') {
+      scene._buildGermanBuildings = (litWindows) => {
+        buildGermanStreetBuildingsV2(
+          scene._streetGroup,
+          scene._canvasTex?.bind(scene),
+          scene._textures,
+          litWindows
+        );
+      };
     }
 
     this.root = new THREE.Group();
@@ -116,7 +138,6 @@ export class FPSHandsModule {
     this._rBaseRotZ = this.rightHand.rotation.z;
     this._lBaseRotZ = this.leftHand.rotation.z;
 
-    // toggle held item on inventory click
     this._unsubInv = eventBus.on('inventory:itemClicked', ({ id }) => {
       if (this._heldRight && this._heldRight.userData.heldId === id) {
         this.setHeld('right', null);
