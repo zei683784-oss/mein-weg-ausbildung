@@ -7,10 +7,19 @@ export class SettingsScreen {
     this.container = container;
     this.returnTo = returnTo;
     this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+    this.render();
   }
 
   render() {
-    const s = settingsSystem.settings;
+    const s = settingsSystem.settings || settingsSystem.all || {
+      language: 'de',
+      graphicsQuality: 'medium',
+      showFps: false,
+      masterVolume: 0.8,
+      musicVolume: 0.6,
+      sfxVolume: 0.8,
+      vibration: true
+    };
 
     this.container.innerHTML = `
       <div class="screen overlay-bg">
@@ -121,7 +130,7 @@ export class SettingsScreen {
 
     this.container.querySelector('#btn-reset').addEventListener('click', async () => {
       await settingsSystem.reset();
-      i18n.setLanguage(settingsSystem.settings.language);
+      i18n.setLanguage((settingsSystem.settings || settingsSystem.all).language);
       this.render();
     });
 
