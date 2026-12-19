@@ -6,6 +6,7 @@ import {
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
+import { FPSHandsModule } from '../player/FPSHandsModule.js';
 
 /* ==================================================================== */
 /*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
@@ -16,17 +17,17 @@ const EYE = 1.62;
 const STEP_RISE = 0.175;
 const STEP_RUN = 0.27;
 const STEPS_PER_FLIGHT = 8;
-const FLIGHT_RISE = STEP_RISE * STEPS_PER_FLIGHT; // 1.4
-const FLIGHT_RUN = STEP_RUN * STEPS_PER_FLIGHT;   // 2.16
-const FLIGHT_LEN = Math.hypot(FLIGHT_RISE, FLIGHT_RUN); // ~2.574
+const FLIGHT_RISE = STEP_RISE * STEPS_PER_FLIGHT;
+const FLIGHT_RUN = STEP_RUN * STEPS_PER_FLIGHT;
+const FLIGHT_LEN = Math.hypot(FLIGHT_RISE, FLIGHT_RUN);
 const SLOPE = Math.atan2(FLIGHT_RISE, FLIGHT_RUN);
 
 const TOP_Z = 2.2;
-const MID_Z0 = TOP_Z - FLIGHT_RUN;    // 0.04
+const MID_Z0 = TOP_Z - FLIGHT_RUN;
 const MID_DEPTH = 1.0;
-const MID_Z1 = MID_Z0 - MID_DEPTH;    // -0.96
-const BOT_Z0 = MID_Z1 - FLIGHT_RUN;   // -3.12
-const GROUND_Y = -2 * FLIGHT_RISE;    // -2.8
+const MID_Z1 = MID_Z0 - MID_DEPTH;
+const BOT_Z0 = MID_Z1 - FLIGHT_RUN;
+const GROUND_Y = -2 * FLIGHT_RISE;
 const CORRIDOR_END_Z = -5.15;
 const TOP_WALL_Z = 3.7;
 const CEIL_H = 2.8;
@@ -43,7 +44,7 @@ function floorYAt(z) {
 
 export class StairwellScene {
   constructor(options = {}) {
-    this.startAt = options.startAt || 'top'; // 'top' = خارج من الشقة | 'bottom' = راجع من الشارع
+    this.startAt = options.startAt || 'top';
     this.onBackToApartment = options.onBackToApartment || (() => {});
     this.onReachStreet = options.onReachStreet || (() => {});
 
@@ -358,6 +359,8 @@ export class StairwellScene {
     this._renderer.toneMappingExposure = 1.05;
     wrap.appendChild(this._renderer.domElement);
 
+    this._hands = new FPSHandsModule(this._camera, this._scene);
+
     this._ambient = new THREE.AmbientLight('#c9d2e0', 0.42);
     this._hemi = new THREE.HemisphereLight('#dfe8f5', '#2e2c28', 0.5);
     this._scene.add(this._ambient, this._hemi);
@@ -557,19 +560,16 @@ export class StairwellScene {
 
   _buildApartmentDoor() {
     const M = this._m;
- const z = TOP_WALL_Z - 0.05; // 3.65
+    const z = TOP_WALL_Z - 0.05;
 
-    // Frame
     this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, -0.56, 1.08, z);
     this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, 0.56, 1.08, z);
     this._put(new THREE.BoxGeometry(1.24, 0.12, 0.1), M.trim, 0, 2.2, z);
 
-    // Hinged Door Pivot (left side)
     this._aptDoorPivot = new THREE.Group();
     this._aptDoorPivot.position.set(-0.5, 0, z - 0.02);
     this._group.add(this._aptDoorPivot);
 
-    // Door leaf + panels + handle + peephole
     this._put(new THREE.BoxGeometry(1.0, 2.1, 0.06), M.wood, 0.5, 1.05, 0, 0, 0, this._aptDoorPivot);
     this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 0.62, -0.04, 0, 0, this._aptDoorPivot);
     this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 1.5, -0.04, 0, 0, this._aptDoorPivot);
@@ -577,7 +577,6 @@ export class StairwellScene {
     this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.015, 12), M.metal, 0.9, 1.02, -0.05, 0, Math.PI / 2, this._aptDoorPivot);
     this._put(new THREE.CylinderGeometry(0.015, 0.015, 0.02, 10), M.metal, 0.5, 1.62, -0.04, 0, Math.PI / 2, this._aptDoorPivot);
 
-    // Nameplate "14 + Azubi"
     const pName = String(gameState.state.player?.name || 'Azubi').slice(0, 12);
     const plateTex = this._canvasTex(256, 128, (g, w, h) => {
       g.fillStyle = '#16357a';
@@ -604,7 +603,6 @@ export class StairwellScene {
     plate.rotation.y = Math.PI;
     this._aptDoorPivot.add(plate);
 
-    // Doorbell panel on wall next to door
     const bellTex = this._canvasTex(96, 128, (g, w, h) => {
       g.fillStyle = '#b9c0c9';
       g.fillRect(0, 0, w, h);
@@ -642,18 +640,16 @@ export class StairwellScene {
 
   _buildEntrance() {
     const M = this._m;
-    const zIn = CORRIDOR_END_Z; // -5.15
-    const gY = GROUND_Y;        // -2.8
+    const zIn = CORRIDOR_END_Z;
+    const gY = GROUND_Y;
 
     const doorW = 1.12;
     const doorH = 2.16;
 
-    // Metal frame
     this._put(new THREE.BoxGeometry(0.09, doorH + 0.1, 0.12), M.steel, -doorW / 2 - 0.045, gY + doorH / 2, zIn + 0.05);
     this._put(new THREE.BoxGeometry(0.09, doorH + 0.1, 0.12), M.steel, doorW / 2 + 0.045, gY + doorH / 2, zIn + 0.05);
     this._put(new THREE.BoxGeometry(doorW + 0.3, 0.1, 0.12), M.steel, 0, gY + doorH + 0.05, zIn + 0.05);
 
-    // Hinged glass door
     this._streetDoorPivot = new THREE.Group();
     this._streetDoorPivot.position.set(-doorW / 2, 0, zIn + 0.05);
     this._group.add(this._streetDoorPivot);
@@ -665,10 +661,8 @@ export class StairwellScene {
     this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
     this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, doorW - 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
 
-    // Transom glass above door
     this._put(new THREE.BoxGeometry(doorW, 0.32, 0.05), M.doorGlass, 0, gY + doorH + 0.3, zIn + 0.05);
 
-    // "HAUS NR. 14" plaque
     const hausTex = this._canvasTex(512, 96, (g, w, h) => {
       g.fillStyle = '#1b2432';
       g.fillRect(0, 0, w, h);
@@ -688,7 +682,6 @@ export class StairwellScene {
     plaque.position.set(0, gY + doorH + 0.56, zIn + 0.09);
     this._group.add(plaque);
 
-    // Mailboxes — left of door
     const mailTex = this._canvasTex(256, 320, (g, w, h) => {
       g.fillStyle = '#9aa2ab';
       g.fillRect(0, 0, w, h);
@@ -723,7 +716,6 @@ export class StairwellScene {
     mailFace.position.set(-0.87, gY + 1.35, zIn + 0.115);
     this._group.add(mailFace);
 
-    // Intercom — right of door
     const intercomTex = this._canvasTex(128, 192, (g, w, h) => {
       g.fillStyle = '#b9c0c9';
       g.fillRect(0, 0, w, h);
@@ -752,7 +744,6 @@ export class StairwellScene {
     intercom.position.set(0.9, gY + 1.42, zIn + 0.075);
     this._group.add(intercom);
 
-    // Schwarzes Brett (notice board)
     const boardTex = this._canvasTex(256, 320, (g, w, h) => {
       g.fillStyle = '#d9cbb0';
       g.fillRect(0, 0, w, h);
@@ -789,7 +780,6 @@ export class StairwellScene {
     board.rotation.y = -Math.PI / 2;
     this._group.add(board);
 
-    // Notausgang sign
     const exitTex = this._canvasTex(256, 96, (g, w, h) => {
       g.fillStyle = '#15803d';
       g.fillRect(0, 0, w, h);
@@ -923,6 +913,7 @@ export class StairwellScene {
       this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       this._updateJoy(e.clientX, e.clientY, joyKnob);
     };
+
     const onPointerMove = (e) => {
       if (e.pointerId === this._joyPointerId) {
         this._updateJoy(e.clientX, e.clientY, joyKnob);
@@ -1163,6 +1154,12 @@ export class StairwellScene {
     this._camera.rotation.x = this._pitch;
 
     this._checkInteractables();
+
+    this._hands?.update(dt, {
+      moving: len > 0.08 && !this._transitioning,
+      speed: len * 2.6,
+      bobTime: this._walkBob
+    });
   }
 
   _updateHud() {
@@ -1200,6 +1197,7 @@ export class StairwellScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
         if (obj.geometry) obj.geometry.dispose();
