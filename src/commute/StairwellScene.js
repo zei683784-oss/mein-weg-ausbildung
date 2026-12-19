@@ -11,7 +11,7 @@ import { i18n } from '../systems/I18nSystem.js';
 /*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
 /* ==================================================================== */
 
-const HALF_W = 1.2;               // x: -1.2 .. +1.2
+const HALF_W = 1.2;
 const EYE = 1.62;
 const STEP_RISE = 0.175;
 const STEP_RUN = 0.27;
@@ -19,16 +19,16 @@ const STEPS_PER_FLIGHT = 8;
 const FLIGHT_RISE = STEP_RISE * STEPS_PER_FLIGHT; // 1.4
 const FLIGHT_RUN = STEP_RUN * STEPS_PER_FLIGHT;   // 2.16
 const FLIGHT_LEN = Math.hypot(FLIGHT_RISE, FLIGHT_RUN); // ~2.574
-const SLOPE = Math.atan2(FLIGHT_RISE, FLIGHT_RUN);      // ~0.575 rad
+const SLOPE = Math.atan2(FLIGHT_RISE, FLIGHT_RUN);
 
-const TOP_Z = 2.2;                // edge where stairs begin (top landing)
+const TOP_Z = 2.2;
 const MID_Z0 = TOP_Z - FLIGHT_RUN;    // 0.04
 const MID_DEPTH = 1.0;
 const MID_Z1 = MID_Z0 - MID_DEPTH;    // -0.96
 const BOT_Z0 = MID_Z1 - FLIGHT_RUN;   // -3.12
 const GROUND_Y = -2 * FLIGHT_RISE;    // -2.8
-const CORRIDOR_END_Z = -5.15;         // wall with building entrance door
-const TOP_WALL_Z = 3.7;               // wall behind apartment door
+const CORRIDOR_END_Z = -5.15;
+const TOP_WALL_Z = 3.7;
 const CEIL_H = 2.8;
 
 function floorYAt(z) {
@@ -43,6 +43,7 @@ function floorYAt(z) {
 
 export class StairwellScene {
   constructor(options = {}) {
+    this.startAt = options.startAt || 'top'; // 'top' = خارج من الشقة | 'bottom' = راجع من الشارع
     this.onBackToApartment = options.onBackToApartment || (() => {});
     this.onReachStreet = options.onReachStreet || (() => {});
 
@@ -50,10 +51,22 @@ export class StairwellScene {
     this._textures = [];
     this._lamps = [];
 
-    this._playerPos = new THREE.Vector3(0, 0, 2.8);
-    this._yaw = 0;        // looking toward -Z (down the stairs)
-    this._pitch = -0.16;
+    this._playerPos =
+      this.startAt === 'bottom'
+        ? new THREE.Vector3(0, GROUND_Y, -4.25)
+        : new THREE.Vector3(0, 0, 2.8);
+    this._yaw = this.startAt === 'bottom' ? Math.PI : 0;
+    this._pitch = this.startAt === 'bottom' ? 0.08 : -0.16;
     this._walkBob = 0;
+    this._lastStepPhase = 0;
+
+    this._aptDoorPivot = null;
+    this._aptDoorAngle = 0;
+    this._aptDoorTarget = 0;
+    this._streetDoorPivot = null;
+    this._streetDoorAngle = 0;
+    this._streetDoorTarget = 0;
+    this._transitioning = false;
 
     this._joyPointerId = null;
     this._lookPointerId = null;
@@ -72,10 +85,6 @@ export class StairwellScene {
 
     this._mount();
   }
-
-  /* ------------------------------------------------------------------ */
-  /*  i18n helpers                                                       */
-  /* ------------------------------------------------------------------ */
 
   _lang() {
     const sample = String(i18n.t('creation.title') || '');
@@ -96,10 +105,6 @@ export class StairwellScene {
     const l = this._lang();
     return l === 'de' ? de : l === 'en' ? en : ar;
   }
-
-  /* ------------------------------------------------------------------ */
-  /*  Lightweight WebAudio SFX                                           */
-  /* ------------------------------------------------------------------ */
 
   _sfx(type) {
     try {
@@ -142,10 +147,6 @@ export class StairwellScene {
     }
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  DOM & Styles                                                       */
-  /* ------------------------------------------------------------------ */
-
   _injectStyles() {
     document.getElementById('st-stair-styles')?.remove();
     const s = document.createElement('style');
@@ -185,14 +186,7 @@ export class StairwellScene {
         backdrop-filter: blur(10px);
         padding: 7px 14px; border-radius: 999px;
         font-size: 0.8rem; font-weight: 700; color: #e0f2fe;
-        text-align: center; max-width: 55%;
-      }
-      .st-back-btn {
-        background: rgba(30, 41, 59, 0.88);
-        border: 1px solid rgba(148, 163, 184, 0.32);
-        color: #f8fafc; padding: 7px 12px; border-radius: 10px;
-        font-size: 0.76rem; font-weight: 700; cursor: pointer;
-        pointer-events: auto !important;
+        text-align: center; max-width: 62%;
       }
       .st-crosshair {
         position: absolute; top: 50%; left: 50%;
@@ -260,11 +254,17 @@ export class StairwellScene {
   _mount() {
     this._injectStyles();
     const isRtl = this._lang() === 'ar';
-    const objText = this._tr(
-      '🚪 انزل الدرج واخرج من باب العمارة (Haus Nr. 14)',
-      '🚪 Treppenhaus — hinunter zur Haustür (EG)',
-      '🚪 Stairwell — go down to the building entrance (EG)'
-    );
+    const objText = this.startAt === 'bottom'
+      ? this._tr(
+          '🚪 اصعد الدرج للطابق الأول (1. OG) وافتح باب شقتك (رقم 14)',
+          '🚪 Treppenhaus hinauf zur Wohnung Nr. 14 (1. OG)',
+          '🚪 Go upstairs to Apartment Nr. 14 (1. OG)'
+        )
+      : this._tr(
+          '🚪 انزل الدرج واخرج من باب العمارة (Haus Nr. 14)',
+          '🚪 Treppenhaus — hinunter zur Haustür (EG)',
+          '🚪 Stairwell — go down to the building entrance (EG)'
+        );
 
     this.root = document.createElement('div');
     this.root.className = 'st-root';
@@ -274,14 +274,11 @@ export class StairwellScene {
 
       <div class="st-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}">
         <div class="st-chip">
-          <span>🏢 <span id="st-floor">1. OG</span></span>
+          <span>🏢 <span id="st-floor">${this.startAt === 'bottom' ? 'EG' : '1. OG'}</span></span>
           <span>·</span>
           <span>🕒 <span id="st-clock">${timeSystem.getFormattedTime()}</span></span>
         </div>
         <div class="st-objective">${objText}</div>
-        <button type="button" class="st-back-btn" id="st-back-btn">
-          🏠 ${this._tr('رجوع للشقة', 'Zur Wohnung', 'Apartment')}
-        </button>
       </div>
 
       <div class="st-toast" id="st-toast"></div>
@@ -300,7 +297,11 @@ export class StairwellScene {
     this._bindControls();
 
     setTimeout(() => {
-      this._toast(this._tr('🚪 خرجت من الشقة — انزل الدرج للطابق الأرضي (EG)', '🚪 Wohnung verlassen — Treppe hinunter ins EG', '🚪 Left apartment — take the stairs down to EG'));
+      if (this.startAt === 'bottom') {
+        this._toast(this._tr('🚪 دخلت العمارة — اصعد الدرج لشقتك (1. OG)', '🚪 Im Haus — Treppe hinauf zu Nr. 14', '🚪 Inside building — go upstairs to Nr. 14'));
+      } else {
+        this._toast(this._tr('🚪 خرجت من الشقة — انزل الدرج للطابق الأرضي (EG)', '🚪 Wohnung verlassen — Treppe hinunter ins EG', '🚪 Left apartment — take the stairs down to EG'));
+      }
     }, 500);
 
     this._clock.start();
@@ -315,10 +316,6 @@ export class StairwellScene {
     clearTimeout(this._toastTimer);
     this._toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
-
-  /* ------------------------------------------------------------------ */
-  /*  Textures                                                           */
-  /* ------------------------------------------------------------------ */
 
   _trackTex(t) {
     if (t) this._textures.push(t);
@@ -340,10 +337,6 @@ export class StairwellScene {
     t.anisotropy = Math.min(4, maxAniso);
     return this._trackTex(t);
   }
-
-  /* ------------------------------------------------------------------ */
-  /*  3D Init                                                            */
-  /* ------------------------------------------------------------------ */
 
   _init3D() {
     const wrap = this.root.querySelector('#st-canvas-wrap');
@@ -382,11 +375,11 @@ export class StairwellScene {
     this._buildLamps();
   }
 
-  _put(geo, mat, x, y, z, ry = 0, rx = 0) {
+  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._group) {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, 0);
-    this._group.add(m);
+    parent.add(m);
     return m;
   }
 
@@ -446,30 +439,22 @@ export class StairwellScene {
     this._winMat.color.set(isNight ? '#334155' : '#d8e6f6');
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Structure: floors, walls, wainscot                                 */
-  /* ------------------------------------------------------------------ */
-
   _buildStructure() {
     const M = this._m;
     const W = HALF_W * 2;
 
-    // Floors (top landing, mid landing, ground corridor)
     this._put(new THREE.BoxGeometry(W, 0.12, TOP_WALL_Z - TOP_Z), M.floor, 0, -0.06, (TOP_Z + TOP_WALL_Z) / 2);
     this._put(new THREE.BoxGeometry(W, 0.12, MID_DEPTH), M.floor, 0, -FLIGHT_RISE - 0.06, (MID_Z0 + MID_Z1) / 2);
     this._put(new THREE.BoxGeometry(W, 0.12, BOT_Z0 - CORRIDOR_END_Z), M.floor, 0, GROUND_Y - 0.06, (BOT_Z0 + CORRIDOR_END_Z) / 2);
 
-    // End walls (top behind apartment door, bottom with building entrance)
     this._put(new THREE.BoxGeometry(W + 0.3, 3.4, 0.14), M.wall, 0, 1.4, TOP_WALL_Z + 0.07);
     this._put(new THREE.BoxGeometry(W + 0.3, 3.4, 0.14), M.wall, 0, GROUND_Y + 1.4, CORRIDOR_END_Z - 0.07);
 
-    // Side walls
     const wallLen = TOP_WALL_Z - CORRIDOR_END_Z;
     const wallZ = (TOP_WALL_Z + CORRIDOR_END_Z) / 2;
     this._put(new THREE.BoxGeometry(0.14, 6.0, wallLen), M.wall, -HALF_W - 0.07, 0, wallZ);
     this._put(new THREE.BoxGeometry(0.14, 6.0, wallLen), M.wall, HALF_W + 0.07, 0, wallZ);
 
-    // Wainscot panels + chair rail on landings/corridor side walls
     const wains = (z0, z1, yFloor) => {
       const len = z1 - z0;
       const zc = (z0 + z1) / 2;
@@ -483,10 +468,6 @@ export class StairwellScene {
     wains(CORRIDOR_END_Z + 0.07, BOT_Z0, GROUND_Y);
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Stairs: steps, slabs, nosings, handrails                           */
-  /* ------------------------------------------------------------------ */
-
   _buildStairs() {
     const M = this._m;
     const W = HALF_W * 2;
@@ -496,14 +477,12 @@ export class StairwellScene {
       const topY = baseY - (i + 1) * STEP_RISE;
       const h = STEP_RISE + 0.02;
       this._put(new THREE.BoxGeometry(W, h, STEP_RUN + 0.01), M.step, 0, topY - h / 2, zc);
-      // metal nosing strip at front edge
       this._put(new THREE.BoxGeometry(W, 0.012, 0.05), M.nosing, 0, topY + 0.003, zc - STEP_RUN / 2 + 0.025);
     };
 
     for (let i = 0; i < STEPS_PER_FLIGHT; i++) addStep(i, TOP_Z, 0);
     for (let i = 0; i < STEPS_PER_FLIGHT; i++) addStep(i, MID_Z1, -FLIGHT_RISE);
 
-    // Sloped support slabs underneath each flight
     const addSlab = (zStart, baseY) => {
       this._put(
         new THREE.BoxGeometry(W, 0.12, FLIGHT_LEN + 0.15),
@@ -517,7 +496,7 @@ export class StairwellScene {
     };
     addSlab(TOP_Z, 0);
     addSlab(MID_Z1, -FLIGHT_RISE);
-// Wall-mounted handrails along both flights
+
     const addRail = (zStart, baseY) => {
       [-1, 1].forEach((s) => {
         this._put(
@@ -529,7 +508,6 @@ export class StairwellScene {
           0,
           -SLOPE
         );
-        // wall brackets
         [zStart - 0.25, zStart - FLIGHT_RUN / 2, zStart - FLIGHT_RUN + 0.25].forEach((bz) => {
           const by = floorYAt(bz) + 0.95;
           this._put(
@@ -545,7 +523,6 @@ export class StairwellScene {
     addRail(TOP_Z, 0);
     addRail(MID_Z1, -FLIGHT_RISE);
 
-    // Short horizontal rails on landings
     [
       [TOP_Z + 0.1, TOP_WALL_Z - 0.15, 0],
       [MID_Z1 + 0.05, MID_Z0 - 0.05, -FLIGHT_RISE]
@@ -563,10 +540,6 @@ export class StairwellScene {
     });
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Ceilings (following the stair slope)                               */
-  /* ------------------------------------------------------------------ */
-
   _buildCeilings() {
     const M = this._m;
     const W = HALF_W * 2 + 0.2;
@@ -575,42 +548,34 @@ export class StairwellScene {
       this._put(new THREE.BoxGeometry(W, 0.1, depth), M.ceiling, 0, yBottom + 0.05, z, 0, rx);
     };
 
-    // Top landing ceiling
     addCeil(TOP_WALL_Z - TOP_Z + 0.2, CEIL_H, (TOP_Z + TOP_WALL_Z) / 2);
-    // Flight 1 sloped ceiling: (TOP_Z, 2.8) -> (MID_Z0, 1.4)
     addCeil(FLIGHT_LEN + 0.2, CEIL_H - FLIGHT_RISE / 2, TOP_Z - FLIGHT_RUN / 2, -SLOPE);
-    // Mid landing ceiling at 1.4
     addCeil(MID_DEPTH + 0.2, -FLIGHT_RISE + CEIL_H, (MID_Z0 + MID_Z1) / 2);
-    // Flight 2 sloped ceiling: (MID_Z1, 1.4) -> (BOT_Z0, 0)
     addCeil(FLIGHT_LEN + 0.2, -FLIGHT_RISE + CEIL_H - FLIGHT_RISE / 2, MID_Z1 - FLIGHT_RUN / 2, -SLOPE);
-    // Ground corridor ceiling at 0
     addCeil(BOT_Z0 - CORRIDOR_END_Z + 0.2, 0, (BOT_Z0 + CORRIDOR_END_Z) / 2);
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Apartment door (Nr. 14) on the top landing                         */
-  /* ------------------------------------------------------------------ */
-
   _buildApartmentDoor() {
     const M = this._m;
-    const z = TOP_WALL_Z - 0.05; // 3.65
+ const z = TOP_WALL_Z - 0.05; // 3.65
 
     // Frame
     this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, -0.56, 1.08, z);
     this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, 0.56, 1.08, z);
     this._put(new THREE.BoxGeometry(1.24, 0.12, 0.1), M.trim, 0, 2.2, z);
 
-    // Door leaf
-    this._put(new THREE.BoxGeometry(1.0, 2.1, 0.06), M.wood, 0, 1.05, z);
+    // Hinged Door Pivot (left side)
+    this._aptDoorPivot = new THREE.Group();
+    this._aptDoorPivot.position.set(-0.5, 0, z - 0.02);
+    this._group.add(this._aptDoorPivot);
 
-    // Recessed panels
-    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0, 0.62, z - 0.04);
-    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0, 1.5, z - 0.04);
-
-    // Handle + knob + peephole
-    this._put(new THREE.BoxGeometry(0.13, 0.025, 0.03), M.metal, 0.36, 1.02, z - 0.055);
-    this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.015, 12), M.metal, 0.4, 1.02, z - 0.05, 0, Math.PI / 2);
-    this._put(new THREE.CylinderGeometry(0.015, 0.015, 0.02, 10), M.metal, 0, 1.62, z - 0.04, 0, Math.PI / 2);
+    // Door leaf + panels + handle + peephole
+    this._put(new THREE.BoxGeometry(1.0, 2.1, 0.06), M.wood, 0.5, 1.05, 0, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 0.62, -0.04, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 1.5, -0.04, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.13, 0.025, 0.03), M.metal, 0.86, 1.02, -0.055, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.015, 12), M.metal, 0.9, 1.02, -0.05, 0, Math.PI / 2, this._aptDoorPivot);
+    this._put(new THREE.CylinderGeometry(0.015, 0.015, 0.02, 10), M.metal, 0.5, 1.62, -0.04, 0, Math.PI / 2, this._aptDoorPivot);
 
     // Nameplate "14 + Azubi"
     const pName = String(gameState.state.player?.name || 'Azubi').slice(0, 12);
@@ -635,9 +600,9 @@ export class StairwellScene {
       new THREE.PlaneGeometry(0.28, 0.14),
       new THREE.MeshBasicMaterial({ map: plateTex })
     );
-    plate.position.set(0, 1.84, z - 0.036);
+    plate.position.set(0.5, 1.84, -0.036);
     plate.rotation.y = Math.PI;
-    this._group.add(plate);
+    this._aptDoorPivot.add(plate);
 
     // Doorbell panel on wall next to door
     const bellTex = this._canvasTex(96, 128, (g, w, h) => {
@@ -675,13 +640,9 @@ export class StairwellScene {
     this._group.add(bell);
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Building entrance (EG): glass door, mailboxes, intercom, signs     */
-  /* ------------------------------------------------------------------ */
-
   _buildEntrance() {
     const M = this._m;
-    const zIn = CORRIDOR_END_Z; // -5.15 inner wall face
+    const zIn = CORRIDOR_END_Z; // -5.15
     const gY = GROUND_Y;        // -2.8
 
     const doorW = 1.12;
@@ -692,13 +653,17 @@ export class StairwellScene {
     this._put(new THREE.BoxGeometry(0.09, doorH + 0.1, 0.12), M.steel, doorW / 2 + 0.045, gY + doorH / 2, zIn + 0.05);
     this._put(new THREE.BoxGeometry(doorW + 0.3, 0.1, 0.12), M.steel, 0, gY + doorH + 0.05, zIn + 0.05);
 
-    // Glass leaves + kick plate + push bar
-    this._put(new THREE.BoxGeometry(doorW / 2 - 0.03, doorH - 0.12, 0.05), M.doorGlass, -doorW / 4, gY + doorH / 2, zIn + 0.05);
-    this._put(new THREE.BoxGeometry(doorW / 2 - 0.03, doorH - 0.12, 0.05), M.doorGlass, doorW / 4, gY + doorH / 2, zIn + 0.05);
-    this._put(new THREE.BoxGeometry(doorW - 0.06, 0.24, 0.06), M.steel, 0, gY + 0.16, zIn + 0.05);
-    this._put(new THREE.BoxGeometry(doorW - 0.2, 0.045, 0.045), M.metal, 0, gY + 1.05, zIn + 0.11);
-    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.08), M.metal, -(doorW / 2 - 0.16), gY + 1.05, zIn + 0.08);
-    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.08), M.metal, doorW / 2 - 0.16, gY + 1.05, zIn + 0.08);
+    // Hinged glass door
+    this._streetDoorPivot = new THREE.Group();
+    this._streetDoorPivot.position.set(-doorW / 2, 0, zIn + 0.05);
+    this._group.add(this._streetDoorPivot);
+
+    const leafW = doorW - 0.04;
+    this._put(new THREE.BoxGeometry(leafW, doorH - 0.12, 0.05), M.doorGlass, doorW / 2, gY + doorH / 2, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW, 0.24, 0.06), M.steel, doorW / 2, gY + 0.16, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW - 0.12, 0.045, 0.045), M.metal, doorW / 2, gY + 1.05, 0.07, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, doorW - 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
 
     // Transom glass above door
     this._put(new THREE.BoxGeometry(doorW, 0.32, 0.05), M.doorGlass, 0, gY + doorH + 0.3, zIn + 0.05);
@@ -723,7 +688,7 @@ export class StairwellScene {
     plaque.position.set(0, gY + doorH + 0.56, zIn + 0.09);
     this._group.add(plaque);
 
-    // Mailboxes (Briefkastenanlage) — left of door
+    // Mailboxes — left of door
     const mailTex = this._canvasTex(256, 320, (g, w, h) => {
       g.fillStyle = '#9aa2ab';
       g.fillRect(0, 0, w, h);
@@ -758,7 +723,7 @@ export class StairwellScene {
     mailFace.position.set(-0.87, gY + 1.35, zIn + 0.115);
     this._group.add(mailFace);
 
-    // Intercom (Klingelanlage) — right of door
+    // Intercom — right of door
     const intercomTex = this._canvasTex(128, 192, (g, w, h) => {
       g.fillStyle = '#b9c0c9';
       g.fillRect(0, 0, w, h);
@@ -787,7 +752,7 @@ export class StairwellScene {
     intercom.position.set(0.9, gY + 1.42, zIn + 0.075);
     this._group.add(intercom);
 
-    // Schwarzes Brett (notice board) on right wall near entrance
+    // Schwarzes Brett (notice board)
     const boardTex = this._canvasTex(256, 320, (g, w, h) => {
       g.fillStyle = '#d9cbb0';
       g.fillRect(0, 0, w, h);
@@ -824,7 +789,7 @@ export class StairwellScene {
     board.rotation.y = -Math.PI / 2;
     this._group.add(board);
 
-    // Notausgang sign on right wall above notice board
+    // Notausgang sign
     const exitTex = this._canvasTex(256, 96, (g, w, h) => {
       g.fillStyle = '#15803d';
       g.fillRect(0, 0, w, h);
@@ -846,14 +811,9 @@ export class StairwellScene {
     this._group.add(exitSign);
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Details: windows, floor signs, doormat, fire extinguisher          */
-  /* ------------------------------------------------------------------ */
-
   _buildDetails() {
     const M = this._m;
 
-    // Frosted stairwell windows on the left wall (top landing + mid landing)
     const winFrame = (y, z) => {
       this._put(new THREE.BoxGeometry(0.06, 1.5, 1.1), M.trim, -HALF_W + 0.03, y, z);
       const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.94, 1.34), this._winMat);
@@ -865,7 +825,6 @@ export class StairwellScene {
     winFrame(1.75, 2.95);
     winFrame(0.35, -0.46);
 
-    // Floor signs
     const floorTex = (label) =>
       this._canvasTex(256, 128, (g, w, h) => {
         g.fillStyle = '#f8fafc';
@@ -896,18 +855,12 @@ export class StairwellScene {
     egSign.rotation.y = -Math.PI / 2;
     this._group.add(egSign);
 
-    // Doormat in front of apartment door
     this._put(new THREE.BoxGeometry(0.92, 0.02, 0.52), M.mat, 0, 0.012, 3.25);
 
-    // Fire extinguisher near building entrance
     this._put(new THREE.CylinderGeometry(0.075, 0.075, 0.5, 16), M.red, 1.0, GROUND_Y + 0.75, -4.82);
     this._put(new THREE.CylinderGeometry(0.03, 0.03, 0.1, 10), M.black, 1.0, GROUND_Y + 1.05, -4.82);
     this._put(new THREE.BoxGeometry(0.1, 0.05, 0.08), M.steel, 1.0, GROUND_Y + 0.95, -4.87);
   }
-
-  /* ------------------------------------------------------------------ */
-  /*  Ceiling lamps with motion sensor                                   */
-  /* ------------------------------------------------------------------ */
 
   _buildLamps() {
     const M = this._m;
@@ -918,10 +871,8 @@ export class StairwellScene {
     ];
 
     spots.forEach((s) => {
-      // Base fixture
       this._put(new THREE.CylinderGeometry(0.16, 0.18, 0.05, 20), M.trim, s.x, s.y - 0.03, s.z);
 
-      // Hanging dome
       const domeMat = new THREE.MeshStandardMaterial({
         color: '#fff7e0',
         emissive: '#ffe4b0',
@@ -959,23 +910,19 @@ export class StairwellScene {
     });
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Controls (joystick + drag look + WASD + E)                         */
-  /* ------------------------------------------------------------------ */
-
   _bindControls() {
     const joyZone = this.root.querySelector('#st-joy-zone');
     const joyKnob = this.root.querySelector('#st-joy-knob');
     const canvasWrap = this.root.querySelector('#st-canvas-wrap');
 
     const onJoyDown = (e) => {
+      if (this._transitioning) return;
       e.stopPropagation();
       this._joyPointerId = e.pointerId;
       const r = joyZone.getBoundingClientRect();
       this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       this._updateJoy(e.clientX, e.clientY, joyKnob);
     };
-
     const onPointerMove = (e) => {
       if (e.pointerId === this._joyPointerId) {
         this._updateJoy(e.clientX, e.clientY, joyKnob);
@@ -1000,6 +947,7 @@ export class StairwellScene {
     };
 
     const onLookDown = (e) => {
+      if (this._transitioning) return;
       if (e.target.closest('button') || e.target.closest('#st-joy-zone')) return;
       this._lookPointerId = e.pointerId;
       this._lastLook = { x: e.clientX, y: e.clientY };
@@ -1037,11 +985,6 @@ export class StairwellScene {
       if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
     });
 
-    this.root.querySelector('#st-back-btn').addEventListener('click', () => {
-      this._sfx('door');
-      this._goBack();
-    });
-
     this._unbind = () => {
       joyZone.removeEventListener('pointerdown', onJoyDown);
       canvasWrap.removeEventListener('pointerdown', onLookDown);
@@ -1067,23 +1010,27 @@ export class StairwellScene {
     knob.style.transform = `translate(${dx}px, ${dy}px)`;
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Interactions                                                       */
-  /* ------------------------------------------------------------------ */
-
   _checkInteractables() {
+    if (this._transitioning) {
+      this._currentInteract = null;
+      this.root?.querySelector('#st-interact-btn')?.classList.remove('visible');
+      return;
+    }
+
     const p = this._playerPos;
     let found = null;
 
-    if (p.z > 3.05 && Math.abs(p.x) < 0.9) {
+    if (p.z > 3.05 && Math.abs(p.x) < 0.95) {
       found = {
         id: 'aptDoor',
-        label: this._tr('🚪 العودة إلى الشقة (رقم 14)', '🚪 Zurück in Wohnung Nr. 14', '🚪 Back to Apartment Nr. 14')
+        label: this.startAt === 'bottom'
+          ? this._tr('🚪 افتح باب شقتك (رقم 14) وادخل', '🚪 Wohnung Nr. 14 aufschließen & eintreten', '🚪 Open Apartment Nr. 14 & Enter')
+          : this._tr('🚪 العودة إلى الشقة (رقم 14)', '🚪 Zurück in Wohnung Nr. 14', '🚪 Back to Apartment Nr. 14')
       };
-    } else if (p.z < CORRIDOR_END_Z + 0.75) {
+    } else if (p.z < CORRIDOR_END_Z + 0.85) {
       found = {
         id: 'streetDoor',
-        label: this._tr('🚪 الخروج إلى الشارع (EG)', '🚪 Hinaus auf die Straße (EG)', '🚪 Exit to Street (EG)')
+        label: this._tr('🚪 افتح باب العمارة واخرج للشارع (EG)', '🚪 Haustür öffnen & auf die Straße', '🚪 Open Building Door to Street (EG)')
       };
     }
 
@@ -1100,12 +1047,24 @@ export class StairwellScene {
   }
 
   _triggerInteract(id) {
+    if (this._transitioning) return;
+
     if (id === 'aptDoor') {
+      this._transitioning = true;
+      this._aptDoorTarget = 1.35;
       this._sfx('door');
-      this._goBack();
+      this._toast(this._tr('🚪 جاري فتح باب الشقة...', '🚪 Wohnungstür wird geöffnet...', '🚪 Opening apartment door...'));
+      setTimeout(() => {
+        this._goBack();
+      }, 680);
     } else if (id === 'streetDoor') {
+      this._transitioning = true;
+      this._streetDoorTarget = -1.25;
       this._sfx('door');
-      this._goStreet();
+      this._toast(this._tr('🚪 جاري فتح باب العمارة...', '🚪 Haustür wird geöffnet...', '🚪 Opening building door...'));
+      setTimeout(() => {
+        this._goStreet();
+      }, 680);
     }
   }
 
@@ -1123,15 +1082,12 @@ export class StairwellScene {
     cb();
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Loop                                                               */
-  /* ------------------------------------------------------------------ */
-
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
 
     const dt = Math.min(this._clock.getDelta(), 0.05);
+    this._updateDoors(dt);
     this._updateWalk(dt);
     this._updateLamps(dt);
     this._updateHud();
@@ -1139,23 +1095,40 @@ export class StairwellScene {
     this._renderer.render(this._scene, this._camera);
   }
 
+  _updateDoors(dt) {
+    const k = Math.min(1, dt * 6.5);
+    if (this._aptDoorPivot) {
+      this._aptDoorAngle += (this._aptDoorTarget - this._aptDoorAngle) * k;
+      this._aptDoorPivot.rotation.y = this._aptDoorAngle;
+    }
+    if (this._streetDoorPivot) {
+      this._streetDoorAngle += (this._streetDoorTarget - this._streetDoorAngle) * k;
+      this._streetDoorPivot.rotation.y = this._streetDoorAngle;
+    }
+  }
+
   _updateWalk(dt) {
+    if (this._transitioning) {
+      this._joyVec = { x: 0, y: 0 };
+    }
+
     let moveZ = this._joyVec.y;
     let moveX = this._joyVec.x;
-    if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
-    if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
-    if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
-    if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
+    if (!this._transitioning) {
+      if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
+      if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
+      if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
+      if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
+    }
 
     const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08) {
+    if (len > 0.08 && !this._transitioning) {
       const nX = moveX / Math.max(1, len);
       const nZ = moveZ / Math.max(1, len);
       const speed = 2.6 * dt;
 
       const sin = Math.sin(this._yaw);
       const cos = Math.cos(this._yaw);
-      // Forward = (-sin, -cos), Right = (cos, -sin)
       const dx = (-sin * -nZ + cos * nX) * speed;
       const dz = (-cos * -nZ - sin * nX) * speed;
 
@@ -1169,7 +1142,6 @@ export class StairwellScene {
       this._playerPos.z = nextZ;
       this._walkBob += dt * 8.5 * Math.min(1, len);
 
-      // Footstep thud every half cycle
       const stepPhase = Math.floor(this._walkBob / Math.PI);
       if (stepPhase !== this._lastStepPhase) {
         this._lastStepPhase = stepPhase;
@@ -1214,10 +1186,6 @@ export class StairwellScene {
     }
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Cleanup                                                            */
-  /* ------------------------------------------------------------------ */
-
   destroy() {
     this._active = false;
     if (this._rafId) {
@@ -1255,7 +1223,7 @@ export class StairwellScene {
 }
 
 /* ==================================================================== */
-/*  Launcher (same pattern as WorkdayModule)                             */
+/*  Launcher                                                             */
 /* ==================================================================== */
 
 let activeStairwell = null;
@@ -1268,11 +1236,13 @@ export function destroyStairwell() {
 }
 
 export function launchStairwell({
+  startAt = 'top',
   onBackToApartment = () => {},
   onReachStreet = () => {}
 } = {}) {
   destroyStairwell();
   activeStairwell = new StairwellScene({
+    startAt,
     onBackToApartment: () => {
       activeStairwell = null;
       onBackToApartment();
@@ -1283,4 +1253,3 @@ export function launchStairwell({
     }
   });
 }
-    
