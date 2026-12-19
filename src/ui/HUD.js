@@ -46,7 +46,7 @@ export class HUD {
         const val = Math.max(0, Math.min(100, Math.round(needs[k] ?? 50)));
         return `
           <div class="need-item">
-            <span>${i18n.t(`hud.${k}`)}</span>
+            <span dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
             <div class="need-bar">
               <div class="need-fill" style="width: ${val}%;"></div>
             </div>
@@ -55,25 +55,31 @@ export class HUD {
       })
       .join('');
 
+    const playerName = String(p.name || 'Azubi');
+    const roomLabel = String(i18n.t('hud.locationBedroom'));
+    const formattedDate = String(timeSystem.getFormattedDate());
+    const formattedTime = String(timeSystem.getFormattedTime());
+
     this.container.innerHTML = `
       <div class="hud-top">
-        <div class="hud-pill">
-          <div style="font-weight: 700;">${p.name || 'Azubi'} • ${i18n.t('hud.locationBedroom')}</div>
+        <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
+          <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
           <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
-            ${timeSystem.getFormattedDate()} • ${timeSystem.getFormattedTime()}
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
+            <span> • </span>
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>
           </div>
         </div>
 
         <div class="row" style="pointer-events: auto;">
-          <div class="hud-pill" style="font-weight: 700; color: var(--success);">
-            ${i18n.t('hud.money', { amount: p.money ?? 0 })}
+          <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
+            ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
           </div>
-          <button class="btn btn-sm" id="hud-save">${i18n.t('hud.save')}</button>
-          <button class="btn btn-sm" id="hud-menu">${i18n.t('hud.menu')}</button>
+          <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
+          <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
         </div>
       </div>
 
-      <!-- First-Person Crosshair Dot -->
       <div id="fp-crosshair" style="
         position: fixed;
         top: 50%;
@@ -89,7 +95,6 @@ export class HUD {
         transition: transform 0.15s ease, background 0.15s ease;
       "></div>
 
-      <!-- Virtual Joystick (Bottom-Left) -->
       <div id="joy-base" style="
         position: fixed;
         bottom: 84px;
@@ -121,8 +126,7 @@ export class HUD {
         "></div>
       </div>
 
-      <!-- Pro Interactive Action Button (Bottom-Right) -->
-      <button id="hud-interact-btn" style="
+      <button id="hud-interact-btn" dir="rtl" style="
         position: fixed;
         bottom: 96px;
         right: 28px;
@@ -146,9 +150,10 @@ export class HUD {
         transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
         z-index: 45;
         cursor: pointer;
+        unicode-bidi: plaintext;
       ">
         <span id="hud-interact-icon" style="font-size: 1.2rem; line-height: 1;">✨</span>
-        <span id="hud-interact-label">تفاعل</span>
+        <span id="hud-interact-label" style="unicode-bidi: plaintext;">تفاعل</span>
       </button>
 
       <div class="hud-bottom">
@@ -187,7 +192,7 @@ export class HUD {
 
     if (target) {
       iconEl.textContent = target.icon || '✨';
-      labelEl.textContent = target.label || 'تفاعل';
+      labelEl.textContent = String(target.label || 'تفاعل');
       btn.style.opacity = '1';
       btn.style.transform = 'translateY(0) scale(1)';
       btn.style.pointerEvents = 'auto';
@@ -301,7 +306,9 @@ export class HUD {
   _updateClock() {
     const el = this.container.querySelector('#hud-clock');
     if (el) {
-      el.textContent = `${timeSystem.getFormattedDate()} • ${timeSystem.getFormattedTime()}`;
+      const formattedDate = String(timeSystem.getFormattedDate());
+      const formattedTime = String(timeSystem.getFormattedTime());
+      el.innerHTML = `<span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
     }
   }
 
@@ -311,7 +318,9 @@ export class HUD {
 
     const toast = document.createElement('div');
     toast.className = 'toast';
-    toast.textContent = message;
+    toast.setAttribute('dir', 'rtl');
+    toast.style.unicodeBidi = 'plaintext';
+    toast.textContent = String(message);
     document.body.appendChild(toast);
 
     clearTimeout(this._toastTimer);
@@ -333,3 +342,4 @@ export class HUD {
     this.container.innerHTML = '';
   }
 }
+
