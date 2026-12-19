@@ -5,20 +5,16 @@ import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 
 export class GermanStreetScene {
-  /**
-   * @param {Object} options
-   * @param {'morning'|'return'} [options.mode='morning']
-   * @param {'school'|'work'} [options.destination='school']
-   * @param {Function} [options.onArrive] - called when bus reaches Berufsschule/Firma
-   * @param {Function} [options.onReturnHome] - called when player enters building Nr. 14
-   */
   constructor(options = {}) {
     this.mode = options.mode || 'morning';
     this.destination = options.destination || 'school';
     this.onArrive = options.onArrive || (() => {});
     this.onReturnHome = options.onReturnHome || (() => {});
 
-    this.phase = 'street'; // 'street' | 'ticket' | 'busRide'
+    const nearHome = Boolean(options.spawnNearHome);
+    this._spawnNearHome = nearHome;
+
+    this.phase = 'street';
     this._active = true;
     this._textures = [];
     this._streetLights = [];
@@ -27,34 +23,39 @@ export class GermanStreetScene {
     this._bus = null;
     this._busDoors = [];
     this._busWheels = [];
-    this._busState = 'hidden'; // 'hidden' | 'approaching' | 'boarding' | 'departing'
+    this._busState = 'hidden';
     this._busX = -46;
     this._busCountdown = 6;
     this._busTimer = 0;
 
-    // Traffic light state
     this._ampelGreen = true;
     this._ampelTimer = 0;
     this._jaywalkWarned = false;
     this._boughtCoffee = false;
     this._checkedMail = false;
 
-    // Bus ride state
     this._rideElapsed = 0;
     this._rideDuration = 13;
     this._stopPressed = false;
     this._rideDone = false;
 
-    // First-person player state (walks along X from building -15 to bus stop +12)
     this._playerPos =
       this.mode === 'return'
-        ? new THREE.Vector3(11.5, 1.65, 3.85)
+        ? (nearHome
+            ? new THREE.Vector3(-12.6, 1.65, 4.1)
+            : new THREE.Vector3(11.5, 1.65, 3.85))
         : new THREE.Vector3(-15.5, 1.65, 3.85);
-    this._yaw = this.mode === 'return' ? Math.PI * 0.5 : -Math.PI * 0.5;
+    this._yaw = this.mode === 'return'
+      ? (nearHome ? Math.PI * 0.64 : Math.PI * 0.5)
+      : -Math.PI * 0.5;
     this._pitch = -0.04;
     this._walkBob = 0;
 
-    // Multi-touch controls (left thumb joystick + right drag look) + keyboard
+    this._homeDoorPivot = null;
+    this._homeDoorAngle = 0;
+    this._homeDoorTarget = 0;
+    this._homeDoorOpening = false;
+
     this._joyPointerId = null;
     this._lookPointerId = null;
     this._joyOrigin = { x: 0, y: 0 };
@@ -99,10 +100,6 @@ export class GermanStreetScene {
     return 'night';
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Lightweight Procedural WebAudio SFX                                */
-  /* ------------------------------------------------------------------ */
-
   _sfx(type) {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -138,7 +135,6 @@ export class GermanStreetScene {
         tone(320, 0.16, 0.09, 'sawtooth', 0);
         tone(250, 0.2, 0.09, 'sawtooth', 0.15);
       } else if (type === 'door') {
-        // Soft pneumatic hiss
         const len = Math.floor(ctx.sampleRate * 0.45);
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
         const data = buf.getChannelData(0);
@@ -159,10 +155,6 @@ export class GermanStreetScene {
     }
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  DOM Overlay & Styles                                               */
-  /* ------------------------------------------------------------------ */
-
   _injectStyles() {
     document.getElementById('gs-commute-styles')?.remove();
     const s = document.createElement('style');
@@ -182,18 +174,9 @@ export class GermanStreetScene {
         color: #f8fafc;
       }
       .gs-root * { box-sizing: border-box; }
-      .gs-canvas-wrap {
-        position: absolute;
-        inset: 0;
-        z-index: 1;
-      }
-      .gs-canvas-wrap canvas {
-        width: 100% !important;
-        height: 100% !important;
-        display: block;
-      }
+      .gs-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
+      .gs-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
 
-      /* Top HUD */
       .gs-hud-top {
         position: absolute;
         top: calc(10px + env(safe-area-inset-top, 0px));
@@ -243,7 +226,6 @@ export class GermanStreetScene {
         pointer-events: auto !important;
       }
 
-      /* Center crosshair */
       .gs-crosshair {
         position: absolute;
         top: 50%;
@@ -258,7 +240,6 @@ export class GermanStreetScene {
         pointer-events: none;
       }
 
-      /* Toast */
       .gs-toast {
         position: absolute;
         top: calc(58px + env(safe-area-inset-top, 0px));
@@ -279,7 +260,6 @@ export class GermanStreetScene {
       }
       .gs-toast.show { opacity: 1; }
 
-      /* Left Virtual Joystick */
       .gs-joy-zone {
         position: absolute;
         left: 18px;
@@ -307,7 +287,6 @@ export class GermanStreetScene {
         transform: translate(0, 0);
       }
 
-      /* Right Action Button */
       .gs-action-wrap {
         position: absolute;
         right: 18px;
@@ -339,7 +318,6 @@ export class GermanStreetScene {
         50% { transform: scale(1.04); }
       }
 
-      /* Ticket Scan Modal (Deutschlandticket) */
       .gs-modal {
         position: absolute;
         inset: 0;
@@ -411,7 +389,6 @@ export class GermanStreetScene {
         color: #020617;
       }
 
-      /* Bus Ride Overlay (STOP button + info) */
       .gs-bus-ui {
         position: absolute;
         inset: 0;
@@ -508,9 +485,6 @@ export class GermanStreetScene {
           <span id="gs-money">💶 ${Math.round(gameState.state.player.money)} €</span>
         </div>
         <div class="gs-objective" id="gs-objective">${objText}</div>
-        <button type="button" class="gs-back-btn" id="gs-home-shortcut">
-          🏠 ${this._tr('رجوع للشقة', 'Zur Wohnung', 'Apartment')}
-        </button>
       </div>
 
       <div class="gs-toast" id="gs-toast"></div>
@@ -523,7 +497,6 @@ export class GermanStreetScene {
         <button type="button" class="gs-interact-btn" id="gs-interact-btn"></button>
       </div>
 
-      <!-- Ticket Scanner Modal -->
       <div class="gs-modal" id="gs-ticket-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
         <div class="gs-ticket-card">
           <div style="font-size:0.82rem; color:#94a3b8; font-weight:700;">
@@ -547,7 +520,6 @@ export class GermanStreetScene {
         </div>
       </div>
 
-      <!-- Bus Interior Ride HUD -->
       <div class="gs-bus-ui" id="gs-bus-ui">
         <div class="gs-bus-banner" id="gs-bus-banner">
           LINIE 42 ▸ ${this.destination === 'work' ? 'TECHNOVA IT-PARK' : 'BERUFSSCHULE IT'}
@@ -565,7 +537,6 @@ export class GermanStreetScene {
     this._init3D();
     this._bindControls();
 
-    // If morning, bus arrives after a few seconds; if return, bus departs away
     if (this.mode === 'morning') {
       this._busState = 'approaching';
       this._busX = -46;
@@ -595,10 +566,6 @@ export class GermanStreetScene {
     if (c) c.textContent = `🕒 ${timeSystem.getFormattedTime()}`;
     if (m) m.textContent = `💶 ${Math.round(gameState.state.player.money)} €`;
   }
-
-  /* ------------------------------------------------------------------ */
-  /*  3D German Street + Bus Construction                                */
-  /* ------------------------------------------------------------------ */
 
   _canvasTex(w, h, draw, repeatX = 1, repeatY = 1) {
     const c = document.createElement('canvas');
@@ -643,7 +610,6 @@ export class GermanStreetScene {
     this._renderer.toneMappingExposure = dp === 'night' ? 0.85 : 1.08;
     wrap.appendChild(this._renderer.domElement);
 
-    // Lighting matching time of day
     const isNight = dp === 'night';
     const isSunset = dp === 'sunset';
     const hemi = new THREE.HemisphereLight(
@@ -675,7 +641,6 @@ export class GermanStreetScene {
   }
 
   _buildRoadAndSidewalks() {
-    // Asphalt road
     const asphaltTex = this._canvasTex(256, 256, (g, w, h) => {
       g.fillStyle = '#272c35';
       g.fillRect(0, 0, w, h);
@@ -684,7 +649,6 @@ export class GermanStreetScene {
         g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
         g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
       }
-      // Dashed center line
       g.fillStyle = '#e2e8f0';
       g.fillRect(0, h / 2 - 4, w * 0.55, 8);
     }, 16, 1);
@@ -697,7 +661,6 @@ export class GermanStreetScene {
     road.position.set(0, 0, -2.1);
     this._streetGroup.add(road);
 
-    // German concrete paving slabs (Gehweg)
     const paveTex = this._canvasTex(128, 128, (g, w, h) => {
       g.fillStyle = '#9ca3af';
       g.fillRect(0, 0, w, h);
@@ -713,24 +676,20 @@ export class GermanStreetScene {
     }, 34, 3);
 
     const sideMat = new THREE.MeshStandardMaterial({ map: paveTex, roughness: 0.88 });
-    // Near sidewalk (player walks here: z = 2.0 to 6.0)
     const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(96, 0.14, 4.4), sideMat);
     nearWalk.position.set(0, 0.07, 4.2);
     this._streetGroup.add(nearWalk);
 
-    // Far sidewalk
     const farWalk = new THREE.Mesh(new THREE.BoxGeometry(96, 0.14, 4.4), sideMat);
     farWalk.position.set(0, 0.07, -8.4);
     this._streetGroup.add(farWalk);
 
-    // Iconic red German bike lane (Radweg) along sidewalk edge
     const radMat = new THREE.MeshStandardMaterial({ color: '#9f3a38', roughness: 0.85 });
     const radweg = new THREE.Mesh(new THREE.PlaneGeometry(96, 0.95), radMat);
     radweg.rotation.x = -Math.PI / 2;
     radweg.position.set(0, 0.146, 2.55);
     this._streetGroup.add(radweg);
 
-    // Zebra crossing (Zebrastreifen) at x = 2.0
     const stripeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
     for (let i = -3; i <= 3; i++) {
       const stripe = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.52), stripeMat);
@@ -755,7 +714,6 @@ export class GermanStreetScene {
       body.position.y = h / 2;
       g.add(body);
 
-      // Pitched German roof
       const roof = new THREE.Mesh(
         new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.4, 4),
         new THREE.MeshStandardMaterial({ color: roofCol, roughness: 0.85 })
@@ -765,7 +723,6 @@ export class GermanStreetScene {
       roof.position.y = h + 1.15;
       g.add(roof);
 
-      // Windows rows
       const cols = Math.max(2, Math.floor(w / 2.6));
       const rows = Math.max(2, Math.floor((h - 2.5) / 2.6));
       const frameMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 });
@@ -793,11 +750,10 @@ export class GermanStreetScene {
       this._streetGroup.add(g);
     };
 
-    // Near side buildings (z > 6.2, facing -Z toward street)
     const nearSpecs = [
       [-26, 9.5, 9, 10.5],
-      [-15.5, 9.5, 10.5, 11.2], // Player's building Nr. 14
-      [-5.2, 9.5, 9.6, 10.2],   // Bäckerei building
+      [-15.5, 9.5, 10.5, 11.2],
+      [-5.2, 9.5, 9.6, 10.2],
       [6.5, 9.5, 10.5, 11.0],
       [17.5, 9.5, 10.2, 10.4],
       [28.5, 9.5, 10.5, 11.2]
@@ -806,7 +762,6 @@ export class GermanStreetScene {
       createBuilding(x, z, w, h, 6.2, palette[i % palette.length], roofPalette[i % roofPalette.length], -1);
     });
 
-    // Far side buildings (z < -10.6, facing +Z)
     for (let i = 0; i < 7; i++) {
       const x = -30 + i * 10.2;
       createBuilding(
@@ -823,7 +778,6 @@ export class GermanStreetScene {
   }
 
   _buildBriefkastenAndHomeDoor() {
-    // Player's front building entrance at x = -15.5, z = 6.38
     const g = new THREE.Group();
     g.position.set(-15.5, 0.14, 6.35);
 
@@ -832,13 +786,26 @@ export class GermanStreetScene {
       new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
     );
     doorFrame.position.set(0, 1.275, 0);
-    const doorGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 2.25, 0.24),
+
+    this._homeDoorPivot = new THREE.Group();
+    this._homeDoorPivot.position.set(-0.575, 1.25, 0);
+    const homeGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 2.25, 0.12),
       new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.2, metalness: 0.3 })
     );
-    doorGlass.position.set(0, 1.25, 0);
+    homeGlass.position.set(0.575, 0, 0);
+    const homeHandle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.05, 0.42, 0.06),
+      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.85, roughness: 0.2 })
+    );
+    homeHandle.position.set(1.02, -0.05, -0.09);
+    const homeBar = new THREE.Mesh(
+      new THREE.BoxGeometry(1.0, 0.06, 0.08),
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.7, roughness: 0.3 })
+    );
+    homeBar.position.set(0.575, -0.88, -0.06);
+    this._homeDoorPivot.add(homeGlass, homeHandle, homeBar);
 
-    // Blue German enamel house number "14"
     const nrTex = this._canvasTex(128, 128, (ctx, w, h) => {
       ctx.fillStyle = '#1d4ed8';
       ctx.fillRect(0, 0, w, h);
@@ -858,12 +825,12 @@ export class GermanStreetScene {
     nrPlate.rotation.y = Math.PI;
     nrPlate.position.set(1.15, 2.2, -0.12);
 
-    // German Briefkasten (mailboxes wall panel)
     const mailBox = new THREE.Mesh(
       new THREE.BoxGeometry(1.05, 0.85, 0.18),
       new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.65, roughness: 0.35 })
     );
     mailBox.position.set(-1.35, 1.35, -0.05);
+
     const mailTex = this._canvasTex(256, 192, (ctx, w, h) => {
       ctx.fillStyle = '#94a3b8';
       ctx.fillRect(0, 0, w, h);
@@ -885,16 +852,14 @@ export class GermanStreetScene {
     mailFace.rotation.y = Math.PI;
     mailFace.position.set(-1.35, 1.35, -0.15);
 
-    g.add(doorFrame, doorGlass, nrPlate, mailBox, mailFace);
+    g.add(doorFrame, this._homeDoorPivot, nrPlate, mailBox, mailFace);
     this._streetGroup.add(g);
   }
 
   _buildBaeckerei() {
-    // Corner German Bakery at x = -5.2, z = 6.35
     const g = new THREE.Group();
     g.position.set(-5.2, 0.14, 6.32);
 
-    // Warm shopfront window
     const shopWin = new THREE.Mesh(
       new THREE.BoxGeometry(4.2, 2.2, 0.16),
       new THREE.MeshStandardMaterial({
@@ -906,7 +871,6 @@ export class GermanStreetScene {
     );
     shopWin.position.set(0, 1.25, 0);
 
-    // Striped bakery awning
     const awningTex = this._canvasTex(256, 64, (ctx, w, h) => {
       for (let i = 0; i < 8; i++) {
         ctx.fillStyle = i % 2 === 0 ? '#b91c1c' : '#fef3c7';
@@ -920,7 +884,6 @@ export class GermanStreetScene {
     awning.position.set(0, 2.55, -0.52);
     awning.rotation.x = 0.24;
 
-    // BÄCKEREI sign
     const signTex = this._canvasTex(512, 96, (ctx, w, h) => {
       ctx.fillStyle = '#451a03';
       ctx.fillRect(0, 0, w, h);
@@ -945,7 +908,6 @@ export class GermanStreetScene {
   }
 
   _buildTrafficLight() {
-    // German Ampel at zebra crossing (x = 3.6, z = 2.05)
     const g = new THREE.Group();
     g.position.set(3.6, 0.14, 2.05);
 
@@ -976,7 +938,6 @@ export class GermanStreetScene {
     const greenLamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), this._ampelGreenMat);
     greenLamp.position.set(-0.14, 2.7, 0);
 
-    // Yellow German pedestrian push button box
     const pushBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.14, 0.22, 0.12),
       new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.45 })
@@ -988,14 +949,12 @@ export class GermanStreetScene {
   }
 
   _buildBusStop() {
-    // Iconic German Bushaltestelle at x = 11.2, z = 4.95
     const g = new THREE.Group();
     g.position.set(11.2, 0.14, 4.95);
 
     const metal = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.65, roughness: 0.35 });
     const glass = new THREE.MeshStandardMaterial({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.1 });
 
-    // Glass shelter
     [-1.7, 1.7].forEach((px) => {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.45, 0.1), metal);
       post.position.set(px, 1.225, 0.5);
@@ -1011,7 +970,6 @@ export class GermanStreetScene {
     );
     bench.position.set(0, 0.52, 0.18);
 
-    // Iconic Yellow/Green "H" Haltestelle sign pole
     const hPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 12), metal);
     hPole.position.set(-2.3, 1.6, -1.6);
 
@@ -1040,7 +998,6 @@ export class GermanStreetScene {
     hSign.rotation.x = Math.PI / 2;
     hSign.position.set(-2.3, 3.05, -1.6);
 
-    // Live Orange LED Departure Board (Abfahrtsanzeige)
     this._boardCanvas = document.createElement('canvas');
     this._boardCanvas.width = 512;
     this._boardCanvas.height = 128;
@@ -1096,7 +1053,6 @@ export class GermanStreetScene {
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 });
     const leafMat = new THREE.MeshStandardMaterial({ color: '#2f6f3e', roughness: 0.85 });
 
-    // Streetlamps & trees along the road
     [-20, -9, 1, 14, 24].forEach((x) => {
       const lamp = new THREE.Group();
       lamp.position.set(x, 0.14, 2.15);
@@ -1109,7 +1065,6 @@ export class GermanStreetScene {
       lamp.add(pole, arm, head);
       this._streetGroup.add(lamp);
 
-      // Trees on far sidewalk
       const tree = new THREE.Group();
       tree.position.set(x + 3.5, 0.14, -6.8);
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 10), trunkMat);
@@ -1120,7 +1075,6 @@ export class GermanStreetScene {
       this._streetGroup.add(tree);
     });
 
-    // Parked German hatchback on far side for realism
     const car = new THREE.Group();
     car.position.set(-12, 0, -4.4);
     const carMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.55, roughness: 0.35 });
@@ -1140,7 +1094,6 @@ export class GermanStreetScene {
   }
 
   _build3DBus() {
-    // Sleek German City Bus (Linie 42 — BVG Yellow / White accent)
     const bus = new THREE.Group();
     bus.position.set(-46, 0, -0.35);
 
@@ -1154,14 +1107,12 @@ export class GermanStreetScene {
     body.position.y = 1.62;
     bus.add(body);
 
-    // Side & front panoramic windows
     const sideWin = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.05, 2.38), winMat);
     sideWin.position.set(-0.55, 2.02, 0);
     const windShield = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.35, 2.1), winMat);
     windShield.position.set(4.78, 1.95, 0);
     bus.add(sideWin, windShield);
 
-    // Front orange LED destination sign
     const ledTex = this._canvasTex(256, 48, (ctx, w, h) => {
       ctx.fillStyle = '#090d16';
       ctx.fillRect(0, 0, w, h);
@@ -1174,7 +1125,6 @@ export class GermanStreetScene {
     led.position.set(4.82, 2.66, 0);
     bus.add(led);
 
-    // Headlights & Taillights
     [-0.78, 0.78].forEach((lz) => {
       const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.2, 0.34), headLight);
       hl.position.set(4.8, 0.85, lz);
@@ -1183,7 +1133,6 @@ export class GermanStreetScene {
       bus.add(hl, tl);
     });
 
-    // Animated folding front door (on sidewalk +Z side)
     const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.95, 0.08), winMat);
     doorL.position.set(3.45, 1.45, 1.18);
     const doorR = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.95, 0.08), winMat);
@@ -1191,7 +1140,6 @@ export class GermanStreetScene {
     this._busDoors = [doorL, doorR];
     bus.add(doorL, doorR);
 
-    // Wheels
     [[-3.0, 1.12], [-3.0, -1.12], [2.8, 1.12], [2.8, -1.12]].forEach(([wx, wz]) => {
       const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.28, 18), dark);
       wheel.rotation.x = Math.PI / 2;
@@ -1205,7 +1153,6 @@ export class GermanStreetScene {
   }
 
   _buildBusCabinScene(isDark) {
-    // Dedicated 3D Interior Bus Cabin (hidden until player boards!)
     this._cabinGroup = new THREE.Group();
     this._cabinGroup.visible = false;
     this._scene.add(this._cabinGroup);
@@ -1215,7 +1162,6 @@ export class GermanStreetScene {
     const poleMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.35, metalness: 0.3 });
     const seatMat = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.85 });
 
-    // Cabin shell (open windows on left/right so passing German street shows!)
     const floor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 7.5), floorMat);
     floor.position.set(0, 0, 0);
     const ceiling = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 7.5), wallMat);
@@ -1226,7 +1172,6 @@ export class GermanStreetScene {
     lowerL.position.set(-1.22, 0.48, 0);
     this._cabinGroup.add(floor, ceiling, lowerR, lowerL);
 
-    // Window mullions + yellow grab poles
     [-2.4, -0.8, 0.8, 2.4].forEach((z) => {
       [-1.2, 1.2].forEach((x) => {
         const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.4, 0.14), wallMat);
@@ -1238,7 +1183,6 @@ export class GermanStreetScene {
       this._cabinGroup.add(pole);
     });
 
-    // Red STOP button box on pole right in front of player
     const stopBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.08, 0.14, 0.07),
       new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.6 })
@@ -1246,19 +1190,16 @@ export class GermanStreetScene {
     stopBox.position.set(-0.35, 1.32, -0.8);
     this._cabinGroup.add(stopBox);
 
-    // Seats ahead
     [-1.4, -2.5].forEach((sz) => {
       const seat = new THREE.Mesh(new RoundedBoxGeometry(0.95, 0.72, 0.14, 2, 0.04), seatMat);
       seat.position.set(0.68, 0.88, sz);
       this._cabinGroup.add(seat);
     });
 
-    // Warm interior cabin light
     const cabLight = new THREE.PointLight('#fff7ed', 1.2, 8);
     cabLight.position.set(0, 2.15, -0.6);
     this._cabinGroup.add(cabLight);
 
-    // Scrolling outside city strip (moves past bus window!)
     this._scrollGroup = new THREE.Group();
     this._cabinGroup.add(this._scrollGroup);
     const cols = ['#e6ccb2', '#d6ccc2', '#cbd5e1', '#e9d8a6', '#d9c5b2'];
@@ -1279,18 +1220,13 @@ export class GermanStreetScene {
     }
   }
 
-  /* ------------------------------------------------------------------ */
-  /*  Controls & Interactions                                            */
-  /* ------------------------------------------------------------------ */
-
   _bindControls() {
     const joyZone = this.root.querySelector('#gs-joy-zone');
     const joyKnob = this.root.querySelector('#gs-joy-knob');
     const canvasWrap = this.root.querySelector('#gs-canvas-wrap');
 
-    // Left Joystick (multi-touch safe)
     const onJoyDown = (e) => {
-      if (this.phase !== 'street') return;
+      if (this.phase !== 'street' || this._homeDoorOpening) return;
       e.stopPropagation();
       this._joyPointerId = e.pointerId;
       const r = joyZone.getBoundingClientRect();
@@ -1332,7 +1268,6 @@ export class GermanStreetScene {
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
 
-    // Keyboard (WASD + E)
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
       if (e.code === 'KeyE' && this._currentInteract && this.phase === 'street') {
@@ -1345,7 +1280,6 @@ export class GermanStreetScene {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
 
-    // Resize
     const onResize = () => {
       if (!this._renderer || !this._camera) return;
       this._camera.aspect = window.innerWidth / window.innerHeight;
@@ -1354,17 +1288,10 @@ export class GermanStreetScene {
     };
     window.addEventListener('resize', onResize);
 
-    // UI Buttons
     this.root.querySelector('#gs-interact-btn').addEventListener('click', () => {
       if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
     });
 
-    this.root.querySelector('#gs-home-shortcut').addEventListener('click', () => {
-      this.destroy();
-      this.onReturnHome();
-    });
-
-    // Ticket scan button
     const scanBtn = this.root.querySelector('#gs-scan-btn');
     scanBtn.addEventListener('click', () => {
       if (scanBtn.classList.contains('scanned')) return;
@@ -1376,7 +1303,6 @@ export class GermanStreetScene {
       }, 650);
     });
 
-    // Bus STOP button
     const stopBtn = this.root.querySelector('#gs-stop-btn');
     stopBtn.addEventListener('click', () => {
       if (this._stopPressed) return;
@@ -1388,7 +1314,6 @@ export class GermanStreetScene {
       this._rideElapsed = Math.max(this._rideElapsed, this._rideDuration - 2.2);
     });
 
-    // Skip ride
     this.root.querySelector('#gs-skip-ride').addEventListener('click', () => {
       this._finishBusRide();
     });
@@ -1419,6 +1344,12 @@ export class GermanStreetScene {
   }
 
   _checkInteractables() {
+    if (this._homeDoorOpening) {
+      this._currentInteract = null;
+      this.root?.querySelector('#gs-interact-btn')?.classList.remove('visible');
+      return;
+    }
+
     const p = this._playerPos;
     const spots = [
       {
@@ -1426,7 +1357,7 @@ export class GermanStreetScene {
         x: -15.5,
         z: 5.5,
         r: 2.3,
-        label: this._tr('🏠 دخول الشقة (رقم 14)', '🏠 Ins Haus Nr. 14', '🏠 Enter Building Nr. 14')
+        label: this._tr('🚪 افتح باب العمارة (رقم 14)', '🚪 Haustür Nr. 14 öffnen', '🚪 Open Building Door Nr. 14')
       },
       {
         id: 'mailbox',
@@ -1478,11 +1409,22 @@ export class GermanStreetScene {
   }
 
   _triggerInteract(id) {
+    if (this._homeDoorOpening) return;
+
     if (id === 'homeDoor') {
+      this._homeDoorOpening = true;
+      this._homeDoorTarget = 1.25;
       this._sfx('door');
-      this.destroy();
-      this.onReturnHome();
-    } else if (id === 'mailbox') {
+      this._toast(this._tr('🚪 جاري فتح باب العمارة (Nr. 14)...', '🚪 Haustür Nr. 14 wird geöffnet...', '🚪 Opening Building Nr. 14 door...'));
+      setTimeout(() => {
+        if (!this._active) return;
+        this.destroy();
+        this.onReturnHome();
+      }, 700);
+      return;
+    }
+
+    if (id === 'mailbox') {
       if (this._checkedMail) {
         this._toast(this._tr('📬 صندوق البريد فارغ اليوم', '📬 Heute keine neue Post', '📬 No new mail today'));
       } else {
@@ -1511,7 +1453,6 @@ export class GermanStreetScene {
       this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
     } else if (id === 'bus') {
       if (this._busState !== 'boarding') {
-        // Speed up arriving bus
         this._busX = Math.max(this._busX, 3);
         this._toast(this._tr('🚌 الباص 42 عم يقرب عالموقف!', '🚌 Bus 42 kommt gleich!', '🚌 Bus 42 is pulling in!'));
         return;
@@ -1538,7 +1479,6 @@ export class GermanStreetScene {
     this._streetGroup.visible = false;
     this._cabinGroup.visible = true;
 
-    // Seat passenger looking slightly toward the window + front
     this._camera.position.set(0.62, 1.42, 0.35);
     this._camera.rotation.set(-0.04, -0.58, 0);
   }
@@ -1552,10 +1492,6 @@ export class GermanStreetScene {
     this.destroy();
     this.onArrive(dest);
   }
-
-  /* ------------------------------------------------------------------ */
-  /*  Main Update Loop                                                   */
-  /* ------------------------------------------------------------------ */
 
   _loop() {
     if (!this._active) return;
@@ -1572,23 +1508,29 @@ export class GermanStreetScene {
   }
 
   _updateStreet(dt) {
-    // Movement input (joystick + keyboard)
-    let moveZ = this._joyVec.y;
-    let moveX = this._joyVec.x;
-    if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
-    if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
-    if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
-    if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
+    if (this._homeDoorPivot) {
+      const k = Math.min(1, dt * 6.5);
+      this._homeDoorAngle += (this._homeDoorTarget - this._homeDoorAngle) * k;
+      this._homeDoorPivot.rotation.y = this._homeDoorAngle;
+    }
+
+    let moveZ = this._homeDoorOpening ? 0 : this._joyVec.y;
+    let moveX = this._homeDoorOpening ? 0 : this._joyVec.x;
+    if (!this._homeDoorOpening) {
+      if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
+      if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
+      if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
+      if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
+    }
 
     const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08) {
+    if (len > 0.08 && !this._homeDoorOpening) {
       const normX = moveX / Math.max(1, len);
       const normZ = moveZ / Math.max(1, len);
       const speed = 4.4 * dt;
 
       const sin = Math.sin(this._yaw);
       const cos = Math.cos(this._yaw);
-      // Forward = (-sin, -cos), Right = (cos, -sin)
       const dx = (-sin * -normZ + cos * normX) * speed;
       const dz = (-cos * -normZ - sin * normX) * speed;
 
@@ -1602,7 +1544,6 @@ export class GermanStreetScene {
       this._walkBob = 0;
     }
 
-    // German traffic light (Ampel) cycle every 7s
     this._ampelTimer += dt;
     if (this._ampelTimer > 7) {
       this._ampelTimer = 0;
@@ -1611,7 +1552,6 @@ export class GermanStreetScene {
       this._ampelGreenMat.emissiveIntensity = this._ampelGreen ? 1.8 : 0.1;
     }
 
-    // Funny German red-light check if walking into road on red
     if (!this._ampelGreen && this._playerPos.z < 1.5 && !this._jaywalkWarned) {
       this._jaywalkWarned = true;
       this._sfx('warn');
@@ -1619,7 +1559,6 @@ export class GermanStreetScene {
       setTimeout(() => { this._jaywalkWarned = false; }, 5000);
     }
 
-    // Animate 3D Bus arrival / departure
     if (this._busState === 'approaching') {
       const targetX = 11.2;
       const dist = targetX - this._busX;
@@ -1634,7 +1573,6 @@ export class GermanStreetScene {
         this._busState = 'boarding';
         this._drawDepartureBoard(0);
         this._sfx('door');
-        // Slide doors open
         this._busDoors[0].position.x = 2.95;
         this._busDoors[1].position.x = 4.55;
         this._toast(this._tr('🚌 وصل الباص 42! اطلع امسح البطاقة', '🚌 Bus 42 ist da! Einsteigen!', '🚌 Bus 42 has arrived!'));
@@ -1649,8 +1587,7 @@ export class GermanStreetScene {
       }
     }
 
-    // Camera transform with subtle footstep bob
-    const bobY = len > 0.08 ? Math.sin(this._walkBob) * 0.045 : 0;
+    const bobY = len > 0.08 && !this._homeDoorOpening ? Math.sin(this._walkBob) * 0.045 : 0;
     this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
@@ -1661,11 +1598,9 @@ export class GermanStreetScene {
   _updateBusRide(dt) {
     this._rideElapsed += dt;
 
-    // Gentle bus engine vibration & road sway
     this._camera.position.y = 1.42 + Math.sin(this._rideElapsed * 14) * 0.008;
     this._camera.position.x = 0.62 + Math.sin(this._rideElapsed * 2.2) * 0.015;
 
-    // Scroll outside buildings & trees past window
     const speed = this._rideElapsed > this._rideDuration - 2.5 ? 6.5 : 18.0;
     this._scrollGroup.children.forEach((obj) => {
       obj.position.z += speed * dt;
