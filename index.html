@@ -8,6 +8,20 @@
   <body>
     <canvas id="game-canvas"></canvas>
     <div id="ui-root"></div>
+    <div id="debug-err" style="position:fixed;top:0;left:0;right:0;z-index:99999;background:rgba(150,0,0,0.92);color:#fff;font-family:monospace;font-size:12px;padding:12px;white-space:pre-wrap;display:none;"></div>
+    <script>
+      function showErr(msg) {
+        var el = document.getElementById('debug-err');
+        el.style.display = 'block';
+        el.textContent += msg + '\n\n';
+      }
+      window.addEventListener('error', function(e) {
+        showErr('ERROR: ' + e.message + '\n' + (e.filename || '') + ':' + (e.lineno || ''));
+      });
+      window.addEventListener('unhandledrejection', function(e) {
+        showErr('PROMISE: ' + (e.reason && e.reason.stack ? e.reason.stack : e.reason));
+      });
+    </script>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>
