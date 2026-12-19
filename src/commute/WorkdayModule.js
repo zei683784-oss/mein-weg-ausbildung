@@ -420,9 +420,6 @@ export function destroyDoorCommute() {
   }
 }
 
-/**
- * Entry point called from BedroomScene when player interacts with the front door.
- */
 export function launchDoorCommute({ onClose = () => {} } = {}) {
   destroyDoorCommute();
   injectWorkdayStyles();
@@ -497,7 +494,7 @@ export function launchDoorCommute({ onClose = () => {} } = {}) {
       destination,
       onReturnHome: () => {
         activeStreet = null;
-        onClose({ worked: false });
+        onClose({ worked: false, returnedHome: true });
       },
       onArrive: (dest) => {
         activeStreet = null;
@@ -593,7 +590,6 @@ function openWorkdaySession(destination, onClose) {
   };
 
   const renderSummary = () => {
-    // Advance clock to afternoon/evening (~6.5 hours)
     advanceTimeSafe(390);
 
     const player = gameState.state.player;
@@ -627,7 +623,7 @@ function openWorkdaySession(destination, onClose) {
 
         <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:8px;">
           ${tr(
-            `أنجزت ${score} من 3 مهام بنجاح. حان وقت العودة إلى شقتك (رقم 14) في المساء.`,
+            `أنجزت ${score} من 3 مهام بنجاح. حان وقت العودة إلى بنايتك (رقم 14) في المساء.`,
             `Du hast ${score}/3 Aufgaben gelöst. Zeit für den Heimweg zu Haus Nr. 14!`,
             `You solved ${score}/3 tasks. Time to head back to Building Nr. 14!`
           )}
@@ -649,16 +645,29 @@ function openWorkdaySession(destination, onClose) {
         </div>
 
         <div class="wd-actions">
-          <button type="button" class="wd-btn wd-btn-sec" id="wd-fast-home">🏠 ${tr('عودة سريعة للشقة', 'Direkt heim', 'Quick Home')}</button>
-          <button type="button" class="wd-btn wd-btn-pri" id="wd-sunset-walk">🌇 ${tr('المشي للبيت بالغروب', 'Heimweg bei Sonnenuntergang', 'Walk Home at Sunset')}</button>
+          <button type="button" class="wd-btn wd-btn-sec" id="wd-fast-home">🏠 ${tr('عودة سريعة لمدخل العمارة', 'Direkt zu Haus Nr. 14', 'Quick to Building Nr. 14')}</button>
+          <button type="button" class="wd-btn wd-btn-pri" id="wd-sunset-walk">🌇 ${tr('المشي بالغروب عالشارع', 'Heimweg bei Sonnenuntergang', 'Walk Home at Sunset')}</button>
         </div>
       </div>
     `;
 
     wrap.querySelector('#wd-fast-home').addEventListener('click', () => {
-      destroyDoorCommute();
-      eventBus.emit('ui:toast', tr(`🏠 أهلاً بعودتك! (+${dailyAllowance} € · +${earnedXp} XP)`, `🏠 Willkommen zurück! (+${dailyAllowance} €)`, `🏠 Welcome back! (+${dailyAllowance} €)`));
-      onClose({ worked: true });
+      wrap.remove();
+      activeOverlay = null;
+      activeStreet = new GermanStreetScene({
+        mode: 'return',
+        destination,
+        spawnNearHome: true,
+        onReturnHome: () => {
+          activeStreet = null;
+          eventBus.emit('ui:toast', tr(
+            `🏠 وصلت لمدخل بنايتك! (+${dailyAllowance} € · +${earnedXp} XP)`,
+            `🏠 An Haus Nr. 14 angekommen! (+${dailyAllowance} €)`,
+            `🏠 Arrived at Building Nr. 14! (+${dailyAllowance} €)`
+          ));
+          onClose({ worked: true, returnedHome: true });
+        }
+      });
     });
 
     wrap.querySelector('#wd-sunset-walk').addEventListener('click', () => {
@@ -669,8 +678,12 @@ function openWorkdaySession(destination, onClose) {
         destination,
         onReturnHome: () => {
           activeStreet = null;
-          eventBus.emit('ui:toast', tr(`🏠 وصلت شقتك بالسلامة (+${dailyAllowance} €)`, `🏠 Sicher zuhause! (+${dailyAllowance} €)`, `🏠 Safe at home! (+${dailyAllowance} €)`));
-          onClose({ worked: true });
+          eventBus.emit('ui:toast', tr(
+            `🏠 وصلت شقتك بالسلامة (+${dailyAllowance} €)`,
+            `🏠 Sicher zuhause! (+${dailyAllowance} €)`,
+            `🏠 Safe at home! (+${dailyAllowance} €)`
+          ));
+          onClose({ worked: true, returnedHome: true });
         }
       });
     });
