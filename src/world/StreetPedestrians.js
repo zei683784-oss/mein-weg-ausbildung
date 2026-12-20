@@ -41,7 +41,8 @@ export class StreetPedestrians {
       bag: new THREE.BoxGeometry(0.28, 0.38, 0.14),
       phone: new THREE.BoxGeometry(0.08, 0.14, 0.015),
       umbPole: new THREE.CylinderGeometry(0.014, 0.014, 0.85, 6),
-      umbCanopy: new THREE.ConeGeometry(0.56, 0.22, 8)
+      umbCanopy: new THREE.CylinderGeometry(0.03, 0.56, 0.22, 8)
+      
     };
 
     this._mats = {
