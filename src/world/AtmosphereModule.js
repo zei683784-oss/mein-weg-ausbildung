@@ -18,6 +18,14 @@ const HOUR_KEYS = [
   { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 }
 ];
 
+function makeRng(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
+}
+
 function lerpKeys(hour) {
   let a = HOUR_KEYS[0];
   let b = HOUR_KEYS[HOUR_KEYS.length - 1];
@@ -63,11 +71,21 @@ export class AtmosphereModule {
     this._lampBulbMats = [];
     this._lampLights = [];
 
+    // ألوان جاهزة (حتى ما نعمل كائنات جديدة كل إطار)
+    this._glassDay = new THREE.Color();
+    this._cGlassBase = new THREE.Color('#46607c');
+    this._cDayBody = new THREE.Color('#a8a49b');
+    this._cNightBody = new THREE.Color('#0a0f1c');
+    this._cDayRoof = new THREE.Color('#9a5a45');
+    this._cNightRoof = new THREE.Color('#0d111b');
+    this._cCloudTint = new THREE.Color('#8c95a3');
+
     this._collectLights();
     this._collectMaterials();
     this._buildSky();
     this._buildSunMoon();
     this._buildStars();
+    this._buildSkyline();
     this._buildLampLights();
 
     this.scene.background = null;
@@ -125,7 +143,6 @@ export class AtmosphereModule {
 
     this._windowMats = [...winSet].map((m) => {
       m.userData._nightColor = m.color.clone();
-      m.userData._dayColor = new THREE.Color('#1a2634');
       m.userData._baseEmissiveI = m.emissiveIntensity || 0.85;
       return m;
     });
@@ -251,6 +268,62 @@ export class AtmosphereModule {
     this.scene.add(this._stars);
   }
 
+  /* حلقة مباني بعيدة (أجسام + أسقف هرمية) عشان آخر الشارع ما يبقى فاضي */
+  _buildSkyline() {
+    const rng = makeRng(77);
+    const N = 46;
+
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const roofGeo = new THREE.ConeGeometry(1, 1, 4, 1);
+    roofGeo.rotateY(Math.PI / 4);
+
+    this._skyBodyMat = new THREE.MeshBasicMaterial({ color: '#a8a49b' });
+    this._skyRoofMat = new THREE.MeshBasicMaterial({ color: '#9a5a45' });
+
+    const bodies = new THREE.InstancedMesh(boxGeo, this._skyBodyMat, N);
+    const roofs = new THREE.InstancedMesh(roofGeo, this._skyRoofMat, N);
+    const dummy = new THREE.Object3D();
+    const tint = new THREE.Color();
+    const bottom = -8;
+
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2 + (rng() - 0.5) * 0.08;
+      const r = 50 + rng() * 9;
+      const w = 8 + rng() * 6;
+      const d = 8 + rng() * 6;
+      const h = 11 + rng() * 11;
+      const roofH = 3 + rng() * 3;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+
+      dummy.position.set(x, bottom + (h - bottom) / 2, z);
+      dummy.rotation.set(0, -a, 0);
+      dummy.scale.set(w, h - bottom, d);
+      dummy.updateMatrix();
+      bodies.setMatrixAt(i, dummy.matrix);
+      bodies.setColorAt(i, tint.setHSL(0.09 + rng() * 0.05, 0.08 + rng() * 0.1, 0.78 + rng() * 0.22));
+
+      dummy.position.set(x, h + roofH / 2, z);
+      dummy.rotation.set(0, -a, 0);
+      dummy.scale.set((w * 1.04) / 1.4142, roofH, (d * 1.04) / 1.4142);
+      dummy.updateMatrix();
+      roofs.setMatrixAt(i, dummy.matrix);
+      roofs.setColorAt(i, tint.setHSL(0, 0, 0.8 + rng() * 0.2));
+    }
+
+    bodies.instanceMatrix.needsUpdate = true;
+    roofs.instanceMatrix.needsUpdate = true;
+    if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
+    if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
+    bodies.frustumCulled = false;
+    roofs.frustumCulled = false;
+
+    this._skyline = new THREE.Group();
+    this._skyline.name = 'distant-skyline';
+    this._skyline.add(bodies, roofs);
+    this.scene.add(this._skyline);
+  }
+
   _buildLampLights() {
     const xs = [-20, -9, 1, 14, 24];
     for (const x of xs) {
@@ -348,9 +421,22 @@ export class AtmosphereModule {
     }
 
     const night = k.night;
+
+    // زجاج الشبابيك: بالنهار بيعكس لون السما والأفق، وبالليل بيضوي
+    this._glassDay.copy(horCol).lerp(this._cGlassBase, 0.5);
     for (const m of this._windowMats) {
-      m.color.copy(m.userData._dayColor).lerp(m.userData._nightColor, night);
+      m.color.copy(this._glassDay).lerp(m.userData._nightColor, night);
       m.emissiveIntensity = (m.userData._baseEmissiveI || 0.85) * night;
+    }
+
+    // المباني البعيدة: بتغمق بالليل وبتتأثر بالغيوم
+    if (this._skyBodyMat && this._skyRoofMat) {
+      this._skyBodyMat.color.copy(this._cDayBody).lerp(this._cNightBody, night);
+      this._skyRoofMat.color.copy(this._cDayRoof).lerp(this._cNightRoof, night);
+      if (wCloud > 0.01) {
+        this._skyBodyMat.color.lerp(this._cCloudTint, wCloud * 0.35 * (1 - night));
+        this._skyRoofMat.color.lerp(this._cCloudTint, wCloud * 0.25 * (1 - night));
+      }
     }
 
     for (const m of this._lampBulbMats) {
@@ -440,6 +526,16 @@ export class AtmosphereModule {
     disposeObj(this._sunSprite);
     disposeObj(this._moonSprite);
     disposeObj(this._stars);
+
+    if (this._skyline) {
+      this._skyline.children.forEach((c) => {
+        if (c.geometry) c.geometry.dispose();
+        if (c.material) c.material.dispose();
+        if (c.dispose) c.dispose();
+      });
+      this.scene.remove(this._skyline);
+      this._skyline = null;
+    }
 
     for (const l of this._lampLights) this.scene.remove(l);
     this._lampLights = [];
