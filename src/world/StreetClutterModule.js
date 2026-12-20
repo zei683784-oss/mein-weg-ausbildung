@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /* ==================================================================== */
 /*  Helpers                                                              */
@@ -14,6 +15,14 @@ function canvasTex(w, h, draw, repeat = false) {
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.anisotropy = 4;
   return t;
+}
+
+function makeRng(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
 }
 
 function fixDarkMaterials(scene) {
@@ -39,74 +48,256 @@ function fixDarkMaterials(scene) {
 }
 
 /* ==================================================================== */
-/*  Linden Tree (replace the old green spheres)                          */
+/*  Shared leaf + bark textures                                          */
 /* ==================================================================== */
 
-function createLindenTree(seed = 1) {
-  const rng = (() => {
-    let s = seed;
-    return () => {
-      s = (s * 9301 + 49297) % 233280;
-      return s / 233280;
-    };
-  })();
+let _sharedLeafMat = null;
+let _sharedTrunkMat = null;
 
-  const g = new THREE.Group();
+function createLeafTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 512, 512);
 
-  const trunkMat = new THREE.MeshStandardMaterial({ color: '#5a4632', roughness: 0.92 });
-  const leafMats = [
-    new THREE.MeshStandardMaterial({ color: '#3a6f3a', roughness: 0.88 }),
-    new THREE.MeshStandardMaterial({ color: '#4a7d3f', roughness: 0.88 }),
-    new THREE.MeshStandardMaterial({ color: '#2f5f31', roughness: 0.88 })
-  ];
+  const cx = 256;
+  const cy = 256;
+  const maxR = 235;
 
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.22, 2.2, 10), trunkMat);
-  trunk.position.y = 1.1;
-  g.add(trunk);
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR);
+  grad.addColorStop(0, 'rgba(50, 80, 35, 0.35)');
+  grad.addColorStop(0.7, 'rgba(50, 80, 35, 0.15)');
+  grad.addColorStop(1, 'rgba(50, 80, 35, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
 
-  const branch1 = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.11, 1.1, 8), trunkMat);
-  branch1.position.set(0.2, 2.4, 0.1);
-  branch1.rotation.z = -0.5;
-  g.add(branch1);
+  for (let i = 0; i < 220; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = Math.pow(Math.random(), 0.65) * maxR;
+    const lx = cx + Math.cos(angle) * dist;
+    const ly = cy + Math.sin(angle) * dist;
 
-  const branch2 = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.10, 1.0, 8), trunkMat);
-  branch2.position.set(-0.22, 2.5, -0.1);
-  branch2.rotation.z = 0.55;
-  g.add(branch2);
+    const leafSize = 10 + Math.random() * 14;
+    const leafAngle = Math.random() * Math.PI * 2;
 
-  const leafCount = 7;
-  for (let i = 0; i < leafCount; i++) {
-    const mat = leafMats[i % leafMats.length];
-    const r = 0.75 + rng() * 0.35;
-    const leaf = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mat);
-    const angle = (i / leafCount) * Math.PI * 2;
-    const rad = 0.4 + rng() * 0.5;
-    const height = 3.2 + rng() * 0.9;
-    leaf.position.set(Math.cos(angle) * rad, height, Math.sin(angle) * rad * 0.7);
-    leaf.scale.set(1.0, 0.85, 1.0);
-    g.add(leaf);
+    const hue = 85 + Math.random() * 40;
+    const sat = 45 + Math.random() * 40;
+    const lig = 22 + Math.random() * 32;
+    ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
+
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(leafAngle);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, leafSize * 0.55, leafSize * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
-  const topLeaf = new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 8), leafMats[1]);
-  topLeaf.position.set(0, 4.0, 0);
-  topLeaf.scale.set(1.05, 0.9, 1.05);
-  g.add(topLeaf);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+function createBarkTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#4a3520';
+  ctx.fillRect(0, 0, 128, 256);
+
+  for (let i = 0; i < 45; i++) {
+    const x = Math.random() * 128;
+    ctx.strokeStyle = Math.random() > 0.5 ? '#2e1e10' : '#5f4630';
+    ctx.lineWidth = 1 + Math.random() * 2;
+    ctx.beginPath();
+    ctx.moveTo(x, Math.random() * 256);
+    ctx.lineTo(x + (Math.random() - 0.5) * 5, Math.random() * 256);
+    ctx.stroke();
+  }
+
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+}
+
+function getSharedLeafMat() {
+  if (!_sharedLeafMat) {
+    const tex = createLeafTexture();
+    _sharedLeafMat = new THREE.MeshStandardMaterial({
+      map: tex,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.85,
+      color: '#ffffff'
+    });
+  }
+  return _sharedLeafMat;
+}
+
+function getSharedTrunkMat() {
+  if (!_sharedTrunkMat) {
+    const tex = createBarkTexture();
+    _sharedTrunkMat = new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.95
+    });
+  }
+  return _sharedTrunkMat;
+}
+
+/* ==================================================================== */
+/*  Proper Linden Tree (cross-plane foliage + merged geometry)           */
+/* ==================================================================== */
+
+function createProperTree(seed = 1) {
+  const g = new THREE.Group();
+  const rng = makeRng(seed);
+
+  const merge =
+    BufferGeometryUtils.mergeGeometries ||
+    BufferGeometryUtils.mergeBufferGeometries;
+
+  /* ---------- Trunk + branches (merged) ---------- */
+  const trunkParts = [];
+
+  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 2.6, 10, 2);
+  trunkGeo.translate(0, 1.3, 0);
+  trunkParts.push(trunkGeo);
+
+  for (let i = 0; i < 3; i++) {
+    const angle = (i / 3) * Math.PI * 2 + rng() * 0.4;
+    const branch = new THREE.CylinderGeometry(0.045, 0.09, 1.1, 7);
+    branch.translate(0, 0.55, 0);
+
+    const tilt = 0.6;
+    const rotX = Math.cos(angle) * tilt;
+    const rotZ = Math.sin(angle) * tilt;
+
+    branch.applyMatrix4(new THREE.Matrix4().makeRotationX(rotX));
+    branch.applyMatrix4(new THREE.Matrix4().makeRotationZ(rotZ));
+    branch.translate(0, 2.35, 0);
+
+    trunkParts.push(branch);
+  }
+
+  let mergedTrunk = null;
+  try {
+    mergedTrunk = merge(trunkParts, false);
+  } catch (e) {
+    mergedTrunk = null;
+  }
+
+  if (mergedTrunk) {
+    trunkParts.forEach((p) => p.dispose());
+    const trunkMesh = new THREE.Mesh(mergedTrunk, getSharedTrunkMat());
+    trunkMesh.castShadow = false;
+    trunkMesh.receiveShadow = false;
+    g.add(trunkMesh);
+  } else {
+    trunkParts.forEach((geo) => {
+      const mesh = new THREE.Mesh(geo, getSharedTrunkMat());
+      g.add(mesh);
+    });
+  }
+
+  /* ---------- Foliage (merged cross-planes) ---------- */
+  const clusters = [
+    { x: 0,    y: 3.4, z: 0,     s: 2.0 },
+    { x: 0.8,  y: 3.0, z: 0.4,   s: 1.5 },
+    { x: -0.7, y: 3.1, z: -0.5,  s: 1.5 },
+    { x: 0.5,  y: 4.0, z: -0.5,  s: 1.4 },
+    { x: -0.5, y: 3.9, z: 0.6,   s: 1.3 },
+    { x: 0.9,  y: 3.5, z: -0.6,  s: 1.2 },
+    { x: -0.8, y: 3.3, z: 0.5,   s: 1.2 },
+    { x: 0.3,  y: 4.6, z: 0.3,   s: 1.3 }
+  ];
+
+  const leafPlanes = [];
+
+  clusters.forEach(({ x, y, z, s }) => {
+    // 3 cross-planes rotated around Y
+    for (let p = 0; p < 3; p++) {
+      const size = s * 1.5;
+      const geo = new THREE.PlaneGeometry(size, size);
+
+      const rotY = (p / 3) * Math.PI + rng() * 0.35;
+      const tiltX = (rng() - 0.5) * 0.35;
+
+      const m = new THREE.Matrix4();
+      const rotM = new THREE.Matrix4()
+        .makeRotationY(rotY)
+        .multiply(new THREE.Matrix4().makeRotationX(tiltX));
+      m.copy(rotM);
+      m.setPosition(x, y, z);
+
+      geo.applyMatrix4(m);
+      leafPlanes.push(geo);
+    }
+
+    // horizontal plane
+    const hSize = s * 1.5;
+    const hGeo = new THREE.PlaneGeometry(hSize, hSize);
+    const hM = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+    hM.setPosition(x, y + 0.15, z);
+    hGeo.applyMatrix4(hM);
+    leafPlanes.push(hGeo);
+  });
+
+  let mergedLeaves = null;
+  try {
+    mergedLeaves = merge(leafPlanes, false);
+  } catch (e) {
+    mergedLeaves = null;
+  }
+
+  if (mergedLeaves) {
+    leafPlanes.forEach((p) => p.dispose());
+    const leafMesh = new THREE.Mesh(mergedLeaves, getSharedLeafMat());
+    leafMesh.castShadow = false;
+    leafMesh.receiveShadow = false;
+    g.add(leafMesh);
+  } else {
+    leafPlanes.forEach((geo) => {
+      const mesh = new THREE.Mesh(geo, getSharedLeafMat());
+      g.add(mesh);
+    });
+  }
 
   return g;
 }
 
+/* ==================================================================== */
+/*  Replace old trees (spheres or my previous blobs)                     */
+/* ==================================================================== */
+
 function replaceTrees(scene) {
   const oldTrees = [];
+
   scene.traverse((obj) => {
-    if (!obj.isGroup || obj.children.length !== 2) return;
-    const meshes = obj.children.filter((c) => c.isMesh);
-    if (meshes.length !== 2) return;
-    const hasSphere = meshes.some((m) => m.geometry && m.geometry.type === 'SphereGeometry');
-    const hasCylinder = meshes.some((m) => m.geometry && m.geometry.type === 'CylinderGeometry');
-    if (hasSphere && hasCylinder) {
-      if (Math.abs(obj.position.y - 0.14) < 0.5 && obj.position.z < -5) {
-        oldTrees.push(obj);
+    if (!obj.isGroup) return;
+    if (obj.userData._newTree) return;
+    if (Math.abs(obj.position.y - 0.14) > 0.5) return;
+    if (obj.position.z > -5) return;
+
+    let hasSphere = false;
+    let hasCylinder = false;
+
+    obj.traverse((child) => {
+      if (child.isMesh && child.geometry) {
+        const t = child.geometry.type;
+        if (t === 'SphereGeometry') hasSphere = true;
+        if (t === 'CylinderGeometry') hasCylinder = true;
       }
+    });
+
+    if (hasSphere && hasCylinder) {
+      oldTrees.push(obj);
     }
   });
 
@@ -121,8 +312,9 @@ function replaceTrees(scene) {
     });
     parent.remove(oldTree);
 
-    const newTree = createLindenTree(seed++);
+    const newTree = createProperTree(seed++);
     newTree.position.copy(pos);
+    newTree.userData._newTree = true;
     parent.add(newTree);
   });
 
@@ -130,12 +322,11 @@ function replaceTrees(scene) {
 }
 
 /* ==================================================================== */
-/*  Clutter items                                                        */
+/*  Clutter items (same as before)                                       */
 /* ==================================================================== */
 
 function createLitfasssaeule() {
   const g = new THREE.Group();
-
   const base = new THREE.Mesh(
     new THREE.CylinderGeometry(0.45, 0.5, 0.3, 16),
     new THREE.MeshStandardMaterial({ color: '#3a3f4a', roughness: 0.7, metalness: 0.3 })
@@ -178,13 +369,11 @@ function createLitfasssaeule() {
   );
   cap.position.y = 2.9;
   g.add(cap);
-
   return g;
 }
 
 function createStreetSign(text) {
   const g = new THREE.Group();
-
   const pole = new THREE.Mesh(
     new THREE.CylinderGeometry(0.035, 0.035, 2.6, 10),
     new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
@@ -218,13 +407,11 @@ function createStreetSign(text) {
   );
   sign.position.y = 2.4;
   g.add(sign);
-
   return g;
 }
 
 function createZone30Sign() {
   const g = new THREE.Group();
-
   const pole = new THREE.Mesh(
     new THREE.CylinderGeometry(0.035, 0.035, 2.4, 10),
     new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
@@ -258,13 +445,11 @@ function createZone30Sign() {
   sign.rotation.x = Math.PI / 2;
   sign.position.y = 2.2;
   g.add(sign);
-
   return g;
 }
 
 function createParkenVerbotenSign() {
   const g = new THREE.Group();
-
   const pole = new THREE.Mesh(
     new THREE.CylinderGeometry(0.035, 0.035, 2.2, 10),
     new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
@@ -299,13 +484,11 @@ function createParkenVerbotenSign() {
   sign.rotation.x = Math.PI / 2;
   sign.position.y = 2.0;
   g.add(sign);
-
   return g;
 }
 
 function createDeutschePostBriefkasten() {
   const g = new THREE.Group();
-
   const box = new THREE.Mesh(
     new THREE.BoxGeometry(0.6, 0.9, 0.4),
     new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.55, metalness: 0.15 })
@@ -349,13 +532,11 @@ function createDeutschePostBriefkasten() {
   );
   base.position.y = 0.05;
   g.add(base);
-
   return g;
 }
 
 function createKundenstopper(text = 'FRISCH', bgColor = '#451a03', fg = '#fef3c7') {
   const g = new THREE.Group();
-
   const boardTex = canvasTex(512, 640, (ctx, w, h) => {
     ctx.fillStyle = bgColor;
     ctx.fillRect(0, 0, w, h);
@@ -373,7 +554,6 @@ function createKundenstopper(text = 'FRISCH', bgColor = '#451a03', fg = '#fef3c7
   });
 
   const boardMat = new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.65 });
-
   const board1 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.04), boardMat);
   board1.position.set(0, 0.42, 0.15);
   board1.rotation.x = 0.35;
@@ -383,13 +563,11 @@ function createKundenstopper(text = 'FRISCH', bgColor = '#451a03', fg = '#fef3c7
   board2.position.set(0, 0.42, -0.15);
   board2.rotation.x = -0.35;
   g.add(board2);
-
   return g;
 }
 
 function createMuellereimer() {
   const g = new THREE.Group();
-
   const pole = new THREE.Mesh(
     new THREE.CylinderGeometry(0.04, 0.04, 1.1, 10),
     new THREE.MeshStandardMaterial({ color: '#52525b', roughness: 0.5, metalness: 0.3 })
@@ -410,13 +588,11 @@ function createMuellereimer() {
   );
   lid.position.y = 1.1;
   g.add(lid);
-
   return g;
 }
 
 function createPoller() {
   const g = new THREE.Group();
-
   const pole = new THREE.Mesh(
     new THREE.CylinderGeometry(0.05, 0.05, 1.0, 12),
     new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.55, metalness: 0.3 })
@@ -437,34 +613,27 @@ function createPoller() {
   );
   cap.position.y = 1.0;
   g.add(cap);
-
   return g;
 }
 
 function createFahrradbuegel() {
   const g = new THREE.Group();
-
   const metalMat = new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.5, metalness: 0.35 });
-
   const v1 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
   v1.position.set(-0.32, 0.45, 0);
   g.add(v1);
-
   const v2 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
   v2.position.set(0.32, 0.45, 0);
   g.add(v2);
-
   const top = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), metalMat);
   top.rotation.z = Math.PI / 2;
   top.position.set(0, 0.9, 0);
   g.add(top);
-
   return g;
 }
 
 function createZeitungskasten() {
   const g = new THREE.Group();
-
   const box = new THREE.Mesh(
     new THREE.BoxGeometry(0.45, 0.5, 0.3),
     new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.6 })
@@ -490,13 +659,11 @@ function createZeitungskasten() {
   );
   pole.position.y = 0.3;
   g.add(pole);
-
   return g;
 }
 
 function createBlumenkasten() {
   const g = new THREE.Group();
-
   const box = new THREE.Mesh(
     new THREE.BoxGeometry(1.0, 0.16, 0.22),
     new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 })
@@ -518,7 +685,6 @@ function createBlumenkasten() {
     flower.position.set(x, 0.28, 0);
     g.add(flower);
   });
-
   return g;
 }
 
@@ -542,7 +708,6 @@ export class StreetClutterModule {
 
     const Y = 0.14;
 
-    // Litfaßsäule (advertising columns)
     const litfass1 = createLitfasssaeule();
     litfass1.position.set(-18.5, Y, 5.7);
     clutterGroup.add(litfass1);
@@ -551,7 +716,6 @@ export class StreetClutterModule {
     litfass2.position.set(22, Y, 5.7);
     clutterGroup.add(litfass2);
 
-    // Street signs
     const sign1 = createStreetSign('Lindenstraße');
     sign1.position.set(-10.5, Y, 3.2);
     clutterGroup.add(sign1);
@@ -560,22 +724,18 @@ export class StreetClutterModule {
     sign2.position.set(15.5, Y, 3.2);
     clutterGroup.add(sign2);
 
-    // Zone 30
     const zone30 = createZone30Sign();
     zone30.position.set(-22, Y, 3.2);
     clutterGroup.add(zone30);
 
-    // Parken verboten
     const parken = createParkenVerbotenSign();
     parken.position.set(8, Y, 3.2);
     clutterGroup.add(parken);
 
-    // Yellow German Post mailbox
     const briefkasten = createDeutschePostBriefkasten();
     briefkasten.position.set(-14.2, Y, 5.9);
     clutterGroup.add(briefkasten);
 
-    // Kundenstopper in front of bakery
     const stopper1 = createKundenstopper('BROT', '#451a03', '#fef3c7');
     stopper1.position.set(-4.5, Y, 5.5);
     stopper1.rotation.y = Math.PI / 2;
@@ -586,7 +746,6 @@ export class StreetClutterModule {
     stopper2.rotation.y = -Math.PI / 2;
     clutterGroup.add(stopper2);
 
-    // Zeitungskästen
     const zk1 = createZeitungskasten();
     zk1.position.set(-7.5, Y, 5.8);
     clutterGroup.add(zk1);
@@ -595,28 +754,24 @@ export class StreetClutterModule {
     zk2.position.set(-7.0, Y, 5.8);
     clutterGroup.add(zk2);
 
-    // Mülleimer along curb
     [-14, 0, 18].forEach((x) => {
       const bin = createMuellereimer();
       bin.position.set(x, Y, 2.05);
       clutterGroup.add(bin);
     });
 
-    // Poller along curb
     [-18, -12, -6, 0, 6, 12, 18].forEach((x) => {
       const poller = createPoller();
       poller.position.set(x, Y, 2.05);
       clutterGroup.add(poller);
     });
 
-    // Fahrradbügel near bus stop
     [-1.5, 0, 1.5].forEach((dx) => {
       const rack = createFahrradbuegel();
       rack.position.set(5 + dx, Y, 5.6);
       clutterGroup.add(rack);
     });
 
-    // Blumenkästen on building window sills
     const blumenPositions = [
       { x: -16.55, y: 1.89 },
       { x: -14.45, y: 4.74 },
