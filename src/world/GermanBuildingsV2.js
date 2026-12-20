@@ -5,7 +5,8 @@ import {
   createPutzTexture,
   createRoofTileTexture,
   createStoneBaseTexture,
-  createShopSignTexture
+  createShopSignTexture,
+  createStorefrontWindowTexture
 } from './GermanWorldTextures.js';
 
 const FACADE_COLORS = [
@@ -100,8 +101,7 @@ class GeometryBatcher {
       }
       if (merged) {
         geos.forEach((g) => g.dispose());
-        const mesh = new THREE.Mesh(merged, mat);
-        parent.add(mesh);
+        parent.add(new THREE.Mesh(merged, mat));
       } else {
         geos.forEach((g) => parent.add(new THREE.Mesh(g, mat)));
       }
@@ -140,7 +140,6 @@ function createSharedMaterials(texturesSink) {
     cap: new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.55, metalness: 0.3 }),
     balcFloor: new THREE.MeshStandardMaterial({ color: '#cfc9be', roughness: 0.78 }),
     darkGlass: new THREE.MeshStandardMaterial({ color: '#1b2838', roughness: 0.14, metalness: 0.22 }),
-    // Exact emissive match so AtmosphereModule detects & animates day/night glow automatically
     litGlass: new THREE.MeshStandardMaterial({
       color: '#fef3c7',
       emissive: '#f59e0b',
@@ -148,12 +147,6 @@ function createSharedMaterials(texturesSink) {
       roughness: 0.15
     }),
     shopFrame: new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.45, metalness: 0.3 }),
-    shopGlass: new THREE.MeshStandardMaterial({
-      color: '#fef3c7',
-      emissive: '#f59e0b',
-      emissiveIntensity: 0.52,
-      roughness: 0.18
-    }),
     awnRed: new THREE.MeshStandardMaterial({ color: '#991b1b', roughness: 0.82 }),
     awnGreen: new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.82 }),
     awnBlue: new THREE.MeshStandardMaterial({ color: '#1e40af', roughness: 0.82 }),
@@ -170,18 +163,17 @@ function addAltbauToBatcher(batcher, mats, {
   colorIndex,
   hasBalcony = false,
   hasDormer = true,
-  shop = null
+  shop = null,
+  skipGroundRange = null
 }) {
   const rng = makeRandom(seed);
   const facadeMat = mats.putzMats[colorIndex % mats.putzMats.length];
   const baseH = 1.3;
   const bodyH = height - baseH;
 
-  // Stone Sockel + Main Putz body
   batcher.addBox(mats.base, width + 0.08, baseH, depth + 0.08, cx, baseH / 2, cz);
   batcher.addBox(facadeMat, width, bodyH, depth, cx, baseH + bodyH / 2, cz);
 
-  // Horizontal cornices (Gesimse)
   const floorH = 2.85;
   const floorCount = Math.max(2, Math.floor((bodyH - 0.4) / floorH));
   for (let i = 1; i < floorCount; i++) {
@@ -189,7 +181,6 @@ function addAltbauToBatcher(batcher, mats, {
   }
   batcher.addBox(mats.trim, width + 0.24, 0.16, depth + 0.24, cx, height, cz);
 
-  // Windows (exact sill heights preserved so StreetClutter flowerboxes sit flush)
   const winW = 1.0;
   const winH = 1.55;
   const cols = Math.max(2, Math.floor(width / 2.3));
@@ -202,10 +193,15 @@ function addAltbauToBatcher(batcher, mats, {
       const wy = baseH + 0.6 + r * floorH + winH / 2;
       if (wy + winH / 2 > height - 0.3) continue;
 
-      // Skip ground-floor windows where a storefront sits
-      if (r === 0 && shop) {
-        const shopCenterX = shop.x ?? cx;
-        if (Math.abs(wx - shopCenterX) < shop.w / 2 + 0.55) continue;
+      // Skip ground-floor windows where a storefront, Bäckerei, or Building 14 entrance sits
+      if (r === 0) {
+        if (shop) {
+          const shopCenterX = shop.x ?? cx;
+          if (Math.abs(wx - shopCenterX) < shop.w / 2 + 0.8) continue;
+        }
+        if (skipGroundRange && wx >= skipGroundRange[0] && wx <= skipGroundRange[1]) {
+          continue;
+        }
       }
 
       const isLit = litWindows && rng() > 0.38;
@@ -220,7 +216,6 @@ function addAltbauToBatcher(batcher, mats, {
     }
   }
 
-  // Pitched German Roof (Satteldach)
   const roofH = 2.8;
   const roofBaseY = height + 0.08;
   const halfDepth = depth / 2 + 0.35;
@@ -238,7 +233,6 @@ function addAltbauToBatcher(batcher, mats, {
   });
   batcher.addBox(mats.roof, roofW + 0.1, 0.18, 0.26, cx, roofBaseY + roofH + 0.02, cz);
 
-  // Solid 3D Gables
   [-1, 1].forEach((side) => {
     batcher.addGable(
       facadeMat,
@@ -248,7 +242,6 @@ function addAltbauToBatcher(batcher, mats, {
     );
   });
 
-  // Dormers (Dachgauben)
   if (hasDormer) {
     const dormerCount = width > 9 ? 2 : 1;
     for (let d = 0; d < dormerCount; d++) {
@@ -265,14 +258,12 @@ function addAltbauToBatcher(batcher, mats, {
     }
   }
 
-  // Chimney + Rainpipe
   const chimX = cx + width * 0.26;
   const chimY = height + roofH * 0.82;
   batcher.addBox(mats.chimney, 0.55, 1.5, 0.55, chimX, chimY, cz);
   batcher.addBox(mats.cap, 0.66, 0.1, 0.66, chimX, chimY + 0.78, cz);
   batcher.addCyl(mats.cap, 0.055, 0.055, height, 8, cx + width / 2 - 0.14, height / 2, cz + facingSign * (depth / 2 + 0.09));
 
-  // Altbau Balcony
   if (hasBalcony) {
     const balcY = baseH + floorH + 0.35;
     const balcW = 2.2, balcD = 0.95;
@@ -292,17 +283,26 @@ function addAltbauToBatcher(batcher, mats, {
 }
 
 function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
-  const { x, z, w, facingSign, title, subtitle, bg, fg, accent, awning } = shop;
+  const { x, z, w, facingSign, title, subtitle, bg, fg, accent, awning, type } = shop;
   const frontZ = z + facingSign * 0.08;
 
-  // Frame, glowing display window & vertical mullions (batched!)
-  batcher.addBox(mats.shopFrame, w + 0.24, 2.35, 0.22, x, 1.32, frontZ);
-  batcher.addBox(mats.shopGlass, w - 0.12, 1.92, 0.14, x, 1.32, frontZ + facingSign * 0.07);
-  const divs = Math.max(2, Math.floor(w / 1.35));
-  for (let i = 1; i < divs; i++) {
-    const mx = x - w / 2 + (w / divs) * i;
-    batcher.addBox(mats.shopFrame, 0.07, 1.96, 0.18, mx, 1.32, frontZ + facingSign * 0.09);
-  }
+  // Batched dark steel surround
+  batcher.addBox(mats.shopFrame, w + 0.26, 2.38, 0.24, x, 1.33, frontZ);
+
+  // Detailed procedural storefront interior display + entrance door
+  const winTex = createStorefrontWindowTexture(type || 'bakery');
+  if (Array.isArray(texturesSink)) texturesSink.push(winTex);
+  const winMat = new THREE.MeshStandardMaterial({
+    map: winTex,
+    emissive: '#ffedd5',
+    emissiveMap: winTex,
+    emissiveIntensity: 0.35,
+    roughness: 0.2
+  });
+  const winMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, 2.12), winMat);
+  winMesh.position.set(x, 1.33, frontZ + facingSign * 0.13);
+  winMesh.rotation.y = facingSign < 0 ? Math.PI : 0;
+  parent.add(winMesh);
 
   // Sloped fabric awning
   const awnMat =
@@ -312,26 +312,23 @@ function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
           : mats.awnAmber;
   batcher.addBox(
     awnMat,
-    w + 0.2, 0.1, 0.92,
-    x, 2.52, frontZ + facingSign * 0.44,
+    w + 0.22, 0.1, 0.92,
+    x, 2.54, frontZ + facingSign * 0.44,
     facingSign < 0 ? 0.26 : -0.26, 0, 0
   );
 
-  // Fascia sign board (individual plane for unique crisp shop texture)
+  // Crisp fascia shop sign
   const signTex = createShopSignTexture(title, subtitle, bg, fg, accent);
   if (Array.isArray(texturesSink)) texturesSink.push(signTex);
   const signMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(w + 0.16, 0.66),
+    new THREE.PlaneGeometry(w + 0.18, 0.66),
     new THREE.MeshBasicMaterial({ map: signTex })
   );
-  signMesh.position.set(x, 3.04, frontZ + facingSign * 0.15);
+  signMesh.position.set(x, 3.06, frontZ + facingSign * 0.16);
   signMesh.rotation.y = facingSign < 0 ? Math.PI : 0;
   parent.add(signMesh);
 }
 
-/**
- * Legacy helper kept exported in case external code imports it directly.
- */
 export function createAltbauBuilding(opts) {
   const g = new THREE.Group();
   const mats = createSharedMaterials(null);
@@ -341,9 +338,6 @@ export function createAltbauBuilding(opts) {
   return g;
 }
 
-/**
- * Builds the entire German Altbau street row with merged PBR geometries + German storefronts.
- */
 export function buildGermanStreetBuildingsV2(
   streetGroup,
   litWindows = true,
@@ -358,54 +352,56 @@ export function buildGermanStreetBuildingsV2(
   buildingsGroup.name = 'german-buildings-v2';
   streetGroup.add(buildingsGroup);
 
-  // Near-side storefronts carefully aligned to avoid Home Door (-15.5), Bäckerei (-5.2),
-  // Pfandautomat (-1.0), Bus Stop (11.2), and StreetClutter flowerboxes.
-  const nearShops = {
-    0: { x: -25.5, w: 4.6, title: 'SPÄTI & KIOSK', subtitle: 'Getränke • Snacks • 24h', bg: '#1e3a8a', fg: '#ffffff', accent: '#facc15', awning: 'blue' },
-    3: { x: 7.5,   w: 3.4, title: 'APOTHEKE',      subtitle: 'Gesundheit & Pflege',    bg: '#f8fafc', fg: '#dc2626', accent: '#16a34a', awning: 'green' },
-    4: { x: 19.2,  w: 4.0, title: 'DÖNER & IMBISS', subtitle: 'Frisch & Halal',        bg: '#7f1d1d', fg: '#fef08a', accent: '#f97316', awning: 'red' }
-  };
-
+  // Extended near-side row (-56.8 to +49.6) so street never ends abruptly
   const nearSpecs = [
-    { x: -26,   z: 9.5, w: 9.0,  h: 10.5, balcony: false },
-    { x: -15.5, z: 9.5, w: 10.5, h: 11.2, balcony: true  }, // Haus Nr. 14
-    { x: -5.2,  z: 9.5, w: 9.6,  h: 10.2, balcony: true  }, // Bäckerei Müller
-    { x: 6.5,   z: 9.5, w: 10.5, h: 11.0, balcony: false }, // Apotheke
-    { x: 17.5,  z: 9.5, w: 10.2, h: 10.4, balcony: true  }, // Döner & Imbiss
-    { x: 28.5,  z: 9.5, w: 10.5, h: 11.2, balcony: false }
+    { x: -56.8, z: 9.5, w: 10.6, h: 10.8, balcony: false },
+    { x: -46.4, z: 9.5, w: 10.6, h: 10.2, balcony: true  },
+    { x: -35.8, z: 9.5, w: 10.6, h: 11.0, balcony: false },
+    { x: -26.0, z: 9.5, w: 9.0,  h: 10.5, balcony: false, shop: { x: -25.5, w: 4.6, type: 'spaeti',   title: 'SPÄTI & KIOSK', subtitle: 'Getränke • Snacks • 24h', bg: '#1e3a8a', fg: '#ffffff', accent: '#facc15', awning: 'blue' } },
+    { x: -15.5, z: 9.5, w: 10.5, h: 11.2, balcony: true,  skipGroundRange: [-17.8, -13.6] }, // Haus Nr. 14 door + mailboxes
+    { x: -5.2,  z: 9.5, w: 9.6,  h: 10.2, balcony: true,  skipGroundRange: [-8.0, -2.2] },   // Bäckerei Müller (built in street scene)
+    { x: 6.5,   z: 9.5, w: 10.5, h: 11.0, balcony: false, shop: { x: 7.5,   w: 3.4, type: 'apotheke', title: 'APOTHEKE',      subtitle: 'Gesundheit & Pflege',    bg: '#f8fafc', fg: '#dc2626', accent: '#16a34a', awning: 'green' } },
+    { x: 17.5,  z: 9.5, w: 10.2, h: 10.4, balcony: true,  shop: { x: 19.2,  w: 4.0, type: 'doener',   title: 'DÖNER & IMBISS', subtitle: 'Frisch & Halal',        bg: '#7f1d1d', fg: '#fef08a', accent: '#f97316', awning: 'red' } },
+    { x: 28.5,  z: 9.5, w: 10.5, h: 11.2, balcony: false },
+    { x: 39.0,  z: 9.5, w: 10.6, h: 10.6, balcony: true  },
+    { x: 49.6,  z: 9.5, w: 10.8, h: 11.0, balcony: false }
   ];
 
   nearSpecs.forEach((spec, i) => {
-    const shopCfg = nearShops[i] ? { ...nearShops[i], z: spec.z - 3.1, facingSign: -1 } : null;
+    const shopCfg = spec.shop ? { ...spec.shop, z: spec.z - 3.1, facingSign: -1 } : null;
     addAltbauToBatcher(batcher, mats, {
       cx: spec.x, cz: spec.z,
       width: spec.w, height: spec.h, depth: 6.2,
       facingSign: -1, litWindows,
       seed: 100 + i * 37, colorIndex: i,
       hasBalcony: spec.balcony, hasDormer: true,
-      shop: shopCfg
+      shop: shopCfg,
+      skipGroundRange: spec.skipGroundRange || null
     });
     if (shopCfg) {
       buildStorefrontSignage(buildingsGroup, batcher, mats, texturesSink, shopCfg);
     }
   });
 
-  // Far-side storefronts (z = -13.8, front facade at z = -10.7)
-  const farShops = {
-    1: { w: 5.2, title: 'SPARKASSE',     subtitle: 'Geldautomat • Finanzgruppe', bg: '#dc2626', fg: '#ffffff', accent: '#f8fafc', awning: 'red' },
-    3: { w: 4.8, title: 'CAFÉ AM MARKT', subtitle: 'Espresso • Kuchen',          bg: '#451a03', fg: '#fef3c7', accent: '#f59e0b', awning: 'amber' },
-    4: { w: 5.4, title: 'EDEKA MARKT',   subtitle: 'Wir lieben Lebensmittel',    bg: '#1e3a8a', fg: '#facc15', accent: '#fde047', awning: 'blue' }
+  // Extended far-side row (-50.4 to +51.6, front facade at z = -10.7)
+  const farShopsByX = {
+    '-19.8': { w: 5.2, type: 'sparkasse', title: 'SPARKASSE',     subtitle: 'Geldautomat • Finanzgruppe', bg: '#dc2626', fg: '#ffffff', accent: '#f8fafc', awning: 'red' },
+    '0.6':   { w: 4.8, type: 'cafe',      title: 'CAFÉ AM MARKT', subtitle: 'Espresso • Kuchen',          bg: '#451a03', fg: '#fef3c7', accent: '#f59e0b', awning: 'amber' },
+    '10.8':  { w: 5.4, type: 'edeka',     title: 'EDEKA MARKT',   subtitle: 'Wir lieben Lebensmittel',    bg: '#1e3a8a', fg: '#facc15', accent: '#fde047', awning: 'blue' }
   };
 
-  for (let i = 0; i < 7; i++) {
-    const x = -30 + i * 10.2;
-    const shopCfg = farShops[i] ? { ...farShops[i], x, z: -13.8 + 3.1, facingSign: 1 } : null;
+  for (let i = -2; i <= 8; i++) {
+    const x = Math.round((-30 + i * 10.2) * 10) / 10;
+    const key = String(x);
+    const shopDef = farShopsByX[key] || null;
+    const shopCfg = shopDef ? { ...shopDef, x, z: -13.8 + 3.1, facingSign: 1 } : null;
+
     addAltbauToBatcher(batcher, mats, {
       cx: x, cz: -13.8,
-      width: 9.6, height: 9.8 + (i % 3) * 1.4, depth: 6.2,
+      width: 9.8, height: 9.8 + (Math.abs(i + 2) % 3) * 1.4, depth: 6.2,
       facingSign: 1, litWindows,
-      seed: 200 + i * 53, colorIndex: i + 2,
-      hasBalcony: i % 2 === 0, hasDormer: true,
+      seed: 200 + (i + 3) * 53, colorIndex: Math.abs(i + 4),
+      hasBalcony: Math.abs(i) % 2 === 0, hasDormer: true,
       shop: shopCfg
     });
     if (shopCfg) {
@@ -413,7 +409,6 @@ export function buildGermanStreetBuildingsV2(
     }
   }
 
-  // Merge all building geometry into ~14 GPU draw calls total
   batcher.flushInto(buildingsGroup);
 
   if (autoAttachAtmosphere) {
