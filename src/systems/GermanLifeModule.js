@@ -51,8 +51,9 @@ class GermanLifeModule {
     if (!target.classList.contains('visible')) return;
 
     const txt = target.textContent || '';
-    const isShop = /قهوة|بريتزل|بريتسل|Kaffee|Brezel|Brot|Coffee|Pretzel/i.test(txt);
-    if (!isShop) return;
+    // Späti stays open late/Sundays (classic German Späti); Bakery, Apotheke & Döner follow Ladenschluss
+    const isRegularShop = /قهوة|بريتزل|بريتسل|صيدلية|دونر|Kaffee|Brezel|Brot|Apotheke|Döner|Coffee|Pretzel|Pharmacy|Doner/i.test(txt);
+    if (!isRegularShop) return;
 
     if (this._isShopOpen()) return;
 
@@ -60,9 +61,9 @@ class GermanLifeModule {
     e.preventDefault();
 
     if (this._isSunday()) {
-      eventBus.emit('ui:toast', '🚫 Sonntag! Alle Geschäfte sind geschlossen');
+      eventBus.emit('ui:toast', '🚫 Sonntag! Geschäfte sind zu — nur der Späti hat offen');
     } else {
-      eventBus.emit('ui:toast', '🚫 Ladenschluss! Nach 20:00 Uhr ist zu');
+      eventBus.emit('ui:toast', '🚫 Ladenschluss! Nach 20:00 Uhr ist zu (Späti ist offen)');
     }
   }
 
