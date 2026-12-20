@@ -193,7 +193,6 @@ function addAltbauToBatcher(batcher, mats, {
       const wy = baseH + 0.6 + r * floorH + winH / 2;
       if (wy + winH / 2 > height - 0.3) continue;
 
-      // Skip ground-floor windows where a storefront, Bäckerei, or Building 14 entrance sits
       if (r === 0) {
         if (shop) {
           const shopCenterX = shop.x ?? cx;
@@ -286,10 +285,8 @@ function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
   const { x, z, w, facingSign, title, subtitle, bg, fg, accent, awning, type } = shop;
   const frontZ = z + facingSign * 0.08;
 
-  // Batched dark steel surround
   batcher.addBox(mats.shopFrame, w + 0.26, 2.38, 0.24, x, 1.33, frontZ);
 
-  // Detailed procedural storefront interior display + entrance door
   const winTex = createStorefrontWindowTexture(type || 'bakery');
   if (Array.isArray(texturesSink)) texturesSink.push(winTex);
   const winMat = new THREE.MeshStandardMaterial({
@@ -304,7 +301,6 @@ function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
   winMesh.rotation.y = facingSign < 0 ? Math.PI : 0;
   parent.add(winMesh);
 
-  // Sloped fabric awning
   const awnMat =
     awning === 'red' ? mats.awnRed
       : awning === 'green' ? mats.awnGreen
@@ -317,7 +313,6 @@ function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
     facingSign < 0 ? 0.26 : -0.26, 0, 0
   );
 
-  // Crisp fascia shop sign
   const signTex = createShopSignTexture(title, subtitle, bg, fg, accent);
   if (Array.isArray(texturesSink)) texturesSink.push(signTex);
   const signMesh = new THREE.Mesh(
@@ -346,20 +341,29 @@ export function buildGermanStreetBuildingsV2(
 ) {
   if (!streetGroup) return;
 
+  // Guard: prevent any legacy auto-injector from spawning a second copy of the street!
+  let rootScene = streetGroup;
+  while (rootScene && !rootScene.isScene && rootScene.parent) {
+    rootScene = rootScene.parent;
+  }
+  if (rootScene && rootScene.isScene) {
+    if (rootScene.userData._buildingsV2Built) return;
+    rootScene.userData._buildingsV2Built = true;
+  }
+
   const mats = createSharedMaterials(texturesSink);
   const batcher = new GeometryBatcher();
   const buildingsGroup = new THREE.Group();
   buildingsGroup.name = 'german-buildings-v2';
   streetGroup.add(buildingsGroup);
 
-  // Extended near-side row (-56.8 to +49.6) so street never ends abruptly
   const nearSpecs = [
     { x: -56.8, z: 9.5, w: 10.6, h: 10.8, balcony: false },
     { x: -46.4, z: 9.5, w: 10.6, h: 10.2, balcony: true  },
     { x: -35.8, z: 9.5, w: 10.6, h: 11.0, balcony: false },
     { x: -26.0, z: 9.5, w: 9.0,  h: 10.5, balcony: false, shop: { x: -25.5, w: 4.6, type: 'spaeti',   title: 'SPÄTI & KIOSK', subtitle: 'Getränke • Snacks • 24h', bg: '#1e3a8a', fg: '#ffffff', accent: '#facc15', awning: 'blue' } },
-    { x: -15.5, z: 9.5, w: 10.5, h: 11.2, balcony: true,  skipGroundRange: [-17.8, -13.6] }, // Haus Nr. 14 door + mailboxes
-    { x: -5.2,  z: 9.5, w: 9.6,  h: 10.2, balcony: true,  skipGroundRange: [-8.0, -2.2] },   // Bäckerei Müller (built in street scene)
+    { x: -15.5, z: 9.5, w: 10.5, h: 11.2, balcony: true,  skipGroundRange: [-17.8, -13.6] },
+    { x: -5.2,  z: 9.5, w: 9.6,  h: 10.2, balcony: true,  skipGroundRange: [-8.0, -2.2] },
     { x: 6.5,   z: 9.5, w: 10.5, h: 11.0, balcony: false, shop: { x: 7.5,   w: 3.4, type: 'apotheke', title: 'APOTHEKE',      subtitle: 'Gesundheit & Pflege',    bg: '#f8fafc', fg: '#dc2626', accent: '#16a34a', awning: 'green' } },
     { x: 17.5,  z: 9.5, w: 10.2, h: 10.4, balcony: true,  shop: { x: 19.2,  w: 4.0, type: 'doener',   title: 'DÖNER & IMBISS', subtitle: 'Frisch & Halal',        bg: '#7f1d1d', fg: '#fef08a', accent: '#f97316', awning: 'red' } },
     { x: 28.5,  z: 9.5, w: 10.5, h: 11.2, balcony: false },
@@ -383,7 +387,6 @@ export function buildGermanStreetBuildingsV2(
     }
   });
 
-  // Extended far-side row (-50.4 to +51.6, front facade at z = -10.7)
   const farShopsByX = {
     '-19.8': { w: 5.2, type: 'sparkasse', title: 'SPARKASSE',     subtitle: 'Geldautomat • Finanzgruppe', bg: '#dc2626', fg: '#ffffff', accent: '#f8fafc', awning: 'red' },
     '0.6':   { w: 4.8, type: 'cafe',      title: 'CAFÉ AM MARKT', subtitle: 'Espresso • Kuchen',          bg: '#451a03', fg: '#fef3c7', accent: '#f59e0b', awning: 'amber' },
@@ -411,14 +414,11 @@ export function buildGermanStreetBuildingsV2(
 
   batcher.flushInto(buildingsGroup);
 
-  if (autoAttachAtmosphere) {
-    const scene = streetGroup.parent;
-    if (scene && scene.isScene) {
-      try {
-        AtmosphereModule.tryAttach(scene);
-      } catch {
-        // ignore
-      }
+  if (autoAttachAtmosphere && rootScene && rootScene.isScene) {
+    try {
+      AtmosphereModule.tryAttach(rootScene);
+    } catch {
+      // ignore
     }
   }
 }
