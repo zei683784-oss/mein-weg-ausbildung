@@ -6,6 +6,8 @@ import {
   createPlasterTexture,
   createFabricTexture
 } from '../assets/ProceduralTextures.js';
+import { WindowBackdrop } from './WindowBackdrop.js';
+import { audioModule } from '../world/AudioModule.js';
 
 const PI = Math.PI;
 const H = 2.8;
@@ -40,6 +42,9 @@ export class ApartmentModule {
     this._frontDoorAngle = 0;
     this._frontDoorTarget = 0;
 
+    this._windowTargetAngle = 0;
+    this._windowAngle = 0;
+
     this._mats = {};
     this._buildMaterials();
     this._buildLayout();
@@ -50,6 +55,10 @@ export class ApartmentModule {
     this._buildLifeDetails();
     this._buildLights();
     this._mergeStatics();
+
+    // Backdrop خارجي وراء النافذة (منظر الشارع)
+    this._windowBackdrop = new WindowBackdrop(this.scene);
+
     this._registerInteractables();
   }
 
@@ -326,7 +335,7 @@ export class ApartmentModule {
     skirt(-3.365, -1.325, 0.03, 4.09);
     skirt(3.365, 0.105, 0.03, 6.95);
 
-    // Front door with frame + hinged leaf (moves!)
+    // Front door with frame + hinged leaf
     const dx = -0.15;
     const dz = 3.545;
     this._put(box(1.0, 0.06, 0.1), M.trim, dx, 2.13, dz);
@@ -796,8 +805,97 @@ export class ApartmentModule {
 
   toggleWindow() {
     this.windowOpen = !this.windowOpen;
-    if (this._windowSash) this._windowSash.rotation.y = this.windowOpen ? 0.65 : 0;
+    this._windowTargetAngle = this.windowOpen ? 1.15 : 0;
+    this._playWindowSound(this.windowOpen);
     return this.windowOpen;
+  }
+
+  _playWindowSound(open) {
+    try {
+      if (!audioModule) return;
+      if (!audioModule.ctx && audioModule._ensureCtx) audioModule._ensureCtx();
+      if (!audioModule.ctx) return;
+      if (audioModule._resume) audioModule._resume();
+      const ctx = audioModule.ctx;
+      const master = audioModule.masterGain || ctx.destination;
+      const now = ctx.currentTime;
+
+      if (open) {
+        // Wood creak (low sawtooth, pitch drop)
+        const osc = ctx.createOscillator();
+ osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(200, now);
+        osc.frequency.exponentialRampToValueAtTime(115, now + 0.35);
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'lowpass';
+        filt.frequency.value = 900;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.exponentialRampToValueAtTime(0.022, now + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
+        osc.connect(filt);
+        filt.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 0.42);
+
+        // Air whoosh
+        const bufSize = Math.floor(ctx.sampleRate * 0.5);
+        const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.sin((Math.PI * i) / bufSize);
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const wf = ctx.createBiquadFilter();
+        wf.type = 'bandpass';
+        wf.frequency.value = 1500;
+        wf.Q.value = 0.7;
+        const wg = ctx.createGain();
+        wg.gain.value = 0.055;
+        src.connect(wf);
+        wf.connect(wg);
+        wg.connect(master);
+        src.start(now + 0.04);
+        src.stop(now + 0.6);
+      } else {
+        // Low thud
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(150, now);
+        osc.frequency.exponentialRampToValueAtTime(72, now + 0.13);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.exponentialRampToValueAtTime(0.18, now + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.17);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 0.2);
+
+        // Wood clack
+        const bufSize = Math.floor(ctx.sampleRate * 0.14);
+        const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < bufSize; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufSize, 1.5);
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const wf = ctx.createBiquadFilter();
+        wf.type = 'bandpass';
+        wf.frequency.value = 850;
+        wf.Q.value = 1.1;
+        const wg = ctx.createGain();
+        wg.gain.value = 0.08;
+        src.connect(wf);
+        wf.connect(wg);
+        wg.connect(master);
+        src.start(now);
+        src.stop(now + 0.18);
+      }
+    } catch (e) {}
   }
 
   toggleLamp() {
@@ -818,10 +916,16 @@ export class ApartmentModule {
   }
 
   update(dt = 0.016) {
-    if (!this._frontDoorPivot) return;
-    const k = Math.min(1, dt * 6.5);
-    this._frontDoorAngle += (this._frontDoorTarget - this._frontDoorAngle) * k;
-    this._frontDoorPivot.rotation.y = this._frontDoorAngle;
+    if (this._frontDoorPivot) {
+      const k = Math.min(1, dt * 6.5);
+      this._frontDoorAngle += (this._frontDoorTarget - this._frontDoorAngle) * k;
+      this._frontDoorPivot.rotation.y = this._frontDoorAngle;
+    }
+    if (this._windowSash) {
+      const k = Math.min(1, dt * 4.5);
+      this._windowAngle += (this._windowTargetAngle - this._windowAngle) * k;
+      this._windowSash.rotation.y = this._windowAngle;
+    }
   }
 
   canMoveTo(x, z, radius = 0.34) {
@@ -839,5 +943,6 @@ export class ApartmentModule {
     });
     Object.values(this._mats).forEach((m) => m.dispose());
     this.scene.remove(this.group);
+    this._windowBackdrop?.dispose?.();
   }
 }
