@@ -13,7 +13,9 @@ import { HUD } from './ui/HUD.js';
 import { feedback } from './ui/Feedback.js';
 import { polish } from './ui/Polish.js';
 import { autoSave } from './ui/AutoSave.js';
-import { muellTrennung } from './systems/MuellTrennungModule.js'; // ✅ جديد
+import { muellTrennung } from './systems/MuellTrennungModule.js';
+import { pfandModule } from './systems/PfandModule.js';
+import { germanLifeModule } from './systems/GermanLifeModule.js';
 
 class App {
   constructor() {
@@ -62,7 +64,10 @@ class App {
     feedback.start();
     polish.start();
     autoSave.start();
-    muellTrennung.init(); // ✅ جديد
+    muellTrennung.init();
+    pfandModule.init();
+    germanLifeModule.init();
+
     this.navigate('menu');
     this._loop();
   }
