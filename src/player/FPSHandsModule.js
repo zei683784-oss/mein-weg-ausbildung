@@ -4,7 +4,6 @@ import { TUNING } from '../Tuning.js';
 import { inventory } from './InventoryModule.js';
 import { createHeldItem } from './HeldItems.js';
 import { eventBus } from '../core/EventBus.js';
-import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
 import { audioModule } from '../world/AudioModule.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -104,7 +103,6 @@ export class FPSHandsModule {
     this._sway = 0;
     this._heldRight = null;
     this._heldLeft = null;
-    this._buildingsPatched = false;
 
     this._lastFootstepFloor = 0;
     this._wasMoving = false;
@@ -196,35 +194,6 @@ export class FPSHandsModule {
     });
   }
 
-  _tryPatchBuildings() {
-    if (this._buildingsPatched || !this.scene) return;
-
-    const oldBuildings = [];
-    this.scene.traverse((obj) => {
-      if (
-        obj.isGroup &&
-        obj.children.some(
-          (c) => c.isMesh && c.geometry && c.geometry.type === 'ConeGeometry'
-        )
-      ) {
-        oldBuildings.push(obj);
-      }
-    });
-
-    if (oldBuildings.length === 0) return;
-    this._buildingsPatched = true;
-
-    const parent = oldBuildings[0].parent || this.scene;
-    oldBuildings.forEach((g) => {
-      g.traverse((o) => {
-        if (o.geometry) o.geometry.dispose();
-      });
-      parent.remove(g);
-    });
-
-    buildGermanStreetBuildingsV2(parent, true);
-  }
-
   _triggerFootstep() {
     let scene = 'none';
     if (document.querySelector('.gs-root')) scene = 'street';
@@ -236,7 +205,6 @@ export class FPSHandsModule {
     } else if (scene === 'apartment') {
       audioModule.footstep('wood');
     }
-    // stairwell has its own footstep sound from StairwellScene
   }
 
   setHeld(hand, mesh) {
@@ -264,10 +232,6 @@ export class FPSHandsModule {
 
   update(dt, state = {}) {
     if (this._disposed) return;
-
-    if (!this._buildingsPatched) {
-      this._tryPatchBuildings();
-    }
 
     const o = this._opts;
     const moving = !!state.moving;
@@ -303,7 +267,6 @@ export class FPSHandsModule {
     this.rightHand.rotation.z = this._rBaseRotZ + this._sway * 0.12;
     this.leftHand.rotation.z = this._lBaseRotZ + this._sway * 0.12;
 
-    // Footstep detection
     if (typeof bt === 'number') {
       const floor = Math.floor(bt / Math.PI);
       if (moving) {
