@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { AtmosphereModule } from './AtmosphereModule.js';
 
 const FACADE_COLORS = [
   '#d9c39b', '#c8b898', '#a8b5a2', '#d4a585',
@@ -39,13 +40,11 @@ export function createAltbauBuilding({
   const sillMat = new THREE.MeshStandardMaterial({ color: '#e8e4dc', roughness: 0.65 });
   const railingMat = new THREE.MeshStandardMaterial({ color: '#2c3140', roughness: 0.4, metalness: 0.6 });
 
-  // Sockel
   const baseH = 1.3;
   const base = new THREE.Mesh(new THREE.BoxGeometry(width + 0.08, baseH, depth + 0.08), baseMat);
   base.position.y = baseH / 2;
   group.add(base);
 
-  // Body
   const bodyH = height - baseH;
   const body = new THREE.Mesh(new THREE.BoxGeometry(width, bodyH, depth), facadeMat);
   body.position.y = baseH + bodyH / 2;
@@ -54,7 +53,6 @@ export function createAltbauBuilding({
   const floorH = 2.85;
   const floorCount = Math.max(2, Math.floor((bodyH - 0.4) / floorH));
 
-  // Cornices
   for (let i = 1; i < floorCount; i++) {
     const cornice = new THREE.Mesh(new THREE.BoxGeometry(width + 0.14, 0.09, depth + 0.14), trimMat);
     cornice.position.y = baseH + i * floorH - 0.02;
@@ -64,7 +62,6 @@ export function createAltbauBuilding({
   topCornice.position.y = height;
   group.add(topCornice);
 
-  // Windows
   const winW = 1.0;
   const winH = 1.55;
   const cols = Math.max(2, Math.floor(width / 2.3));
@@ -119,7 +116,6 @@ export function createAltbauBuilding({
     }
   }
 
-  // Pitched Roof (روofGroup محلي فوق height)
   const roofH = 2.8;
   const roofGroup = new THREE.Group();
   roofGroup.position.y = height + 0.08;
@@ -132,7 +128,7 @@ export function createAltbauBuilding({
   [-1, 1].forEach((side) => {
     const roofPlane = new THREE.Mesh(new THREE.BoxGeometry(roofW, 0.12, slopeLen), roofMat);
     roofPlane.position.set(0, roofH / 2, side * (halfDepth / 2));
-    roofPlane.rotation.x = side * slopeAngle; // ميلان صح نحو الأسفل
+    roofPlane.rotation.x = side * slopeAngle;
     roofGroup.add(roofPlane);
   });
 
@@ -140,7 +136,6 @@ export function createAltbauBuilding({
   ridge.position.y = roofH + 0.02;
   roofGroup.add(ridge);
 
-  // Gables (مثلثات الجنب)
   [-1, 1].forEach((side) => {
     const shape = new THREE.Shape();
     shape.moveTo(-halfDepth, 0);
@@ -156,13 +151,12 @@ export function createAltbauBuilding({
     roofGroup.add(gable);
   });
 
-  // Dachgauben (نوافذ السقف) — محلياً داخل roofGroup (بدون height إضافي!)
   if (hasDormer) {
     const dormerCount = width > 9 ? 2 : 1;
     for (let d = 0; d < dormerCount; d++) {
       const dx = dormerCount === 1 ? 0 : (d === 0 ? -width * 0.22 : width * 0.22);
       const dW = 1.0, dH = 1.0, dD = 0.75;
-      const dormerY = roofH * 0.34; // محلي!
+      const dormerY = roofH * 0.34;
       const dormerZ = facingSign * (halfDepth * 0.50);
 
       const dormerBody = new THREE.Mesh(new THREE.BoxGeometry(dW, dH, dD), facadeMat);
@@ -194,7 +188,6 @@ export function createAltbauBuilding({
 
   group.add(roofGroup);
 
-  // Chimney
   const chimney = new THREE.Mesh(
     new THREE.BoxGeometry(0.55, 1.5, 0.55),
     new THREE.MeshStandardMaterial({ color: '#7c4a32', roughness: 0.92 })
@@ -209,7 +202,6 @@ export function createAltbauBuilding({
   cap.position.set(width * 0.26, height + roofH * 0.82 + 0.78, 0);
   group.add(cap);
 
-  // Rainpipe
   const rainPipe = new THREE.Mesh(
     new THREE.CylinderGeometry(0.055, 0.055, height, 10),
     new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.35, metalness: 0.7 })
@@ -217,7 +209,6 @@ export function createAltbauBuilding({
   rainPipe.position.set(width / 2 - 0.12, height / 2, facingSign * (depth / 2 + 0.09));
   group.add(rainPipe);
 
-  // Balcony
   if (hasBalcony) {
     const balcY = baseH + floorH + 0.35;
     const balcW = 2.2, balcD = 0.95;
@@ -284,5 +275,15 @@ export function buildGermanStreetBuildingsV2(streetGroup, litWindows = true) {
     });
     b.position.set(x, 0, -13.8);
     streetGroup.add(b);
+  }
+
+  // --- يربط AtmosphereModule تلقائياً على مشهد الشارع (مرة وحدة بس) ---
+  const scene = streetGroup.parent;
+  if (scene && scene.isScene) {
+    try {
+      AtmosphereModule.tryAttach(scene);
+    } catch (e) {
+      // ignore
+    }
   }
 }
