@@ -51,22 +51,42 @@ export class StairwellScene {
     this._active = true;
     this._textures = [];
     this._lamps = [];
+    this._outsideCars = [];
+    this._aptPreviewGroup = null;
+    this._streetPreviewGroup = null;
 
     this._playerPos =
       this.startAt === 'bottom'
-        ? new THREE.Vector3(0, GROUND_Y, -4.25)
-        : new THREE.Vector3(0, 0, 2.8);
-    this._yaw = this.startAt === 'bottom' ? Math.PI : 0;
-    this._pitch = this.startAt === 'bottom' ? 0.08 : -0.16;
+        ? new THREE.Vector3(0, GROUND_Y, -4.55)
+        : new THREE.Vector3(0, 0, 3.12);
+
+    this._yaw =
+      typeof options.initialYaw === 'number'
+        ? options.initialYaw
+        : this.startAt === 'bottom'
+          ? Math.PI
+          : 0;
+    this._pitch =
+      typeof options.initialPitch === 'number'
+        ? options.initialPitch
+        : this.startAt === 'bottom'
+          ? 0.06
+          : -0.14;
+
     this._walkBob = 0;
     this._lastStepPhase = 0;
 
+    // Start the door you just walked through open, then gently close it behind you
     this._aptDoorPivot = null;
-    this._aptDoorAngle = 0;
+    this._aptDoorOpen = false;
+    this._aptDoorAngle = this.startAt === 'top' ? -1.32 : 0;
     this._aptDoorTarget = 0;
+
     this._streetDoorPivot = null;
-    this._streetDoorAngle = 0;
+    this._streetDoorOpen = false;
+    this._streetDoorAngle = this.startAt === 'bottom' ? 1.25 : 0;
     this._streetDoorTarget = 0;
+
     this._transitioning = false;
 
     this._joyPointerId = null;
@@ -105,6 +125,14 @@ export class StairwellScene {
   _tr(ar, de, en) {
     const l = this._lang();
     return l === 'de' ? de : l === 'en' ? en : ar;
+  }
+
+  _dayPhase() {
+    const h = timeSystem.getNormalizedDayTime() * 24;
+    if (h >= 6 && h < 10) return 'morning';
+    if (h >= 10 && h < 17) return 'noon';
+    if (h >= 17 && h < 20) return 'sunset';
+    return 'night';
   }
 
   _sfx(type) {
@@ -146,6 +174,22 @@ export class StairwellScene {
     } catch {
       // Ignore audio errors
     }
+  }
+
+  _crossfadeSwap(fn) {
+    const veil = document.createElement('div');
+    veil.style.cssText = `
+      position: fixed; inset: 0; z-index: 9999;
+      background: #0b0e13; opacity: 0; pointer-events: none;
+      transition: opacity 0.13s ease;
+    `;
+    document.body.appendChild(veil);
+    requestAnimationFrame(() => { veil.style.opacity = '0.62'; });
+    setTimeout(() => {
+      fn();
+      veil.style.opacity = '0';
+      setTimeout(() => veil.remove(), 170);
+    }, 130);
   }
 
   _injectStyles() {
@@ -296,15 +340,6 @@ export class StairwellScene {
 
     this._init3D();
     this._bindControls();
-
-    setTimeout(() => {
-      if (this.startAt === 'bottom') {
-        this._toast(this._tr('🚪 دخلت العمارة — اصعد الدرج لشقتك (1. OG)', '🚪 Im Haus — Treppe hinauf zu Nr. 14', '🚪 Inside building — go upstairs to Nr. 14'));
-      } else {
-        this._toast(this._tr('🚪 خرجت من الشقة — انزل الدرج للطابق الأرضي (EG)', '🚪 Wohnung verlassen — Treppe hinunter ins EG', '🚪 Left apartment — take the stairs down to EG'));
-      }
-    }, 500);
-
     this._clock.start();
     this._loop();
   }
@@ -344,11 +379,20 @@ export class StairwellScene {
     const w = Math.max(window.innerWidth, 320);
     const h = Math.max(window.innerHeight, 240);
 
-    this._scene = new THREE.Scene();
-    this._scene.background = new THREE.Color('#0d1016');
-    this._scene.fog = new THREE.Fog('#0d1016', 10, 26);
+    const dp = this._dayPhase();
+    const skyColors = {
+      morning: '#c7e2f7',
+      noon: '#93c5fd',
+      sunset: '#f5b07c',
+      night: '#0b1124'
+    };
+    const skyCol = new THREE.Color(skyColors[dp]);
 
-    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 45);
+    this._scene = new THREE.Scene();
+    this._scene.background = skyCol;
+    this._scene.fog = new THREE.Fog(skyCol, 28, 72);
+
+    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 85);
     this._camera.rotation.order = 'YXZ';
 
     this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -356,13 +400,17 @@ export class StairwellScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.05;
+    this._renderer.toneMappingExposure = dp === 'night' ? 0.96 : 1.06;
     wrap.appendChild(this._renderer.domElement);
 
     this._hands = new FPSHandsModule(this._camera, this._scene);
 
-    this._ambient = new THREE.AmbientLight('#c9d2e0', 0.42);
-    this._hemi = new THREE.HemisphereLight('#dfe8f5', '#2e2c28', 0.5);
+    this._ambient = new THREE.AmbientLight('#c9d2e0', dp === 'night' ? 0.35 : 0.5);
+    this._hemi = new THREE.HemisphereLight(
+      dp === 'night' ? '#334155' : dp === 'sunset' ? '#fed7aa' : '#dfe8f5',
+      '#2e2c28',
+      dp === 'night' ? 0.42 : 0.65
+    );
     this._scene.add(this._ambient, this._hemi);
 
     this._group = new THREE.Group();
@@ -373,7 +421,9 @@ export class StairwellScene {
     this._buildStairs();
     this._buildCeilings();
     this._buildApartmentDoor();
+    this._buildApartmentHallPreview();
     this._buildEntrance();
+    this._buildStreetOutsidePreview(dp);
     this._buildDetails();
     this._buildLamps();
   }
@@ -392,6 +442,7 @@ export class StairwellScene {
     const plasterTex = this._trackTex(createPlasterTexture('#e9e4d8', 3, 3));
     const greenTex = this._trackTex(createPlasterTexture('#75816f', 2, 2));
     const woodTex = this._trackTex(createWoodTexture('#7a5230', '#4e321a', 1, 2));
+    const aptFloorTex = this._trackTex(createWoodTexture('#c8a073', '#a07a4e', 3, 3));
 
     const terrazzoTex = this._canvasTex(256, 256, (g, w, h) => {
       g.fillStyle = '#b9b6ae';
@@ -415,6 +466,7 @@ export class StairwellScene {
       trim: S({ color: '#f1ede4', roughness: 0.55 }),
       ceiling: S({ color: '#f3f1ea', roughness: 0.96 }),
       floor: S({ map: terrazzoTex, roughness: 0.55 }),
+      aptFloor: S({ map: aptFloorTex, roughness: 0.66 }),
       step: S({ map: terrazzoTex, color: '#dcd9d2', roughness: 0.6 }),
       nosing: S({ color: '#3b404c', roughness: 0.35, metalness: 0.7 }),
       concrete: S({ color: '#95938d', roughness: 0.92 }),
@@ -423,7 +475,13 @@ export class StairwellScene {
       woodDark: S({ color: '#5b3d24', roughness: 0.7 }),
       metal: S({ color: '#c9ced6', roughness: 0.28, metalness: 0.85 }),
       steel: S({ color: '#8d949e', roughness: 0.4, metalness: 0.6 }),
-      doorGlass: S({ color: '#3b4a5c', roughness: 0.12, metalness: 0.35 }),
+      doorGlass: S({
+        color: '#bae6fd',
+        transparent: true,
+        opacity: 0.24,
+        roughness: 0.08,
+        metalness: 0.25
+      }),
       red: S({ color: '#b91c1c', roughness: 0.45 }),
       black: S({ color: '#111827', roughness: 0.5 }),
       mat: S({ color: '#2f3a4a', roughness: 0.95 })
@@ -450,8 +508,15 @@ export class StairwellScene {
     this._put(new THREE.BoxGeometry(W, 0.12, MID_DEPTH), M.floor, 0, -FLIGHT_RISE - 0.06, (MID_Z0 + MID_Z1) / 2);
     this._put(new THREE.BoxGeometry(W, 0.12, BOT_Z0 - CORRIDOR_END_Z), M.floor, 0, GROUND_Y - 0.06, (BOT_Z0 + CORRIDOR_END_Z) / 2);
 
-    this._put(new THREE.BoxGeometry(W + 0.3, 3.4, 0.14), M.wall, 0, 1.4, TOP_WALL_Z + 0.07);
-    this._put(new THREE.BoxGeometry(W + 0.3, 3.4, 0.14), M.wall, 0, GROUND_Y + 1.4, CORRIDOR_END_Z - 0.07);
+    // Top wall (1. OG) with REAL doorway cutout at x in [-0.50, 0.50], y in [0, 2.12]
+    this._put(new THREE.BoxGeometry(0.85, 3.4, 0.14), M.wall, -0.925, 1.4, TOP_WALL_Z + 0.07);
+    this._put(new THREE.BoxGeometry(0.85, 3.4, 0.14), M.wall, 0.925, 1.4, TOP_WALL_Z + 0.07);
+    this._put(new THREE.BoxGeometry(1.0, 0.98, 0.14), M.wall, 0, 2.61, TOP_WALL_Z + 0.07);
+
+    // Bottom wall (EG) with REAL doorway + transom cutout at x in [-0.56, 0.56], y in [GROUND_Y, GROUND_Y + 2.52]
+    this._put(new THREE.BoxGeometry(0.79, 3.2, 0.14), M.wall, -0.955, GROUND_Y + 1.5, CORRIDOR_END_Z - 0.07);
+    this._put(new THREE.BoxGeometry(0.79, 3.2, 0.14), M.wall, 0.955, GROUND_Y + 1.5, CORRIDOR_END_Z - 0.07);
+    this._put(new THREE.BoxGeometry(1.12, 0.58, 0.14), M.wall, 0, GROUND_Y + 2.81, CORRIDOR_END_Z - 0.07);
 
     const wallLen = TOP_WALL_Z - CORRIDOR_END_Z;
     const wallZ = (TOP_WALL_Z + CORRIDOR_END_Z) / 2;
@@ -560,14 +625,16 @@ export class StairwellScene {
 
   _buildApartmentDoor() {
     const M = this._m;
-    const z = TOP_WALL_Z - 0.05;
+    const z = TOP_WALL_Z - 0.02;
 
-    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, -0.56, 1.08, z);
-    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, 0.56, 1.08, z);
-    this._put(new THREE.BoxGeometry(1.24, 0.12, 0.1), M.trim, 0, 2.2, z);
+    // Deep full-wall door frame
+    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.22), M.trim, -0.56, 1.08, TOP_WALL_Z + 0.04);
+    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.22), M.trim, 0.56, 1.08, TOP_WALL_Z + 0.04);
+    this._put(new THREE.BoxGeometry(1.24, 0.12, 0.22), M.trim, 0, 2.2, TOP_WALL_Z + 0.04);
 
     this._aptDoorPivot = new THREE.Group();
-    this._aptDoorPivot.position.set(-0.5, 0, z - 0.02);
+    this._aptDoorPivot.position.set(-0.5, 0, z);
+    this._aptDoorPivot.rotation.y = this._aptDoorAngle;
     this._group.add(this._aptDoorPivot);
 
     this._put(new THREE.BoxGeometry(1.0, 2.1, 0.06), M.wood, 0.5, 1.05, 0, 0, 0, this._aptDoorPivot);
@@ -638,6 +705,43 @@ export class StairwellScene {
     this._group.add(bell);
   }
 
+  /**
+   * Warm interior hallway of Apartment Nr. 14 visible immediately when opening the apartment door!
+   */
+  _buildApartmentHallPreview() {
+    const M = this._m;
+    const g = new THREE.Group();
+    g.visible = Math.abs(this._aptDoorAngle) > 0.02;
+    this._group.add(g);
+    this._aptPreviewGroup = g;
+
+    const zStart = TOP_WALL_Z + 0.14;
+    const depth = 3.8;
+    const zMid = zStart + depth / 2;
+
+    this._put(new THREE.PlaneGeometry(3.2, depth), M.aptFloor, 0, 0.005, zMid, 0, -Math.PI / 2, g);
+    this._put(new THREE.PlaneGeometry(3.2, depth), M.ceiling, 0, CEIL_H, zMid, 0, Math.PI / 2, g);
+    this._put(new THREE.BoxGeometry(0.12, CEIL_H, depth), M.wall, -1.12, CEIL_H / 2, zMid, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.12, CEIL_H, depth), M.wall, 1.12, CEIL_H / 2, zMid, 0, 0, g);
+    this._put(new THREE.BoxGeometry(2.4, CEIL_H, 0.12), M.wall, 0, CEIL_H / 2, zStart + depth, 0, 0, g);
+
+    // Hallway welcome mat & shoe rack + hanging jacket matching ApartmentModule Flur
+    this._put(new THREE.BoxGeometry(0.76, 0.016, 0.46), M.mat, 0, 0.01, zStart + 0.55, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.42, 0.4, 0.28), M.woodDark, -0.72, 0.2, zStart + 0.24, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.12, 0.56, 0.34), M.black, -0.96, 1.4, zStart + 0.52, 0, 0, g);
+
+    // Warm apartment Flur ceiling light
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: '#fff7e6',
+      emissive: '#fff1d6',
+      emissiveIntensity: 1.0
+    });
+    this._put(new THREE.CylinderGeometry(0.2, 0.2, 0.03, 18), ledMat, 0, CEIL_H - 0.02, zStart + 1.4, 0, 0, g);
+    const flurLight = new THREE.PointLight('#fff1d6', 1.35, 7.5, 1.6);
+    flurLight.position.set(0, CEIL_H - 0.35, zStart + 1.4);
+    g.add(flurLight);
+  }
+
   _buildEntrance() {
     const M = this._m;
     const zIn = CORRIDOR_END_Z;
@@ -646,22 +750,31 @@ export class StairwellScene {
     const doorW = 1.12;
     const doorH = 2.16;
 
-    this._put(new THREE.BoxGeometry(0.09, doorH + 0.1, 0.12), M.steel, -doorW / 2 - 0.045, gY + doorH / 2, zIn + 0.05);
-    this._put(new THREE.BoxGeometry(0.09, doorH + 0.1, 0.12), M.steel, doorW / 2 + 0.045, gY + doorH / 2, zIn + 0.05);
-    this._put(new THREE.BoxGeometry(doorW + 0.3, 0.1, 0.12), M.steel, 0, gY + doorH + 0.05, zIn + 0.05);
+    // Outer steel frame around doorway & transom
+    this._put(new THREE.BoxGeometry(0.09, doorH + 0.42, 0.18), M.steel, -doorW / 2 - 0.045, gY + (doorH + 0.42) / 2, zIn - 0.02);
+    this._put(new THREE.BoxGeometry(0.09, doorH + 0.42, 0.18), M.steel, doorW / 2 + 0.045, gY + (doorH + 0.42) / 2, zIn - 0.02);
+    this._put(new THREE.BoxGeometry(doorW + 0.24, 0.08, 0.18), M.steel, 0, gY + doorH + 0.04, zIn - 0.02);
+    this._put(new THREE.BoxGeometry(doorW + 0.24, 0.08, 0.18), M.steel, 0, gY + doorH + 0.44, zIn - 0.02);
 
     this._streetDoorPivot = new THREE.Group();
-    this._streetDoorPivot.position.set(-doorW / 2, 0, zIn + 0.05);
+    this._streetDoorPivot.position.set(-doorW / 2, 0, zIn - 0.04);
+    this._streetDoorPivot.rotation.y = this._streetDoorAngle;
     this._group.add(this._streetDoorPivot);
 
     const leafW = doorW - 0.04;
-    this._put(new THREE.BoxGeometry(leafW, doorH - 0.12, 0.05), M.doorGlass, doorW / 2, gY + doorH / 2, 0, 0, 0, this._streetDoorPivot);
-    this._put(new THREE.BoxGeometry(leafW, 0.24, 0.06), M.steel, doorW / 2, gY + 0.16, 0, 0, 0, this._streetDoorPivot);
+    // Clear glass pane framed by sleek steel stiles & bottom kickplate
+    this._put(new THREE.BoxGeometry(leafW - 0.16, doorH - 0.4, 0.03), M.doorGlass, doorW / 2, gY + 1.24, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.08, doorH - 0.04, 0.06), M.steel, 0.06, gY + doorH / 2, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.08, doorH - 0.04, 0.06), M.steel, doorW - 0.06, gY + doorH / 2, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW, 0.1, 0.06), M.steel, doorW / 2, gY + doorH - 0.07, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW, 0.28, 0.06), M.steel, doorW / 2, gY + 0.16, 0, 0, 0, this._streetDoorPivot);
+    // Horizontal push bar
     this._put(new THREE.BoxGeometry(leafW - 0.12, 0.045, 0.045), M.metal, doorW / 2, gY + 1.05, 0.07, 0, 0, this._streetDoorPivot);
     this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
     this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, doorW - 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
 
-    this._put(new THREE.BoxGeometry(doorW, 0.32, 0.05), M.doorGlass, 0, gY + doorH + 0.3, zIn + 0.05);
+    // Clear glass transom window above door
+    this._put(new THREE.BoxGeometry(doorW - 0.06, 0.34, 0.03), M.doorGlass, 0, gY + doorH + 0.24, zIn - 0.02);
 
     const hausTex = this._canvasTex(512, 96, (g, w, h) => {
       g.fillStyle = '#1b2432';
@@ -799,6 +912,117 @@ export class StairwellScene {
     exitSign.position.set(HALF_W - 0.012, gY + 2.38, -4.35);
     exitSign.rotation.y = -Math.PI / 2;
     this._group.add(exitSign);
+  }
+
+  /**
+   * Real living German street (sidewalk, Radweg, asphalt road, passing cars, trees & buildings)
+   * visible directly through the transparent glass Haustür as you descend the stairs!
+   */
+  _buildStreetOutsidePreview(dp) {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
+    const g = new THREE.Group();
+    this._group.add(g);
+    this._streetPreviewGroup = g;
+
+    const zDoor = CORRIDOR_END_Z - 0.14; // -5.29
+    const gY = GROUND_Y;                 // -2.8
+    const isNight = dp === 'night';
+    const isSunset = dp === 'sunset';
+
+    // Daylight / evening directional sun lighting the street outside
+    const sun = new THREE.DirectionalLight(
+      isNight ? '#93c5fd' : isSunset ? '#fb923c' : '#fffbeb',
+      isNight ? 0.45 : 1.35
+    );
+    sun.position.set(12, 18, -14);
+    g.add(sun);
+
+    const paveMat = S({ color: '#9ca3af', roughness: 0.88 });
+    const curbMat = S({ color: '#cbd5e1', roughness: 0.8 });
+    const radMat = S({ color: '#991b1b', roughness: 0.85 });
+    const roadMat = S({ color: '#374151', roughness: 0.9 });
+    const dashMat = S({ color: '#f3f4f6', roughness: 0.7 });
+    const trunkMat = S({ color: '#5c4033', roughness: 0.9 });
+    const leafMat = S({ color: isNight ? '#1e4620' : '#2f6f3e', roughness: 0.85 });
+    const poleMat = S({ color: '#334155', roughness: 0.45, metalness: 0.4 });
+    const bulbMat = S({
+      color: '#fef9c3',
+      emissive: '#fde047',
+      emissiveIntensity: isNight || isSunset ? 1.8 : 0.12
+    });
+
+    // Near sidewalk outside Haus Nr. 14
+    this._put(new THREE.BoxGeometry(56, 0.14, 4.35), paveMat, 0, gY - 0.07, zDoor - 2.18, 0, 0, g);
+    this._put(new THREE.BoxGeometry(56, 0.16, 0.18), curbMat, 0, gY - 0.06, zDoor - 4.35, 0, 0, g);
+    // Red German Radweg (bike lane)
+    this._put(new THREE.PlaneGeometry(56, 0.95), radMat, 0, gY + 0.008, zDoor - 3.75, 0, -Math.PI / 2, g);
+
+    // Asphalt road + white dashed lane center line
+    this._put(new THREE.PlaneGeometry(56, 8.2), roadMat, 0, gY - 0.14, zDoor - 8.5, 0, -Math.PI / 2, g);
+    for (let x = -22; x <= 22; x += 5.5) {
+      this._put(new THREE.PlaneGeometry(2.4, 0.15), dashMat, x, gY - 0.132, zDoor - 8.5, 0, -Math.PI / 2, g);
+    }
+
+    // Opposite sidewalk & curb
+    this._put(new THREE.BoxGeometry(56, 0.14, 4.4), paveMat, 0, gY - 0.07, zDoor - 14.8, 0, 0, g);
+    this._put(new THREE.BoxGeometry(56, 0.16, 0.18), curbMat, 0, gY - 0.06, zDoor - 12.6, 0, 0, g);
+
+    // Opposite German apartment buildings across Lindenstraße
+    const bColors = ['#d9c39b', '#c8b898', '#cbd5e1', '#d4a585'];
+    const winDark = S({ color: '#1b2838', roughness: 0.18, metalness: 0.3 });
+    const winLit = S({
+      color: '#fef3c7',
+      emissive: '#f59e0b',
+      emissiveIntensity: isNight ? 0.9 : isSunset ? 0.55 : 0.1
+    });
+    const roofMat = S({ color: '#7c2d12', roughness: 0.85 });
+
+    [-16, -5.2, 5.6, 16.4].forEach((bx, idx) => {
+      const h = 10.5 + (idx % 2) * 1.8;
+      this._put(new THREE.BoxGeometry(10.2, h, 5.4), S({ color: bColors[idx % bColors.length], roughness: 0.88 }), bx, gY + h / 2, zDoor - 19.6, 0, 0, g);
+      this._put(new THREE.BoxGeometry(10.5, 0.55, 5.7), roofMat, bx, gY + h + 0.25, zDoor - 19.6, 0, 0, g);
+      for (let r = 0; r < 3; r++) {
+        for (let c = -1; c <= 1; c++) {
+          this._put(
+            new THREE.PlaneGeometry(1.15, 1.45),
+            (idx + r + c) % 2 === 0 ? winLit : winDark,
+            bx + c * 2.8,
+            gY + 2.2 + r * 2.7,
+            zDoor - 16.86,
+            0, 0, g
+          );
+        }
+      }
+    });
+
+    // Trees & streetlamps lining the street
+    [-11, -2.2, 6.8, 15].forEach((tx) => {
+      this._put(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 8), trunkMat, tx, gY + 1.1, zDoor - 13.3, 0, 0, g);
+      this._put(new THREE.SphereGeometry(1.35, 10, 8), leafMat, tx, gY + 2.8, zDoor - 13.3, 0, 0, g);
+
+      this._put(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 8), poleMat, tx - 3.0, gY + 2.3, zDoor - 4.2, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.28, 0.1, 0.45), bulbMat, tx - 3.0, gY + 4.5, zDoor - 4.7, 0, 0, g);
+    });
+
+    // Live passing cars visible right through the glass Haustür!
+    const carSpecs = [
+      { x: -16, z: zDoor - 6.5, dir: 1, speed: 7.2, color: '#1e3a8a' },
+      { x: 18, z: zDoor - 10.4, dir: -1, speed: 8.4, color: '#e2e8f0' }
+    ];
+    const headMat = S({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.4 });
+    const tailMat = S({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.0 });
+
+    carSpecs.forEach((spec) => {
+      const cg = new THREE.Group();
+      const cMat = S({ color: spec.color, roughness: 0.35, metalness: 0.35 });
+      this._put(new THREE.BoxGeometry(4.0, 0.68, 1.68), cMat, 0, 0.56, 0, 0, 0, cg);
+      this._put(new THREE.BoxGeometry(2.0, 0.54, 1.48), cMat, -0.15 * spec.dir, 1.12, 0, 0, 0, cg);
+      this._put(new THREE.BoxGeometry(0.08, 0.16, 1.2), headMat, 2.02 * spec.dir, 0.62, 0, 0, 0, cg);
+      this._put(new THREE.BoxGeometry(0.08, 0.16, 1.2), tailMat, -2.02 * spec.dir, 0.64, 0, 0, 0, cg);
+      cg.position.set(spec.x, gY - 0.14, spec.z);
+      g.add(cg);
+      this._outsideCars.push({ group: cg, ...spec });
+    });
   }
 
   _buildDetails() {
@@ -998,7 +1222,7 @@ export class StairwellScene {
       dy = (dy / dist) * maxR;
     }
     this._joyVec = { x: dx / maxR, y: dy / maxR };
-    knob.style.transform = `translate(${dx}px, ${dy}px)`;
+    knob.style.transform = `translate(${dx}px,${dy}px)`;
   }
 
   _checkInteractables() {
@@ -1011,17 +1235,19 @@ export class StairwellScene {
     const p = this._playerPos;
     let found = null;
 
-    if (p.z > 3.05 && Math.abs(p.x) < 0.95) {
+    if (p.z > 2.85 && Math.abs(p.x) < 0.95) {
       found = {
         id: 'aptDoor',
-        label: this.startAt === 'bottom'
-          ? this._tr('🚪 افتح باب شقتك (رقم 14) وادخل', '🚪 Wohnung Nr. 14 aufschließen & eintreten', '🚪 Open Apartment Nr. 14 & Enter')
-          : this._tr('🚪 العودة إلى الشقة (رقم 14)', '🚪 Zurück in Wohnung Nr. 14', '🚪 Back to Apartment Nr. 14')
+        label: this._aptDoorOpen
+          ? this._tr('🚪 إغلاق باب الشقة (رقم 14)', '🚪 Wohnungstür schließen', '🚪 Close Apartment Door')
+          : this._tr('🚪 افتح باب شقتك (رقم 14)', '🚪 Wohnung Nr. 14 öffnen', '🚪 Open Apartment Door Nr. 14')
       };
-    } else if (p.z < CORRIDOR_END_Z + 0.85) {
+    } else if (p.z < CORRIDOR_END_Z + 1.15 && Math.abs(p.x) < 0.95) {
       found = {
         id: 'streetDoor',
-        label: this._tr('🚪 افتح باب العمارة واخرج للشارع (EG)', '🚪 Haustür öffnen & auf die Straße', '🚪 Open Building Door to Street (EG)')
+        label: this._streetDoorOpen
+          ? this._tr('🚪 إغلاق باب العمارة', '🚪 Haustür schließen', '🚪 Close Building Door')
+          : this._tr('🚪 افتح باب العمارة للشارع (EG)', '🚪 Haustür öffnen (EG)', '🚪 Open Building Door (EG)')
       };
     }
 
@@ -1041,36 +1267,40 @@ export class StairwellScene {
     if (this._transitioning) return;
 
     if (id === 'aptDoor') {
-      this._transitioning = true;
-      this._aptDoorTarget = 1.35;
+      this._aptDoorOpen = !this._aptDoorOpen;
+      this._aptDoorTarget = this._aptDoorOpen ? -1.38 : 0;
       this._sfx('door');
-      this._toast(this._tr('🚪 جاري فتح باب الشقة...', '🚪 Wohnungstür wird geöffnet...', '🚪 Opening apartment door...'));
-      setTimeout(() => {
-        this._goBack();
-      }, 680);
+      this._toast(
+        this._aptDoorOpen
+          ? this._tr('🚪 الباب مفتوح — امشِ للدخول إلى شقتك', '🚪 Tür offen — geh in deine Wohnung', '🚪 Door open — walk inside your apartment')
+          : this._tr('🚪 أغلقت باب الشقة', '🚪 Wohnungstür geschlossen', '🚪 Closed apartment door')
+      );
     } else if (id === 'streetDoor') {
-      this._transitioning = true;
-      this._streetDoorTarget = -1.25;
+      this._streetDoorOpen = !this._streetDoorOpen;
+      this._streetDoorTarget = this._streetDoorOpen ? 1.32 : 0;
       this._sfx('door');
-      this._toast(this._tr('🚪 جاري فتح باب العمارة...', '🚪 Haustür wird geöffnet...', '🚪 Opening building door...'));
-      setTimeout(() => {
-        this._goStreet();
-      }, 680);
+      this._toast(
+        this._streetDoorOpen
+          ? this._tr('🚪 الباب مفتوح — امشِ للخروج إلى الشارع', '🚪 Tür offen — geh raus auf die Straße', '🚪 Door open — walk out to the street')
+          : this._tr('🚪 أغلقت باب العمارة', '🚪 Haustür geschlossen', '🚪 Closed building door')
+      );
     }
   }
 
   _goBack() {
     if (!this._active) return;
     const cb = this.onBackToApartment;
+    const ret = { yaw: this._yaw + Math.PI, pitch: this._pitch };
     this.destroy();
-    cb();
+    cb(ret);
   }
 
   _goStreet() {
     if (!this._active) return;
     const cb = this.onReachStreet;
+    const exitInfo = { yaw: this._yaw, pitch: this._pitch };
     this.destroy();
-    cb();
+    cb(exitInfo);
   }
 
   _loop() {
@@ -1079,6 +1309,7 @@ export class StairwellScene {
 
     const dt = Math.min(this._clock.getDelta(), 0.05);
     this._updateDoors(dt);
+    this._updateOutsidePreview(dt);
     this._updateWalk(dt);
     this._updateLamps(dt);
     this._updateHud();
@@ -1095,6 +1326,24 @@ export class StairwellScene {
     if (this._streetDoorPivot) {
       this._streetDoorAngle += (this._streetDoorTarget - this._streetDoorAngle) * k;
       this._streetDoorPivot.rotation.y = this._streetDoorAngle;
+    }
+    if (this._aptPreviewGroup) {
+      this._aptPreviewGroup.visible = Math.abs(this._aptDoorAngle) > 0.015 || this._aptDoorOpen;
+    }
+  }
+
+  _updateOutsidePreview(dt) {
+    if (!this._streetPreviewGroup) return;
+    // Zone culling: only render street outside once descending toward EG
+    const showStreet = this._playerPos.z < 1.0 || this._streetDoorOpen || this._streetDoorAngle > 0.02;
+    this._streetPreviewGroup.visible = showStreet;
+    if (!showStreet) return;
+
+    for (const c of this._outsideCars) {
+      c.x += c.dir * c.speed * dt;
+      if (c.dir > 0 && c.x > 26) c.x = -26;
+      if (c.dir < 0 && c.x < -26) c.x = 26;
+      c.group.position.x = c.x;
     }
   }
 
@@ -1127,7 +1376,13 @@ export class StairwellScene {
       let nextZ = this._playerPos.z + dz;
 
       nextX = Math.max(-0.95, Math.min(0.95, nextX));
-      nextZ = Math.max(CORRIDOR_END_Z + 0.38, Math.min(TOP_WALL_Z - 0.35, nextZ));
+
+      const canPassApt = this._aptDoorOpen && this._aptDoorAngle < -0.55 && Math.abs(nextX) < 0.42;
+      const canPassStreet = this._streetDoorOpen && this._streetDoorAngle > 0.55 && Math.abs(nextX) < 0.48;
+
+      const maxZ = canPassApt ? TOP_WALL_Z + 0.55 : TOP_WALL_Z - 0.35;
+      const minZ = canPassStreet ? CORRIDOR_END_Z - 0.55 : CORRIDOR_END_Z + 0.38;
+      nextZ = Math.max(minZ, Math.min(maxZ, nextZ));
 
       this._playerPos.x = nextX;
       this._playerPos.z = nextZ;
@@ -1140,6 +1395,20 @@ export class StairwellScene {
       }
     } else {
       this._walkBob = 0;
+    }
+
+    // Seamless walk-through triggers!
+    if (!this._transitioning && this._aptDoorOpen && this._playerPos.z > TOP_WALL_Z + 0.16) {
+      this._transitioning = true;
+      this._joyVec = { x: 0, y: 0 };
+      this._crossfadeSwap(() => this._goBack());
+      return;
+    }
+    if (!this._transitioning && this._streetDoorOpen && this._playerPos.z < CORRIDOR_END_Z - 0.24) {
+      this._transitioning = true;
+      this._joyVec = { x: 0, y: 0 };
+      this._crossfadeSwap(() => this._goStreet());
+      return;
     }
 
     this._playerPos.y = floorYAt(this._playerPos.z);
@@ -1210,6 +1479,7 @@ export class StairwellScene {
     }
     this._textures.forEach((t) => t?.dispose());
     this._textures = [];
+    this._outsideCars = [];
     if (this._renderer) {
       this._renderer.dispose();
       this._renderer.forceContextLoss();
@@ -1235,19 +1505,23 @@ export function destroyStairwell() {
 
 export function launchStairwell({
   startAt = 'top',
+  initialYaw = null,
+  initialPitch = null,
   onBackToApartment = () => {},
   onReachStreet = () => {}
 } = {}) {
   destroyStairwell();
   activeStairwell = new StairwellScene({
     startAt,
-    onBackToApartment: () => {
+    initialYaw,
+    initialPitch,
+    onBackToApartment: (ret) => {
       activeStairwell = null;
-      onBackToApartment();
+      onBackToApartment(ret);
     },
-    onReachStreet: () => {
+    onReachStreet: (exitInfo) => {
       activeStairwell = null;
-      onReachStreet();
+      onReachStreet(exitInfo);
     }
   });
 }
