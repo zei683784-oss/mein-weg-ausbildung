@@ -5,6 +5,7 @@ import { inventory } from './InventoryModule.js';
 import { createHeldItem } from './HeldItems.js';
 import { eventBus } from '../core/EventBus.js';
 import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
+import { audioModule } from '../world/AudioModule.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -17,7 +18,6 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   const g = new THREE.Group();
   const s = isRight ? 1 : -1;
 
-  // Forearm / Sleeve (يمتد للخلف لكن يبقى قدّام الكاميرا، ما يدخل خلف near plane)
   const forearmDir = new THREE.Vector3(s * 0.08, -0.05, 1);
   const forearm = new THREE.Mesh(
     new THREE.CylinderGeometry(0.050, 0.036, 0.24, 16),
@@ -27,7 +27,6 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   forearm.position.set(s * 0.014, -0.014, 0.065);
   g.add(forearm);
 
-  // Cuff
   const cuff = new THREE.Mesh(
     new THREE.CylinderGeometry(0.039, 0.041, 0.035, 16),
     cuffMat
@@ -36,7 +35,6 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   cuff.position.set(s * 0.006, -0.006, -0.045);
   g.add(cuff);
 
-  // Wrist / back of hand (كرة مفلطحة)
   const wrist = new THREE.Mesh(
     new THREE.SphereGeometry(0.040, 16, 12),
     skinMat
@@ -45,7 +43,6 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   wrist.position.set(0, -0.002, -0.105);
   g.add(wrist);
 
-  // Palm / knuckles (RoundedBox ناعم)
   const palm = new THREE.Mesh(
     new RoundedBoxGeometry(0.078, 0.028, 0.078, 4, 0.012),
     skinMat
@@ -54,7 +51,6 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   palm.rotation.x = -0.08;
   g.add(palm);
 
-  // 4 Fingers (Capsule موجهة لقدام -Z مع ميلان خفيف للأسفل)
   const fingerX = [-0.028, -0.0095, 0.0095, 0.028].map((x) => x * s);
   const fingerLen = [0.052, 0.058, 0.054, 0.043];
   const fingerCurl = [0.22, 0.25, 0.28, 0.32];
@@ -70,11 +66,12 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
     orientAlong(finger, dir);
 
     const base = new THREE.Vector3(fingerX[i], -0.010, -0.188);
-    finger.position.copy(base).addScaledVector(dir.normalize(), len / 2 + r * 0.8);
+    finger.position
+      .copy(base)
+      .addScaledVector(dir.normalize(), len / 2 + r * 0.8);
     g.add(finger);
   }
 
-  // Thumb (على الجهة الداخلية)
   const thumbR = 0.0102;
   const thumbLen = 0.036;
   const thumbDir = new THREE.Vector3(-s * 0.62, -0.16, -0.77);
@@ -84,10 +81,11 @@ function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
   );
   orientAlong(thumb, thumbDir);
   const thumbBase = new THREE.Vector3(-s * 0.036, -0.008, -0.118);
-  thumb.position.copy(thumbBase).addScaledVector(thumbDir.normalize(), thumbLen / 2 + thumbR * 0.8);
+  thumb.position
+    .copy(thumbBase)
+    .addScaledVector(thumbDir.normalize(), thumbLen / 2 + thumbR * 0.8);
   g.add(thumb);
 
-  // Anchor للشيء المحمول
   const anchor = new THREE.Group();
   const off = TUNING.heldItems?.anchorOffset || { x: 0, y: -0.005, z: -0.17 };
   anchor.position.set(off.x, off.y, off.z);
@@ -108,14 +106,16 @@ export class FPSHandsModule {
     this._heldLeft = null;
     this._buildingsPatched = false;
 
+    this._lastFootstepFloor = 0;
+    this._wasMoving = false;
+
     this._opts = {
       ...TUNING.hands,
       ...options,
-      // مكان آمن: بعيد عن near plane (0.08 - 0.1) بكثير
       rightPos: { x: 0.25, y: -0.24, z: -0.44 },
-      leftPos:  { x: -0.25, y: -0.24, z: -0.44 },
+      leftPos: { x: -0.25, y: -0.24, z: -0.44 },
       rightRot: { x: -0.10, y: -0.15, z: -0.06 },
-      leftRot:  { x: -0.10, y: 0.15, z: 0.06 },
+      leftRot: { x: -0.10, y: 0.15, z: 0.06 },
       scale: 1.0
     };
 
@@ -127,12 +127,12 @@ export class FPSHandsModule {
     this.root.name = 'fps-hands-root';
     camera.add(this.root);
 
-    // إضاءة خفيفة جداً للكاميرا حتى ما تطلع الإيدين سودا أو برتقالية غريبة
     this._fillLight = new THREE.PointLight('#fff2e0', 0.55, 1.4, 2);
     this._fillLight.position.set(0, 0.12, -0.2);
     this.root.add(this._fillLight);
 
     inventory.ensureMounted();
+    audioModule.init();
 
     this.skinMat = new THREE.MeshStandardMaterial({
       color: this._opts.skinColor || '#dfb295',
@@ -150,13 +150,29 @@ export class FPSHandsModule {
 
     this.rightHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, true);
     this.rightHand.scale.setScalar(this._opts.scale);
-    this.rightHand.position.set(this._opts.rightPos.x, this._opts.rightPos.y, this._opts.rightPos.z);
-    this.rightHand.rotation.set(this._opts.rightRot.x, this._opts.rightRot.y, this._opts.rightRot.z);
+    this.rightHand.position.set(
+      this._opts.rightPos.x,
+      this._opts.rightPos.y,
+      this._opts.rightPos.z
+    );
+    this.rightHand.rotation.set(
+      this._opts.rightRot.x,
+      this._opts.rightRot.y,
+      this._opts.rightRot.z
+    );
 
     this.leftHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, false);
     this.leftHand.scale.setScalar(this._opts.scale);
-    this.leftHand.position.set(this._opts.leftPos.x, this._opts.leftPos.y, this._opts.leftPos.z);
-    this.leftHand.rotation.set(this._opts.leftRot.x, this._opts.leftRot.y, this._opts.leftRot.z);
+    this.leftHand.position.set(
+      this._opts.leftPos.x,
+      this._opts.leftPos.y,
+      this._opts.leftPos.z
+    );
+    this.leftHand.rotation.set(
+      this._opts.leftRot.x,
+      this._opts.leftRot.y,
+      this._opts.leftRot.z
+    );
 
     this.root.add(this.rightHand, this.leftHand);
     this.root.visible = this._opts.visible !== false;
@@ -169,9 +185,13 @@ export class FPSHandsModule {
     this._unsubInv = eventBus.on('inventory:itemClicked', ({ id }) => {
       if (this._heldRight && this._heldRight.userData.heldId === id) {
         this.setHeld('right', null);
+        audioModule.sfx('drop');
       } else {
         const mesh = createHeldItem(id);
-        if (mesh) this.setHeld('right', mesh);
+        if (mesh) {
+          this.setHeld('right', mesh);
+          audioModule.sfx('pickup');
+        }
       }
     });
   }
@@ -203,6 +223,20 @@ export class FPSHandsModule {
     });
 
     buildGermanStreetBuildingsV2(parent, true);
+  }
+
+  _triggerFootstep() {
+    let scene = 'none';
+    if (document.querySelector('.gs-root')) scene = 'street';
+    else if (document.querySelector('.st-root')) scene = 'stairwell';
+    else if (document.querySelector('#hud-interact-btn')) scene = 'apartment';
+
+    if (scene === 'street') {
+      audioModule.footstep('asphalt');
+    } else if (scene === 'apartment') {
+      audioModule.footstep('wood');
+    }
+    // stairwell has its own footstep sound from StairwellScene
   }
 
   setHeld(hand, mesh) {
@@ -241,7 +275,7 @@ export class FPSHandsModule {
 
     let bt = state.bobTime;
     if (typeof bt !== 'number') {
-      bt = this._bobTime + dt * (moving ? (o.bobSpeed || 9.5) : 0);
+      bt = this._bobTime + dt * (moving ? o.bobSpeed || 9.5 : 0);
       this._bobTime = bt;
     }
 
@@ -268,6 +302,23 @@ export class FPSHandsModule {
 
     this.rightHand.rotation.z = this._rBaseRotZ + this._sway * 0.12;
     this.leftHand.rotation.z = this._lBaseRotZ + this._sway * 0.12;
+
+    // Footstep detection
+    if (typeof bt === 'number') {
+      const floor = Math.floor(bt / Math.PI);
+      if (moving) {
+        if (!this._wasMoving) {
+          this._triggerFootstep();
+          this._lastFootstepFloor = floor;
+        } else if (floor !== this._lastFootstepFloor) {
+          this._triggerFootstep();
+          this._lastFootstepFloor = floor;
+        }
+      } else {
+        this._lastFootstepFloor = floor;
+      }
+    }
+    this._wasMoving = moving;
   }
 
   dispose() {
