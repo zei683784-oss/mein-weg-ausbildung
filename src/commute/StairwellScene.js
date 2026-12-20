@@ -6,6 +6,8 @@ import { i18n } from '../systems/I18nSystem.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { launchDoorCommute } from './WorkdayModule.js';
 
+let activeStairwell = null;
+
 export class StairwellScene {
   constructor(options = {}) {
     this.direction = options.direction || 'down'; // 'down' | 'up'
@@ -18,16 +20,12 @@ export class StairwellScene {
     this._doorAngle = 0;
     this._doorTarget = 0;
     this._doorPivot = null;
-    this._lightOn = true;
-    this._lightTimer = 0;
-    this._boardRead = false;
-    this._mailChecked = false;
     this._currentInteract = null;
 
     this._playerPos =
       this.direction === 'up'
-        ? new THREE.Vector3(0, 1.65, 6.2)
-        : new THREE.Vector3(0, 1.65, -6.2);
+        ? new THREE.Vector3(0, 1.65, -6.2)
+        : new THREE.Vector3(0, 1.65, 6.2);
     this._yaw = this.direction === 'up' ? Math.PI : 0;
     this._pitch = -0.04;
     this._walkBob = 0;
@@ -341,12 +339,10 @@ export class StairwellScene {
     wallR.position.set(2.5, 1.8, 0);
     this._scene.add(floor, ceil, wallL, wallR);
 
-    // Handrail along right wall
     const rail = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 14), railMat);
     rail.position.set(2.22, 0.95, 0);
     this._scene.add(rail);
 
-    // Schwarzes Brett (building notice board)
     const boardTex = this._canvasTex(512, 256, (ctx, bw, bh) => {
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(0, 0, bw, bh);
@@ -367,7 +363,6 @@ export class StairwellScene {
     board.rotation.y = Math.PI / 2;
     this._scene.add(board);
 
-    // Apartment door (+Z)
     const aptDoor = new THREE.Mesh(
       new THREE.BoxGeometry(1.25, 2.35, 0.14),
       new THREE.MeshStandardMaterial({ color: '#7c2d12', roughness: 0.75 })
@@ -375,7 +370,6 @@ export class StairwellScene {
     aptDoor.position.set(0, 1.175, 8.6);
     this._scene.add(aptDoor);
 
-    // Ground-floor exit door (-Z) with animated pivot
     this._doorPivot = new THREE.Group();
     this._doorPivot.position.set(-0.62, 1.175, -8.6);
     const exitDoor = new THREE.Mesh(
@@ -584,6 +578,7 @@ export class StairwellScene {
 
   destroy() {
     this._active = false;
+    if (activeStairwell === this) activeStairwell = null;
     if (this._rafId) cancelAnimationFrame(this._rafId);
     if (this._unbind) this._unbind();
     if (this._audioCtx) this._audioCtx.close().catch(() => {});
@@ -606,4 +601,33 @@ export class StairwellScene {
     this.root?.remove();
     document.getElementById('st-stairwell-styles')?.remove();
   }
+}
+
+export function destroyStairwell() {
+  if (activeStairwell) {
+    activeStairwell.destroy();
+    activeStairwell = null;
+  }
+}
+
+export function launchStairwell(options = {}) {
+  destroyStairwell();
+  const opts = typeof options === 'function' ? { onClose: options } : (options || {});
+  const fallbackClose = opts.onClose || opts.onReturn || opts.onComplete || (() => {});
+
+  activeStairwell = new StairwellScene({
+    ...opts,
+    onBackHome: (res) => {
+      activeStairwell = null;
+      if (opts.onBackHome) opts.onBackHome(res);
+      else if (opts.onReturnHome) opts.onReturnHome(res);
+      else fallbackClose(res || { returnedHome: true });
+    },
+    onExitHome: (res) => {
+      activeStairwell = null;
+      if (opts.onExitHome) opts.onExitHome(res);
+      else fallbackClose(res || { returnedHome: true });
+    }
+  });
+  return activeStairwell;
 }
