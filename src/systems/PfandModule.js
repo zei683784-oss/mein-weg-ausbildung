@@ -88,6 +88,8 @@ class PfandModule {
 
     this._group = this._buildPfandautomat();
     this._group.position.set(AUTOMAT_POS.x, AUTOMAT_POS.y, AUTOMAT_POS.z);
+    // Rotate 180° so front screen & bottle slot face the street (-Z)
+    this._group.rotation.y = Math.PI;
     this._scene.add(this._group);
   }
 
@@ -155,7 +157,7 @@ class PfandModule {
 
     const ring = new THREE.Mesh(
       new THREE.TorusGeometry(0.12, 0.015, 8, 24),
-      new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.4, metalness: 0.7 })
+      new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.4, metalness: 0.45 })
     );
     ring.position.set(0, 1.2, 0.44);
     g.add(ring);
