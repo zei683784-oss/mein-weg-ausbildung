@@ -25,9 +25,13 @@ class TimeSystem {
     }
   }
 
-  // الوقت بيمشي بس أثناء اللعب (لما يكون الـ HUD ظاهر)
+  // الوقت بيمشي أثناء أي "مشهد لعب": الشقة، الدرج، الشارع، الباص
   _gameplayActive() {
-    return Boolean(document.getElementById('hud-interact-btn'));
+    return Boolean(
+      document.getElementById('hud-interact-btn') || // الشقة
+      document.querySelector('.gs-root') ||            // الشارع / الباص
+      document.querySelector('.st-root')               // الدرج
+    );
   }
 
   _beat() {
