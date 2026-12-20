@@ -379,7 +379,7 @@ export class StairwellScene {
     this._doorPivot = new THREE.Group();
     this._doorPivot.position.set(-0.62, 1.175, -8.6);
     const exitDoor = new THREE.Mesh(
-      new THREE.RoundedBoxGeometry(1.25, 2.35, 0.14, 2, 0.03),
+      new RoundedBoxGeometry(1.25, 2.35, 0.14, 2, 0.03)
       new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.55 })
     );
     exitDoor.position.set(0.62, 0, 0);
