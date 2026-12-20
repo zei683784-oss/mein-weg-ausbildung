@@ -141,6 +141,13 @@ class App {
     }
   }
 
+  _isOverlayWebGLActive() {
+    return Boolean(
+      document.getElementById('cc-studio-root') ||
+      document.querySelector('.gs-root, .st-root')
+    );
+  }
+
   _loop() {
     requestAnimationFrame(() => this._loop());
 
@@ -148,7 +155,8 @@ class App {
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
 
-    if (this.activeScene) {
+    // Pause background apartment WebGL rendering whenever Street, Stairwell, or Character Studio is active
+    if (this.activeScene && !this._isOverlayWebGLActive()) {
       this.activeScene.update(dt);
       polish.update(this.activeScene, dt);
       this.renderer.render(this.activeScene.scene, this.activeScene.camera);
