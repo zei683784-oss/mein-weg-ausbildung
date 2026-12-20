@@ -7,44 +7,64 @@ import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
 import { AtmosphereModule } from '../world/AtmosphereModule.js';
-import { StreetLivingTraffic, createUpgradedBus42 } from '../world/StreetLivingTraffic.js';
+import { StreetLivingTraffic } from '../world/StreetLivingTraffic.js';
 import { StreetPedestrians } from '../world/StreetPedestrians.js';
+import { WalkableGermanBus } from './WalkableGermanBus.js';
 import {
   createAsphaltTexture,
   createSidewalkTexture,
   createBikeLaneTexture,
   createCurbTexture,
   createPutzTexture,
-  createRoofTileTexture
+  createRoofTileTexture,
+  createShopSignTexture
 } from '../world/GermanWorldTextures.js';
+
+const HOME_BUS_STOP_X = 10.6;
+const DEST_BUS_STOP_X = 152.0;
+const BUS_LANE_Z = 0.62;
+const DEST_DOOR_X = 160.0;
+const DEST_DOOR_Z = 6.32;
 
 export class GermanStreetScene {
   constructor(options = {}) {
     this.mode = options.mode || 'morning';
-    this.destination = options.destination || 'school';
+    this.destination = options.destination || 'work';
     this.onArrive = options.onArrive || (() => {});
     this.onReturnHome = options.onReturnHome || (() => {});
 
     const nearHome = Boolean(options.spawnNearHome);
-    this._spawnNearHome = nearHome;
 
     this.phase = 'street';
     this._active = true;
     this._textures = [];
     this._lampGlowMats = [];
     this._colliders = [];
-    this._scrollGroup = null;
-    this._busStraps = [];
+
     this._busRig = null;
     this._bus = null;
     this._busState = 'hidden';
     this._busX = -46;
+    this._busSpeed = 0;
+    this._ticketScanned = false;
+    this._seatedSeat = null;
+    this._stopRequested = false;
+    this._inspectorStarted = false;
+    this._inspectorCleared = false;
+    this._passedHbf = false;
+    this._stopHintShown = false;
+    this._busYaw = -0.58;
+    this._busPitch = -0.04;
 
-    // Living street managers
+    this._destDoorL = null;
+    this._destDoorR = null;
+    this._destDoorOpen = 0;
+    this._enteringDest = false;
+    this._transitCars = [];
+
     this._traffic = null;
     this._pedestrians = null;
 
-    // Ground materials for dynamic rain wetness
     this._asphaltMat = null;
     this._sidewalkMat = null;
     this._radMat = null;
@@ -52,11 +72,10 @@ export class GermanStreetScene {
     this._wetColorRoad = new THREE.Color('#9aa6b8');
     this._wetColorWalk = new THREE.Color('#b4bcc8');
 
-    // Authentic German 4-phase Ampel (pedGreen -> redYellow -> carGreen -> carYellow)
     this._ampelPhase = 'pedGreen';
     this._ampelTimer = 0;
     this._ampelRequested = false;
-    this._ampelGreen = true; // true = pedestrians GREEN
+    this._ampelGreen = true;
     this._jaywalkWarned = false;
 
     this._boughtCoffee = false;
@@ -67,27 +86,17 @@ export class GermanStreetScene {
     this._checkedBank = false;
     this._checkedMail = false;
 
-    // Bus ride & Ticket Inspector (Fahrkartenkontrolle)
-    this._rideElapsed = 0;
-    this._rideDuration = 14;
-    this._stopPressed = false;
-    this._rideDone = false;
-    this._inspectorTriggered = false;
-    this._inspectorChecked = false;
-    this._busYaw = -0.62;
-    this._busPitch = -0.04;
-
-    this._playerPos =
-      this.mode === 'return'
-        ? (nearHome
-            ? new THREE.Vector3(-12.6, 1.79, 4.1)
-            : new THREE.Vector3(11.5, 1.79, 3.85))
-        : new THREE.Vector3(-15.5, 1.79, 3.85);
-    this._groundY = 0.14;
-    this._yaw = this.mode === 'return'
-      ? (nearHome ? Math.PI * 0.64 : Math.PI * 0.5)
-      : -Math.PI * 0.5;
-    this._pitch = -0.04;
+    if (this.mode === 'return' && !nearHome) {
+      this._playerPos = new THREE.Vector3(HOME_BUS_STOP_X + 1.2, 1.99, BUS_LANE_Z);
+      this._groundY = 0.34;
+      this._yaw = Math.PI;
+      this._pitch = -0.05;
+    } else {
+      this._playerPos = new THREE.Vector3(-15.5, 1.79, 4.15);
+      this._groundY = 0.14;
+      this._yaw = -Math.PI * 0.5;
+      this._pitch = -0.04;
+    }
     this._walkBob = 0;
 
     this._hands = null;
@@ -108,6 +117,8 @@ export class GermanStreetScene {
     this._currentInteract = null;
 
     this._audioCtx = null;
+    this._engineOsc = null;
+    this._engineGain = null;
     this._clock = new THREE.Clock();
     this._rafId = null;
     this._unsubHud = null;
@@ -144,13 +155,56 @@ export class GermanStreetScene {
     return 'night';
   }
 
-  _sfx(type) {
+  _ensureAudio() {
     try {
       const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
+      if (!Ctx) return null;
       if (!this._audioCtx) this._audioCtx = new Ctx();
       if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
+      return this._audioCtx;
+    } catch {
+      return null;
+    }
+  }
+
+  _setEngineSound(active, speed = 0) {
+    if (!active) {
+      if (this._engineGain && this._audioCtx) {
+        this._engineGain.gain.setTargetAtTime(0.0001, this._audioCtx.currentTime, 0.2);
+      }
+      return;
+    }
+    const ctx = this._ensureAudio();
+    if (!ctx) return;
+    if (!this._engineOsc) {
+      try {
+        const osc = ctx.createOscillator();
+        const filt = ctx.createBiquadFilter();
+        const gain = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.value = 46;
+        filt.type = 'lowpass';
+        filt.frequency.value = 145;
+        gain.gain.value = 0.0001;
+        osc.connect(filt).connect(gain).connect(ctx.destination);
+        osc.start();
+        this._engineOsc = osc;
+        this._engineGain = gain;
+      } catch {
+        return;
+      }
+    }
+    const now = ctx.currentTime;
+    const targetFreq = 44 + Math.min(16, speed) * 2.4;
+    const targetGain = 0.022 + Math.min(1, speed / 12) * 0.025;
+    this._engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.15);
+    this._engineGain.gain.setTargetAtTime(targetGain, now, 0.18);
+  }
+
+  _sfx(type) {
+    try {
+      const ctx = this._ensureAudio();
+      if (!ctx) return;
       const now = ctx.currentTime;
 
       const tone = (freq, dur, gainVal = 0.08, wave = 'sine', delay = 0) => {
@@ -179,11 +233,9 @@ export class GermanStreetScene {
         tone(587, 0.08, 0.07, 'sine', 0);
         tone(784, 0.12, 0.07, 'sine', 0.07);
       } else if (type === 'horn') {
-        // Dual-tone German car horn (400Hz + 500Hz)
         tone(400, 0.34, 0.11, 'sawtooth', 0);
         tone(505, 0.34, 0.1, 'sawtooth', 0);
       } else if (type === 'bell') {
-        // Classic metallic German bicycle bell (Kling-Kling!)
         tone(2280, 0.14, 0.09, 'sine', 0);
         tone(3420, 0.12, 0.05, 'sine', 0);
         tone(2280, 0.16, 0.09, 'sine', 0.13);
@@ -269,7 +321,7 @@ export class GermanStreetScene {
         font-weight: 700;
         color: #e0f2fe;
         text-align: center;
-        max-width: 58%;
+        max-width: 60%;
       }
 
       .gs-crosshair {
@@ -340,7 +392,7 @@ export class GermanStreetScene {
         position: absolute;
         right: 18px;
         bottom: calc(26px + env(safe-area-inset-bottom, 0px));
-        z-index: 6;
+        z-index: 8;
         display: flex;
         flex-direction: column;
         align-items: flex-end;
@@ -362,10 +414,38 @@ export class GermanStreetScene {
         animation: gsPulse 1.4s infinite;
       }
       .gs-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
+      .gs-interact-btn.danger {
+        background: linear-gradient(135deg, #ef4444, #b91c1c);
+        color: #ffffff;
+        box-shadow: 0 8px 24px rgba(239, 68, 68, 0.55);
+      }
+      .gs-interact-btn.success {
+        background: linear-gradient(135deg, #22c55e, #15803d);
+        color: #022c22;
+        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.5);
+      }
       @keyframes gsPulse {
         0%, 100% { transform: scale(1); }
         50% { transform: scale(1.04); }
       }
+
+      .gs-skip-mini {
+        display: none;
+        position: absolute;
+        left: 16px;
+        bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+        z-index: 8;
+        background: rgba(15, 23, 42, 0.78);
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        color: #cbd5e1;
+        padding: 8px 13px;
+        border-radius: 10px;
+        font-size: 0.76rem;
+        font-weight: 700;
+        cursor: pointer;
+        pointer-events: auto !important;
+      }
+      .gs-skip-mini.show { display: inline-flex; align-items: center; gap: 5px; }
 
       .gs-modal {
         position: absolute;
@@ -380,64 +460,6 @@ export class GermanStreetScene {
         pointer-events: auto !important;
       }
       .gs-modal.open { display: flex; }
-      .gs-ticket-card {
-        width: min(390px, 94vw);
-        background: linear-gradient(145deg, #0f172a, #1e293b);
-        border: 1px solid rgba(56, 189, 248, 0.45);
-        border-radius: 20px;
-        padding: 18px;
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-        text-align: center;
-      }
-      .gs-dticket {
-        background: linear-gradient(135deg, #111827 0%, #1e3a8a 60%, #dc2626 100%);
-        border-radius: 14px;
-        padding: 14px 16px;
-        margin: 12px 0;
-        border: 1px solid rgba(255, 255, 255, 0.22);
-        text-align: start;
-        position: relative;
-        overflow: hidden;
-      }
-      .gs-dticket-top {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 0.72rem;
-        font-weight: 800;
-        letter-spacing: 0.05em;
-        color: #fde047;
-      }
-      .gs-dticket-title {
-        font-size: 1.05rem;
-        font-weight: 900;
-        margin: 6px 0 4px;
-        color: #fff;
-      }
-      .gs-dticket-meta {
-        display: flex;
-        justify-content: space-between;
-        font-size: 0.74rem;
-        color: #e2e8f0;
-        margin-top: 8px;
-      }
-      .gs-scan-btn {
-        width: 100%;
-        padding: 12px;
-        border-radius: 12px;
-        border: none;
-        background: linear-gradient(135deg, #22c55e, #16a34a);
-        color: #022c22;
-        font-size: 0.92rem;
-        font-weight: 900;
-        cursor: pointer;
-        box-shadow: 0 6px 20px rgba(34, 197, 94, 0.4);
-      }
-      .gs-scan-btn.scanned {
-        background: #38bdf8;
-        color: #020617;
-      }
-
       .gs-atm-card {
         width: min(390px, 94vw);
         background: linear-gradient(155deg, #18080c, #0f172a);
@@ -463,103 +485,24 @@ export class GermanStreetScene {
         margin-bottom: 8px;
         font-size: 0.84rem;
       }
-
-      .gs-bus-ui {
-        position: absolute;
-        inset: 0;
-        z-index: 10;
-        display: none;
-        pointer-events: none;
-      }
-      .gs-bus-ui.active { display: block; }
-      .gs-bus-banner {
-        position: absolute;
-        top: calc(14px + env(safe-area-inset-top, 0px));
-        left: 50%;
-        transform: translateX(-50%);
-        background: rgba(2, 6, 23, 0.88);
-        border: 2px solid #f59e0b;
-        color: #fbbf24;
-        padding: 8px 18px;
-        border-radius: 10px;
-        font-family: monospace;
-        font-size: 0.88rem;
-        font-weight: 800;
-        letter-spacing: 0.03em;
-        box-shadow: 0 0 18px rgba(245, 158, 11, 0.3);
-        white-space: nowrap;
-      }
-      .gs-inspect-bar {
-        position: absolute;
-        top: calc(64px + env(safe-area-inset-top, 0px));
-        left: 50%;
-        transform: translateX(-50%);
-        display: none;
-        align-items: center;
-        gap: 10px;
-        background: rgba(15, 23, 42, 0.94);
-        border: 2px solid #38bdf8;
-        padding: 9px 14px;
-        border-radius: 14px;
-        box-shadow: 0 10px 30px rgba(0,0,0,0.55);
-        pointer-events: auto !important;
-        white-space: nowrap;
-      }
-      .gs-inspect-bar.show { display: flex; }
-      .gs-inspect-btn {
-        background: linear-gradient(135deg, #22c55e, #16a34a);
-        color: #022c22;
+      .gs-scan-btn {
+        width: 100%;
+        padding: 12px;
+        border-radius: 12px;
         border: none;
-        border-radius: 9px;
-        padding: 7px 12px;
-        font-size: 0.8rem;
-        font-weight: 900;
-        cursor: pointer;
-        pointer-events: auto !important;
-      }
-      .gs-bus-bottom {
-        position: absolute;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        left: 16px;
-        right: 16px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-      }
-      .gs-stop-btn {
-        background: linear-gradient(145deg, #ef4444, #b91c1c);
+        background: #dc2626;
         color: #fff;
-        border: 3px solid #fecaca;
-        width: 82px;
-        height: 82px;
-        border-radius: 50%;
-        font-size: 0.95rem;
-        font-weight: 900;
-        box-shadow: 0 0 24px rgba(239, 68, 68, 0.6);
+        font-size: 0.9rem;
+        font-weight: 800;
         cursor: pointer;
-        pointer-events: auto !important;
-        transition: transform 0.14s ease;
-      }
-      .gs-stop-btn:active { transform: scale(0.92); }
-      .gs-stop-btn.pressed {
-        background: #22c55e;
-        border-color: #bbf7d0;
-        box-shadow: 0 0 24px rgba(34, 197, 94, 0.7);
-      }
-      .gs-skip-btn {
-        background: rgba(15, 23, 42, 0.82);
-        border: 1px solid rgba(148, 163, 184, 0.35);
-        color: #e2e8f0;
-        padding: 9px 15px;
-        border-radius: 10px;
-        font-size: 0.8rem;
-        font-weight: 700;
-        cursor: pointer;
-        pointer-events: auto !important;
       }
     `;
     document.head.appendChild(s);
+  }
+
+  _setObjective(txt) {
+    const el = this.root?.querySelector('#gs-objective');
+    if (el && el.textContent !== txt) el.textContent = txt;
   }
 
   _mount() {
@@ -567,13 +510,15 @@ export class GermanStreetScene {
     const isRtl = this._lang() === 'ar';
     const destLabel =
       this.destination === 'work'
-        ? this._tr('شركة IT (TechNova GmbH)', 'IT-Firma (TechNova GmbH)', 'IT Company (TechNova GmbH)')
+        ? this._tr('شركة TechNova IT', 'TechNova IT-Park', 'TechNova IT')
         : this._tr('المدرسة المهنية (Berufsschule)', 'Berufsschule IT', 'Vocational School');
 
     const objText =
       this.mode === 'return'
-        ? this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh zurück zu Haus Nr. 14', '🏠 Walk back to Building Nr. 14')
-        : this._tr(`🚌 امشِ لموقف الباص (H) — وجهتك: ${destLabel}`, `🚌 Geh zur Haltestelle (H) — Ziel: ${destLabel}`, `🚌 Walk to Bus Stop (H) — ${destLabel}`);
+        ? this._tr('🚌 انزل من الباص 42 وارجع لبنايتك (رقم 14)', '🚌 Steig aus Bus 42 aus & geh nach Hause (Nr. 14)', '🚌 Step off Bus 42 & walk home (Nr. 14)')
+        : this.mode === 'freewalk'
+          ? this._tr('🚶 جولة حرة بالشارع — أنهيت دوامك اليوم!', '🚶 Freier Spaziergang — Schicht erledigt!', '🚶 Free Street Walk — Shift done!')
+          : this._tr(`🚌 امشِ لموقف الباص 42 واصعد إليه (${destLabel})`, `🚌 Geh zu Bus 42 & steig ein (${destLabel})`, `🚌 Walk to Bus 42 & board (${destLabel})`);
 
     this.root = document.createElement('div');
     this.root.className = 'gs-root';
@@ -596,31 +541,12 @@ export class GermanStreetScene {
         <div class="gs-joy-knob" id="gs-joy-knob"></div>
       </div>
 
+      <button type="button" class="gs-skip-mini" id="gs-skip-ride">
+        ⏭ ${this._tr('تخطي الطريق', 'Überspringen', 'Skip')}
+      </button>
+
       <div class="gs-action-wrap">
         <button type="button" class="gs-interact-btn" id="gs-interact-btn"></button>
-      </div>
-
-      <div class="gs-modal" id="gs-ticket-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="gs-ticket-card">
-          <div style="font-size:0.82rem; color:#94a3b8; font-weight:700;">
-            🚌 ${this._tr('الباص 42 — السائق: "Guten Morgen!"', 'Bus 42 — Fahrer: "Guten Morgen!"', 'Bus 42 — Driver: "Guten Morgen!"')}
-          </div>
-          <div class="gs-dticket">
-            <div class="gs-dticket-top">
-              <span>DEUTSCHLANDTICKET · AZUBI</span>
-              <span>DB / VBB</span>
-            </div>
-            <div class="gs-dticket-title">${gameState.state.player.name || 'Azubi'}</div>
-            <div style="font-size:0.72rem; color:#cbd5e1;">Fachinformatiker · ${this._tr('ساري المفعول', 'Gültig', 'Valid')}</div>
-            <div class="gs-dticket-meta">
-              <span>📱 NFC / QR READY</span>
-              <span>2026 / 2027</span>
-            </div>
-          </div>
-          <button type="button" class="gs-scan-btn" id="gs-scan-btn">
-            📲 ${this._tr('مسح البطاقة والصعود للباص', 'Ticket scannen & Einsteigen', 'Scan Ticket & Board')}
-          </button>
-        </div>
       </div>
 
       <div class="gs-modal" id="gs-atm-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
@@ -630,25 +556,9 @@ export class GermanStreetScene {
             <span style="font-size:0.72rem; color:#94a3b8;">24h Girokonto</span>
           </div>
           <div id="gs-atm-body"></div>
-          <button type="button" class="gs-scan-btn" id="gs-atm-close" style="margin-top:8px; background:#dc2626; color:#fff; box-shadow:none;">
+          <button type="button" class="gs-scan-btn" id="gs-atm-close" style="margin-top:8px;">
             ${this._tr('إخراج البطاقة وإغلاق', 'Karte entnehmen', 'Take Card & Close')}
           </button>
-        </div>
-      </div>
-
-      <div class="gs-bus-ui" id="gs-bus-ui">
-        <div class="gs-bus-banner" id="gs-bus-banner">
-          LINIE 42 ▸ ${this.destination === 'work' ? 'TECHNOVA IT-PARK' : 'BERUFSSCHULE IT'}
-        </div>
-        <div class="gs-inspect-bar" id="gs-inspect-bar" dir="${isRtl ? 'rtl' : 'ltr'}">
-          <span style="font-size:0.8rem; font-weight:700;">👮 ${this._tr('Fahrkartenkontrolle! أظهر التذكرة:', 'Fahrkartenkontrolle! Ticket bitte:', 'Ticket Inspection!')}</span>
-          <button type="button" class="gs-inspect-btn" id="gs-inspect-btn">🎫 ${this._tr('عرض Deutschlandticket', 'Ticket zeigen', 'Show Ticket')}</button>
-        </div>
-        <div class="gs-bus-bottom">
-          <button type="button" class="gs-skip-btn" id="gs-skip-ride">
-            ⏭ ${this._tr('تخطي الرحلة', 'Fahrt überspringen', 'Skip Ride')}
-          </button>
-          <button type="button" class="gs-stop-btn" id="gs-stop-btn">STOP</button>
         </div>
       </div>
     `;
@@ -656,17 +566,28 @@ export class GermanStreetScene {
 
     this._init3D();
     this._bindControls();
-
     this._unsubHud = eventBus.on('hud:refresh', () => this._updateHudStats());
 
     if (this.mode === 'morning') {
       this._busState = 'approaching';
       this._busX = -46;
-      this._bus.position.x = this._busX;
+      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
+    } else if (this.mode === 'return') {
+      this._busState = 'returnUnload';
+      this._busX = HOME_BUS_STOP_X;
+      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
+      this._busRig.setDoors(true, true);
+      this._busRig.updateRouteDisplay('Lindenstraße (Ausstieg)', 'Feierabend', 1, false);
+      this._drawDepartureBoard(0);
+      setTimeout(() => {
+        if (this._active) {
+          this._toast(this._tr('🚌 وصلت محطة Lindenstraße — امشِ وانزل من باب الباص!', '🚌 Haltestelle Lindenstraße — bitte aussteigen!', '🚌 Arrived at Lindenstraße — walk off the bus!'));
+        }
+      }, 450);
     } else {
       this._busState = 'departing';
-      this._busX = 11;
-      this._bus.position.x = this._busX;
+      this._busX = HOME_BUS_STOP_X;
+      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
     }
 
     this._clock.start();
@@ -679,7 +600,7 @@ export class GermanStreetScene {
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2900);
   }
 
   _updateHudStats() {
@@ -717,29 +638,38 @@ export class GermanStreetScene {
     this._colliders.push({ type: 'circle', x, z, r });
   }
 
-  _canMoveTo(x, z, r = 0.34) {
-    if (x < -28.5 || x > 23.5 || z < -9.85 || z > 5.55) return false;
+  _canMoveTo(x, z, r = 0.28) {
+    if (this._bus && this._bus.visible) {
+      if (!this._busRig.canMoveAt(x, z, 0.2)) return false;
+      if (this._busRig.isPointInsideBus(x, z)) return true;
+    }
+
+    if (this._busState === 'arrivedDest') {
+      const inPlazaX = x >= 138 && x <= 176;
+      const inPlazaZ = z >= 1.6 && z <= 5.85;
+      const inDoorVestibule = Math.abs(x - DEST_DOOR_X) < 1.35 && z >= 5.5 && z <= 8.2 && this._destDoorOpen > 0.4;
+      if (!((inPlazaX && inPlazaZ) || inDoorVestibule)) return false;
+      for (const c of this._colliders) {
+        if (c.type === 'box') {
+          if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
+        } else if (Math.hypot(x - c.x, z - c.z) < c.r + r) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    if (x < -28.5 || x > 24.5 || z < -9.85 || z > 5.55) return false;
 
     for (const c of this._colliders) {
       if (c.type === 'box') {
-        if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) {
-          return false;
-        }
-      } else {
-        if (Math.hypot(x - c.x, z - c.z) < c.r + r) return false;
-      }
-    }
-
-    if (this._bus && this._bus.visible) {
-      const bx = this._bus.position.x;
-      const bz = this._bus.position.z;
-      if (x + r > bx - 5.05 && x - r < bx + 5.05 && z + r > bz - 1.32 && z - r < bz + 1.32) {
+        if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
+      } else if (Math.hypot(x - c.x, z - c.z) < c.r + r) {
         return false;
       }
     }
 
     if (this._traffic?.isBlocked(x, z, r)) return false;
-
     return true;
   }
 
@@ -766,7 +696,6 @@ export class GermanStreetScene {
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, w, h);
 
-      // Warm bakery interior shelf display
       ctx.fillStyle = '#fef3c7';
       ctx.fillRect(16, 18, w * 0.65, h - 36);
       ctx.fillStyle = '#78350f';
@@ -782,7 +711,6 @@ export class GermanStreetScene {
         ctx.fillStyle = '#78350f';
       }
 
-      // Entrance glass door on right side
       const dx = w * 0.72;
       ctx.fillStyle = '#1e293b';
       ctx.fillRect(dx, 14, w - dx - 16, h - 18);
@@ -797,7 +725,6 @@ export class GermanStreetScene {
       ctx.fillStyle = '#e2e8f0';
       ctx.fillRect(dx + 14, h * 0.54, 6, 36);
 
-      // Diagonal glass reflection
       ctx.fillStyle = 'rgba(255,255,255,0.12)';
       ctx.beginPath();
       ctx.moveTo(40, 0);
@@ -807,34 +734,6 @@ export class GermanStreetScene {
       ctx.closePath();
       ctx.fill();
     });
-  }
-
-  _makeBusSeatTex() {
-    return this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#1e3a8a';
-      ctx.fillRect(0, 0, w, h);
-      const cols = ['#38bdf8', '#facc15', '#ef4444', '#60a5fa'];
-      for (let i = 0; i < 48; i++) {
-        ctx.fillStyle = cols[i % cols.length];
-        ctx.globalAlpha = 0.55;
-        const x = ((i * 29) % w);
-        const y = ((i * 47) % h);
-        ctx.fillRect(x, y, 9, 4);
-        ctx.fillRect((x + 14) % w, (y + 8) % h, 4, 9);
-      }
-      ctx.globalAlpha = 1;
-    }, 2, 2);
-  }
-
-  _makeBusFloorTex() {
-    return this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 240; i++) {
-        ctx.fillStyle = i % 3 === 0 ? '#64748b' : '#1e293b';
-        ctx.fillRect((i * 37) % w, (i * 53) % h, 3, 3);
-      }
-    }, 4, 12);
   }
 
   _init3D() {
@@ -854,7 +753,7 @@ export class GermanStreetScene {
     this._scene.background = skyCol;
     this._scene.fog = new THREE.Fog(skyCol, 28, 86);
 
-    this._camera = new THREE.PerspectiveCamera(62, w / h, 0.1, 115);
+    this._camera = new THREE.PerspectiveCamera(62, w / h, 0.08, 120);
     this._camera.rotation.order = 'YXZ';
     this._scene.add(this._camera);
 
@@ -887,7 +786,7 @@ export class GermanStreetScene {
     const hemi = new THREE.HemisphereLight(
       isNight ? '#334155' : isSunset ? '#fed7aa' : '#e0f2fe',
       '#475569',
-      isNight ? 0.6 : 1.0
+      isNight ? 0.62 : 1.0
     );
     this._scene.add(hemi);
 
@@ -908,25 +807,25 @@ export class GermanStreetScene {
     this._buildTrafficLight();
     this._buildBusStop();
     this._buildStreetFurniture(isNight || isSunset);
-    this._build3DBus();
-    this._buildBusCabinScene(isNight || isSunset);
+    this._buildWalkableBus();
+    this._buildTransitBoulevardAndDestination(isNight || isSunset);
 
-    // Phase 2: Living German Traffic (Cars, DHL, Polizei, Cyclists) & Pedestrians (with Rain Umbrellas!)
     this._traffic = new StreetLivingTraffic(this._streetGroup, this._textures);
     this._pedestrians = new StreetPedestrians(this._streetGroup);
 
-    // Static collider for Pfandautomat (x = -1, z = 5.5)
     this._addBoxCollider(-1.62, -0.38, 5.02, 6.0);
 
     AtmosphereModule.tryAttach(this._scene);
   }
 
   _buildRoadAndSidewalks() {
-    const roadLen = 136;
-    const asphaltTex = createAsphaltTexture(24, 2);
-    const paveTex = createSidewalkTexture(34, 2);
-    const bikeTex = createBikeLaneTexture(1, 34);
-    const curbTex = createCurbTexture(42, 1);
+    const roadLen = 280;
+    const roadCenterX = 75;
+
+    const asphaltTex = createAsphaltTexture(48, 2);
+    const paveTex = createSidewalkTexture(70, 2);
+    const bikeTex = createBikeLaneTexture(1, 70);
+    const curbTex = createCurbTexture(84, 1);
     this._textures.push(asphaltTex, paveTex, bikeTex, curbTex);
 
     this._asphaltMat = new THREE.MeshStandardMaterial({
@@ -936,16 +835,16 @@ export class GermanStreetScene {
     });
     const road = new THREE.Mesh(new THREE.PlaneGeometry(roadLen, 8.2), this._asphaltMat);
     road.rotation.x = -Math.PI / 2;
-    road.position.set(0, 0, -2.1);
+    road.position.set(roadCenterX, 0, -2.1);
     this._streetGroup.add(road);
 
     const dashMat = new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.72 });
     const dashGeo = new THREE.PlaneGeometry(2.4, 0.14);
-    const dashCount = 21;
+    const dashCount = 44;
     const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashCount);
     const dummy = new THREE.Object3D();
     for (let i = 0; i < dashCount; i++) {
-      dummy.position.set(-60 + i * 6.0, 0.008, -2.1);
+      dummy.position.set(-58 + i * 6.0, 0.008, -2.1);
       dummy.rotation.set(-Math.PI / 2, 0, 0);
       dummy.updateMatrix();
       dashes.setMatrixAt(i, dummy.matrix);
@@ -953,7 +852,6 @@ export class GermanStreetScene {
     dashes.instanceMatrix.needsUpdate = true;
     this._streetGroup.add(dashes);
 
-    // White German vehicle stop lines (Haltelinien) on both sides of crosswalk
     const stopEast = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.8), dashMat);
     stopEast.rotation.x = -Math.PI / 2;
     stopEast.position.set(-0.45, 0.014, -0.1);
@@ -970,14 +868,14 @@ export class GermanStreetScene {
     const curbMat = new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.8 });
 
     const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
-    nearWalk.position.set(0, 0.07, 4.2);
+    nearWalk.position.set(roadCenterX, 0.07, 4.2);
     const nearCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
-    nearCurb.position.set(0, 0.08, 2.02);
+    nearCurb.position.set(roadCenterX, 0.08, 2.02);
 
     const farWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
-    farWalk.position.set(0, 0.07, -8.4);
+    farWalk.position.set(roadCenterX, 0.07, -8.4);
     const farCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
-    farCurb.position.set(0, 0.08, -6.22);
+    farCurb.position.set(roadCenterX, 0.08, -6.22);
 
     this._streetGroup.add(nearWalk, nearCurb, farWalk, farCurb);
 
@@ -988,16 +886,18 @@ export class GermanStreetScene {
     });
     const radweg = new THREE.Mesh(new THREE.PlaneGeometry(0.95, roadLen), this._radMat);
     radweg.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-    radweg.position.set(0, 0.146, 2.58);
+    radweg.position.set(roadCenterX, 0.146, 2.58);
     this._streetGroup.add(radweg);
 
     const stripeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
-    for (let i = -3; i <= 3; i++) {
-      const stripe = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.52), stripeMat);
-      stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(2.0, 0.015, -2.1 + i * 1.02);
-      this._streetGroup.add(stripe);
-    }
+    [2.0, 143.0].forEach((cx) => {
+      for (let i = -3; i <= 3; i++) {
+        const stripe = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.52), stripeMat);
+        stripe.rotation.x = -Math.PI / 2;
+        stripe.position.set(cx, 0.015, -2.1 + i * 1.02);
+        this._streetGroup.add(stripe);
+      }
+    });
   }
 
   _buildGermanBuildings(litWindows) {
@@ -1150,25 +1050,21 @@ export class GermanStreetScene {
       ctx.fillStyle = '#090d14';
       ctx.fillRect(0, 0, w, h);
       ctx.fillStyle = color;
-      // Head + iconic German Ampelmännchen hat
       ctx.fillRect(46, 20, 36, 7);
       ctx.beginPath();
       ctx.arc(64, 35, 11, 0, Math.PI * 2);
       ctx.fill();
-      // Torso
       ctx.fillRect(54, 48, 20, 32);
       ctx.lineWidth = 9;
       ctx.strokeStyle = color;
       ctx.lineCap = 'round';
       ctx.beginPath();
       if (walking) {
-        // Walking stride
         ctx.moveTo(54, 54); ctx.lineTo(34, 68);
         ctx.moveTo(74, 54); ctx.lineTo(94, 66);
         ctx.moveTo(58, 78); ctx.lineTo(42, 108);
         ctx.moveTo(70, 78); ctx.lineTo(88, 108);
       } else {
-        // Standing halt
         ctx.moveTo(54, 56); ctx.lineTo(30, 56);
         ctx.moveTo(74, 56); ctx.lineTo(98, 56);
         ctx.moveTo(58, 78); ctx.lineTo(54, 108);
@@ -1189,7 +1085,6 @@ export class GermanStreetScene {
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 3.65, 12), poleMat);
     pole.position.y = 1.825;
 
-    // 1. Pedestrian Ampelmännchen housing (faces sidewalk +Z and road -Z)
     const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.64, 0.24), housingMat);
     pedBox.position.set(0, 2.65, 0.12);
 
@@ -1213,7 +1108,6 @@ export class GermanStreetScene {
     const pedGrnFace = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), this._ampelGreenMat);
     pedGrnFace.position.set(0, 2.5, 0.245);
 
-    // 2. Vehicle 3-light signal (Rot / Gelb / Grün) facing approaching cars (-X)
     const carBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.92, 0.28), housingMat);
     carBox.position.set(-0.18, 3.25, -0.05);
 
@@ -1228,7 +1122,6 @@ export class GermanStreetScene {
     const carGrn = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carGrnMat);
     carGrn.position.set(-0.3, 2.98, -0.05);
 
-    // Interactive German Yellow Push-Button Box (Bitte warten!)
     const pushBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.15, 0.24, 0.13),
       new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.42 })
@@ -1257,13 +1150,10 @@ export class GermanStreetScene {
 
     if (this._ampelTimer >= durations[this._ampelPhase]) {
       this._ampelTimer = 0;
-      if (this._ampelPhase === 'pedGreen') {
-        this._ampelPhase = 'redYellow';
-      } else if (this._ampelPhase === 'redYellow') {
-        this._ampelPhase = 'carGreen';
-      } else if (this._ampelPhase === 'carGreen') {
-        this._ampelPhase = 'carYellow';
-      } else {
+      if (this._ampelPhase === 'pedGreen') this._ampelPhase = 'redYellow';
+      else if (this._ampelPhase === 'redYellow') this._ampelPhase = 'carGreen';
+      else if (this._ampelPhase === 'carGreen') this._ampelPhase = 'carYellow';
+      else {
         this._ampelPhase = 'pedGreen';
         this._ampelRequested = false;
       }
@@ -1329,11 +1219,7 @@ export class GermanStreetScene {
     });
     const hSign = new THREE.Mesh(
       new THREE.CylinderGeometry(0.32, 0.32, 0.06, 24),
-      [
-        metal,
-        new THREE.MeshBasicMaterial({ map: hTex }),
-        new THREE.MeshBasicMaterial({ map: hTex })
-      ]
+      [metal, new THREE.MeshBasicMaterial({ map: hTex }), new THREE.MeshBasicMaterial({ map: hTex })]
     );
     hSign.rotation.x = Math.PI / 2;
     hSign.position.set(-2.3, 3.05, -1.6);
@@ -1402,7 +1288,7 @@ export class GermanStreetScene {
       ctx.fillRect(0, 0, w, h);
     });
 
-    [-32, -20, -9, 1, 14, 24, 36].forEach((x) => {
+    [-32, -20, -9, 1, 17, 27, 38].forEach((x) => {
       const lamp = new THREE.Group();
       lamp.position.set(x, 0.14, 2.15);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 10), poleMat);
@@ -1428,7 +1314,6 @@ export class GermanStreetScene {
       pool.position.set(x, 0.018, 0.95);
       this._streetGroup.add(pool);
 
-      // Far-side Linden tree placeholder (auto-upgraded by StreetClutterModule)
       const tree = new THREE.Group();
       tree.position.set(x + 3.5, 0.14, -6.8);
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 10), trunkMat);
@@ -1440,7 +1325,6 @@ export class GermanStreetScene {
       this._addCircleCollider(x + 3.5, -6.8, 0.38);
     });
 
-    // Parked German hatchback tucked neatly against far curb (z = -5.25) so westbound traffic flows freely at z = -3.15
     const car = new THREE.Group();
     car.userData._newTree = true;
     car.position.set(-12, 0, -5.25);
@@ -1461,221 +1345,219 @@ export class GermanStreetScene {
     this._addBoxCollider(-14.0, -10.0, -6.12, -4.38);
   }
 
-  _build3DBus() {
-    this._busRig = createUpgradedBus42({
+  _buildWalkableBus() {
+    this._busRig = new WalkableGermanBus({
       destination: this.destination,
       texturesSink: this._textures
     });
     this._bus = this._busRig.group;
-    this._bus.position.set(-46, 0, -0.35);
+    this._bus.position.set(-46, 0, BUS_LANE_Z);
     this._streetGroup.add(this._bus);
   }
 
-  _buildBusCabinScene(isDark) {
-    this._cabinGroup = new THREE.Group();
-    this._cabinGroup.visible = false;
-    this._scene.add(this._cabinGroup);
+  _buildTransitBoulevardAndDestination(isDark) {
+    const g = new THREE.Group();
+    g.name = 'transit-and-destination';
+    g.userData._newTree = true;
+    this._streetGroup.add(g);
 
-    const floorTex = this._makeBusFloorTex();
-    const seatTex = this._makeBusSeatTex();
-
-    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.85 });
-    const wallMat = new THREE.MeshStandardMaterial({ color: '#dce2ea', roughness: 0.6 });
-    const darkTrimMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 });
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.32, metalness: 0.25 });
-    const seatMat = new THREE.MeshStandardMaterial({ map: seatTex, roughness: 0.82 });
-    const windowGlassMat = new THREE.MeshStandardMaterial({
-      color: '#cfe8ff',
-      transparent: true,
-      opacity: 0.14,
-      roughness: 0.08,
-      metalness: 0.25
-    });
-    const ledStripMat = new THREE.MeshStandardMaterial({
-      color: '#fffbeb',
-      emissive: '#fef3c7',
-      emissiveIntensity: 1.4
-    });
-
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 8.6), floorMat);
-    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.12, 8.6), wallMat);
-    ceiling.position.set(0, 2.38, 0);
-    const lowerR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.96, 8.6), wallMat);
-    lowerR.position.set(1.22, 0.48, 0);
-    const lowerL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.96, 8.6), wallMat);
-    lowerL.position.set(-1.22, 0.48, 0);
-    const winR = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 1.32), windowGlassMat);
-    winR.rotation.y = -Math.PI / 2;
-    winR.position.set(1.16, 1.62, 0);
-    const sillR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 8.4), darkTrimMat);
-    sillR.position.set(1.18, 0.97, 0);
-    const frontWall = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.15, 0.14), darkTrimMat);
-    frontWall.position.set(0, 0.58, -4.25);
-
-    [-0.65, 0.65].forEach((lx) => {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 7.2), ledStripMat);
-      strip.position.set(lx, 2.31, 0);
-      this._cabinGroup.add(strip);
-    });
-    this._cabinGroup.add(floor, ceiling, lowerR, lowerL, winR, sillR, frontWall);
-
-    [-0.45, 0.45].forEach((rx) => {
-      const topRail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 7.6, 8), poleMat);
-      topRail.rotation.x = Math.PI / 2;
-      topRail.position.set(rx, 2.08, 0);
-      this._cabinGroup.add(topRail);
-    });
-    [-2.0, -0.6, 0.8].forEach((sz) => {
-      const strapPivot = new THREE.Group();
-      strapPivot.position.set(-0.45, 2.08, sz);
-      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.24, 0.015), darkTrimMat);
-      strap.position.y = -0.12;
-      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 8, 14), poleMat);
-      handle.position.y = -0.27;
-      strapPivot.add(strap, handle);
-      this._busStraps.push(strapPivot);
-      this._cabinGroup.add(strapPivot);
-    });
-
-    [-3.2, -1.6, 0.0, 1.6, 3.2].forEach((z) => {
-      [-1.2, 1.2].forEach((x) => {
-        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.4, 0.15), darkTrimMat);
-        pillar.position.set(x, 1.65, z);
-        this._cabinGroup.add(pillar);
-      });
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.32, 10), poleMat);
-      pole.position.set(-0.28, 1.16, z);
-      this._cabinGroup.add(pole);
-    });
-
-    const stopBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.15, 0.08),
-      new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.7 })
-    );
-    stopBox.position.set(-0.28, 1.32, -1.6);
-    this._cabinGroup.add(stopBox);
-
-    const dispTex = this._canvasTex(512, 96, (ctx, w, h) => {
-      ctx.fillStyle = '#090d16';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(3, 3, w - 6, h - 6);
-      ctx.fillStyle = '#f59e0b';
-      ctx.font = 'bold 28px monospace';
-      ctx.fillText('NÄCHSTER HALT:', 22, 38);
-      ctx.fillStyle = '#fef08a';
-      ctx.font = 'bold 34px sans-serif';
-      ctx.fillText(this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT', 22, 78);
-    });
-    const dispBox = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.28, 0.1), darkTrimMat);
-    dispBox.position.set(0, 2.1, -3.5);
-    const dispFace = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 0.22), new THREE.MeshBasicMaterial({ map: dispTex }));
-    dispFace.position.set(0, 2.1, -3.44);
-    this._cabinGroup.add(dispBox, dispFace);
-
-    const addSeatPair = (xPos, zPos) => {
-      const sg = new THREE.Group();
-      sg.position.set(xPos, 0, zPos);
-      const back = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.68, 0.12, 2, 0.04), seatMat);
-      back.position.set(0, 0.88, 0);
-      const shell = new THREE.Mesh(new RoundedBoxGeometry(0.94, 0.7, 0.04, 2, 0.03), darkTrimMat);
-      shell.position.set(0, 0.88, 0.06);
-      const cushion = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.12, 0.44, 2, 0.03), seatMat);
-      cushion.position.set(0, 0.5, -0.2);
-      const topGrab = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.04, 0.04), poleMat);
-      topGrab.position.set(0, 1.24, 0.02);
-      sg.add(back, shell, cushion, topGrab);
-      this._cabinGroup.add(sg);
-    };
-    [-1.2, -2.35, -3.45].forEach((sz) => {
-      addSeatPair(0.68, sz);
-      addSeatPair(-0.74, sz);
-    });
-
-    const cabLight = new THREE.PointLight('#fff7ed', 1.3, 9);
-    cabLight.position.set(0, 2.12, -0.8);
-    this._cabinGroup.add(cabLight);
-
-    const outRoad = new THREE.Mesh(
-      new THREE.PlaneGeometry(9.5, 96),
-      new THREE.MeshStandardMaterial({ color: '#3f454f', roughness: 0.9 })
-    );
-    outRoad.rotation.x = -Math.PI / 2;
-    outRoad.position.set(3.2, -0.35, 0);
-    const outWalk = new THREE.Mesh(
-      new THREE.BoxGeometry(3.8, 0.14, 96),
-      new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.88 })
-    );
-    outWalk.position.set(6.5, -0.28, 0);
-    this._cabinGroup.add(outRoad, outWalk);
-
-    this._scrollGroup = new THREE.Group();
-    this._cabinGroup.add(this._scrollGroup);
-
-    const wallColors = ['#e0d3b8', '#d4c3a3', '#c8b898', '#cfd8dc', '#d4a585'];
+    const wallColors = ['#d9c39b', '#c8b898', '#cbd5e1', '#d4a585', '#b8c4cf'];
     const putzMats = wallColors.map((hex) => {
       const t = createPutzTexture(hex, 2, 2);
       this._textures.push(t);
-      return new THREE.MeshStandardMaterial({ map: t, roughness: 0.9 });
+      return new THREE.MeshStandardMaterial({ map: t, roughness: 0.88 });
     });
     const roofTex = createRoofTileTexture(4, 2);
     this._textures.push(roofTex);
     const roofMat = new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.85 });
-    const winDark = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.2 });
+    const winDark = new THREE.MeshStandardMaterial({ color: '#1b2838', roughness: 0.16, metalness: 0.28 });
     const winLit = new THREE.MeshStandardMaterial({
       color: '#fef3c7',
       emissive: '#f59e0b',
-      emissiveIntensity: isDark ? 0.9 : 0.1
+      emissiveIntensity: isDark ? 0.85 : 0.12
+    });
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45, metalness: 0.35 });
+    const bulbMat = new THREE.MeshStandardMaterial({
+      color: '#fef9c3',
+      emissive: '#fde047',
+      emissiveIntensity: isDark ? 1.8 : 0.15
     });
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#4a3520', roughness: 0.92 });
-    const foliageMat = new THREE.MeshStandardMaterial({ color: isDark ? '#1e4620' : '#3d7a37', roughness: 0.88 });
-    const lampPoleMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.5 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: isDark ? '#1e4620' : '#3a7535', roughness: 0.86 });
 
-    for (let i = 0; i < 10; i++) {
-      const zPos = -40 + i * 9.0;
-      const bH = 8.6 + (i % 3) * 1.6;
-      const bGroup = new THREE.Group();
-      bGroup.position.set(11.8, -0.3, zPos);
+    for (let i = 0; i < 8; i++) {
+      const bx = 60 + i * 10.6;
+      const hNear = 10.0 + (i % 3) * 1.5;
+      const hFar = 9.8 + ((i + 1) % 3) * 1.6;
 
-      const body = new THREE.Mesh(new THREE.BoxGeometry(6.0, bH, 8.2), putzMats[i % putzMats.length]);
-      body.position.y = bH / 2;
-      const roof = new THREE.Mesh(new THREE.ConeGeometry(5.6, 2.4, 4), roofMat);
-      roof.rotation.y = Math.PI / 4;
-      roof.position.y = bH + 1.15;
-      bGroup.add(body, roof);
+      [
+        { z: 9.5, h: hNear, sign: -1, colIdx: i },
+        { z: -13.8, h: hFar, sign: 1, colIdx: i + 2 }
+      ].forEach(({ z, h, sign, colIdx }) => {
+        const body = new THREE.Mesh(new THREE.BoxGeometry(10.0, h, 6.2), putzMats[colIdx % putzMats.length]);
+        body.position.set(bx, h / 2, z);
+        g.add(body);
 
-      for (let r = 0; r < 3; r++) {
-        for (let c = -1; c <= 1; c++) {
-          const wMesh = new THREE.Mesh(
-            new THREE.PlaneGeometry(1.15, 1.5),
-            (i + r + c) % 2 === 0 ? winLit : winDark
-          );
-          wMesh.rotation.y = -Math.PI / 2;
-          wMesh.position.set(-3.03, 2.2 + r * 2.45, c * 2.3);
-          bGroup.add(wMesh);
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(10.3, 0.55, 6.5), roofMat);
+        roof.position.set(bx, h + 0.27, z);
+        g.add(roof);
+
+        for (let r = 0; r < 3; r++) {
+          for (let c = -1; c <= 1; c++) {
+            const wm = new THREE.Mesh(
+              new THREE.PlaneGeometry(1.15, 1.5),
+              (i + r + c) % 2 === 0 ? winLit : winDark
+            );
+            wm.position.set(bx + c * 2.7, 2.3 + r * 2.7, z + sign * 3.13);
+            wm.rotation.y = sign < 0 ? Math.PI : 0;
+            g.add(wm);
+          }
         }
-      }
-      this._scrollGroup.add(bGroup);
+      });
 
-      const tree = new THREE.Group();
-      tree.userData._newTree = true;
-      tree.position.set(6.1, -0.25, zPos + 2.2);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 2.4, 8), trunkMat);
-      trunk.position.y = 1.2;
-      const c1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 1), foliageMat);
-      c1.position.set(0, 3.1, 0);
-      const c2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85, 1), foliageMat);
-      c2.position.set(0.5, 2.7, 0.4);
-      tree.add(trunk, c1, c2);
-      this._scrollGroup.add(tree);
+      const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 8), poleMat);
+      lp.position.set(bx, 2.44, 2.15);
+      const lhead = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.5), bulbMat);
+      lhead.position.set(bx, 4.68, 1.75);
+      g.add(lp, lhead);
 
-      if (i % 2 === 0) {
-        const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 4.6, 8), lampPoleMat);
-        lp.position.set(4.85, 2.05, zPos - 2.0);
-        this._scrollGroup.add(lp);
-      }
+      const tr = new THREE.Group();
+      tr.userData._newTree = true;
+      tr.position.set(bx + 4.0, 0.14, -6.8);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.21, 2.3, 8), trunkMat);
+      trunk.position.y = 1.15;
+      const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(1.3, 1), leafMat);
+      foliage.position.y = 3.1;
+      tr.add(trunk, foliage);
+      g.add(tr);
     }
+
+    const hbfPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8), poleMat);
+    hbfPole.position.set(84, 1.74, 3.2);
+    const hbfTex = createShopSignTexture('H HAUPTBAHNHOF', 'Linie 42 • 18', '#facc15', '#0f172a', '#15803d');
+    this._textures.push(hbfTex);
+    const hbfBoard = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.46), new THREE.MeshBasicMaterial({ map: hbfTex, side: THREE.DoubleSide }));
+    hbfBoard.position.set(84, 2.95, 3.2);
+    g.add(hbfPole, hbfBoard);
+
+    const isWork = this.destination === 'work';
+    const concreteMat = new THREE.MeshStandardMaterial({ color: isWork ? '#cbd5e1' : '#e2e8f0', roughness: 0.72 });
+    const accentSteel = new THREE.MeshStandardMaterial({ color: isWork ? '#0f172a' : '#1e3a8a', roughness: 0.4, metalness: 0.45 });
+    const facadeGlass = new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.12, metalness: 0.55 });
+    const lobbyWall = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.7 });
+    const lobbyFloor = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.45 });
+    const doorGlassMat = new THREE.MeshStandardMaterial({
+      color: '#bae6fd',
+      transparent: true,
+      opacity: 0.42,
+      roughness: 0.08,
+      metalness: 0.35
+    });
+
+    const hqW = 24;
+    const hqH = 14.5;
+    const hqD = 10;
+    const hqLeft = new THREE.Mesh(new THREE.BoxGeometry(10.2, hqH, hqD), concreteMat);
+    hqLeft.position.set(DEST_DOOR_X - 6.9, hqH / 2, 11.4);
+    const hqRight = new THREE.Mesh(new THREE.BoxGeometry(10.2, hqH, hqD), concreteMat);
+    hqRight.position.set(DEST_DOOR_X + 6.9, hqH / 2, 11.4);
+    const hqUpper = new THREE.Mesh(new THREE.BoxGeometry(3.8, hqH - 3.0, hqD), concreteMat);
+    hqUpper.position.set(DEST_DOOR_X, 3.0 + (hqH - 3.0) / 2, 11.4);
+    g.add(hqLeft, hqRight, hqUpper);
+
+    for (let fl = 1; fl <= 3; fl++) {
+      const band = new THREE.Mesh(new THREE.BoxGeometry(hqW - 1.2, 2.0, 0.14), facadeGlass);
+      band.position.set(DEST_DOOR_X, 1.6 + fl * 3.2, 6.38);
+      g.add(band);
+    }
+
+    const canopy = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.18, 2.4), accentSteel);
+    canopy.position.set(DEST_DOOR_X, 3.15, 5.4);
+    const signTex = createShopSignTexture(
+      isWork ? 'TECHNOVA IT GmbH' : 'BERUFSSCHULE IT',
+      isWork ? 'Software • Cloud • Ausbildung' : 'Fachinformatik & Technik',
+      isWork ? '#0f172a' : '#1e3a8a',
+      isWork ? '#38bdf8' : '#ffffff',
+      isWork ? '#22d3ee' : '#facc15'
+    );
+    this._textures.push(signTex);
+    const signBoard = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.35), new THREE.MeshBasicMaterial({ map: signTex }));
+    signBoard.rotation.y = Math.PI;
+    signBoard.position.set(DEST_DOOR_X, 4.1, 6.3);
+    g.add(canopy, signBoard);
+
+    const lobbyBack = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.2, 0.14), lobbyWall);
+    lobbyBack.position.set(DEST_DOOR_X, 1.7, 9.6);
+    const lobbyDeck = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.14, 3.6), lobbyFloor);
+    lobbyDeck.position.set(DEST_DOOR_X, 0.08, 7.9);
+    const receptionDesk = new THREE.Mesh(new RoundedBoxGeometry(2.1, 1.0, 0.65, 2, 0.04), accentSteel);
+    receptionDesk.position.set(DEST_DOOR_X, 0.65, 8.75);
+    const lobbyLight = new THREE.PointLight('#e0f2fe', 1.4, 9);
+    lobbyLight.position.set(DEST_DOOR_X, 2.7, 7.8);
+    g.add(lobbyBack, lobbyDeck, receptionDesk, lobbyLight);
+
+    const dFrameL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.0, 0.2), accentSteel);
+    dFrameL.position.set(DEST_DOOR_X - 1.55, 1.64, DEST_DOOR_Z);
+    const dFrameR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.0, 0.2), accentSteel);
+    dFrameR.position.set(DEST_DOOR_X + 1.55, 1.64, DEST_DOOR_Z);
+    this._destDoorL = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.75, 0.06), doorGlassMat);
+    this._destDoorL.position.set(DEST_DOOR_X - 0.72, 1.52, DEST_DOOR_Z);
+    this._destDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.75, 0.06), doorGlassMat);
+    this._destDoorR.position.set(DEST_DOOR_X + 0.72, 1.52, DEST_DOOR_Z);
+    g.add(dFrameL, dFrameR, this._destDoorL, this._destDoorR);
+
+    const dstPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8), accentSteel);
+    dstPole.position.set(DEST_BUS_STOP_X - 3.0, 1.74, 3.2);
+    const dstSignTex = createShopSignTexture(
+      isWork ? 'H TECHNOVA IT-PARK' : 'H BERUFSSCHULE IT',
+      'Linie 42 · Endhaltestelle',
+      '#facc15', '#0f172a', '#15803d'
+    );
+    this._textures.push(dstSignTex);
+    const dstSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.85, 0.48),
+      new THREE.MeshBasicMaterial({ map: dstSignTex, side: THREE.DoubleSide })
+    );
+    dstSign.position.set(DEST_BUS_STOP_X - 3.0, 2.95, 3.2);
+    g.add(dstPole, dstSign);
+    this._addCircleCollider(DEST_BUS_STOP_X - 3.0, 3.2, 0.25);
+
+    [146, 174, 188].forEach((ox, idx) => {
+      const fBody = new THREE.Mesh(new THREE.BoxGeometry(11.5, 11.5 + idx, 6.5), putzMats[(idx + 2) % putzMats.length]);
+      fBody.position.set(ox, (11.5 + idx) / 2, -13.8);
+      g.add(fBody);
+    });
+    const sideOffice = new THREE.Mesh(new THREE.BoxGeometry(14, 12.5, 8), concreteMat);
+    sideOffice.position.set(182, 6.25, 10.6);
+    g.add(sideOffice);
+
+    const carColors = ['#1e3a8a', '#e2e8f0', '#991b1b', '#334155'];
+    const tGlass = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.4 });
+    const tHead = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.4 });
+    const tTail = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.0 });
+
+    carColors.forEach((col, i) => {
+      const cg = new THREE.Group();
+      const cMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.34, metalness: 0.35 });
+      const b1 = new THREE.Mesh(new RoundedBoxGeometry(4.2, 0.68, 1.72, 2, 0.1), cMat);
+      b1.position.y = 0.62;
+      const b2 = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.56, 1.5, 2, 0.1), cMat);
+      b2.position.set(0.15, 1.16, 0);
+      const wb = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.4, 1.54), tGlass);
+      wb.position.set(0.15, 1.16, 0);
+      [-0.58, 0.58].forEach((lz) => {
+        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.28), tHead);
+        hl.position.set(-2.1, 0.7, lz);
+        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.28), tTail);
+        tl.position.set(2.1, 0.72, lz);
+        cg.add(hl, tl);
+      });
+      cg.add(b1, b2, wb);
+      const startX = 55 + i * 38;
+      cg.position.set(startX, 0, -3.15);
+      g.add(cg);
+      this._transitCars.push({ group: cg, x: startX, speed: 9.5 + (i % 2) * 2.2 });
+    });
   }
 
   _bindControls() {
@@ -1684,7 +1566,7 @@ export class GermanStreetScene {
     const canvasWrap = this.root.querySelector('#gs-canvas-wrap');
 
     const onJoyDown = (e) => {
-      if (this.phase !== 'street' || this._homeDoorOpening) return;
+      if (this.phase !== 'street' || this._homeDoorOpening || this._enteringDest) return;
       e.stopPropagation();
       this._joyPointerId = e.pointerId;
       const r = joyZone.getBoundingClientRect();
@@ -1706,8 +1588,8 @@ export class GermanStreetScene {
         const dx = e.clientX - this._lastLook.x;
         const dy = e.clientY - this._lastLook.y;
         this._lastLook = { x: e.clientX, y: e.clientY };
-        this._busYaw = THREE.MathUtils.clamp(this._busYaw - dx * 0.0038, -1.65, 0.65);
-        this._busPitch = THREE.MathUtils.clamp(this._busPitch - dy * 0.0032, -0.35, 0.35);
+        this._busYaw -= dx * 0.0042;
+        this._busPitch = THREE.MathUtils.clamp(this._busPitch - dy * 0.0035, -0.45, 0.45);
       }
     };
     const onPointerUp = (e) => {
@@ -1735,7 +1617,7 @@ export class GermanStreetScene {
 
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract && this.phase === 'street') {
+      if (e.code === 'KeyE' && this._currentInteract) {
         this._triggerInteract(this._currentInteract);
       }
     };
@@ -1757,49 +1639,19 @@ export class GermanStreetScene {
       if (this._currentInteract) this._triggerInteract(this._currentInteract);
     });
 
-    const scanBtn = this.root.querySelector('#gs-scan-btn');
-    scanBtn.addEventListener('click', () => {
-      if (scanBtn.classList.contains('scanned')) return;
-      scanBtn.classList.add('scanned');
-      this._sfx('scan');
-      scanBtn.textContent = `✅ ${this._tr('تم المسح! رحلة موفقة', 'Gültig! Gute Fahrt!', 'Valid! Have a nice ride!')}`;
-      setTimeout(() => {
-        this._startBusRide();
-      }, 650);
-    });
-
     this.root.querySelector('#gs-atm-close').addEventListener('click', () => {
       this.root.querySelector('#gs-atm-modal')?.classList.remove('open');
       this.phase = 'street';
       this._setHandsVisible(true);
     });
 
-    // Ticket inspector verification during bus ride
-    this.root.querySelector('#gs-inspect-btn').addEventListener('click', () => {
-      if (this._inspectorChecked) return;
-      this._inspectorChecked = true;
-      this._sfx('scan');
-      this.root.querySelector('#gs-inspect-bar')?.classList.remove('show');
-      const meta = (gameState.state.meta = gameState.state.meta || {});
-      meta.ausbildungXp = (meta.ausbildungXp || 0) + 10;
-      const n = gameState.state.player.needs;
-      if (n) n.mood = Math.min(100, (n.mood || 70) + 6);
-      this._toast(this._tr('✅ المفتّش: "Danke, alles in Ordnung!" (+10 XP)', '✅ Kontrolleur: "Danke, gute Weiterfahrt!" (+10 XP)', '✅ Inspector: "All good, thank you!" (+10 XP)'));
-    });
-
-    const stopBtn = this.root.querySelector('#gs-stop-btn');
-    stopBtn.addEventListener('click', () => {
-      if (this._stopPressed) return;
-      this._stopPressed = true;
-      stopBtn.classList.add('pressed');
-      stopBtn.textContent = '✓ STOP';
-      this._sfx('stop');
-      this._toast(this._tr('🔔 تم طلب التوقف عند المحطة القادمة', '🔔 Wagen hält an der nächsten Haltestelle', '🔔 Stop requested!'));
-      this._rideElapsed = Math.max(this._rideElapsed, this._rideDuration - 2.2);
-    });
-
     this.root.querySelector('#gs-skip-ride').addEventListener('click', () => {
-      this._finishBusRide();
+      if (this.phase !== 'busRide') return;
+      this._busX = DEST_BUS_STOP_X - 4;
+      this._bus.position.x = this._busX;
+      this._stopRequested = true;
+      const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
+      this._busRig.updateRouteDisplay('Ankunft', destName, 0.96, true);
     });
 
     this._unbind = () => {
@@ -1863,22 +1715,113 @@ export class GermanStreetScene {
           <span>${this._tr('رصيد قناني Pfand', 'Leergut (Pfand)', 'Pfand Bottles')}</span>
           <strong>${bottles} × 0,25 €</strong>
         </div>
-        <div style="font-size:0.74rem; color:#94a3b8; text-align:center; padding:4px 0;">
-          ${this._tr('✅ كل فواتيرك مدفوعة — وضعك المالي مستقر', '✅ Keine offenen Gebühren — Konto im Plus', '✅ All bills paid — account in good standing')}
-        </div>
       `;
     }
     this.root.querySelector('#gs-atm-modal')?.classList.add('open');
   }
 
+  _setInteractButton(found) {
+    this._currentInteract = found;
+    const btn = this.root?.querySelector('#gs-interact-btn');
+    if (!btn) return;
+    btn.classList.remove('danger', 'success');
+    if (found) {
+      btn.textContent = found.label;
+      if (found.style === 'danger') btn.classList.add('danger');
+      if (found.style === 'success') btn.classList.add('success');
+      btn.classList.add('visible');
+    } else {
+      btn.classList.remove('visible');
+    }
+  }
+
   _checkInteractables() {
-    if (this._homeDoorOpening) {
-      this._currentInteract = null;
-      this.root?.querySelector('#gs-interact-btn')?.classList.remove('visible');
+    if (this._homeDoorOpening || this._enteringDest) {
+      this._setInteractButton(null);
       return;
     }
 
     const p = this._playerPos;
+
+    if (this.phase === 'busRide') {
+      if (this._busState === 'arrivedDest') {
+        this._setInteractButton({
+          id: 'standUpBus',
+          style: 'success',
+          label: this._tr('🚶 قم من المقعد وانزل من الباص', '🚶 Aufstehen & Aussteigen', '🚶 Stand Up & Exit Bus')
+        });
+        return;
+      }
+      if (this._busRig?.getInspectorState() === 'waiting' && !this._inspectorCleared) {
+        this._setInteractButton({
+          id: 'showInspectorTicket',
+          style: 'success',
+          label: this._tr('🎫 عرض Deutschlandticket للمفتّش', '🎫 Ticket dem Kontrolleur zeigen', '🎫 Show Ticket to Inspector')
+        });
+        return;
+      }
+      if (!this._stopRequested && this._busX >= 92) {
+        this._setInteractButton({
+          id: 'pressBusStop',
+          style: 'danger',
+          label: this._tr('🔴 اضغط زر STOP (Wagen hält)', '🔴 STOP drücken (Wagen hält)', '🔴 Press STOP Button')
+        });
+        return;
+      }
+      this._setInteractButton(null);
+      return;
+    }
+
+    if (this._busRig && this._busRig.isPointInsideBus(p.x, p.z) && this._busState === 'boarding') {
+      const scanWorldX = this._busX + 3.2;
+      const scanWorldZ = BUS_LANE_Z + 0.48;
+      if (!this._ticketScanned && Math.hypot(p.x - scanWorldX, p.z - scanWorldZ) < 1.85) {
+        this._setInteractButton({
+          id: 'busScan3D',
+          style: 'success',
+          label: this._tr('📲 مسح بطاقة Deutschlandticket', '📲 Deutschlandticket scannen', '📲 Scan Deutschlandticket')
+        });
+        return;
+      }
+
+      let nearSeat = null;
+      let bestDist = 1.45;
+      for (const s of this._busRig.getAvailableSeats()) {
+        const sx = this._busX + s.lx;
+        const sz = BUS_LANE_Z + s.lz;
+        const d = Math.hypot(p.x - sx, p.z - sz);
+        if (d < bestDist) {
+          bestDist = d;
+          nearSeat = s;
+        }
+      }
+      if (nearSeat) {
+        this._setInteractButton({
+          id: 'sitBusSeat',
+          seat: nearSeat,
+          label: this._ticketScanned
+            ? this._tr('💺 الجلوس على هذا المقعد', '💺 Auf diesem Platz sitzen', '💺 Sit in this Seat')
+            : this._tr('📲 امسح البطاقة عند السائق أولاً', '📲 Erst Ticket vorne scannen', '📲 Scan Ticket at Front First')
+        });
+        return;
+      }
+      this._setInteractButton(null);
+      return;
+    }
+
+    if (this._busState === 'arrivedDest') {
+      const distDoor = Math.hypot(p.x - DEST_DOOR_X, p.z - DEST_DOOR_Z);
+      if (distDoor < 3.2) {
+        const lbl = this.destination === 'work'
+          ? this._tr('🏢 دخول شركة TechNova IT', '🏢 TechNova IT betreten', '🏢 Enter TechNova IT')
+          : this._tr('🏫 دخول المدرسة المهنية', '🏫 Berufsschule betreten', '🏫 Enter Berufsschule');
+        this._setInteractButton({ id: 'enterDestination', style: 'success', label: lbl });
+        return;
+      }
+      this._setInteractButton(null);
+      return;
+    }
+
     const spots = [
       {
         id: 'homeDoor',
@@ -1934,17 +1877,6 @@ export class GermanStreetScene {
       }
     ];
 
-    if (this.mode === 'morning') {
-      spots.push({
-        id: 'bus',
-        x: 11.2, z: 3.6, r: 3.4,
-        label:
-          this._busState === 'boarding'
-            ? this._tr('🚌 الصعود للباص 42', '🚌 In Bus 42 einsteigen', '🚌 Board Bus 42')
-            : this._tr('⏳ انتظار الباص 42...', '⏳ Auf Bus 42 warten...', '⏳ Waiting for Bus 42...')
-      });
-    }
-
     let found = null;
     for (const sp of spots) {
       if (Math.hypot(p.x - sp.x, p.z - sp.z) <= sp.r) {
@@ -1953,7 +1885,13 @@ export class GermanStreetScene {
       }
     }
 
-    // If not next to a building/bus spot, check nearby German pedestrian for greeting
+    if (!found && this._busState === 'approaching' && Math.hypot(p.x - 11.2, p.z - 3.6) < 3.0) {
+      found = {
+        id: 'waitBusHint',
+        label: this._tr('⏳ الباص 42 عم يقرب عالموقف...', '⏳ Bus 42 kommt gleich...', '⏳ Bus 42 is pulling in...')
+      };
+    }
+
     if (!found && this._pedestrians) {
       const npc = this._pedestrians.getNearbyNpc(p, 2.35);
       if (npc) {
@@ -1965,21 +1903,130 @@ export class GermanStreetScene {
       }
     }
 
-    this._currentInteract = found;
-    const btn = this.root?.querySelector('#gs-interact-btn');
-    if (btn) {
-      if (found) {
-        btn.textContent = found.label;
-        btn.classList.add('visible');
-      } else {
-        btn.classList.remove('visible');
-      }
-    }
+    this._setInteractButton(found);
+  }
+
+  _beginSeated3DBusRide(seat) {
+    this._seatedSeat = seat;
+    this.phase = 'busRide';
+    this._busState = 'driving';
+    this._joyVec = { x: 0, y: 0 };
+    this._busYaw = -Math.PI * 0.5 + (seat.lz > 0 ? 0.35 : -0.35);
+    this._busPitch = -0.04;
+
+    this.root.querySelector('#gs-joy-zone').style.display = 'none';
+    this.root.querySelector('#gs-skip-ride')?.classList.add('show');
+    this._setHandsVisible(false);
+
+    this._busRig.setDoors(false, false);
+    this._sfx('door');
+    this._setEngineSound(true, 1);
+
+    const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
+    this._busRig.updateRouteDisplay('Lindenstraße', 'Hauptbahnhof', 0.12, false);
+    this._setObjective(this._tr(`🚌 على متن الباص 42 — متجه إلى ${destName}`, `🚌 Im Bus 42 — Richtung ${destName}`, `🚌 On Bus 42 — Heading to ${destName}`));
+    this._toast(this._tr('🚌 السائق: "Bitte festhalten, es geht los!"', '🚌 Fahrer: "Bitte festhalten, es geht los!"', '🚌 Driver: "Hold on, departing!"'));
+  }
+
+  _standUpFromBus() {
+    if (!this._seatedSeat) return;
+    const seat = this._seatedSeat;
+    this._seatedSeat = null;
+    this.phase = 'street';
+
+    this._playerPos.set(this._busX + seat.lx, 1.65 + 0.34, BUS_LANE_Z);
+    this._groundY = 0.34;
+    this._yaw = Math.PI;
+    this._pitch = -0.05;
+
+    this.root.querySelector('#gs-joy-zone').style.display = 'flex';
+    this.root.querySelector('#gs-skip-ride')?.classList.remove('show');
+    this._setHandsVisible(true);
+    this._setEngineSound(false, 0);
+
+    const destLabel = this.destination === 'work'
+      ? this._tr('شركة TechNova IT', 'TechNova IT', 'TechNova IT')
+      : this._tr('المدرسة المهنية', 'Berufsschule IT', 'Vocational School');
+    this._setObjective(this._tr(`🚶 انزل من الباص وامشِ لمدخل ${destLabel}`, `🚶 Aussteigen & zu ${destLabel} gehen`, `🚶 Exit bus & walk to ${destLabel}`));
+  }
+
+  _enterDestinationBuilding() {
+    if (this._enteringDest) return;
+    this._enteringDest = true;
+    this._joyVec = { x: 0, y: 0 };
+    this._sfx('door');
+    timeSystem.advanceMinutes(22);
+
+    const destName = this.destination === 'work' ? 'TechNova IT GmbH' : 'Berufsschule IT';
+    this._toast(this._tr(`🚪 جاري الدخول إلى ${destName}...`, `🚪 Betrete ${destName}...`, `🚪 Entering ${destName}...`));
+
+    setTimeout(() => {
+      if (!this._active) return;
+      const dest = this.destination;
+      this.destroy();
+      this.onArrive(dest);
+    }, 650);
   }
 
   _triggerInteract(target) {
-    if (this._homeDoorOpening || !target) return;
+    if (this._homeDoorOpening || this._enteringDest || !target) return;
     const id = target.id;
+    const n = gameState.state.player.needs;
+
+    if (id === 'busScan3D') {
+      this._ticketScanned = true;
+      this._busRig.setTicketScanned(true);
+      this._sfx('scan');
+      this._setObjective(this._tr('💺 امشِ بالممر واختر مقعداً فارغاً للجلوس', '💺 Such dir einen freien Sitzplatz', '💺 Walk down the aisle & pick an empty seat'));
+      this._toast(this._tr('✅ السائق: "Guten Morgen! التذكرة صالحة، تفضل اجلس"', '✅ Fahrer: "Guten Morgen! Gültig, bitte Platz nehmen!"', '✅ Driver: "Valid ticket! Have a seat!"'));
+      return;
+    }
+
+    if (id === 'sitBusSeat') {
+      if (!this._ticketScanned) {
+        this._sfx('warn');
+        this._toast(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق أولاً!', '📲 Bitte erst vorne das Ticket scannen!', '📲 Please scan your ticket at the front scanner first!'));
+        return;
+      }
+      this._beginSeated3DBusRide(target.seat);
+      return;
+    }
+
+    if (id === 'showInspectorTicket') {
+      this._inspectorCleared = true;
+      this._sfx('scan');
+      this._busRig.finishInspectorWalk();
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      meta.ausbildungXp = (meta.ausbildungXp || 0) + 10;
+      if (n) n.mood = Math.min(100, (n.mood || 70) + 6);
+      this._toast(this._tr('✅ المفتّش: "Danke! Alles in Ordnung!" (+10 XP)', '✅ Kontrolleur: "Danke, gute Weiterfahrt!" (+10 XP)', '✅ Inspector: "All good, thanks!" (+10 XP)'));
+      return;
+    }
+
+    if (id === 'pressBusStop') {
+      this._stopRequested = true;
+      this._sfx('stop');
+      const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
+      this._busRig.updateRouteDisplay('Nächster Halt', destName, 0.85, true);
+      this._toast(this._tr('🔔 WAGEN HÄLT — الباص رح يوقف بالمحطة القادمة!', '🔔 WAGEN HÄLT — Bus hält an der nächsten Haltestelle!', '🔔 STOP requested — Bus stopping ahead!'));
+      return;
+    }
+
+    if (id === 'standUpBus') {
+      this._standUpFromBus();
+      return;
+    }
+
+    if (id === 'enterDestination') {
+      this._enterDestinationBuilding();
+      return;
+    }
+
+    if (id === 'waitBusHint') {
+      this._busX = Math.max(this._busX, 2);
+      this._toast(this._tr('🚌 الباص 42 عم يقرب! اول ما ينفتح الباب اطلع لجوا', '🚌 Bus 42 kommt! Steig einfach ein!', '🚌 Bus 42 is pulling in — walk right in!'));
+      return;
+    }
 
     if (id === 'homeDoor') {
       this._homeDoorOpening = true;
@@ -1993,8 +2040,6 @@ export class GermanStreetScene {
       }, 700);
       return;
     }
-
-    const n = gameState.state.player.needs;
 
     if (id === 'ampelBtn') {
       if (this._ampelGreen) {
@@ -2137,57 +2182,10 @@ export class GermanStreetScene {
       this._sfx('buy');
       this._updateHudStats();
       this._toast(this._tr('🛒 مشتريات EDEKA! (+شبع +قنينة Pfand · -7 €)', '🛒 EDEKA Einkauf erledigt! (+Satt +1 Pfand)', '🛒 EDEKA groceries done! (+Hunger +1 Pfand)'));
-    } else if (id === 'bus') {
-      if (this._busState !== 'boarding') {
-        this._busX = Math.max(this._busX, 3);
-        this._toast(this._tr('🚌 الباص 42 عم يقرب عالموقف!', '🚌 Bus 42 kommt gleich!', '🚌 Bus 42 is pulling in!'));
-        return;
-      }
-      this.phase = 'ticket';
-      this._joyVec = { x: 0, y: 0 };
-      this._setHandsVisible(false);
-      this.root.querySelector('#gs-ticket-modal')?.classList.add('open');
     }
   }
 
-  _startBusRide() {
-    this.phase = 'busRide';
-    this._rideElapsed = 0;
-    this._stopPressed = false;
-    this._inspectorTriggered = false;
-    this._inspectorChecked = false;
-    this._busYaw = -0.62;
-    this._busPitch = -0.04;
-
-    this.root.querySelector('#gs-ticket-modal')?.classList.remove('open');
-    this.root.querySelector('#gs-joy-zone').style.display = 'none';
-    this.root.querySelector('#gs-hud-top').style.display = 'none';
-    this.root.querySelector('#gs-crosshair').style.display = 'none';
-    this.root.querySelector('#gs-interact-btn').classList.remove('visible');
-    this.root.querySelector('#gs-bus-ui')?.classList.add('active');
-
-    this._sfx('door');
-    this._setHandsVisible(false);
-    this._scene.userData._insideBus = true;
-    this._streetGroup.visible = false;
-    this._cabinGroup.visible = true;
-
-    this._camera.position.set(0.58, 1.44, -0.05);
-    this._camera.rotation.set(this._busPitch, this._busYaw, 0);
-  }
-
-  _finishBusRide() {
-    if (this._rideDone) return;
-    this._rideDone = true;
-    this._scene.userData._insideBus = false;
-    this._sfx('door');
-    timeSystem.advanceMinutes(22);
-    const dest = this.destination;
-    this.destroy();
-    this.onArrive(dest);
-  }
-
-  _updateWetnessAndGlow() {
+  _updateWetnessAndSkyFollow() {
     const rain = this._scene?.userData?._weatherParams?.rain || 0;
     const hour = timeSystem.getNormalizedDayTime() * 24;
     const isNight = hour < 6.2 || hour > 18.8 ? 1 : 0;
@@ -2210,6 +2208,51 @@ export class GermanStreetScene {
     for (const m of this._lampGlowMats) {
       m.opacity = poolOpacity;
     }
+
+    const atm = this._scene?.userData?._atmosphere;
+    if (atm) {
+      const cx = this._camera.position.x;
+      if (atm._skyMesh) atm._skyMesh.position.x = cx;
+      if (atm._stars) atm._stars.position.x = cx;
+      if (atm._skyline) atm._skyline.position.x = cx;
+    }
+
+    if (this._busRig && this._bus?.visible) {
+      const wb = this._busRig.getWorldBox();
+      this._scene.userData._busBounds = {
+        minX: wb.minX,
+        maxX: wb.maxX,
+        minZ: wb.minZ,
+        maxZ: wb.maxZ,
+        maxY: 3.15,
+        riding: this._busState === 'driving',
+        speedX: this._busSpeed
+      };
+    }
+  }
+
+  _updateTransitCars(dt) {
+    for (const tc of this._transitCars) {
+      tc.x -= tc.speed * dt;
+      if (tc.x < 38) tc.x = 204;
+      tc.group.position.x = tc.x;
+    }
+  }
+
+  _updateDestinationDoors(dt) {
+    if (!this._destDoorL || !this._destDoorR) return;
+    const dist = Math.hypot(this._playerPos.x - DEST_DOOR_X, this._playerPos.z - DEST_DOOR_Z);
+    const targetOpen = dist < 3.6 ? 1 : 0;
+    const prevOpen = this._destDoorOpen;
+    this._destDoorOpen += (targetOpen - this._destDoorOpen) * Math.min(1, dt * 6);
+    if (prevOpen < 0.08 && this._destDoorOpen >= 0.08) this._sfx('door');
+
+    this._destDoorL.position.x = DEST_DOOR_X - 0.72 - this._destDoorOpen * 1.05;
+    this._destDoorR.position.x = DEST_DOOR_X + 0.72 + this._destDoorOpen * 1.05;
+
+    if (this._busState === 'arrivedDest' && !this._enteringDest && Math.abs(this._playerPos.x - DEST_DOOR_X) < 1.3 && this._playerPos.z > 6.75) {
+      this._enterDestinationBuilding();
+    }
   }
 
   _loop() {
@@ -2217,13 +2260,16 @@ export class GermanStreetScene {
     this._rafId = requestAnimationFrame(() => this._loop());
     const dt = Math.min(this._clock.getDelta(), 0.05);
 
+    this._updateTransitCars(dt);
+
     if (this.phase === 'street') {
       this._updateStreet(dt);
-      this._updateWetnessAndGlow();
     } else if (this.phase === 'busRide') {
-      this._updateBusRide(dt);
+      this._updateSeatedBusRide(dt);
     }
 
+    this._updateDestinationDoors(dt);
+    this._updateWetnessAndSkyFollow();
     this._renderer.render(this._scene, this._camera);
   }
 
@@ -2234,9 +2280,9 @@ export class GermanStreetScene {
       this._homeDoorPivot.rotation.y = this._homeDoorAngle;
     }
 
-    let moveZ = this._homeDoorOpening ? 0 : this._joyVec.y;
-    let moveX = this._homeDoorOpening ? 0 : this._joyVec.x;
-    if (!this._homeDoorOpening) {
+    let moveZ = (this._homeDoorOpening || this._enteringDest) ? 0 : this._joyVec.y;
+    let moveX = (this._homeDoorOpening || this._enteringDest) ? 0 : this._joyVec.x;
+    if (!this._homeDoorOpening && !this._enteringDest) {
       if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
       if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
       if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
@@ -2244,10 +2290,11 @@ export class GermanStreetScene {
     }
 
     const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08 && !this._homeDoorOpening) {
+    if (len > 0.08 && !this._homeDoorOpening && !this._enteringDest) {
       const normX = moveX / Math.max(1, len);
       const normZ = moveZ / Math.max(1, len);
-      const speed = 4.4 * dt;
+      const insideBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
+      const speed = (insideBus ? 2.5 : 4.3) * dt;
 
       const sin = Math.sin(this._yaw);
       const cos = Math.cos(this._yaw);
@@ -2255,26 +2302,32 @@ export class GermanStreetScene {
       const dz = (-cos * -normZ - sin * normX) * speed;
 
       const tryX = this._playerPos.x + dx;
-      if (this._canMoveTo(tryX, this._playerPos.z)) {
-        this._playerPos.x = tryX;
-      }
+      if (this._canMoveTo(tryX, this._playerPos.z)) this._playerPos.x = tryX;
       const tryZ = this._playerPos.z + dz;
-      if (this._canMoveTo(this._playerPos.x, tryZ)) {
-        this._playerPos.z = tryZ;
-      }
+      if (this._canMoveTo(this._playerPos.x, tryZ)) this._playerPos.z = tryZ;
 
-      this._walkBob += dt * 9.5;
+      this._walkBob += dt * (insideBus ? 7.5 : 9.5);
     } else {
       this._walkBob = 0;
     }
 
-    // Smooth sidewalk curb height transition
+    const inBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
     const onSidewalk = this._playerPos.z > 2.02 || this._playerPos.z < -6.22;
-    const targetGround = onSidewalk ? 0.14 : 0.0;
+    const targetGround = inBus ? 0.34 : onSidewalk ? 0.14 : 0.0;
     this._groundY += (targetGround - this._groundY) * Math.min(1, dt * 14);
     this._playerPos.y = 1.65 + this._groundY;
 
-    // Update 4-phase German Ampel
+    if (inBus && this._busState === 'boarding' && !this._ticketScanned) {
+      this._setObjective(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق', '📲 Scanne dein Ticket am Gerät vorne', '📲 Scan your ticket at the 3D validator'));
+    }
+
+    if (this._busState === 'returnUnload' && !inBus && this._playerPos.z > 2.25) {
+      this._busState = 'departing';
+      this._busRig.setDoors(false, false);
+      this._sfx('door');
+      this._setObjective(this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh nach Hause (Haus Nr. 14)', '🏠 Walk home to Building Nr. 14'));
+    }
+
     this._updateAmpel(dt);
 
     const atCrosswalk = Math.abs(this._playerPos.x - 2.0) < 4.5 && this._playerPos.z < 1.8 && this._playerPos.z > -6.0;
@@ -2285,46 +2338,50 @@ export class GermanStreetScene {
       setTimeout(() => { this._jaywalkWarned = false; }, 5000);
     }
 
-    // Update Upgraded Bus 42 arrival / boarding / departure
     const rain = this._scene?.userData?._weatherParams?.rain || 0;
     const hour = timeSystem.getNormalizedDayTime() * 24;
     const night = hour < 6.2 || hour > 19.0 ? 1 : hour > 17.5 ? (hour - 17.5) / 1.5 : 0;
 
     let busDeltaX = 0;
     if (this._busState === 'approaching') {
-      const targetX = 11.2;
-      const dist = targetX - this._busX;
-      const speed = Math.max(1.8, Math.min(10.5, dist * 0.7));
-      busDeltaX = speed * dt;
+      const dist = HOME_BUS_STOP_X - this._busX;
+      const spd = Math.max(1.8, Math.min(10.5, dist * 0.7));
+      this._busSpeed = spd;
+      busDeltaX = spd * dt;
       this._busX += busDeltaX;
       this._bus.position.x = this._busX;
 
-      if (this._busX >= targetX - 0.1) {
-        this._busX = targetX;
-        this._bus.position.x = targetX;
+      if (this._busX >= HOME_BUS_STOP_X - 0.1) {
+        this._busX = HOME_BUS_STOP_X;
+        this._bus.position.x = HOME_BUS_STOP_X;
+        this._busSpeed = 0;
         this._busState = 'boarding';
         this._drawDepartureBoard(0);
         this._sfx('door');
-        this._busRig?.setDoorsOpen(true);
-        this._toast(this._tr('🚌 وصل الباص 42! اطلع امسح البطاقة', '🚌 Bus 42 ist da! Einsteigen!', '🚌 Bus 42 has arrived!'));
+        this._busRig.setDoors(true, false);
+        this._toast(this._tr('🚌 وصل الباص 42! ادخل من الباب الأمامي وامسح بطاقتك', '🚌 Bus 42 ist da! Vorne einsteigen & Ticket scannen!', '🚌 Bus 42 arrived! Walk in through the front door!'));
       }
     } else if (this._busState === 'departing') {
-      busDeltaX = 7.5 * dt;
+      this._busSpeed = 7.5;
+      busDeltaX = this._busSpeed * dt;
       this._busX += busDeltaX;
       this._bus.position.x = this._busX;
       if (this._busX > 48) {
         this._busState = 'hidden';
+        this._busSpeed = 0;
         this._bus.visible = false;
       }
+    } else {
+      this._busSpeed = 0;
     }
 
-    this._busRig?.update(busDeltaX, dt, {
-      braking: this._busState === 'boarding' || (this._busState === 'approaching' && this._busX > 2),
-      hazards: this._busState === 'boarding' || (this._busState === 'approaching' && this._busX > 4),
-      night
+    this._busRig.update(busDeltaX, dt, {
+      braking: this._busState === 'boarding' || this._busState === 'returnUnload' || this._busState === 'arrivedDest' || (this._busState === 'approaching' && this._busX > 2),
+      hazards: this._busState === 'boarding' || this._busState === 'returnUnload' || this._busState === 'arrivedDest' || (this._busState === 'approaching' && this._busX > 4),
+      night,
+      speed: this._busSpeed
     });
 
-    // Update Living Traffic & Cyclists
     const carLight =
       this._ampelPhase === 'pedGreen' ? 'red'
         : this._ampelPhase === 'redYellow' ? 'redYellow'
@@ -2348,7 +2405,6 @@ export class GermanStreetScene {
       }
     });
 
-    // Update Pedestrians (sidewalk walkers, crosswalk waiters, bus commuters & rain umbrellas)
     this._pedestrians?.update(dt, {
       pedGreen: this._ampelGreen,
       rain,
@@ -2356,7 +2412,7 @@ export class GermanStreetScene {
       playerPos: this._playerPos
     });
 
-    const bobY = len > 0.08 && !this._homeDoorOpening ? Math.sin(this._walkBob) * 0.042 : 0;
+    const bobY = len > 0.08 && !this._homeDoorOpening && !this._enteringDest ? Math.sin(this._walkBob) * 0.038 : 0;
     this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
@@ -2364,53 +2420,91 @@ export class GermanStreetScene {
     this._checkInteractables();
 
     this._hands?.update(dt, {
-      moving: len > 0.08 && !this._homeDoorOpening,
-      speed: len * 4.4,
+      moving: len > 0.08 && !this._homeDoorOpening && !this._enteringDest,
+      speed: len * 4.2,
       bobTime: this._walkBob
     });
   }
 
-  _updateBusRide(dt) {
-    this._rideElapsed += dt;
+  _updateSeatedBusRide(dt) {
+    const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const night = hour < 6.2 || hour > 19.0 ? 1 : hour > 17.5 ? (hour - 17.5) / 1.5 : 0;
 
-    this._camera.position.y = 1.44 + Math.sin(this._rideElapsed * 14) * 0.006;
-    this._camera.position.x = 0.58 + Math.sin(this._rideElapsed * 2.1) * 0.012;
-    this._camera.rotation.y = this._busYaw;
-    this._camera.rotation.x = this._busPitch;
+    let busDeltaX = 0;
+    let braking = false;
 
-    const sway = Math.sin(this._rideElapsed * 3.2) * 0.14;
-    this._busStraps.forEach((st, idx) => {
-      st.rotation.z = sway * (idx % 2 === 0 ? 1 : 0.85);
-      st.rotation.x = Math.cos(this._rideElapsed * 2.4 + idx) * 0.08;
-    });
+    if (this._busState === 'driving') {
+      const distLeft = DEST_BUS_STOP_X - this._busX;
 
-    const speed = this._rideElapsed > this._rideDuration - 2.5 ? 6.5 : 17.5;
-    this._scrollGroup.children.forEach((obj) => {
-      obj.position.z += speed * dt;
-      if (obj.position.z > 42) obj.position.z -= 90;
-    });
+      if (distLeft <= 0.12) {
+        this._busX = DEST_BUS_STOP_X;
+        this._bus.position.x = DEST_BUS_STOP_X;
+        this._busSpeed = 0;
+        this._busState = 'arrivedDest';
+        this._busRig.setDoors(true, true);
+        this._busRig.updateRouteDisplay('Endhaltestelle', destName, 1, false);
+        this._setEngineSound(false, 0);
+        this._sfx('door');
+        this.root.querySelector('#gs-skip-ride')?.classList.remove('show');
+        this._setObjective(this._tr(`📍 وصلت ${destName}! قم من مقعدك وانزل من الباص`, `📍 ${destName} erreicht! Bitte aussteigen`, `📍 Arrived at ${destName}! Stand up & exit`));
+        this._toast(this._tr(`🚌 السائق: "Endhaltestelle ${destName} — schönen Tag!"`, `🚌 Fahrer: "Endhaltestelle ${destName}!"`, `🚌 Driver: "Final stop ${destName}!"`));
+      } else {
+        const targetSpeed = distLeft < 24 ? Math.max(1.6, distLeft * 0.56) : 13.5;
+        braking = targetSpeed < this._busSpeed - 0.25;
+        const accel = braking ? 4.5 : 2.6;
+        this._busSpeed += (targetSpeed - this._busSpeed) * Math.min(1, dt * accel);
+        busDeltaX = this._busSpeed * dt;
+        this._busX += busDeltaX;
+        this._bus.position.x = this._busX;
+        this._setEngineSound(true, this._busSpeed);
 
-    // Authentic German Ticket Inspection (Fahrkartenkontrolle) mid-ride
-    if (!this._inspectorTriggered && this._rideElapsed >= 4.2 && this._rideElapsed < 9.5) {
-      this._inspectorTriggered = true;
-      this._sfx('stop');
-      this.root.querySelector('#gs-inspect-bar')?.classList.add('show');
-    }
+        const progress = Math.min(1, Math.max(0, (this._busX - HOME_BUS_STOP_X) / (DEST_BUS_STOP_X - HOME_BUS_STOP_X)));
 
-    if (this._rideElapsed >= this._rideDuration - 3 && !this._stopPressed) {
-      this.root.querySelector('#gs-inspect-bar')?.classList.remove('show');
-      const banner = this.root?.querySelector('#gs-bus-banner');
-      if (banner) {
-        banner.textContent =
-          this.destination === 'work'
-            ? 'NÄCHSTE HALTESTELLE: TECHNOVA IT ▸ STOP!'
-            : 'NÄCHSTE HALTESTELLE: BERUFSSCHULE ▸ STOP!';
+        if (!this._passedHbf && this._busX >= 72) {
+          this._passedHbf = true;
+          this._busRig.updateRouteDisplay('Hauptbahnhof', destName, progress, this._stopRequested);
+        }
+
+        if (!this._inspectorStarted && this._busX >= 48 && this._seatedSeat) {
+          this._inspectorStarted = true;
+          this._busRig.startInspectorWalk(this._seatedSeat.lx);
+          this._toast(this._tr('👮 مفتّش التذاكر قادم بالممر: "Fahrkartenkontrolle, bitte!"', '👮 Kontrolleur kommt: "Die Fahrscheine, bitte!"', '👮 Inspector approaching: "Tickets please!"'));
+        }
+
+        if (!this._stopHintShown && this._busX >= 100) {
+          this._stopHintShown = true;
+          this._busRig.updateRouteDisplay('Nächster Halt', destName, progress, this._stopRequested);
+          this._toast(this._tr(`🔔 المحطة القادمة: ${destName} — اضغط زر STOP!`, `🔔 Nächster Halt: ${destName} — STOP drücken!`, `🔔 Next stop: ${destName} — press STOP!`));
+        }
+
+        if (!this._stopRequested && this._busX >= 134) {
+          this._stopRequested = true;
+          this._busRig.updateRouteDisplay('Nächster Halt', destName, progress, true);
+        }
       }
     }
 
-    if (this._rideElapsed >= this._rideDuration) {
-      this._finishBusRide();
+    this._busRig.update(busDeltaX, dt, {
+      braking: braking || this._busState === 'arrivedDest',
+      hazards: this._busState === 'arrivedDest' || (DEST_BUS_STOP_X - this._busX < 18),
+      night,
+      speed: this._busSpeed,
+      playerSeatLz: this._seatedSeat ? this._seatedSeat.lz : 0
+    });
+
+    if (this._seatedSeat) {
+      const t = performance.now() * 0.001;
+      const vib = this._busSpeed > 0.5 ? Math.sin(t * 16) * 0.005 : 0;
+      const sx = this._busX + this._seatedSeat.lx + 0.08;
+      const sz = BUS_LANE_Z + this._seatedSeat.lz;
+      this._playerPos.set(sx, 0.34 + 1.24 + vib, sz);
+      this._camera.position.copy(this._playerPos);
+      this._camera.rotation.y = this._busYaw;
+      this._camera.rotation.x = this._busPitch;
     }
+
+    this._checkInteractables();
   }
 
   destroy() {
@@ -2427,10 +2521,21 @@ export class GermanStreetScene {
       this._unbind();
       this._unbind = null;
     }
+    if (this._engineOsc) {
+      try { this._engineOsc.stop(); } catch {}
+      try { this._engineOsc.disconnect(); } catch {}
+      this._engineOsc = null;
+    }
+    if (this._engineGain) {
+      try { this._engineGain.disconnect(); } catch {}
+      this._engineGain = null;
+    }
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._busRig?.dispose();
+    this._busRig = null;
     this._traffic?.dispose();
     this._traffic = null;
     this._pedestrians?.dispose();
@@ -2459,7 +2564,7 @@ export class GermanStreetScene {
     this._textures.forEach((t) => t?.dispose());
     this._textures = [];
     this._lampGlowMats = [];
-    this._busStraps = [];
+    this._transitCars = [];
     if (this._renderer) {
       this._renderer.dispose();
       this._renderer.forceContextLoss();
