@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   createWoodTexture,
   createPlasterTexture,
@@ -8,6 +8,7 @@ import {
 } from '../assets/ProceduralTextures.js';
 import { WindowBackdrop } from './WindowBackdrop.js';
 import { audioModule } from '../world/AudioModule.js';
+import { timeSystem } from '../systems/TimeSystem.js';
 
 const PI = Math.PI;
 const H = 2.8;
@@ -37,10 +38,13 @@ export class ApartmentModule {
     this.windowOpen = false;
     this.lampOn = true;
     this.fridgeOpen = false;
+    this.frontDoorOpen = false;
 
     this._frontDoorPivot = null;
     this._frontDoorAngle = 0;
     this._frontDoorTarget = 0;
+    this._stairPreviewGroup = null;
+    this._stairWinMat = null;
 
     this._windowTargetAngle = 0;
     this._windowAngle = 0;
@@ -54,6 +58,7 @@ export class ApartmentModule {
     this._buildFlur();
     this._buildLifeDetails();
     this._buildLights();
+    this._buildStairwellPreview();
     this._mergeStatics();
 
     // Backdrop خارجي وراء النافذة (منظر الشارع)
@@ -301,28 +306,38 @@ export class ApartmentModule {
 
     this._addBox(new THREE.PlaneGeometry(7.2, 7.4), M.ceiling, [0, H, 0.1], [PI / 2, 0, 0], false, false);
 
+    // Side outer walls
     this._addBox(box(0.14, H, 7.2), M.wall, [-3.45, H / 2, 0.1]);
     this._addBox(box(0.14, H, 7.2), M.wall, [3.45, H / 2, 0.1]);
-    this._addBox(box(7.04, H, 0.14), M.wall, [0, H / 2, 3.65]);
 
+    // South (+Z) wall with REAL doorway cutout at x in [-0.60, +0.30], y in [0, 2.10]
+    this._addBox(box(2.92, H, 0.14), M.wall, [-2.06, H / 2, 3.65]);
+    this._addBox(box(3.22, H, 0.14), M.wall, [1.91, H / 2, 3.65]);
+    this._addBox(box(0.90, H - 2.1, 0.14), M.wall, [-0.15, 2.45, 3.65]);
+
+    // North (-Z) wall with window opening
     this._addBox(box(2.65, H, 0.16), M.wall, [-2.12, H / 2, -3.45]);
     this._addBox(box(2.65, H, 0.16), M.wall, [2.12, H / 2, -3.45]);
     this._addBox(box(1.6, 1.05, 0.16), M.wall, [0, 0.525, -3.45]);
     this._addBox(box(1.6, 0.45, 0.16), M.wall, [0, 2.575, -3.45]);
 
+    // Kitchen divider
     this._addBox(box(0.14, H, 1.6), M.wall, [0.8, H / 2, 0.7]);
     this._addBox(box(0.14, H, 0.8), M.wall, [0.8, H / 2, 3.2]);
     this._addBox(box(0.14, 0.65, 1.3), M.wall, [0.8, 2.475, 2.15]);
 
+    // Bathroom divider
     this._addBox(box(2.4, H, 0.14), M.wall, [-2.2, H / 2, 0.65]);
     this._addBox(box(0.14, H, 1.4), M.wall, [-1.05, H / 2, 1.35]);
     this._addBox(box(0.14, H, 0.5), M.wall, [-1.05, H / 2, 3.35]);
     this._addBox(box(0.14, 0.65, 1.2), M.wall, [-1.05, 2.475, 2.5]);
 
+    // Static obstacles (south wall split around doorway so player can walk out when door opens!)
     this._addObstacle(-3.6, -3.28, -3.6, 3.8);
     this._addObstacle(3.28, 3.6, -3.6, 3.8);
     this._addObstacle(-3.6, 3.6, -3.6, -3.28);
-    this._addObstacle(-3.6, 3.6, 3.48, 3.8);
+    this._addObstacle(-3.6, -0.64, 3.48, 3.8);
+    this._addObstacle(0.34, 3.6, 3.48, 3.8);
     this._addObstacle(0.7, 0.9, -0.1, 1.5);
     this._addObstacle(0.7, 0.9, 2.8, 3.6);
     this._addObstacle(-3.5, -1.0, 0.55, 0.75);
@@ -335,11 +350,12 @@ export class ApartmentModule {
     skirt(-3.365, -1.325, 0.03, 4.09);
     skirt(3.365, 0.105, 0.03, 6.95);
 
-    // Front door with frame + hinged leaf
+    // Front door with full-depth frame jambs + hinged leaf
     const dx = -0.15;
     const dz = 3.545;
-    this._put(box(1.0, 0.06, 0.1), M.trim, dx, 2.13, dz);
-    [-0.48, 0.48].forEach((s) => this._put(box(0.06, 2.1, 0.1), M.trim, dx + s, 1.05, dz));
+    this._put(box(1.02, 0.07, 0.24), M.trim, dx, 2.13, 3.64);
+    [-0.48, 0.48].forEach((s) => this._put(box(0.06, 2.12, 0.24), M.trim, dx + s, 1.06, 3.64));
+    this._put(box(0.92, 0.014, 0.2), M.chrome, dx, 0.007, 3.64, this.group, null, false, true);
 
     this._frontDoorPivot = new THREE.Group();
     this._frontDoorPivot.position.set(dx - 0.45, 0, dz);
@@ -375,6 +391,165 @@ export class ApartmentModule {
     this._put(box(0.04, sh, 0.04), M.trim, 0.74, 0, 0, this._windowSash);
     this._put(box(sw - 0.08, sh - 0.08, 0.01), M.glass, 0.74, 0, 0, this._windowSash, null, false, false);
     this._put(box(0.02, 0.11, 0.03), M.chrome, sw - 0.1, -0.05, 0.04, this._windowSash);
+  }
+
+  /**
+   * Real 1:1 connected German Treppenhaus (1. OG landing + descending stairs)
+   * right outside the open apartment doorway. Auto-culled when door is shut!
+   */
+  _buildStairwellPreview() {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
+    const g = new THREE.Group();
+    g.name = 'stairwell-portal-preview';
+    g.userData.dynamic = true;
+    g.visible = false;
+    this.group.add(g);
+    this._stairPreviewGroup = g;
+
+    const cx = -0.15;
+    const z0 = 3.72;
+    const halfW = 1.2;
+    const W = halfW * 2;
+    const landDepth = 1.5;
+    const zTop = z0 + landDepth; // 5.22
+    const stepRise = 0.175;
+    const stepRun = 0.27;
+    const stepsPerFlight = 8;
+    const flightRise = stepRise * stepsPerFlight; // 1.40
+    const flightRun = stepRun * stepsPerFlight;   // 2.16
+    const flightLen = Math.hypot(flightRise, flightRun);
+    const slope = Math.atan2(flightRise, flightRun);
+    const zMid0 = zTop + flightRun; // 7.38
+    const zMid1 = zMid0 + 1.0;      // 8.38
+
+    const plasterTex = this._trackTex(createPlasterTexture('#e9e4d8', 3, 3));
+    const greenTex = this._trackTex(createPlasterTexture('#75816f', 2, 2));
+    const terrazzoTex = this._canvasTex(256, 256, (ctx, w, h) => {
+      ctx.fillStyle = '#b9b6ae';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 650; i++) {
+        ctx.fillStyle = ['#8f8c85', '#d6d3cc', '#6f6c66', '#a39f97'][i % 4];
+        ctx.globalAlpha = 0.55;
+        const s = 1 + (i % 3);
+        ctx.fillRect((i * 53) % w, (i * 97) % h, s, s);
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = '#6e6b64';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(1, 1, w - 2, h - 2);
+    }, true);
+    terrazzoTex.repeat.set(2, 5);
+
+    const mWall = S({ map: plasterTex, roughness: 0.94 });
+    const mWain = S({ map: greenTex, roughness: 0.82 });
+    const mTrim = S({ color: '#f1ede4', roughness: 0.55 });
+    const mCeil = S({ color: '#f3f1ea', roughness: 0.96 });
+    const mFloor = S({ map: terrazzoTex, roughness: 0.55 });
+    const mStep = S({ map: terrazzoTex, color: '#dcd9d2', roughness: 0.6 });
+    const mNosing = S({ color: '#3b404c', roughness: 0.35, metalness: 0.7 });
+    const mRail = S({ color: '#2c3140', roughness: 0.32, metalness: 0.75 });
+    const mMat = S({ color: '#2f3a4a', roughness: 0.95 });
+
+    this._stairWinMat = S({
+      color: '#d8e6f6',
+      emissive: '#9fc1e8',
+      emissiveIntensity: 0.58,
+      roughness: 0.35
+    });
+
+    const addP = (geo, mat, x, y, z, rx = 0, ry = 0) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.rotation.set(rx, ry, 0);
+      g.add(m);
+      return m;
+    };
+
+    // 1. OG Landing + Zwischenpodest floors
+    addP(box(W, 0.12, landDepth + 0.08), mFloor, cx, -0.06, (z0 + zTop) / 2);
+    addP(box(W, 0.12, 1.05), mFloor, cx, -flightRise - 0.06, (zMid0 + zMid1) / 2);
+    addP(box(0.92, 0.02, 0.52), mMat, cx, 0.012, z0 + 0.42);
+
+    // Side & far enclosure walls
+    const totalDepth = 6.2;
+    const zCenter = z0 + totalDepth / 2;
+    addP(box(0.14, 5.8, totalDepth), mWall, cx - halfW - 0.07, 0.1, zCenter);
+    addP(box(0.14, 5.8, totalDepth), mWall, cx + halfW + 0.07, 0.1, zCenter);
+    addP(box(W + 0.3, 5.4, 0.14), mWall, cx, -0.6, z0 + totalDepth);
+
+    // Olive-green wainscoting along landing & podest
+    [-1, 1].forEach((s) => {
+      addP(box(0.02, 1.05, landDepth), mWain, cx + s * (halfW - 0.012), 0.525, (z0 + zTop) / 2);
+      addP(box(0.035, 0.045, landDepth), mTrim, cx + s * (halfW - 0.018), 1.07, (z0 + zTop) / 2);
+      addP(box(0.02, 1.05, 1.0), mWain, cx + s * (halfW - 0.012), -flightRise + 0.525, (zMid0 + zMid1) / 2);
+      addP(box(0.035, 0.045, 1.0), mTrim, cx + s * (halfW - 0.018), -flightRise + 1.07, (zMid0 + zMid1) / 2);
+    });
+
+    // Descending 1st flight (8 real terrazzo steps with nosings)
+    for (let i = 0; i < stepsPerFlight; i++) {
+      const zc = zTop + (i + 0.5) * stepRun;
+      const topY = -(i + 1) * stepRise;
+      const sh = stepRise + 0.02;
+      addP(box(W, sh, stepRun + 0.01), mStep, cx, topY - sh / 2, zc);
+      addP(box(W, 0.012, 0.05), mNosing, cx, topY + 0.003, zc - stepRun / 2 + 0.025);
+    }
+
+    // First 4 steps of 2nd flight continuing down into depth
+    for (let i = 0; i < 4; i++) {
+      const zc = zMid1 + (i + 0.5) * stepRun;
+      const topY = -flightRise - (i + 1) * stepRise;
+      const sh = stepRise + 0.02;
+      addP(box(W, sh, stepRun + 0.01), mStep, cx, topY - sh / 2, zc);
+      addP(box(W, 0.012, 0.05), mNosing, cx, topY + 0.003, zc - stepRun / 2 + 0.025);
+    }
+
+    // Handrails (landing + sloped flight)
+    [-1, 1].forEach((s) => {
+      const rxPos = cx + s * (halfW - 0.06);
+      addP(box(0.045, 0.05, landDepth - 0.15), mRail, rxPos, 0.95, (z0 + zTop) / 2);
+      addP(box(0.045, 0.05, flightLen + 0.25), mRail, rxPos, -flightRise / 2 + 0.95, zTop + flightRun / 2, slope, 0);
+    });
+
+    // Ceilings (landing + sloped over flight + podest)
+    addP(box(W + 0.2, 0.1, landDepth + 0.2), mCeil, cx, H + 0.05, (z0 + zTop) / 2);
+    addP(box(W + 0.2, 0.1, flightLen + 0.2), mCeil, cx, H - flightRise / 2 + 0.05, zTop + flightRun / 2, slope, 0);
+    addP(box(W + 0.2, 0.1, 2.2), mCeil, cx, H - flightRise + 0.05, zMid0 + 1.0);
+
+    // 1. OG Floor Sign on right wall (matches StairwellScene right wall when looking down stairs!)
+    const signTex = this._canvasTex(256, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#1e3a8a';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(6, 6, w - 12, h - 12);
+      ctx.fillStyle = '#1e3a8a';
+      ctx.font = 'bold 64px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('1. OG', w / 2, h / 2 + 4);
+    });
+    addP(
+      new THREE.PlaneGeometry(0.34, 0.17),
+      new THREE.MeshBasicMaterial({ map: signTex }),
+      cx - halfW + 0.015, 2.0, z0 + 0.85, 0, PI / 2
+    );
+
+    // Frosted Stairwell Windows on left wall (+X in apartment = -X in stairwell)
+    const addWin = (y, z) => {
+      addP(box(0.06, 1.5, 1.1), mTrim, cx + halfW - 0.03, y, z);
+      addP(new THREE.PlaneGeometry(0.94, 1.34), this._stairWinMat, cx + halfW - 0.065, y, z, 0, -PI / 2);
+      addP(box(0.03, 1.34, 0.05), mTrim, cx + halfW - 0.08, y, z);
+    };
+    addWin(1.75, z0 + 0.75);
+    addWin(0.35, zMid0 + 0.45);
+
+    // Warm Treppenhaus ceiling dome lamp + light
+    const domeMat = S({ color: '#fff7e0', emissive: '#ffe4b0', emissiveIntensity: 1.05, roughness: 0.35 });
+    addP(cyl(0.16, 0.18, 0.05, 16), mTrim, cx, H - 0.03, z0 + 0.78);
+    addP(new THREE.SphereGeometry(0.13, 14, 10, 0, PI * 2, PI / 2, PI / 2), domeMat, cx, H - 0.06, z0 + 0.78);
+    const hallLight = new THREE.PointLight('#ffe6b8', 1.25, 8.5, 1.8);
+    hallLight.position.set(cx, H - 0.36, z0 + 0.78);
+    g.add(hallLight);
   }
 
   _buildMainRoom() {
@@ -749,8 +924,7 @@ export class ApartmentModule {
   }
 
   _mergeStatics() {
-    const merge = BufferGeometryUtils.mergeGeometries || BufferGeometryUtils.mergeBufferGeometries;
-    if (typeof merge !== 'function') return;
+    if (typeof mergeGeometries !== 'function') return;
     this.group.updateMatrixWorld(true);
 
     const buckets = new Map();
@@ -773,7 +947,7 @@ export class ApartmentModule {
         g.applyMatrix4(m.matrixWorld);
         return g;
       });
-      const merged = merge(geos, false);
+      const merged = mergeGeometries(geos, false);
       geos.forEach((g) => g.dispose());
       if (!merged) return;
       b.meshes.forEach((m) => {
@@ -799,7 +973,7 @@ export class ApartmentModule {
       { id: 'shower', icon: '🚿', key: 'interact.shower', fallback: 'الاستحمام', x: -2.4, z: 1.3, radius: 1.25 },
       { id: 'toilet', icon: '🚽', key: 'interact.toilet', fallback: 'المرحاض', x: -2.75, z: 2.35, radius: 1.2 },
       { id: 'sink', icon: '🪥', key: 'interact.sink', fallback: 'تفريش الأسنان', x: -1.65, z: 3.2, radius: 1.3 },
-      { id: 'door', icon: '🚪', key: 'interact.door', fallback: 'الخروج (Berufsschule)', x: -0.15, z: 3.15, radius: 1.25 }
+      { id: 'door', icon: '🚪', key: 'interact.door', fallback: 'فتح باب الشقة', x: -0.15, z: 3.18, radius: 1.3 }
     ];
   }
 
@@ -821,9 +995,8 @@ export class ApartmentModule {
       const now = ctx.currentTime;
 
       if (open) {
-        // Wood creak (low sawtooth, pitch drop)
         const osc = ctx.createOscillator();
- osc.type = 'sawtooth';
+        osc.type = 'sawtooth';
         osc.frequency.setValueAtTime(200, now);
         osc.frequency.exponentialRampToValueAtTime(115, now + 0.35);
         const filt = ctx.createBiquadFilter();
@@ -839,7 +1012,6 @@ export class ApartmentModule {
         osc.start(now);
         osc.stop(now + 0.42);
 
-        // Air whoosh
         const bufSize = Math.floor(ctx.sampleRate * 0.5);
         const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
         const data = buf.getChannelData(0);
@@ -860,7 +1032,6 @@ export class ApartmentModule {
         src.start(now + 0.04);
         src.stop(now + 0.6);
       } else {
-        // Low thud
         const osc = ctx.createOscillator();
         osc.type = 'sine';
         osc.frequency.setValueAtTime(150, now);
@@ -874,7 +1045,6 @@ export class ApartmentModule {
         osc.start(now);
         osc.stop(now + 0.2);
 
-        // Wood clack
         const bufSize = Math.floor(ctx.sampleRate * 0.14);
         const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
         const data = buf.getChannelData(0);
@@ -895,7 +1065,9 @@ export class ApartmentModule {
         src.start(now);
         src.stop(now + 0.18);
       }
-    } catch (e) {}
+    } catch {
+      // Ignore audio errors
+    }
   }
 
   toggleLamp() {
@@ -911,8 +1083,22 @@ export class ApartmentModule {
     return this.fridgeOpen;
   }
 
-  setFrontDoorOpen(open = true) {
-    this._frontDoorTarget = open ? 1.35 : 0;
+  setFrontDoorOpen(open = true, instant = false) {
+    this.frontDoorOpen = Boolean(open);
+    this._frontDoorTarget = this.frontDoorOpen ? 1.42 : 0;
+    if (instant) {
+      this._frontDoorAngle = this._frontDoorTarget;
+      if (this._frontDoorPivot) this._frontDoorPivot.rotation.y = this._frontDoorAngle;
+    }
+    if (this._stairPreviewGroup && (this.frontDoorOpen || this._frontDoorAngle > 0.01)) {
+      this._stairPreviewGroup.visible = true;
+    }
+  }
+
+  toggleFrontDoor() {
+    this.setFrontDoorOpen(!this.frontDoorOpen);
+    this._playWindowSound(this.frontDoorOpen);
+    return this.frontDoorOpen;
   }
 
   update(dt = 0.016) {
@@ -920,6 +1106,16 @@ export class ApartmentModule {
       const k = Math.min(1, dt * 6.5);
       this._frontDoorAngle += (this._frontDoorTarget - this._frontDoorAngle) * k;
       this._frontDoorPivot.rotation.y = this._frontDoorAngle;
+    }
+    if (this._stairPreviewGroup) {
+      const show = this._frontDoorAngle > 0.015 || this._frontDoorTarget > 0.015;
+      this._stairPreviewGroup.visible = show;
+      if (show && this._stairWinMat) {
+        const hour = timeSystem.getNormalizedDayTime() * 24;
+        const isNight = hour < 6 || hour >= 20.5;
+        this._stairWinMat.emissiveIntensity = isNight ? 0.12 : 0.6;
+        this._stairWinMat.color.set(isNight ? '#334155' : '#d8e6f6');
+      }
     }
     if (this._windowSash) {
       const k = Math.min(1, dt * 4.5);
@@ -929,10 +1125,26 @@ export class ApartmentModule {
   }
 
   canMoveTo(x, z, radius = 0.34) {
-    for (const o of this.obstacles) {
-      if (x + radius > o.minX && x - radius < o.maxX && z + radius > o.minZ && z - radius < o.maxZ) {
+    // Closed front door blocks exit
+    if (!this.frontDoorOpen || this._frontDoorAngle < 0.65) {
+      if (x + radius > -0.64 && x - radius < 0.34 && z + radius > 3.46 && z - radius < 3.8) {
         return false;
       }
+    }
+
+    // Smooth lateral clearance while walking through the open doorway
+    const inDoorway = this.frontDoorOpen && x > -0.62 && x < 0.32 && z > 3.15;
+    const r = inDoorway ? 0.2 : radius;
+
+    for (const o of this.obstacles) {
+      if (x + r > o.minX && x - r < o.maxX && z + r > o.minZ && z - r < o.maxZ) {
+        return false;
+      }
+    }
+
+    // Keep player inside the stairwell landing preview bounds until handoff triggers
+    if (z > 3.72) {
+      if (x < -1.1 || x > 0.8 || z > 5.05) return false;
     }
     return true;
   }
