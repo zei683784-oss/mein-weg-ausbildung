@@ -7,14 +7,13 @@ import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
 import { AtmosphereModule } from '../world/AtmosphereModule.js';
+import { StreetLivingTraffic, createUpgradedBus42 } from '../world/StreetLivingTraffic.js';
+import { StreetPedestrians } from '../world/StreetPedestrians.js';
 import {
   createAsphaltTexture,
   createSidewalkTexture,
   createBikeLaneTexture,
   createCurbTexture,
-  createStorefrontWindowTexture,
-  createBusSeatTexture,
-  createBusFloorTexture,
   createPutzTexture,
   createRoofTileTexture
 } from '../world/GermanWorldTextures.js';
@@ -36,11 +35,14 @@ export class GermanStreetScene {
     this._colliders = [];
     this._scrollGroup = null;
     this._busStraps = [];
+    this._busRig = null;
     this._bus = null;
-    this._busDoors = [];
-    this._busWheels = [];
     this._busState = 'hidden';
     this._busX = -46;
+
+    // Living street managers
+    this._traffic = null;
+    this._pedestrians = null;
 
     // Ground materials for dynamic rain wetness
     this._asphaltMat = null;
@@ -50,9 +52,13 @@ export class GermanStreetScene {
     this._wetColorRoad = new THREE.Color('#9aa6b8');
     this._wetColorWalk = new THREE.Color('#b4bcc8');
 
-    this._ampelGreen = true;
+    // Authentic German 4-phase Ampel (pedGreen -> redYellow -> carGreen -> carYellow)
+    this._ampelPhase = 'pedGreen';
     this._ampelTimer = 0;
+    this._ampelRequested = false;
+    this._ampelGreen = true; // true = pedestrians GREEN
     this._jaywalkWarned = false;
+
     this._boughtCoffee = false;
     this._boughtDoener = false;
     this._boughtMed = false;
@@ -61,10 +67,13 @@ export class GermanStreetScene {
     this._checkedBank = false;
     this._checkedMail = false;
 
+    // Bus ride & Ticket Inspector (Fahrkartenkontrolle)
     this._rideElapsed = 0;
-    this._rideDuration = 13;
+    this._rideDuration = 14;
     this._stopPressed = false;
     this._rideDone = false;
+    this._inspectorTriggered = false;
+    this._inspectorChecked = false;
     this._busYaw = -0.62;
     this._busPitch = -0.04;
 
@@ -166,6 +175,19 @@ export class GermanStreetScene {
       } else if (type === 'buy') {
         tone(740, 0.08, 0.08, 'sine', 0);
         tone(988, 0.14, 0.09, 'sine', 0.08);
+      } else if (type === 'greet') {
+        tone(587, 0.08, 0.07, 'sine', 0);
+        tone(784, 0.12, 0.07, 'sine', 0.07);
+      } else if (type === 'horn') {
+        // Dual-tone German car horn (400Hz + 500Hz)
+        tone(400, 0.34, 0.11, 'sawtooth', 0);
+        tone(505, 0.34, 0.1, 'sawtooth', 0);
+      } else if (type === 'bell') {
+        // Classic metallic German bicycle bell (Kling-Kling!)
+        tone(2280, 0.14, 0.09, 'sine', 0);
+        tone(3420, 0.12, 0.05, 'sine', 0);
+        tone(2280, 0.16, 0.09, 'sine', 0.13);
+        tone(3420, 0.14, 0.05, 'sine', 0.13);
       } else if (type === 'warn') {
         tone(320, 0.16, 0.09, 'sawtooth', 0);
         tone(250, 0.2, 0.09, 'sawtooth', 0.15);
@@ -269,9 +291,9 @@ export class GermanStreetScene {
         top: calc(58px + env(safe-area-inset-top, 0px));
         left: 50%;
         transform: translateX(-50%);
-        z-index: 9;
-        background: rgba(15, 23, 42, 0.92);
-        border: 1px solid rgba(56, 189, 248, 0.5);
+        z-index: 15;
+        background: rgba(15, 23, 42, 0.94);
+        border: 1px solid rgba(56, 189, 248, 0.55);
         color: #f8fafc;
         padding: 8px 16px;
         border-radius: 999px;
@@ -281,6 +303,9 @@ export class GermanStreetScene {
         transition: opacity 0.25s ease;
         pointer-events: none;
         white-space: nowrap;
+        max-width: 92vw;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .gs-toast.show { opacity: 1; }
 
@@ -413,7 +438,6 @@ export class GermanStreetScene {
         color: #020617;
       }
 
-      /* Sparkasse ATM Modal */
       .gs-atm-card {
         width: min(390px, 94vw);
         background: linear-gradient(155deg, #18080c, #0f172a);
@@ -464,6 +488,34 @@ export class GermanStreetScene {
         letter-spacing: 0.03em;
         box-shadow: 0 0 18px rgba(245, 158, 11, 0.3);
         white-space: nowrap;
+      }
+      .gs-inspect-bar {
+        position: absolute;
+        top: calc(64px + env(safe-area-inset-top, 0px));
+        left: 50%;
+        transform: translateX(-50%);
+        display: none;
+        align-items: center;
+        gap: 10px;
+        background: rgba(15, 23, 42, 0.94);
+        border: 2px solid #38bdf8;
+        padding: 9px 14px;
+        border-radius: 14px;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.55);
+        pointer-events: auto !important;
+        white-space: nowrap;
+      }
+      .gs-inspect-bar.show { display: flex; }
+      .gs-inspect-btn {
+        background: linear-gradient(135deg, #22c55e, #16a34a);
+        color: #022c22;
+        border: none;
+        border-radius: 9px;
+        padding: 7px 12px;
+        font-size: 0.8rem;
+        font-weight: 900;
+        cursor: pointer;
+        pointer-events: auto !important;
       }
       .gs-bus-bottom {
         position: absolute;
@@ -571,7 +623,6 @@ export class GermanStreetScene {
         </div>
       </div>
 
-      <!-- Sparkasse 24h ATM Modal -->
       <div class="gs-modal" id="gs-atm-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
         <div class="gs-atm-card">
           <div class="gs-atm-head">
@@ -588,6 +639,10 @@ export class GermanStreetScene {
       <div class="gs-bus-ui" id="gs-bus-ui">
         <div class="gs-bus-banner" id="gs-bus-banner">
           LINIE 42 ▸ ${this.destination === 'work' ? 'TECHNOVA IT-PARK' : 'BERUFSSCHULE IT'}
+        </div>
+        <div class="gs-inspect-bar" id="gs-inspect-bar" dir="${isRtl ? 'rtl' : 'ltr'}">
+          <span style="font-size:0.8rem; font-weight:700;">👮 ${this._tr('Fahrkartenkontrolle! أظهر التذكرة:', 'Fahrkartenkontrolle! Ticket bitte:', 'Ticket Inspection!')}</span>
+          <button type="button" class="gs-inspect-btn" id="gs-inspect-btn">🎫 ${this._tr('عرض Deutschlandticket', 'Ticket zeigen', 'Show Ticket')}</button>
         </div>
         <div class="gs-bus-bottom">
           <button type="button" class="gs-skip-btn" id="gs-skip-ride">
@@ -624,7 +679,7 @@ export class GermanStreetScene {
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
   }
 
   _updateHudStats() {
@@ -675,14 +730,16 @@ export class GermanStreetScene {
       }
     }
 
-    // Dynamic Bus 42 collision when visible on the road
     if (this._bus && this._bus.visible) {
       const bx = this._bus.position.x;
       const bz = this._bus.position.z;
-      if (x + r > bx - 4.95 && x - r < bx + 4.95 && z + r > bz - 1.3 && z - r < bz + 1.3) {
+      if (x + r > bx - 5.05 && x - r < bx + 5.05 && z + r > bz - 1.32 && z - r < bz + 1.32) {
         return false;
       }
     }
+
+    if (this._traffic?.isBlocked(x, z, r)) return false;
+
     return true;
   }
 
@@ -699,6 +756,85 @@ export class GermanStreetScene {
     }
     this._textures.push(t);
     return t;
+  }
+
+  _makeBakeryWindowTex() {
+    return this._canvasTex(512, 256, (ctx, w, h) => {
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#3a2210');
+      bg.addColorStop(1, '#1d1007');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Warm bakery interior shelf display
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(16, 18, w * 0.65, h - 36);
+      ctx.fillStyle = '#78350f';
+      for (let r = 0; r < 3; r++) {
+        const y = 70 + r * 54;
+        ctx.fillRect(24, y, w * 0.62, 7);
+        for (let i = 0; i < 6; i++) {
+          ctx.fillStyle = i % 2 === 0 ? '#b45309' : '#d97706';
+          ctx.beginPath();
+          ctx.ellipse(54 + i * 48, y - 10, 17, 10, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#78350f';
+      }
+
+      // Entrance glass door on right side
+      const dx = w * 0.72;
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(dx, 14, w - dx - 16, h - 18);
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(dx + 10, 26, w - dx - 36, h * 0.56);
+      ctx.fillStyle = '#4ade80';
+      ctx.fillRect(dx + 24, 58, 56, 20);
+      ctx.fillStyle = '#052e16';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('OFFEN', dx + 52, 73);
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillRect(dx + 14, h * 0.54, 6, 36);
+
+      // Diagonal glass reflection
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.beginPath();
+      ctx.moveTo(40, 0);
+      ctx.lineTo(130, 0);
+      ctx.lineTo(60, h);
+      ctx.lineTo(-10, h);
+      ctx.closePath();
+      ctx.fill();
+    });
+  }
+
+  _makeBusSeatTex() {
+    return this._canvasTex(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(0, 0, w, h);
+      const cols = ['#38bdf8', '#facc15', '#ef4444', '#60a5fa'];
+      for (let i = 0; i < 48; i++) {
+        ctx.fillStyle = cols[i % cols.length];
+        ctx.globalAlpha = 0.55;
+        const x = ((i * 29) % w);
+        const y = ((i * 47) % h);
+        ctx.fillRect(x, y, 9, 4);
+        ctx.fillRect((x + 14) % w, (y + 8) % h, 4, 9);
+      }
+      ctx.globalAlpha = 1;
+    }, 2, 2);
+  }
+
+  _makeBusFloorTex() {
+    return this._canvasTex(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 240; i++) {
+        ctx.fillStyle = i % 3 === 0 ? '#64748b' : '#1e293b';
+        ctx.fillRect((i * 37) % w, (i * 53) % h, 3, 3);
+      }
+    }, 4, 12);
   }
 
   _init3D() {
@@ -730,7 +866,6 @@ export class GermanStreetScene {
     this._renderer.toneMappingExposure = dp === 'night' ? 0.95 : 1.1;
     wrap.appendChild(this._renderer.domElement);
 
-    // Mount FPSHands and tuck them slightly lower so they sit naturally while walking
     const camBefore = new Set(this._camera.children);
     const sceneBefore = new Set(this._scene.children);
     this._hands = new FPSHandsModule(this._camera, this._scene);
@@ -776,7 +911,11 @@ export class GermanStreetScene {
     this._build3DBus();
     this._buildBusCabinScene(isNight || isSunset);
 
-    // Register static collider for Pfandautomat (x = -1, z = 5.5)
+    // Phase 2: Living German Traffic (Cars, DHL, Polizei, Cyclists) & Pedestrians (with Rain Umbrellas!)
+    this._traffic = new StreetLivingTraffic(this._streetGroup, this._textures);
+    this._pedestrians = new StreetPedestrians(this._streetGroup);
+
+    // Static collider for Pfandautomat (x = -1, z = 5.5)
     this._addBoxCollider(-1.62, -0.38, 5.02, 6.0);
 
     AtmosphereModule.tryAttach(this._scene);
@@ -813,6 +952,15 @@ export class GermanStreetScene {
     }
     dashes.instanceMatrix.needsUpdate = true;
     this._streetGroup.add(dashes);
+
+    // White German vehicle stop lines (Haltelinien) on both sides of crosswalk
+    const stopEast = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.8), dashMat);
+    stopEast.rotation.x = -Math.PI / 2;
+    stopEast.position.set(-0.45, 0.014, -0.1);
+    const stopWest = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.8), dashMat);
+    stopWest.rotation.x = -Math.PI / 2;
+    stopWest.position.set(4.45, 0.014, -4.1);
+    this._streetGroup.add(stopEast, stopWest);
 
     this._sidewalkMat = new THREE.MeshStandardMaterial({
       map: paveTex,
@@ -947,8 +1095,7 @@ export class GermanStreetScene {
     );
     surround.position.set(0, 1.25, 0);
 
-    const bakeryTex = createStorefrontWindowTexture('bakery');
-    this._textures.push(bakeryTex);
+    const bakeryTex = this._makeBakeryWindowTex();
     const shopWin = new THREE.Mesh(
       new THREE.PlaneGeometry(4.24, 2.12),
       new THREE.MeshStandardMaterial({
@@ -998,52 +1145,150 @@ export class GermanStreetScene {
     this._streetGroup.add(g);
   }
 
+  _makeAmpelmaennchenTex(color, walking) {
+    return this._canvasTex(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#090d14';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = color;
+      // Head + iconic German Ampelmännchen hat
+      ctx.fillRect(46, 20, 36, 7);
+      ctx.beginPath();
+      ctx.arc(64, 35, 11, 0, Math.PI * 2);
+      ctx.fill();
+      // Torso
+      ctx.fillRect(54, 48, 20, 32);
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = color;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      if (walking) {
+        // Walking stride
+        ctx.moveTo(54, 54); ctx.lineTo(34, 68);
+        ctx.moveTo(74, 54); ctx.lineTo(94, 66);
+        ctx.moveTo(58, 78); ctx.lineTo(42, 108);
+        ctx.moveTo(70, 78); ctx.lineTo(88, 108);
+      } else {
+        // Standing halt
+        ctx.moveTo(54, 56); ctx.lineTo(30, 56);
+        ctx.moveTo(74, 56); ctx.lineTo(98, 56);
+        ctx.moveTo(58, 78); ctx.lineTo(54, 108);
+        ctx.moveTo(70, 78); ctx.lineTo(74, 108);
+      }
+      ctx.stroke();
+    });
+  }
+
   _buildTrafficLight() {
     const g = new THREE.Group();
     g.position.set(3.6, 0.14, 2.05);
     this._addCircleCollider(3.6, 2.05, 0.24);
 
-    const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.07, 3.3, 12),
-      new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.4, roughness: 0.45 })
-    );
-    pole.position.y = 1.65;
-    const box = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.68, 0.26),
-      new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5 })
-    );
-    box.position.y = 2.85;
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.4, roughness: 0.45 });
+    const housingMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5 });
 
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 3.65, 12), poleMat);
+    pole.position.y = 1.825;
+
+    // 1. Pedestrian Ampelmännchen housing (faces sidewalk +Z and road -Z)
+    const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.64, 0.24), housingMat);
+    pedBox.position.set(0, 2.65, 0.12);
+
+    const redManTex = this._makeAmpelmaennchenTex('#ef4444', false);
+    const grnManTex = this._makeAmpelmaennchenTex('#22c55e', true);
     this._ampelRedMat = new THREE.MeshStandardMaterial({
-      color: '#ef4444',
+      map: redManTex,
       emissive: '#ef4444',
-      emissiveIntensity: 0.1
+      emissiveMap: redManTex,
+      emissiveIntensity: 0.08
     });
     this._ampelGreenMat = new THREE.MeshStandardMaterial({
-      color: '#22c55e',
+      map: grnManTex,
       emissive: '#22c55e',
-      emissiveIntensity: 1.5
+      emissiveMap: grnManTex,
+      emissiveIntensity: 1.8
     });
 
-    const redLamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), this._ampelRedMat);
-    redLamp.position.set(-0.14, 3.0, 0);
-    const greenLamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), this._ampelGreenMat);
-    greenLamp.position.set(-0.14, 2.7, 0);
+    const pedRedFace = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), this._ampelRedMat);
+    pedRedFace.position.set(0, 2.8, 0.245);
+    const pedGrnFace = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), this._ampelGreenMat);
+    pedGrnFace.position.set(0, 2.5, 0.245);
 
+    // 2. Vehicle 3-light signal (Rot / Gelb / Grün) facing approaching cars (-X)
+    const carBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.92, 0.28), housingMat);
+    carBox.position.set(-0.18, 3.25, -0.05);
+
+    this._carRedMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.8 });
+    this._carYelMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#fb923c', emissiveIntensity: 0.05 });
+    this._carGrnMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 0.05 });
+
+    const carRed = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carRedMat);
+    carRed.position.set(-0.3, 3.52, -0.05);
+    const carYel = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carYelMat);
+    carYel.position.set(-0.3, 3.25, -0.05);
+    const carGrn = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carGrnMat);
+    carGrn.position.set(-0.3, 2.98, -0.05);
+
+    // Interactive German Yellow Push-Button Box (Bitte warten!)
     const pushBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.22, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.45 })
+      new THREE.BoxGeometry(0.15, 0.24, 0.13),
+      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.42 })
     );
-    pushBox.position.set(0, 1.15, 0.08);
+    pushBox.position.set(0, 1.15, 0.1);
+    this._waitLightMat = new THREE.MeshStandardMaterial({
+      color: '#fef08a',
+      emissive: '#fb923c',
+      emissiveIntensity: 0.05
+    });
+    const waitStrip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 0.02), this._waitLightMat);
+    waitStrip.position.set(0, 1.2, 0.17);
 
-    g.add(pole, box, redLamp, greenLamp, pushBox);
+    g.add(pole, pedBox, pedRedFace, pedGrnFace, carBox, carRed, carYel, carGrn, pushBox, waitStrip);
     this._streetGroup.add(g);
+  }
+
+  _updateAmpel(dt) {
+    this._ampelTimer += dt;
+    const durations = {
+      pedGreen: 7.5,
+      redYellow: 1.4,
+      carGreen: this._ampelRequested ? 1.8 : 8.0,
+      carYellow: 1.5
+    };
+
+    if (this._ampelTimer >= durations[this._ampelPhase]) {
+      this._ampelTimer = 0;
+      if (this._ampelPhase === 'pedGreen') {
+        this._ampelPhase = 'redYellow';
+      } else if (this._ampelPhase === 'redYellow') {
+        this._ampelPhase = 'carGreen';
+      } else if (this._ampelPhase === 'carGreen') {
+        this._ampelPhase = 'carYellow';
+      } else {
+        this._ampelPhase = 'pedGreen';
+        this._ampelRequested = false;
+      }
+    }
+
+    const p = this._ampelPhase;
+    this._ampelGreen = p === 'pedGreen';
+
+    if (this._ampelRedMat && this._ampelGreenMat) {
+      this._ampelRedMat.emissiveIntensity = this._ampelGreen ? 0.08 : 1.9;
+      this._ampelGreenMat.emissiveIntensity = this._ampelGreen ? 1.9 : 0.08;
+    }
+    if (this._carRedMat && this._carYelMat && this._carGrnMat) {
+      this._carRedMat.emissiveIntensity = (p === 'pedGreen' || p === 'redYellow') ? 1.9 : 0.05;
+      this._carYelMat.emissiveIntensity = (p === 'redYellow' || p === 'carYellow') ? 1.9 : 0.05;
+      this._carGrnMat.emissiveIntensity = p === 'carGreen' ? 1.9 : 0.05;
+    }
+    if (this._waitLightMat) {
+      this._waitLightMat.emissiveIntensity = this._ampelRequested ? 2.2 : 0.05;
+    }
   }
 
   _buildBusStop() {
     const g = new THREE.Group();
     g.position.set(11.2, 0.14, 4.95);
-    // Shelter back wall & H-sign pole collisions
     this._addBoxCollider(9.45, 12.95, 5.15, 5.65);
     this._addCircleCollider(8.9, 3.35, 0.25);
 
@@ -1195,9 +1440,10 @@ export class GermanStreetScene {
       this._addCircleCollider(x + 3.5, -6.8, 0.38);
     });
 
-    // Parked German hatchback on far road edge + collider
+    // Parked German hatchback tucked neatly against far curb (z = -5.25) so westbound traffic flows freely at z = -3.15
     const car = new THREE.Group();
-    car.position.set(-12, 0, -4.4);
+    car.userData._newTree = true;
+    car.position.set(-12, 0, -5.25);
     const carMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.42 });
     const cBody = new THREE.Mesh(new RoundedBoxGeometry(3.8, 0.72, 1.65, 3, 0.12), carMat);
     cBody.position.y = 0.62;
@@ -1212,66 +1458,17 @@ export class GermanStreetScene {
     });
     car.add(cBody, cTop);
     this._streetGroup.add(car);
-    this._addBoxCollider(-14.0, -10.0, -5.3, -3.5);
+    this._addBoxCollider(-14.0, -10.0, -6.12, -4.38);
   }
 
   _build3DBus() {
-    const bus = new THREE.Group();
-    bus.position.set(-46, 0, -0.35);
-
-    const yellow = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.38, metalness: 0.15 });
-    const dark = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45 });
-    const winMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.4 });
-    const headLight = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef08a', emissiveIntensity: 1.8 });
-    const tailLight = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.4 });
-
-    const body = new THREE.Mesh(new RoundedBoxGeometry(9.6, 2.55, 2.35, 3, 0.16), yellow);
-    body.position.y = 1.62;
-    bus.add(body);
-
-    const sideWin = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.05, 2.38), winMat);
-    sideWin.position.set(-0.55, 2.02, 0);
-    const windShield = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.35, 2.1), winMat);
-    windShield.position.set(4.78, 1.95, 0);
-    bus.add(sideWin, windShield);
-
-    const ledTex = this._canvasTex(256, 48, (ctx, w, h) => {
-      ctx.fillStyle = '#090d16';
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#f59e0b';
-      ctx.font = 'bold 24px monospace';
-      ctx.fillText(this.destination === 'work' ? '42 TECHNOVA IT' : '42 BERUFSSCHULE', 10, 32);
+    this._busRig = createUpgradedBus42({
+      destination: this.destination,
+      texturesSink: this._textures
     });
-    const led = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 0.34), new THREE.MeshBasicMaterial({ map: ledTex }));
-    led.rotation.y = Math.PI / 2;
-    led.position.set(4.82, 2.66, 0);
-    bus.add(led);
-
-    [-0.78, 0.78].forEach((lz) => {
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.2, 0.34), headLight);
-      hl.position.set(4.8, 0.85, lz);
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.28), tailLight);
-      tl.position.set(-4.8, 1.0, lz);
-      bus.add(hl, tl);
-    });
-
-    const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.95, 0.08), winMat);
-    doorL.position.set(3.45, 1.45, 1.18);
-    const doorR = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.95, 0.08), winMat);
-    doorR.position.set(4.05, 1.45, 1.18);
-    this._busDoors = [doorL, doorR];
-    bus.add(doorL, doorR);
-
-    [[-3.0, 1.12], [-3.0, -1.12], [2.8, 1.12], [2.8, -1.12]].forEach(([wx, wz]) => {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.28, 18), dark);
-      wheel.rotation.x = Math.PI / 2;
-      wheel.position.set(wx, 0.46, wz);
-      this._busWheels.push(wheel);
-      bus.add(wheel);
-    });
-
-    this._bus = bus;
-    this._streetGroup.add(bus);
+    this._bus = this._busRig.group;
+    this._bus.position.set(-46, 0, -0.35);
+    this._streetGroup.add(this._bus);
   }
 
   _buildBusCabinScene(isDark) {
@@ -1279,9 +1476,8 @@ export class GermanStreetScene {
     this._cabinGroup.visible = false;
     this._scene.add(this._cabinGroup);
 
-    const floorTex = createBusFloorTexture();
-    const seatTex = createBusSeatTexture();
-    this._textures.push(floorTex, seatTex);
+    const floorTex = this._makeBusFloorTex();
+    const seatTex = this._makeBusSeatTex();
 
     const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.85 });
     const wallMat = new THREE.MeshStandardMaterial({ color: '#dce2ea', roughness: 0.6 });
@@ -1301,7 +1497,6 @@ export class GermanStreetScene {
       emissiveIntensity: 1.4
     });
 
-    // Cabin shell
     const floor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 8.6), floorMat);
     const ceiling = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.12, 8.6), wallMat);
     ceiling.position.set(0, 2.38, 0);
@@ -1309,16 +1504,14 @@ export class GermanStreetScene {
     lowerR.position.set(1.22, 0.48, 0);
     const lowerL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.96, 8.6), wallMat);
     lowerL.position.set(-1.22, 0.48, 0);
-    // Side tinted window panes & dark sills
     const winR = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 1.32), windowGlassMat);
     winR.rotation.y = -Math.PI / 2;
     winR.position.set(1.16, 1.62, 0);
     const sillR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 8.4), darkTrimMat);
     sillR.position.set(1.18, 0.97, 0);
-    // Front bulkhead behind driver
     const frontWall = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.15, 0.14), darkTrimMat);
     frontWall.position.set(0, 0.58, -4.25);
-    // Ceiling LED light strips
+
     [-0.65, 0.65].forEach((lx) => {
       const strip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 7.2), ledStripMat);
       strip.position.set(lx, 2.31, 0);
@@ -1326,7 +1519,6 @@ export class GermanStreetScene {
     });
     this._cabinGroup.add(floor, ceiling, lowerR, lowerL, winR, sillR, frontWall);
 
-    // Overhead horizontal yellow grab rails + hanging straps
     [-0.45, 0.45].forEach((rx) => {
       const topRail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 7.6, 8), poleMat);
       topRail.rotation.x = Math.PI / 2;
@@ -1345,7 +1537,6 @@ export class GermanStreetScene {
       this._cabinGroup.add(strapPivot);
     });
 
-    // Window mullions + vertical yellow poles
     [-3.2, -1.6, 0.0, 1.6, 3.2].forEach((z) => {
       [-1.2, 1.2].forEach((x) => {
         const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.4, 0.15), darkTrimMat);
@@ -1357,7 +1548,6 @@ export class GermanStreetScene {
       this._cabinGroup.add(pole);
     });
 
-    // Red STOP button box on vertical pole
     const stopBox = new THREE.Mesh(
       new THREE.BoxGeometry(0.08, 0.15, 0.08),
       new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.7 })
@@ -1365,7 +1555,6 @@ export class GermanStreetScene {
     stopBox.position.set(-0.28, 1.32, -1.6);
     this._cabinGroup.add(stopBox);
 
-    // Interior ceiling digital next-stop display
     const dispTex = this._canvasTex(512, 96, (ctx, w, h) => {
       ctx.fillStyle = '#090d16';
       ctx.fillRect(0, 0, w, h);
@@ -1385,7 +1574,6 @@ export class GermanStreetScene {
     dispFace.position.set(0, 2.1, -3.44);
     this._cabinGroup.add(dispBox, dispFace);
 
-    // Patterned German bus seats (right & left rows)
     const addSeatPair = (xPos, zPos) => {
       const sg = new THREE.Group();
       sg.position.set(xPos, 0, zPos);
@@ -1409,7 +1597,6 @@ export class GermanStreetScene {
     cabLight.position.set(0, 2.12, -0.8);
     this._cabinGroup.add(cabLight);
 
-    // Passing road + sidewalk strip outside right window
     const outRoad = new THREE.Mesh(
       new THREE.PlaneGeometry(9.5, 96),
       new THREE.MeshStandardMaterial({ color: '#3f454f', roughness: 0.9 })
@@ -1423,7 +1610,6 @@ export class GermanStreetScene {
     outWalk.position.set(6.5, -0.28, 0);
     this._cabinGroup.add(outRoad, outWalk);
 
-    // Realistic scrolling outside German Altbau street (far enough from glass for clean parallax)
     this._scrollGroup = new THREE.Group();
     this._cabinGroup.add(this._scrollGroup);
 
@@ -1459,7 +1645,6 @@ export class GermanStreetScene {
       roof.position.y = bH + 1.15;
       bGroup.add(body, roof);
 
-      // Windows facing bus (-X)
       for (let r = 0; r < 3; r++) {
         for (let c = -1; c <= 1; c++) {
           const wMesh = new THREE.Mesh(
@@ -1473,7 +1658,6 @@ export class GermanStreetScene {
       }
       this._scrollGroup.add(bGroup);
 
-      // Properly proportioned tree with brown trunk on sidewalk (marked _newTree so StreetClutter skips it)
       const tree = new THREE.Group();
       tree.userData._newTree = true;
       tree.position.set(6.1, -0.25, zPos + 2.2);
@@ -1486,7 +1670,6 @@ export class GermanStreetScene {
       tree.add(trunk, c1, c2);
       this._scrollGroup.add(tree);
 
-      // Streetlamp pole every other building
       if (i % 2 === 0) {
         const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 4.6, 8), lampPoleMat);
         lp.position.set(4.85, 2.05, zPos - 2.0);
@@ -1553,7 +1736,7 @@ export class GermanStreetScene {
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
       if (e.code === 'KeyE' && this._currentInteract && this.phase === 'street') {
-        this._triggerInteract(this._currentInteract.id);
+        this._triggerInteract(this._currentInteract);
       }
     };
     const onKeyUp = (e) => {
@@ -1571,7 +1754,7 @@ export class GermanStreetScene {
     window.addEventListener('resize', onResize);
 
     this.root.querySelector('#gs-interact-btn').addEventListener('click', () => {
-      if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
+      if (this._currentInteract) this._triggerInteract(this._currentInteract);
     });
 
     const scanBtn = this.root.querySelector('#gs-scan-btn');
@@ -1589,6 +1772,19 @@ export class GermanStreetScene {
       this.root.querySelector('#gs-atm-modal')?.classList.remove('open');
       this.phase = 'street';
       this._setHandsVisible(true);
+    });
+
+    // Ticket inspector verification during bus ride
+    this.root.querySelector('#gs-inspect-btn').addEventListener('click', () => {
+      if (this._inspectorChecked) return;
+      this._inspectorChecked = true;
+      this._sfx('scan');
+      this.root.querySelector('#gs-inspect-bar')?.classList.remove('show');
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      meta.ausbildungXp = (meta.ausbildungXp || 0) + 10;
+      const n = gameState.state.player.needs;
+      if (n) n.mood = Math.min(100, (n.mood || 70) + 6);
+      this._toast(this._tr('✅ المفتّش: "Danke, alles in Ordnung!" (+10 XP)', '✅ Kontrolleur: "Danke, gute Weiterfahrt!" (+10 XP)', '✅ Inspector: "All good, thank you!" (+10 XP)'));
     });
 
     const stopBtn = this.root.querySelector('#gs-stop-btn');
@@ -1684,69 +1880,56 @@ export class GermanStreetScene {
 
     const p = this._playerPos;
     const spots = [
-      // Near sidewalk shops & home
       {
         id: 'homeDoor',
-        x: -15.5,
-        z: 5.4,
-        r: 2.3,
+        x: -15.5, z: 5.4, r: 2.3,
         label: this._tr('🚪 افتح باب العمارة (رقم 14)', '🚪 Haustür Nr. 14 öffnen', '🚪 Open Building Door Nr. 14')
       },
       {
         id: 'mailbox',
-        x: -16.8,
-        z: 5.4,
-        r: 1.9,
+        x: -16.8, z: 5.4, r: 1.9,
         label: this._tr('📬 تفقد صندوق البريد', '📬 Briefkasten prüfen', '📬 Check Mailbox')
       },
       {
         id: 'bakery',
-        x: -5.2,
-        z: 5.3,
-        r: 2.6,
+        x: -5.2, z: 5.3, r: 2.6,
         label: this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)')
       },
       {
         id: 'spaeti',
-        x: -25.5,
-        z: 5.3,
-        r: 2.6,
+        x: -25.5, z: 5.3, r: 2.6,
         label: this._tr('🥤 Späti: مشروب بارد (-2 € + قنينة Pfand)', '🥤 Späti: Getränk (-2 € + Pfandflasche)', '🥤 Späti: Cold Drink (-2 € + Pfand)')
       },
       {
+        id: 'ampelBtn',
+        x: 3.6, z: 2.35, r: 1.8,
+        label: this._ampelGreen
+          ? this._tr('🟢 الإشارة خضراء — يمكنك العبور', '🟢 Ampel ist Grün!', '🟢 Green Light — Walk!')
+          : this._tr('🟡 اضغط زر عبور المشاة (Bitte warten)', '🟡 Ampel drücken (Bitte warten)', '🟡 Press Crosswalk Button')
+      },
+      {
         id: 'apotheke',
-        x: 7.5,
-        z: 5.3,
-        r: 2.3,
+        x: 7.5, z: 5.3, r: 2.3,
         label: this._tr('💊 صيدلية Apotheke: فيتامينات (-5 €)', '💊 Apotheke: Vitamine (-5 €)', '💊 Pharmacy: Vitamins (-5 €)')
       },
       {
         id: 'doener',
-        x: 19.2,
-        z: 5.3,
-        r: 2.6,
+        x: 19.2, z: 5.3, r: 2.6,
         label: this._tr('🥙 دونر كباب Döner (-6 €)', '🥙 Döner Kebab (-6 €)', '🥙 Döner Kebab (-6 €)')
       },
-      // Far sidewalk shops (across the street!)
       {
         id: 'sparkasse',
-        x: -19.8,
-        z: -9.5,
-        r: 2.8,
+        x: -19.8, z: -9.5, r: 2.8,
         label: this._tr('🏦 صراف Sparkasse (كشف حساب)', '🏦 Sparkasse Geldautomat', '🏦 Sparkasse ATM')
       },
       {
         id: 'cafe',
-        x: 0.6,
-        z: -9.5,
-        r: 2.7,
+        x: 0.6, z: -9.5, r: 2.7,
         label: this._tr('☕ مقهى Café: إسبريسو وكيك (-4,50 €)', '☕ Café am Markt: Espresso & Kuchen (-4,50 €)', '☕ Café: Espresso & Cake (-4.50 €)')
       },
       {
         id: 'edeka',
-        x: 10.8,
-        z: -9.5,
-        r: 2.9,
+        x: 10.8, z: -9.5, r: 2.9,
         label: this._tr('🛒 سوبرماركت EDEKA: وجبة وبقالة (-7 € + Pfand)', '🛒 EDEKA: Einkauf & Snack (-7 € + Pfand)', '🛒 EDEKA: Groceries (-7 € + Pfand)')
       }
     ];
@@ -1754,9 +1937,7 @@ export class GermanStreetScene {
     if (this.mode === 'morning') {
       spots.push({
         id: 'bus',
-        x: 11.2,
-        z: 3.6,
-        r: 3.4,
+        x: 11.2, z: 3.6, r: 3.4,
         label:
           this._busState === 'boarding'
             ? this._tr('🚌 الصعود للباص 42', '🚌 In Bus 42 einsteigen', '🚌 Board Bus 42')
@@ -1772,6 +1953,18 @@ export class GermanStreetScene {
       }
     }
 
+    // If not next to a building/bus spot, check nearby German pedestrian for greeting
+    if (!found && this._pedestrians) {
+      const npc = this._pedestrians.getNearbyNpc(p, 2.35);
+      if (npc) {
+        found = {
+          id: 'npcGreet',
+          npc,
+          label: this._tr(`👋 تحية ${npc.name} (Hallo!)`, `👋 ${npc.name} grüßen`, `👋 Greet ${npc.name}`)
+        };
+      }
+    }
+
     this._currentInteract = found;
     const btn = this.root?.querySelector('#gs-interact-btn');
     if (btn) {
@@ -1784,8 +1977,9 @@ export class GermanStreetScene {
     }
   }
 
-  _triggerInteract(id) {
-    if (this._homeDoorOpening) return;
+  _triggerInteract(target) {
+    if (this._homeDoorOpening || !target) return;
+    const id = target.id;
 
     if (id === 'homeDoor') {
       this._homeDoorOpening = true;
@@ -1801,6 +1995,30 @@ export class GermanStreetScene {
     }
 
     const n = gameState.state.player.needs;
+
+    if (id === 'ampelBtn') {
+      if (this._ampelGreen) {
+        this._toast(this._tr('🟢 الإشارة خضراء بالفعل — تفضل بالعبور!', '🟢 Es ist schon Grün!', '🟢 Already green!'));
+      } else {
+        this._ampelRequested = true;
+        this._sfx('buy');
+        this._toast(this._tr('🟡 Bitte warten — الإشارة رح تصير خضراء خلال لحظات', '🟡 Bitte warten — Signal kommt gleich!', '🟡 Signal requested — green coming up!'));
+      }
+      return;
+    }
+
+    if (id === 'npcGreet' && target.npc) {
+      const hour = timeSystem.getNormalizedDayTime() * 24;
+      const rain = this._scene?.userData?._weatherParams?.rain || 0;
+      const line = this._pedestrians.getGreetingLine(target.npc, { hour, rain, lang: this._lang() });
+      this._sfx('greet');
+      if (!target.npc.greeted) {
+        target.npc.greeted = true;
+        if (n) n.mood = Math.min(100, (n.mood || 70) + 4);
+      }
+      this._toast(line);
+      return;
+    }
 
     if (id === 'sparkasse') {
       this._openSparkasseAtm();
@@ -1936,6 +2154,8 @@ export class GermanStreetScene {
     this.phase = 'busRide';
     this._rideElapsed = 0;
     this._stopPressed = false;
+    this._inspectorTriggered = false;
+    this._inspectorChecked = false;
     this._busYaw = -0.62;
     this._busPitch = -0.04;
 
@@ -2034,7 +2254,6 @@ export class GermanStreetScene {
       const dx = (-sin * -normZ + cos * normX) * speed;
       const dz = (-cos * -normZ - sin * normX) * speed;
 
-      // Slide cleanly along X and Z with full obstacle collision
       const tryX = this._playerPos.x + dx;
       if (this._canMoveTo(tryX, this._playerPos.z)) {
         this._playerPos.x = tryX;
@@ -2049,21 +2268,15 @@ export class GermanStreetScene {
       this._walkBob = 0;
     }
 
-    // Smooth sidewalk curb height transition (0.14m on sidewalks, 0.0m on road)
+    // Smooth sidewalk curb height transition
     const onSidewalk = this._playerPos.z > 2.02 || this._playerPos.z < -6.22;
     const targetGround = onSidewalk ? 0.14 : 0.0;
     this._groundY += (targetGround - this._groundY) * Math.min(1, dt * 14);
     this._playerPos.y = 1.65 + this._groundY;
 
-    this._ampelTimer += dt;
-    if (this._ampelTimer > 7) {
-      this._ampelTimer = 0;
-      this._ampelGreen = !this._ampelGreen;
-      this._ampelRedMat.emissiveIntensity = this._ampelGreen ? 0.1 : 1.8;
-      this._ampelGreenMat.emissiveIntensity = this._ampelGreen ? 1.8 : 0.1;
-    }
+    // Update 4-phase German Ampel
+    this._updateAmpel(dt);
 
-    // Only warn for red-light jaywalking near the actual Zebrastreifen crosswalk (x ≈ 2.0)
     const atCrosswalk = Math.abs(this._playerPos.x - 2.0) < 4.5 && this._playerPos.z < 1.8 && this._playerPos.z > -6.0;
     if (!this._ampelGreen && atCrosswalk && !this._jaywalkWarned) {
       this._jaywalkWarned = true;
@@ -2072,13 +2285,19 @@ export class GermanStreetScene {
       setTimeout(() => { this._jaywalkWarned = false; }, 5000);
     }
 
+    // Update Upgraded Bus 42 arrival / boarding / departure
+    const rain = this._scene?.userData?._weatherParams?.rain || 0;
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const night = hour < 6.2 || hour > 19.0 ? 1 : hour > 17.5 ? (hour - 17.5) / 1.5 : 0;
+
+    let busDeltaX = 0;
     if (this._busState === 'approaching') {
       const targetX = 11.2;
       const dist = targetX - this._busX;
       const speed = Math.max(1.8, Math.min(10.5, dist * 0.7));
-      this._busX += speed * dt;
+      busDeltaX = speed * dt;
+      this._busX += busDeltaX;
       this._bus.position.x = this._busX;
-      this._busWheels.forEach((w) => { w.rotation.z -= speed * dt * 1.4; });
 
       if (this._busX >= targetX - 0.1) {
         this._busX = targetX;
@@ -2086,19 +2305,56 @@ export class GermanStreetScene {
         this._busState = 'boarding';
         this._drawDepartureBoard(0);
         this._sfx('door');
-        this._busDoors[0].position.x = 2.95;
-        this._busDoors[1].position.x = 4.55;
+        this._busRig?.setDoorsOpen(true);
         this._toast(this._tr('🚌 وصل الباص 42! اطلع امسح البطاقة', '🚌 Bus 42 ist da! Einsteigen!', '🚌 Bus 42 has arrived!'));
       }
     } else if (this._busState === 'departing') {
-      this._busX += 7.5 * dt;
+      busDeltaX = 7.5 * dt;
+      this._busX += busDeltaX;
       this._bus.position.x = this._busX;
-      this._busWheels.forEach((w) => { w.rotation.z -= 7.5 * dt * 1.4; });
       if (this._busX > 48) {
         this._busState = 'hidden';
         this._bus.visible = false;
       }
     }
+
+    this._busRig?.update(busDeltaX, dt, {
+      braking: this._busState === 'boarding' || (this._busState === 'approaching' && this._busX > 2),
+      hazards: this._busState === 'boarding' || (this._busState === 'approaching' && this._busX > 4),
+      night
+    });
+
+    // Update Living Traffic & Cyclists
+    const carLight =
+      this._ampelPhase === 'pedGreen' ? 'red'
+        : this._ampelPhase === 'redYellow' ? 'redYellow'
+          : this._ampelPhase === 'carYellow' ? 'yellow'
+            : 'green';
+
+    this._traffic?.update(dt, {
+      carLight,
+      playerPos: this._playerPos,
+      busX: this._busX,
+      busVisible: Boolean(this._bus && this._bus.visible),
+      rain,
+      night,
+      onHorn: () => {
+        this._sfx('horn');
+        this._toast(this._tr('🚗 بيب! انتبه عم تعبر قدّام السيارة!', '🚗 Hup! Vorsicht auf der Straße!', '🚗 Honk! Watch out for traffic!'));
+      },
+      onBell: () => {
+        this._sfx('bell');
+        this._toast(this._tr('🚲 ترن ترن! "Achtung, Radweg!" (هاد مسار بسكليت!)', '🚲 Klingeling! "Achtung, Radweg!"', '🚲 Ring-ring! "Watch out, bike lane!"'));
+      }
+    });
+
+    // Update Pedestrians (sidewalk walkers, crosswalk waiters, bus commuters & rain umbrellas)
+    this._pedestrians?.update(dt, {
+      pedGreen: this._ampelGreen,
+      rain,
+      busState: this._busState,
+      playerPos: this._playerPos
+    });
 
     const bobY = len > 0.08 && !this._homeDoorOpening ? Math.sin(this._walkBob) * 0.042 : 0;
     this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
@@ -2117,13 +2373,11 @@ export class GermanStreetScene {
   _updateBusRide(dt) {
     this._rideElapsed += dt;
 
-    // Gentle bus engine vibration + seated look-around
     this._camera.position.y = 1.44 + Math.sin(this._rideElapsed * 14) * 0.006;
     this._camera.position.x = 0.58 + Math.sin(this._rideElapsed * 2.1) * 0.012;
     this._camera.rotation.y = this._busYaw;
     this._camera.rotation.x = this._busPitch;
 
-    // Sway hanging overhead grab straps naturally
     const sway = Math.sin(this._rideElapsed * 3.2) * 0.14;
     this._busStraps.forEach((st, idx) => {
       st.rotation.z = sway * (idx % 2 === 0 ? 1 : 0.85);
@@ -2136,7 +2390,15 @@ export class GermanStreetScene {
       if (obj.position.z > 42) obj.position.z -= 90;
     });
 
+    // Authentic German Ticket Inspection (Fahrkartenkontrolle) mid-ride
+    if (!this._inspectorTriggered && this._rideElapsed >= 4.2 && this._rideElapsed < 9.5) {
+      this._inspectorTriggered = true;
+      this._sfx('stop');
+      this.root.querySelector('#gs-inspect-bar')?.classList.add('show');
+    }
+
     if (this._rideElapsed >= this._rideDuration - 3 && !this._stopPressed) {
+      this.root.querySelector('#gs-inspect-bar')?.classList.remove('show');
       const banner = this.root?.querySelector('#gs-bus-banner');
       if (banner) {
         banner.textContent =
@@ -2169,6 +2431,11 @@ export class GermanStreetScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._traffic?.dispose();
+    this._traffic = null;
+    this._pedestrians?.dispose();
+    this._pedestrians = null;
+
     if (this._scene?.userData?._weather) {
       try { this._scene.userData._weather.dispose(); } catch {}
     }
