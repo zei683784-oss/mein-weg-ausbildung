@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { LightingRig } from './LightingRig.js';
 import { ApartmentModule } from '../apartment/ApartmentModule.js';
 import { gameState } from '../core/GameState.js';
@@ -42,6 +41,7 @@ export class BedroomScene {
     this._lastPointer = { x: 0, y: 0 };
 
     this._activeInteractId = null;
+    this._lastInteractLabel = '';
     this._modalOpen = false;
     this._doorTransition = false;
     this._roomTemp = 20;
@@ -83,7 +83,7 @@ export class BedroomScene {
     const p = gameState.state.player;
     const pos = p.pos;
     if (pos && typeof pos.x === 'number' && typeof pos.z === 'number') {
-      if (this._apartment.canMoveTo(pos.x, pos.z, this._playerRadius)) {
+      if (pos.z < 3.4 && this._apartment.canMoveTo(pos.x, pos.z, this._playerRadius)) {
         this._playerRoot.position.set(pos.x, 0, pos.z);
       }
       if (typeof pos.yaw === 'number') this._camYaw = pos.yaw;
@@ -108,7 +108,7 @@ export class BedroomScene {
     if (!p) return;
     p.pos = {
       x: this._playerRoot.position.x,
-      z: this._playerRoot.position.z,
+      z: Math.min(3.15, this._playerRoot.position.z),
       yaw: this._camYaw,
       pitch: this._camPitch
     };
@@ -279,6 +279,22 @@ export class BedroomScene {
     }
   }
 
+  _crossfadeSwap(fn) {
+    const veil = document.createElement('div');
+    veil.style.cssText = `
+      position: fixed; inset: 0; z-index: 9999;
+      background: #0b0e13; opacity: 0; pointer-events: none;
+      transition: opacity 0.14s ease;
+    `;
+    document.body.appendChild(veil);
+    requestAnimationFrame(() => { veil.style.opacity = '0.65'; });
+    setTimeout(() => {
+      fn();
+      veil.style.opacity = '0';
+      setTimeout(() => veil.remove(), 180);
+    }, 140);
+  }
+
   _updateMovement(dt) {
     const needs = gameState.state.player?.needs;
     const lowEnergyFactor = (needs?.energy ?? 90) < 20 ? 0.58 : 1;
@@ -315,11 +331,29 @@ export class BedroomScene {
     } else {
       this._bobTime = 0;
     }
+
+    // Seamless GTA-style walk-through: stepping out the open apartment door onto the landing hands off to StairwellScene!
+    if (
+      this._apartment?.frontDoorOpen &&
+      !this._doorTransition &&
+      this._playerRoot.position.z > 4.05
+    ) {
+      this._doorTransition = true;
+      this._modalOpen = true;
+      this._moveInput.x = 0;
+      this._moveInput.y = 0;
+      const handedYaw = this._camYaw - Math.PI;
+      const handedPitch = this._camPitch;
+      this._crossfadeSwap(() => {
+        this._openStairwell('top', null, handedYaw, handedPitch);
+      });
+    }
   }
 
   _updateCamera() {
     const cx = THREE.MathUtils.clamp(this._playerRoot.position.x, -3.1, 3.1);
-    const cz = THREE.MathUtils.clamp(this._playerRoot.position.z, -3.0, 3.25);
+    const maxZ = this._apartment?.frontDoorOpen ? 4.85 : 3.25;
+    const cz = THREE.MathUtils.clamp(this._playerRoot.position.z, -3.0, maxZ);
     const bobOffset = this._bobTime > 0 ? Math.sin(this._bobTime) * 0.032 : 0;
 
     const needs = gameState.state.player?.needs;
@@ -354,16 +388,21 @@ export class BedroomScene {
       const score = dot * 2 - d / item.radius;
       if (score > bestScore) {
         bestScore = score;
-        best = {
-          ...item,
-          label: i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback
-        };
+        let label = i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback;
+        if (item.id === 'door') {
+          label = this._apartment.frontDoorOpen
+            ? '🚪 إغلاق باب الشقة'
+            : '🚪 فتح باب الشقة (للدرج)';
+        }
+        best = { ...item, label };
       }
     }
 
     const nextId = best ? best.id : null;
-    if (nextId !== this._activeInteractId) {
+    const nextLabel = best ? best.label : '';
+    if (nextId !== this._activeInteractId || nextLabel !== this._lastInteractLabel) {
       this._activeInteractId = nextId;
+      this._lastInteractLabel = nextLabel;
       eventBus.emit('interaction:available', best);
     }
   }
@@ -418,19 +457,29 @@ export class BedroomScene {
     }, 1000);
   }
 
-  _openStairwell(startAt, onBackToApartmentCb) {
+  _openStairwell(startAt, onBackToApartmentCb, initialYaw = null, initialPitch = null) {
     launchStairwell({
       startAt,
-      onBackToApartment: () => {
+      initialYaw,
+      initialPitch,
+      onBackToApartment: (ret = {}) => {
         this._modalOpen = false;
         this._doorTransition = false;
-        this._apartment?.setFrontDoorOpen?.(false);
+        // Place player right inside doorway walking into the apartment with door closing behind them!
+        this._playerRoot.position.set(-0.15, 0, 3.02);
+        this._camYaw = typeof ret.yaw === 'number' ? ret.yaw : 0;
+        this._camPitch = typeof ret.pitch === 'number' ? ret.pitch : -0.05;
+        this._apartment?.setFrontDoorOpen?.(true, true);
+        setTimeout(() => this._apartment?.setFrontDoorOpen?.(false), 180);
+        this._updateCamera();
         eventBus.emit('hud:refresh');
         if (typeof onBackToApartmentCb === 'function') onBackToApartmentCb();
       },
-      onReachStreet: () => {
-        this._apartment?.setFrontDoorOpen?.(false);
+      onReachStreet: (exitInfo = {}) => {
+        this._apartment?.setFrontDoorOpen?.(false, true);
         launchDoorCommute({
+          initialYaw: exitInfo.yaw,
+          initialPitch: exitInfo.pitch,
           onClose: (result = {}) => {
             if (result.worked) {
               this._dailyTasks.work = true;
@@ -554,16 +603,12 @@ export class BedroomScene {
 
     if (targetId === 'door') {
       if (this._doorTransition) return;
-      this._doorTransition = true;
-      this._modalOpen = true;
-      this._moveInput.x = 0;
-      this._moveInput.y = 0;
-
-      this._apartment?.setFrontDoorOpen?.(true);
-
-      setTimeout(() => {
-        this._openStairwell('top');
-      }, 650);
+      const isOpen = this._apartment.toggleFrontDoor();
+      if (isOpen) {
+        eventBus.emit('ui:toast', '🚪 الباب مفتوح — امشِ للخارج نحو الدرج');
+      } else {
+        eventBus.emit('ui:toast', '🚪 أغلقت باب الشقة');
+      }
     }
   }
 
@@ -622,7 +667,7 @@ export class BedroomScene {
     window.addEventListener('pointercancel', this._onPointerUp);
   }
 
-    update(dt = 0.016) {
+  update(dt = 0.016) {
     const safeDt = Math.min(dt, 0.05);
     this._apartment?.update?.(safeDt);
 
