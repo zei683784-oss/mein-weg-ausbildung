@@ -43,6 +43,7 @@ export class WeatherModule {
     this._rainSys = null;
     this._snowSys = null;
     this._rainSound = null;
+    this._rainFilter = null;
     this._rainSoundGain = null;
 
     this._initRain();
@@ -53,16 +54,54 @@ export class WeatherModule {
     this._rafId = requestAnimationFrame(this._tick);
   }
 
+  _getBusBounds() {
+    return this.scene.userData?._busBounds || null;
+  }
+
+  _isInsideBusBox(x, y, z, pad = 0.25) {
+    const b = this._getBusBounds();
+    if (b) {
+      const maxY = b.maxY ?? 3.25;
+      return (
+        y < maxY &&
+        x > b.minX - pad &&
+        x < b.maxX + pad &&
+        z > b.minZ - pad &&
+        z < b.maxZ + pad
+      );
+    }
+    if (this.scene.userData?._insideBus) {
+      return y < 3.2 && Math.abs(x) < 2.2 && Math.abs(z) < 5.0;
+    }
+    return false;
+  }
+
+  _isCameraInsideBus() {
+    if (this.scene.userData?._insideBus) return true;
+    const b = this._getBusBounds();
+    if (!b || !this._camera) return false;
+    const p = this._camera.position;
+    return (
+      p.y < (b.maxY ?? 3.25) &&
+      p.x > b.minX &&
+      p.x < b.maxX &&
+      p.z > b.minZ &&
+      p.z < b.maxZ
+    );
+  }
+
   _initRain() {
     const count = 1000;
     const geo = new THREE.BufferGeometry();
     const positions = new Float32Array(count * 6);
+    const lengths = new Float32Array(count);
 
     for (let i = 0; i < count; i++) {
       const x = (Math.random() - 0.5) * 32;
       const y = Math.random() * 16 + 1;
       const z = (Math.random() - 0.5) * 32;
-      const len = 0.65 + Math.random() * 0.35;
+      const len = 0.62 + Math.random() * 0.35;
+      lengths[i] = len;
 
       positions[i * 6] = x;
       positions[i * 6 + 1] = y;
@@ -85,7 +124,7 @@ export class WeatherModule {
     lines.visible = false;
     lines.renderOrder = 5;
 
-    this._rainSys = { lines, mat, positions, count, fallSpeed: 26 };
+    this._rainSys = { lines, mat, positions, lengths, count, fallSpeed: 26 };
     this.scene.add(lines);
   }
 
@@ -100,71 +139,65 @@ export class WeatherModule {
     }
 
     sys.lines.visible = true;
-    sys.mat.opacity = 0.65 * Math.min(1, intensity * 1.3);
+    sys.mat.opacity = 0.62 * Math.min(1, intensity * 1.3);
 
     this._ensureCamera();
     const cx = this._camera ? this._camera.position.x : 0;
     const cz = this._camera ? this._camera.position.z : 0;
-    const insideBus = Boolean(this.scene.userData?._insideBus);
+    const busBox = this._getBusBounds();
+    const legacyBus = Boolean(!busBox && this.scene.userData?._insideBus);
 
-    const pos = sys.positions;
-    const windX = insideBus ? 0 : -2.5 * intensity;
-    const windZ = insideBus ? 12.0 : 0.4 * intensity;
+    let windX = -2.5 * intensity;
+    let windZ = 0.4 * intensity;
+    if (busBox?.riding) {
+      // Rain streams diagonally past the bus windows along -X while driving
+      windX = -(busBox.speedX || 15) * 0.65;
+      windZ = 0.25 * intensity;
+    } else if (legacyBus) {
+      windX = 0;
+      windZ = 12.0;
+    }
+
     const fall = sys.fallSpeed * (0.7 + intensity * 0.5);
     const ddx = windX * dt;
     const ddy = fall * dt;
     const ddz = windZ * dt;
+    const slantX = windX * 0.026;
+    const slantZ = windZ * 0.026;
+
+    const pos = sys.positions;
+    const lens = sys.lengths;
 
     for (let i = 0; i < sys.count; i++) {
       const idx = i * 6;
+      const len = lens[i];
 
-      pos[idx] += ddx;
-      pos[idx + 1] -= ddy;
-      pos[idx + 2] += ddz;
-      pos[idx + 3] += ddx;
-      pos[idx + 4] -= ddy;
-      pos[idx + 5] += ddz;
+      let x = pos[idx] + ddx;
+      let y = pos[idx + 1] - ddy;
+      let z = pos[idx + 2] + ddz;
 
-      if (pos[idx + 1] < 0) {
-        const len = pos[idx + 1] - pos[idx + 4];
-        const newY = 16 + Math.random() * 4;
-        let newX = (Math.random() - 0.5) * 32 + cx;
-        const newZ = (Math.random() - 0.5) * 32 + cz;
-        // Keep every drop strictly outside the bus cabin windows
-        if (insideBus && Math.abs(newX) < 2.4) {
-          newX = newX >= 0 ? 2.4 + Math.random() * 10 : -2.4 - Math.random() * 10;
-        }
-        pos[idx] = newX;
-        pos[idx + 1] = newY;
-        pos[idx + 2] = newZ;
-        pos[idx + 3] = newX;
-        pos[idx + 4] = newY - len;
-        pos[idx + 5] = newZ;
+      // Wrap around camera volume
+      const dx = x - cx;
+      if (dx > 16) x -= 32;
+      else if (dx < -16) x += 32;
+
+      const dz = z - cz;
+      if (dz > 16) z -= 32;
+      else if (dz < -16) z += 32;
+
+      // Respawn drops that hit the ground OR hit the walkable bus roof/sides
+      if (y < 0 || this._isInsideBusBox(x, y, z, 0.3) || this._isInsideBusBox(x + slantX, y - len, z + slantZ, 0.3)) {
+        y = 15.5 + Math.random() * 4.5;
+        x = (Math.random() - 0.5) * 32 + cx;
+        z = (Math.random() - 0.5) * 32 + cz;
       }
 
-      if (insideBus && Math.abs(pos[idx]) < 2.4 && Math.abs(pos[idx + 2]) < 5.0) {
-        const shift = pos[idx] >= 0 ? 3.2 : -3.2;
-        pos[idx] += shift;
-        pos[idx + 3] += shift;
-      }
-
-      const dx = pos[idx] - cx;
-      if (dx > 16) {
-        pos[idx] -= 32;
-        pos[idx + 3] -= 32;
-      } else if (dx < -16) {
-        pos[idx] += 32;
-        pos[idx + 3] += 32;
-      }
-
-      const dz = pos[idx + 2] - cz;
-      if (dz > 16) {
-        pos[idx + 2] -= 32;
-        pos[idx + 5] -= 32;
-      } else if (dz < -16) {
-        pos[idx + 2] += 32;
-        pos[idx + 5] += 32;
-      }
+      pos[idx] = x;
+      pos[idx + 1] = y;
+      pos[idx + 2] = z;
+      pos[idx + 3] = x + slantX;
+      pos[idx + 4] = y - len;
+      pos[idx + 5] = z + slantZ;
     }
 
     sys.lines.geometry.attributes.position.needsUpdate = true;
@@ -234,39 +267,40 @@ export class WeatherModule {
     this._ensureCamera();
     const cx = this._camera ? this._camera.position.x : 0;
     const cz = this._camera ? this._camera.position.z : 0;
-    const insideBus = Boolean(this.scene.userData?._insideBus);
+    const busBox = this._getBusBounds();
+    const legacyBus = Boolean(!busBox && this.scene.userData?._insideBus);
 
     const t = performance.now() / 1000;
     const pos = sys.positions;
     const phases = sys.phases;
     const fall = sys.fallSpeed * (0.8 + intensity * 0.4);
+    const rideWindX = busBox?.riding ? -(busBox.speedX || 14) * 0.45 : 0;
 
     for (let i = 0; i < sys.count; i++) {
       const idx = i * 3;
       const phase = phases[i];
 
-      pos[idx + 1] -= fall * dt;
-      const drift = Math.sin(t * 1.5 + phase) * 0.6;
-      pos[idx] += drift * dt;
-      pos[idx + 2] += (insideBus ? 9.0 : Math.cos(t * 1.2 + phase * 0.7) * 0.4) * dt;
+      let x = pos[idx] + (Math.sin(t * 1.5 + phase) * 0.6 + rideWindX) * dt;
+      let y = pos[idx + 1] - fall * dt;
+      let z = pos[idx + 2] + (legacyBus ? 9.0 : Math.cos(t * 1.2 + phase * 0.7) * 0.4) * dt;
 
-      if (pos[idx + 1] < 0) {
-        pos[idx + 1] = 16 + Math.random() * 4;
-        pos[idx] = (Math.random() - 0.5) * 32 + cx;
-        pos[idx + 2] = (Math.random() - 0.5) * 32 + cz;
+      const dx = x - cx;
+      if (dx > 16) x -= 32;
+      else if (dx < -16) x += 32;
+
+      const dz = z - cz;
+      if (dz > 16) z -= 32;
+      else if (dz < -16) z += 32;
+
+      if (y < 0 || this._isInsideBusBox(x, y, z, 0.3)) {
+        y = 15.5 + Math.random() * 4.5;
+        x = (Math.random() - 0.5) * 32 + cx;
+        z = (Math.random() - 0.5) * 32 + cz;
       }
 
-      if (insideBus && Math.abs(pos[idx]) < 2.4 && Math.abs(pos[idx + 2]) < 5.0) {
-        pos[idx] = pos[idx] >= 0 ? 2.8 + Math.random() * 6 : -2.8 - Math.random() * 6;
-      }
-
-      const dx = pos[idx] - cx;
-      if (dx > 16) pos[idx] -= 32;
-      else if (dx < -16) pos[idx] += 32;
-
-      const dz = pos[idx + 2] - cz;
-      if (dz > 16) pos[idx + 2] -= 32;
-      else if (dz < -16) pos[idx + 2] += 32;
+      pos[idx] = x;
+      pos[idx + 1] = y;
+      pos[idx + 2] = z;
     }
 
     sys.points.geometry.attributes.position.needsUpdate = true;
@@ -305,10 +339,11 @@ export class WeatherModule {
     src.start();
 
     this._rainSound = src;
+    this._rainFilter = filter;
     this._rainSoundGain = gain;
   }
 
-  _updateRainSound() {
+  _updateRainSound(dt) {
     const intensity = this._cur.rain;
     if (intensity < 0.05) {
       if (this._rainSoundGain) this._rainSoundGain.gain.value = 0;
@@ -316,8 +351,14 @@ export class WeatherModule {
     }
     if (!this._rainSound) this._ensureRainSound();
     if (this._rainSoundGain) {
-      const muffle = this.scene.userData?._insideBus ? 0.45 : 1;
-      this._rainSoundGain.gain.value = 0.08 * intensity * muffle;
+      const inside = this._isCameraInsideBus();
+      const targetGain = 0.08 * intensity * (inside ? 0.38 : 1.0);
+      const targetFreq = inside ? 950 : 2400;
+      const k = Math.min(1, dt * 6);
+      this._rainSoundGain.gain.value += (targetGain - this._rainSoundGain.gain.value) * k;
+      if (this._rainFilter) {
+        this._rainFilter.frequency.value += (targetFreq - this._rainFilter.frequency.value) * k;
+      }
     }
   }
 
@@ -425,7 +466,7 @@ export class WeatherModule {
     this._publish();
     this._updateRain(dt);
     this._updateSnow(dt);
-    this._updateRainSound();
+    this._updateRainSound(dt);
 
     this._rafId = requestAnimationFrame(() => this._tick());
   }
@@ -442,6 +483,9 @@ export class WeatherModule {
     if (this._rainSound) {
       try { this._rainSound.stop(); } catch {}
       try { this._rainSound.disconnect(); } catch {}
+    }
+    if (this._rainFilter) {
+      try { this._rainFilter.disconnect(); } catch {}
     }
     if (this._rainSoundGain) {
       try { this._rainSoundGain.disconnect(); } catch {}
