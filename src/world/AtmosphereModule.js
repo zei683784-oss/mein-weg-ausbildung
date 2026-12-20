@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { timeSystem } from '../systems/TimeSystem.js';
+import { eventBus } from '../core/EventBus.js';
 import { StreetClutterModule } from './StreetClutterModule.js';
 import { WeatherModule } from './WeatherModule.js';
 
@@ -48,6 +49,8 @@ function lerpKeys(hour) {
 export class AtmosphereModule {
   constructor(scene) {
     this.scene = scene;
+    window.__atmosphere = this; // ✅ جديد لـ PfandModule
+
     this._disposed = false;
     this._lastUpdate = 0;
     this._clutterTried = false;
@@ -69,6 +72,15 @@ export class AtmosphereModule {
 
     this.scene.background = null;
     this._applyTime();
+
+    this._unsubTime = eventBus.on('time:tick', () => {
+      this._updateStreetClock();
+    });
+
+    this._clockInterval = setInterval(() => {
+      if (this._disposed) return;
+      this._updateStreetClock();
+    }, 400);
 
     this._tick = this._tick.bind(this);
     this._rafId = requestAnimationFrame(this._tick);
@@ -152,6 +164,7 @@ export class AtmosphereModule {
             col = mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.6));
           }
           gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
         }
       `
     });
@@ -348,6 +361,15 @@ export class AtmosphereModule {
     }
   }
 
+  _updateStreetClock() {
+    const root = document.querySelector('.gs-root');
+    if (!root) return;
+    const gsClock = root.querySelector('#gs-clock');
+    if (!gsClock) return;
+    const txt = `🕒 ${timeSystem.getFormattedTime()}`;
+    if (gsClock.textContent !== txt) gsClock.textContent = txt;
+  }
+
   _tick() {
     if (this._disposed) return;
 
@@ -377,6 +399,7 @@ export class AtmosphereModule {
         return;
       }
       this._applyTime();
+      this._updateStreetClock();
     }
 
     this._rafId = requestAnimationFrame(() => this._tick());
@@ -385,10 +408,19 @@ export class AtmosphereModule {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
+    if (window.__atmosphere === this) window.__atmosphere = null; // ✅ جديد
 
     if (this._rafId) {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
+    }
+    if (this._unsubTime) {
+      this._unsubTime();
+      this._unsubTime = null;
+    }
+    if (this._clockInterval) {
+      clearInterval(this._clockInterval);
+      this._clockInterval = null;
     }
 
     const disposeObj = (obj) => {
