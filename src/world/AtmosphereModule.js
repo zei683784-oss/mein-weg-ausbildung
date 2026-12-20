@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { timeSystem } from '../systems/TimeSystem.js';
+import { StreetClutterModule } from './StreetClutterModule.js';
 
 /* ==================================================================== */
-/*  Hour keyframes: sky top/horizon, sun color/intensity, hemi, fog,    */
-/*  night factor (0..1 => lamp/window/star strength)                    */
+/*  Hour keyframes                                                       */
 /* ==================================================================== */
 
 const HOUR_KEYS = [
@@ -17,7 +17,7 @@ const HOUR_KEYS = [
   { h: 18.6, top: '#5b4a80', hor: '#f38f52', sun: '#ff9d52', sunI: 0.90, hs: '#b9a9ba', hg: '#4a3f3c', hi: 0.70, fogN: 18, fogF: 64, night: 0.25 },
   { h: 19.8, top: '#34275c', hor: '#c96a5a', sun: '#e58a5e', sunI: 0.60, hs: '#80718e', hg: '#383031', hi: 0.50, fogN: 16, fogF: 58, night: 0.60 },
   { h: 21.0, top: '#0a0f22', hor: '#1a1e3d', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 0.95 },
-  { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 },
+  { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 }
 ];
 
 function lerpKeys(hour) {
@@ -44,7 +44,7 @@ function lerpKeys(hour) {
     hemiI: THREE.MathUtils.lerp(a.hi, b.hi, t),
     fogNear: THREE.MathUtils.lerp(a.fogN, b.fogN, t),
     fogFar: THREE.MathUtils.lerp(a.fogF, b.fogF, t),
-    night: THREE.MathUtils.lerp(a.night, b.night, t),
+    night: THREE.MathUtils.lerp(a.night, b.night, t)
   };
 }
 
@@ -55,6 +55,7 @@ export class AtmosphereModule {
     this.scene = scene;
     this._disposed = false;
     this._lastUpdate = 0;
+    this._clutterTried = false;
 
     this._rootEl = document.querySelector('.gs-root');
     this._sunLight = null;
@@ -70,7 +71,6 @@ export class AtmosphereModule {
     this._buildStars();
     this._buildLampLights();
 
-    // نخلي السما الجديدة هي المسيطرة (بدل background القديم الثابت)
     this.scene.background = null;
 
     this._applyTime();
@@ -84,7 +84,6 @@ export class AtmosphereModule {
     const prev = scene.userData?._atmosphere;
     if (prev && !prev._disposed) return prev;
 
-    // نشتغل على الشارع فقط: عنده ضباب بمدى بعيد (72)
     const fog = scene.fog;
     if (!fog || fog.far < 50) return null;
 
@@ -97,8 +96,6 @@ export class AtmosphereModule {
       return null;
     }
   }
-
-  /* ------------------------------------------------------------------ */
 
   _collectLights() {
     this.scene.traverse((o) => {
@@ -117,12 +114,11 @@ export class AtmosphereModule {
       const emHex = m.emissive ? m.emissive.getHex() : 0;
       const ei = typeof m.emissiveIntensity === 'number' ? m.emissiveIntensity : 0;
 
-      // نوافذ المباني الجديدة (f59e0b + 0.85) أو القديمة (facc15 + >0.5)
       const v2Win = emHex === 0xf59e0b && Math.abs(ei - 0.85) < 0.1;
       const legacyWin = emHex === 0xfacc15 && ei > 0.5;
 
       if (v2Win || legacyWin) winSet.add(m);
-      else if (emHex === 0xfde047) bulbSet.add(m); // لمبات أعمدة الإنارة
+      else if (emHex === 0xfde047) bulbSet.add(m);
     });
 
     this._windowMats = [...winSet].map((m) => {
@@ -144,7 +140,7 @@ export class AtmosphereModule {
       uniforms: {
         topColor: { value: new THREE.Color('#3d7ac9') },
         horizonColor: { value: new THREE.Color('#c8e0f5') },
-        bottomColor: { value: new THREE.Color('#7d8898') },
+        bottomColor: { value: new THREE.Color('#7d8898') }
       },
       vertexShader: `
         varying vec3 vPos;
@@ -168,7 +164,7 @@ export class AtmosphereModule {
           }
           gl_FragColor = vec4(col, 1.0);
         }
-      `,
+      `
     });
     this._skyMesh = new THREE.Mesh(geo, this._skyMat);
     this._skyMesh.renderOrder = -1000;
@@ -203,7 +199,7 @@ export class AtmosphereModule {
         depthWrite: false,
         fog: false,
         blending: THREE.AdditiveBlending,
-        opacity: 0.95,
+        opacity: 0.95
       })
     );
     this._sunSprite.scale.set(15, 15, 1);
@@ -217,7 +213,7 @@ export class AtmosphereModule {
         depthWrite: false,
         fog: false,
         blending: THREE.AdditiveBlending,
-        opacity: 0,
+        opacity: 0
       })
     );
     this._moonSprite.scale.set(8, 8, 1);
@@ -230,7 +226,7 @@ export class AtmosphereModule {
     const pos = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(0.08 + Math.random() * 0.88); // فوق الأفق
+      const phi = Math.acos(0.08 + Math.random() * 0.88);
       const r = 66;
       pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       pos[i * 3 + 1] = r * Math.cos(phi);
@@ -246,7 +242,7 @@ export class AtmosphereModule {
       transparent: true,
       opacity: 0,
       depthWrite: false,
-      fog: false,
+      fog: false
     });
 
     this._stars = new THREE.Points(geo, mat);
@@ -256,7 +252,7 @@ export class AtmosphereModule {
   }
 
   _buildLampLights() {
-    const xs = [-20, -9, 1, 14, 24]; // مواقع أعمدة الإنارة الأصلية
+    const xs = [-20, -9, 1, 14, 24];
     for (const x of xs) {
       const l = new THREE.PointLight('#ffe6b0', 0, 14, 1.7);
       l.position.set(x, 4.55, 1.35);
@@ -265,29 +261,24 @@ export class AtmosphereModule {
     }
   }
 
-  /* ------------------------------------------------------------------ */
-
   _applyTime() {
     if (this._disposed) return;
 
     const hour = timeSystem.getNormalizedDayTime() * 24;
     const k = lerpKeys(hour);
 
-    // Sky uniforms
     if (this._skyMat) {
       this._skyMat.uniforms.topColor.value.copy(k.top);
       this._skyMat.uniforms.horizonColor.value.copy(k.hor);
       this._skyMat.uniforms.bottomColor.value.copy(k.hor).multiplyScalar(0.55);
     }
 
-    // Fog
     if (this.scene.fog) {
       this.scene.fog.color.copy(k.hor);
       this.scene.fog.near = k.fogNear;
       this.scene.fog.far = k.fogFar;
     }
 
-    // Sun / Moon direction
     const sunPhase = ((hour - 6) / 12) * Math.PI;
     const elev = Math.sin(sunPhase);
     const azim = Math.cos(sunPhase);
@@ -300,10 +291,8 @@ export class AtmosphereModule {
       if (elev > 0.06) {
         dir = new THREE.Vector3(azim * 0.8, Math.max(elev, 0.18), 0.42).normalize();
       } else if (elev > -0.25) {
-        // شمس منخفضة (شفق)
         dir = new THREE.Vector3(azim * 0.8, 0.22, 0.42).normalize();
       } else {
-        // ضوء القمر
         dir = new THREE.Vector3(-azim * 0.55, 0.75, 0.35).normalize();
       }
       this._sunLight.position.copy(dir).multiplyScalar(60);
@@ -315,7 +304,6 @@ export class AtmosphereModule {
       this._hemiLight.intensity = k.hemiI;
     }
 
-    // Sun sprite
     if (this._sunSprite) {
       const sunDir = new THREE.Vector3(azim * 0.85, elev, 0.35).normalize();
       this._sunSprite.position.copy(sunDir).multiplyScalar(64);
@@ -324,7 +312,6 @@ export class AtmosphereModule {
       this._sunSprite.visible = dayVis > 0.02;
     }
 
-    // Moon sprite
     if (this._moonSprite) {
       const moonDir = new THREE.Vector3(-azim * 0.6, Math.max(0.35, -elev * 0.8), -0.4).normalize();
       this._moonSprite.position.copy(moonDir).multiplyScalar(64);
@@ -333,21 +320,18 @@ export class AtmosphereModule {
       this._moonSprite.visible = moonVis > 0.02;
     }
 
-    // Stars
     if (this._stars) {
       const so = THREE.MathUtils.smoothstep(k.night, 0.45, 0.9) * 0.9;
       this._stars.material.opacity = so;
       this._stars.visible = so > 0.02;
     }
 
-    // Window lights (fade smoothly by night factor)
     const night = k.night;
     for (const m of this._windowMats) {
       m.color.copy(m.userData._dayColor).lerp(m.userData._nightColor, night);
       m.emissiveIntensity = (m.userData._baseEmissiveI || 0.85) * night;
     }
 
-    // Street lamps
     for (const m of this._lampBulbMats) {
       m.emissiveIntensity = 0.15 + 1.9 * night;
     }
@@ -358,12 +342,21 @@ export class AtmosphereModule {
 
   _tick() {
     if (this._disposed) return;
+
+    if (!this._clutterTried) {
+      this._clutterTried = true;
+      try {
+        StreetClutterModule.attach(this.scene);
+      } catch (e) {
+        console.warn('[Atmosphere] StreetClutter attach failed', e);
+      }
+    }
+
     const now = performance.now();
 
     if (now - this._lastUpdate > 90) {
       this._lastUpdate = now;
 
-      // إذا اختفى جذر الشارع، نعتبر المشهد انتهى وننظف
       if (this._rootEl && !this._rootEl.isConnected) {
         this.dispose();
         return;
@@ -371,7 +364,7 @@ export class AtmosphereModule {
       this._applyTime();
     }
 
-    this._rafId = requestAnimationFrame(this._tick);
+    this._rafId = requestAnimationFrame(() => this._tick());
   }
 
   dispose() {
