@@ -1,118 +1,73 @@
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import {
+  createPlasterTexture,
+  createWoodTexture
+} from '../assets/ProceduralTextures.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
-import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
-import { AtmosphereModule } from '../world/AtmosphereModule.js';
-import { StreetLivingTraffic } from '../world/StreetLivingTraffic.js';
-import { StreetPedestrians } from '../world/StreetPedestrians.js';
-import { WalkableGermanBus } from './WalkableGermanBus.js';
-import {
-  createAsphaltTexture,
-  createSidewalkTexture,
-  createBikeLaneTexture,
-  createCurbTexture,
-  createPutzTexture,
-  createRoofTileTexture,
-  createShopSignTexture
-} from '../world/GermanWorldTextures.js';
 
-const HOME_BUS_STOP_X = 10.6;
-const DEST_BUS_STOP_X = 152.0;
-const BUS_LANE_Z = 0.62;
-const DEST_DOOR_X = 160.0;
-const DEST_DOOR_Z = 6.32;
+/* ==================================================================== */
+/*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
+/* ==================================================================== */
 
-export class GermanStreetScene {
+const HALF_W = 1.2;
+const EYE = 1.62;
+const STEP_RISE = 0.175;
+const STEP_RUN = 0.27;
+const STEPS_PER_FLIGHT = 8;
+const FLIGHT_RISE = STEP_RISE * STEPS_PER_FLIGHT;
+const FLIGHT_RUN = STEP_RUN * STEPS_PER_FLIGHT;
+const FLIGHT_LEN = Math.hypot(FLIGHT_RISE, FLIGHT_RUN);
+const SLOPE = Math.atan2(FLIGHT_RISE, FLIGHT_RUN);
+
+const TOP_Z = 2.2;
+const MID_Z0 = TOP_Z - FLIGHT_RUN;
+const MID_DEPTH = 1.0;
+const MID_Z1 = MID_Z0 - MID_DEPTH;
+const BOT_Z0 = MID_Z1 - FLIGHT_RUN;
+const GROUND_Y = -2 * FLIGHT_RISE;
+const CORRIDOR_END_Z = -5.15;
+const TOP_WALL_Z = 3.7;
+const CEIL_H = 2.8;
+
+function floorYAt(z) {
+  if (z >= TOP_Z) return 0;
+  if (z >= MID_Z0) return -FLIGHT_RISE * ((TOP_Z - z) / FLIGHT_RUN);
+  if (z >= MID_Z1) return -FLIGHT_RISE;
+  if (z >= BOT_Z0) return -FLIGHT_RISE - FLIGHT_RISE * ((MID_Z1 - z) / FLIGHT_RUN);
+  return GROUND_Y;
+}
+
+/* ==================================================================== */
+
+export class StairwellScene {
   constructor(options = {}) {
-    this.mode = options.mode || 'morning'; // 'morning' | 'return' | 'freewalk'
-    this.destination = options.destination || 'work';
-    this.onArrive = options.onArrive || (() => {});
-    this.onReturnHome = options.onReturnHome || (() => {});
+    this.startAt = options.startAt || 'top';
+    this.onBackToApartment = options.onBackToApartment || (() => {});
+    this.onReachStreet = options.onReachStreet || (() => {});
 
-    const nearHome = Boolean(options.spawnNearHome);
-
-    this.phase = 'street'; // 'street' | 'busRide' | 'modal'
     this._active = true;
     this._textures = [];
-    this._lampGlowMats = [];
-    this._colliders = [];
+    this._lamps = [];
 
-    // Walkable 3D Bus 42 state
-    this._busRig = null;
-    this._bus = null;
-    this._busState = 'hidden'; // 'approaching' | 'boarding' | 'driving' | 'arrivedDest' | 'returnUnload' | 'departing' | 'hidden'
-    this._busX = -46;
-    this._busSpeed = 0;
-    this._ticketScanned = false;
-    this._seatedSeat = null;
-    this._stopRequested = false;
-    this._inspectorStarted = false;
-    this._inspectorCleared = false;
-    this._passedHbf = false;
-    this._stopHintShown = false;
-    this._busYaw = -0.58;
-    this._busPitch = -0.04;
-
-    // Destination automatic sliding doors
-    this._destDoorL = null;
-    this._destDoorR = null;
-    this._destDoorOpen = 0;
-    this._enteringDest = false;
-    this._transitCars = [];
-
-    // Living street managers
-    this._traffic = null;
-    this._pedestrians = null;
-
-    // Ground materials for dynamic rain wetness
-    this._asphaltMat = null;
-    this._sidewalkMat = null;
-    this._radMat = null;
-    this._wetColorDry = new THREE.Color('#ffffff');
-    this._wetColorRoad = new THREE.Color('#9aa6b8');
-    this._wetColorWalk = new THREE.Color('#b4bcc8');
-
-    // Authentic German 4-phase Ampel
-    this._ampelPhase = 'pedGreen';
-    this._ampelTimer = 0;
-    this._ampelRequested = false;
-    this._ampelGreen = true;
-    this._jaywalkWarned = false;
-
-    this._boughtCoffee = false;
-    this._boughtDoener = false;
-    this._boughtMed = false;
-    this._boughtCafe = false;
-    this._boughtEdeka = false;
-    this._checkedBank = false;
-    this._checkedMail = false;
-
-    // Spawn player inside Bus 42 when returning from work/school to physically walk off onto the street!
-    if (this.mode === 'return' && !nearHome) {
-      this._playerPos = new THREE.Vector3(HOME_BUS_STOP_X + 1.2, 1.99, BUS_LANE_Z);
-      this._groundY = 0.34;
-      this._yaw = Math.PI; // Facing +Z toward the open bus door & sidewalk
-      this._pitch = -0.05;
-    } else {
-      this._playerPos = new THREE.Vector3(-15.5, 1.79, 4.15);
-      this._groundY = 0.14;
-      this._yaw = -Math.PI * 0.5;
-      this._pitch = -0.04;
-    }
+    this._playerPos =
+      this.startAt === 'bottom'
+        ? new THREE.Vector3(0, GROUND_Y, -4.25)
+        : new THREE.Vector3(0, 0, 2.8);
+    this._yaw = this.startAt === 'bottom' ? Math.PI : 0;
+    this._pitch = this.startAt === 'bottom' ? 0.08 : -0.16;
     this._walkBob = 0;
+    this._lastStepPhase = 0;
 
-    this._hands = null;
-    this._handsPivot = null;
-    this._handsRoot = null;
-
-    this._homeDoorPivot = null;
-    this._homeDoorAngle = 0;
-    this._homeDoorTarget = 0;
-    this._homeDoorOpening = false;
+    this._aptDoorPivot = null;
+    this._aptDoorAngle = 0;
+    this._aptDoorTarget = 0;
+    this._streetDoorPivot = null;
+    this._streetDoorAngle = 0;
+    this._streetDoorTarget = 0;
+    this._transitioning = false;
 
     this._joyPointerId = null;
     this._lookPointerId = null;
@@ -123,11 +78,11 @@ export class GermanStreetScene {
     this._currentInteract = null;
 
     this._audioCtx = null;
-    this._engineOsc = null;
-    this._engineGain = null;
     this._clock = new THREE.Clock();
     this._rafId = null;
-    this._unsubHud = null;
+
+    this._lastFloor = '';
+    this._lastClock = '';
 
     this._mount();
   }
@@ -152,104 +107,16 @@ export class GermanStreetScene {
     return l === 'de' ? de : l === 'en' ? en : ar;
   }
 
-  _dayPhase() {
-    if (this.mode === 'return') return 'sunset';
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    if (h >= 6 && h < 10) return 'morning';
-    if (h >= 10 && h < 17) return 'noon';
-    if (h >= 17 && h < 20) return 'sunset';
-    return 'night';
-  }
-
-  _ensureAudio() {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      return this._audioCtx;
-    } catch {
-      return null;
-    }
-  }
-
-  _setEngineSound(active, speed = 0) {
-    if (!active) {
-      if (this._engineGain && this._audioCtx) {
-        this._engineGain.gain.setTargetAtTime(0.0001, this._audioCtx.currentTime, 0.2);
-      }
-      return;
-    }
-    const ctx = this._ensureAudio();
-    if (!ctx) return;
-    if (!this._engineOsc) {
-      try {
-        const osc = ctx.createOscillator();
-        const filt = ctx.createBiquadFilter();
-        const gain = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.value = 46;
-        filt.type = 'lowpass';
-        filt.frequency.value = 145;
-        gain.gain.value = 0.0001;
-        osc.connect(filt).connect(gain).connect(ctx.destination);
-        osc.start();
-        this._engineOsc = osc;
-        this._engineGain = gain;
-      } catch {
-        return;
-      }
-    }
-    const now = ctx.currentTime;
-    const targetFreq = 44 + Math.min(16, speed) * 2.4;
-    const targetGain = 0.022 + Math.min(1, speed / 12) * 0.025;
-    this._engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.15);
-    this._engineGain.gain.setTargetAtTime(targetGain, now, 0.18);
-  }
-
   _sfx(type) {
     try {
-      const ctx = this._ensureAudio();
-      if (!ctx) return;
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!this._audioCtx) this._audioCtx = new Ctx();
+      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
+      const ctx = this._audioCtx;
       const now = ctx.currentTime;
 
-      const tone = (freq, dur, gainVal = 0.08, wave = 'sine', delay = 0) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = wave;
-        osc.frequency.setValueAtTime(freq, now + delay);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(gainVal, now + delay + 0.015);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(now + delay);
-        osc.stop(now + delay + dur + 0.02);
-      };
-
-      if (type === 'scan') {
-        tone(1046, 0.09, 0.11, 'sine', 0);
-        tone(1568, 0.16, 0.11, 'sine', 0.09);
-      } else if (type === 'stop') {
-        tone(880, 0.14, 0.12, 'triangle', 0);
-        tone(660, 0.24, 0.11, 'triangle', 0.14);
-      } else if (type === 'buy') {
-        tone(740, 0.08, 0.08, 'sine', 0);
-        tone(988, 0.14, 0.09, 'sine', 0.08);
-      } else if (type === 'greet') {
-        tone(587, 0.08, 0.07, 'sine', 0);
-        tone(784, 0.12, 0.07, 'sine', 0.07);
-      } else if (type === 'horn') {
-        tone(400, 0.34, 0.11, 'sawtooth', 0);
-        tone(505, 0.34, 0.1, 'sawtooth', 0);
-      } else if (type === 'bell') {
-        tone(2280, 0.14, 0.09, 'sine', 0);
-        tone(3420, 0.12, 0.05, 'sine', 0);
-        tone(2280, 0.16, 0.09, 'sine', 0.13);
-        tone(3420, 0.14, 0.05, 'sine', 0.13);
-      } else if (type === 'warn') {
-        tone(320, 0.16, 0.09, 'sawtooth', 0);
-        tone(250, 0.2, 0.09, 'sawtooth', 0.15);
-      } else if (type === 'door') {
+      if (type === 'door') {
         const len = Math.floor(ctx.sampleRate * 0.45);
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
         const data = buf.getChannelData(0);
@@ -258,12 +125,23 @@ export class GermanStreetScene {
         src.buffer = buf;
         const filt = ctx.createBiquadFilter();
         filt.type = 'bandpass';
-        filt.frequency.value = 1800;
+        filt.frequency.value = 1600;
         const g = ctx.createGain();
         g.gain.setValueAtTime(0.07, now);
         g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
         src.connect(filt).connect(g).connect(ctx.destination);
         src.start(now);
+      } else if (type === 'step') {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(120, now);
+        osc.frequency.exponentialRampToValueAtTime(70, now + 0.07);
+        g.gain.setValueAtTime(0.045, now);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.1);
       }
     } catch {
       // Ignore audio errors
@@ -271,1362 +149,783 @@ export class GermanStreetScene {
   }
 
   _injectStyles() {
-    document.getElementById('gs-commute-styles')?.remove();
+    document.getElementById('st-stair-styles')?.remove();
     const s = document.createElement('style');
-    s.id = 'gs-commute-styles';
+    s.id = 'st-stair-styles';
     s.textContent = `
-      .gs-root {
-        position: fixed;
-        inset: 0;
-        z-index: 9500;
-        background: #0b1220;
-        overflow: hidden;
+      .st-root {
+        position: fixed; inset: 0; z-index: 9500;
+        background: #0b0e13; overflow: hidden;
         pointer-events: auto !important;
-        user-select: none;
-        -webkit-user-select: none;
+        user-select: none; -webkit-user-select: none;
         touch-action: none;
         font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
         color: #f8fafc;
       }
-      .gs-root * { box-sizing: border-box; }
-      .gs-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
-      .gs-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
+      .st-root * { box-sizing: border-box; }
+      .st-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
+      .st-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
 
-      .gs-hud-top {
-        position: absolute;
-        top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px;
-        right: 12px;
-        z-index: 5;
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 10px;
+      .st-hud-top {
+        position: absolute; top: calc(10px + env(safe-area-inset-top, 0px));
+        left: 12px; right: 12px; z-index: 5;
+        display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
         pointer-events: none;
       }
-      .gs-chip {
-        background: rgba(15, 23, 42, 0.8);
+      .st-chip {
+        background: rgba(15, 23, 42, 0.82);
         border: 1px solid rgba(148, 163, 184, 0.28);
         backdrop-filter: blur(10px);
-        padding: 7px 12px;
-        border-radius: 12px;
-        font-size: 0.78rem;
-        font-weight: 700;
-        display: flex;
-        align-items: center;
-        gap: 8px;
+        padding: 7px 12px; border-radius: 12px;
+        font-size: 0.78rem; font-weight: 700;
+        display: flex; align-items: center; gap: 8px;
         pointer-events: auto;
       }
-      .gs-objective {
-        background: rgba(15, 23, 42, 0.84);
+      .st-objective {
+        background: rgba(15, 23, 42, 0.86);
         border: 1px solid rgba(56, 189, 248, 0.4);
         backdrop-filter: blur(10px);
-        padding: 7px 14px;
-        border-radius: 999px;
-        font-size: 0.8rem;
-        font-weight: 700;
-        color: #e0f2fe;
-        text-align: center;
-        max-width: 60%;
+        padding: 7px 14px; border-radius: 999px;
+        font-size: 0.8rem; font-weight: 700; color: #e0f2fe;
+        text-align: center; max-width: 62%;
       }
-
-      .gs-crosshair {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        width: 7px;
-        height: 7px;
-        margin: -3.5px 0 0 -3.5px;
-        border-radius: 50%;
-        background: rgba(255, 255, 255, 0.8);
+      .st-crosshair {
+        position: absolute; top: 50%; left: 50%;
+        width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
+        border-radius: 50%; background: rgba(255, 255, 255, 0.8);
         box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
-        z-index: 4;
-        pointer-events: none;
+        z-index: 4; pointer-events: none;
       }
-
-      .gs-toast {
-        position: absolute;
-        top: calc(58px + env(safe-area-inset-top, 0px));
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 15;
-        background: rgba(15, 23, 42, 0.94);
-        border: 1px solid rgba(56, 189, 248, 0.55);
-        color: #f8fafc;
-        padding: 8px 16px;
-        border-radius: 999px;
-        font-size: 0.82rem;
-        font-weight: 700;
-        opacity: 0;
-        transition: opacity 0.25s ease;
-        pointer-events: none;
-        white-space: nowrap;
-        max-width: 92vw;
-        overflow: hidden;
-        text-overflow: ellipsis;
+      .st-toast {
+        position: absolute; top: calc(58px + env(safe-area-inset-top, 0px));
+        left: 50%; transform: translateX(-50%);
+        z-index: 9;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid rgba(56, 189, 248, 0.5);
+        color: #f8fafc; padding: 8px 16px; border-radius: 999px;
+        font-size: 0.82rem; font-weight: 700;
+        opacity: 0; transition: opacity 0.25s ease;
+        pointer-events: none; white-space: nowrap;
       }
-      .gs-toast.show { opacity: 1; }
+      .st-toast.show { opacity: 1; }
 
-      .gs-joy-zone {
-        position: absolute;
-        left: 18px;
+      .st-joy-zone {
+        position: absolute; left: 18px;
         bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        width: 118px;
-        height: 118px;
-        border-radius: 50%;
+        width: 118px; height: 118px; border-radius: 50%;
         background: rgba(15, 23, 42, 0.42);
         border: 2px solid rgba(255, 255, 255, 0.2);
-        z-index: 6;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: auto !important;
-        touch-action: none;
+        z-index: 6; display: flex; align-items: center; justify-content: center;
+        pointer-events: auto !important; touch-action: none;
       }
-      .gs-joy-knob {
-        width: 48px;
-        height: 48px;
-        border-radius: 50%;
+      .st-joy-knob {
+        width: 48px; height: 48px; border-radius: 50%;
         background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
         border: 2px solid rgba(255, 255, 255, 0.7);
         box-shadow: 0 4px 14px rgba(2, 132, 199, 0.45);
-        pointer-events: none;
-        transform: translate(0, 0);
+        pointer-events: none; transform: translate(0, 0);
       }
 
-      .gs-action-wrap {
-        position: absolute;
-        right: 18px;
+      .st-action-wrap {
+        position: absolute; right: 18px;
         bottom: calc(26px + env(safe-area-inset-bottom, 0px));
-        z-index: 8;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 8px;
+        z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
         pointer-events: none;
       }
-      .gs-interact-btn {
+      .st-interact-btn {
         display: none;
         background: linear-gradient(135deg, #38bdf8, #0284c7);
         color: #020617;
         border: 2px solid rgba(255, 255, 255, 0.65);
-        padding: 12px 18px;
-        border-radius: 14px;
-        font-size: 0.88rem;
-        font-weight: 800;
+        padding: 12px 18px; border-radius: 14px;
+        font-size: 0.88rem; font-weight: 800;
         box-shadow: 0 8px 24px rgba(14, 165, 233, 0.45);
-        cursor: pointer;
-        pointer-events: auto !important;
-        animation: gsPulse 1.4s infinite;
+        cursor: pointer; pointer-events: auto !important;
+        animation: stPulse 1.4s infinite;
       }
-      .gs-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
-      .gs-interact-btn.danger {
-        background: linear-gradient(135deg, #ef4444, #b91c1c);
-        color: #ffffff;
-        box-shadow: 0 8px 24px rgba(239, 68, 68, 0.55);
-      }
-      .gs-interact-btn.success {
-        background: linear-gradient(135deg, #22c55e, #15803d);
-        color: #022c22;
-        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.5);
-      }
-      @keyframes gsPulse {
+      .st-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
+      @keyframes stPulse {
         0%, 100% { transform: scale(1); }
         50% { transform: scale(1.04); }
-      }
-
-      .gs-skip-mini {
-        display: none;
-        position: absolute;
-        left: 16px;
-        bottom: calc(22px + env(safe-area-inset-bottom, 0px));
-        z-index: 8;
-        background: rgba(15, 23, 42, 0.78);
-        border: 1px solid rgba(148, 163, 184, 0.35);
-        color: #cbd5e1;
-        padding: 8px 13px;
-        border-radius: 10px;
-        font-size: 0.76rem;
-        font-weight: 700;
-        cursor: pointer;
-        pointer-events: auto !important;
-      }
-      .gs-skip-mini.show { display: inline-flex; align-items: center; gap: 5px; }
-
-      .gs-modal {
-        position: absolute;
-        inset: 0;
-        z-index: 12;
-        background: rgba(2, 6, 23, 0.72);
-        backdrop-filter: blur(8px);
-        display: none;
-        align-items: center;
-        justify-content: center;
-        padding: 16px;
-        pointer-events: auto !important;
-      }
-      .gs-modal.open { display: flex; }
-      .gs-atm-card {
-        width: min(390px, 94vw);
-        background: linear-gradient(155deg, #18080c, #0f172a);
-        border: 1px solid rgba(239, 68, 68, 0.55);
-        border-radius: 20px;
-        padding: 18px;
-        box-shadow: 0 22px 52px rgba(0, 0, 0, 0.7);
-      }
-      .gs-atm-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding-bottom: 10px;
-        margin-bottom: 12px;
-        border-bottom: 1px solid rgba(255,255,255,0.12);
-      }
-      .gs-atm-row {
-        display: flex;
-        justify-content: space-between;
-        padding: 7px 10px;
-        background: rgba(15, 23, 42, 0.7);
-        border-radius: 10px;
-        margin-bottom: 8px;
-        font-size: 0.84rem;
-      }
-      .gs-scan-btn {
-        width: 100%;
-        padding: 12px;
-        border-radius: 12px;
-        border: none;
-        background: #dc2626;
-        color: #fff;
-        font-size: 0.9rem;
-        font-weight: 800;
-        cursor: pointer;
       }
     `;
     document.head.appendChild(s);
   }
 
-  _setObjective(txt) {
-    const el = this.root?.querySelector('#gs-objective');
-    if (el && el.textContent !== txt) el.textContent = txt;
-  }
-
   _mount() {
     this._injectStyles();
     const isRtl = this._lang() === 'ar';
-    const destLabel =
-      this.destination === 'work'
-        ? this._tr('شركة TechNova IT', 'TechNova IT-Park', 'TechNova IT')
-        : this._tr('المدرسة المهنية (Berufsschule)', 'Berufsschule IT', 'Vocational School');
-
-    const objText =
-      this.mode === 'return'
-        ? this._tr('🚌 انزل من الباص 42 وارجع لبنايتك (رقم 14)', '🚌 Steig aus Bus 42 aus & geh nach Hause (Nr. 14)', '🚌 Step off Bus 42 & walk home (Nr. 14)')
-        : this.mode === 'freewalk'
-          ? this._tr('🚶 جولة حرة بالشارع — أنهيت دوامك اليوم!', '🚶 Freier Spaziergang — Schicht erledigt!', '🚶 Free Street Walk — Shift done!')
-          : this._tr(`🚌 امشِ لموقف الباص 42 واصعد إليه (${destLabel})`, `🚌 Geh zu Bus 42 & steig ein (${destLabel})`, `🚌 Walk to Bus 42 & board (${destLabel})`);
+    const objText = this.startAt === 'bottom'
+      ? this._tr(
+          '🚪 اصعد الدرج للطابق الأول (1. OG) وافتح باب شقتك (رقم 14)',
+          '🚪 Treppenhaus hinauf zur Wohnung Nr. 14 (1. OG)',
+          '🚪 Go upstairs to Apartment Nr. 14 (1. OG)'
+        )
+      : this._tr(
+          '🚪 انزل الدرج واخرج من باب العمارة (Haus Nr. 14)',
+          '🚪 Treppenhaus — hinunter zur Haustür (EG)',
+          '🚪 Stairwell — go down to the building entrance (EG)'
+        );
 
     this.root = document.createElement('div');
-    this.root.className = 'gs-root';
+    this.root.className = 'st-root';
     this.root.innerHTML = `
-      <div class="gs-canvas-wrap" id="gs-canvas-wrap"></div>
-      <div class="gs-crosshair" id="gs-crosshair"></div>
+      <div class="st-canvas-wrap" id="st-canvas-wrap"></div>
+      <div class="st-crosshair"></div>
 
-      <div class="gs-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}" id="gs-hud-top">
-        <div class="gs-chip">
-          <span id="gs-clock">🕒 ${timeSystem.getFormattedTime()}</span>
+      <div class="st-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}">
+        <div class="st-chip">
+          <span>🏢 <span id="st-floor">${this.startAt === 'bottom' ? 'EG' : '1. OG'}</span></span>
           <span>·</span>
-          <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
+          <span>🕒 <span id="st-clock">${timeSystem.getFormattedTime()}</span></span>
         </div>
-        <div class="gs-objective" id="gs-objective">${objText}</div>
+        <div class="st-objective">${objText}</div>
       </div>
 
-      <div class="gs-toast" id="gs-toast"></div>
+      <div class="st-toast" id="st-toast"></div>
 
-      <div class="gs-joy-zone" id="gs-joy-zone">
-        <div class="gs-joy-knob" id="gs-joy-knob"></div>
+      <div class="st-joy-zone" id="st-joy-zone">
+        <div class="st-joy-knob" id="st-joy-knob"></div>
       </div>
 
-      <button type="button" class="gs-skip-mini" id="gs-skip-ride">
-        ⏭ ${this._tr('تخطي الطريق', 'Überspringen', 'Skip')}
-      </button>
-
-      <div class="gs-action-wrap">
-        <button type="button" class="gs-interact-btn" id="gs-interact-btn"></button>
-      </div>
-
-      <div class="gs-modal" id="gs-atm-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="gs-atm-card">
-          <div class="gs-atm-head">
-            <strong style="color:#f87171; font-size:1.05rem;">🏦 Sparkasse · Geldautomat</strong>
-            <span style="font-size:0.72rem; color:#94a3b8;">24h Girokonto</span>
-          </div>
-          <div id="gs-atm-body"></div>
-          <button type="button" class="gs-scan-btn" id="gs-atm-close" style="margin-top:8px;">
-            ${this._tr('إخراج البطاقة وإغلاق', 'Karte entnehmen', 'Take Card & Close')}
-          </button>
-        </div>
+      <div class="st-action-wrap">
+        <button type="button" class="st-interact-btn" id="st-interact-btn"></button>
       </div>
     `;
     document.body.appendChild(this.root);
 
     this._init3D();
     this._bindControls();
-    this._unsubHud = eventBus.on('hud:refresh', () => this._updateHudStats());
 
-    if (this.mode === 'morning') {
-      this._busState = 'approaching';
-      this._busX = -46;
-      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
-    } else if (this.mode === 'return') {
-      this._busState = 'returnUnload';
-      this._busX = HOME_BUS_STOP_X;
-      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
-      this._busRig.setDoors(true, true);
-      this._busRig.updateRouteDisplay('Lindenstraße (Ausstieg)', 'Feierabend', 1, false);
-      this._drawDepartureBoard(0);
-      setTimeout(() => {
-        if (this._active) {
-          this._toast(this._tr('🚌 وصلت محطة Lindenstraße — امشِ وانزل من باب الباص!', '🚌 Haltestelle Lindenstraße — bitte aussteigen!', '🚌 Arrived at Lindenstraße — walk off the bus!'));
-        }
-      }, 450);
-    } else {
-      // Freewalk after completing today's shift
-      this._busState = 'departing';
-      this._busX = HOME_BUS_STOP_X;
-      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
-    }
+    setTimeout(() => {
+      if (this.startAt === 'bottom') {
+        this._toast(this._tr('🚪 دخلت العمارة — اصعد الدرج لشقتك (1. OG)', '🚪 Im Haus — Treppe hinauf zu Nr. 14', '🚪 Inside building — go upstairs to Nr. 14'));
+      } else {
+        this._toast(this._tr('🚪 خرجت من الشقة — انزل الدرج للطابق الأرضي (EG)', '🚪 Wohnung verlassen — Treppe hinunter ins EG', '🚪 Left apartment — take the stairs down to EG'));
+      }
+    }, 500);
 
     this._clock.start();
     this._loop();
   }
 
   _toast(msg) {
-    const el = this.root?.querySelector('#gs-toast');
+    const el = this.root?.querySelector('#st-toast');
     if (!el) return;
     el.textContent = msg;
     el.classList.add('show');
     clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2900);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
-  _updateHudStats() {
-    const c = this.root?.querySelector('#gs-clock');
-    const m = this.root?.querySelector('#gs-money');
-    if (c) c.textContent = `🕒 ${timeSystem.getFormattedTime()}`;
-    if (m) {
-      const val = Number(gameState.state.player.money || 0);
-      m.textContent = `💶 ${val.toFixed(2).replace('.00', '')} €`;
-    }
+  _trackTex(t) {
+    if (t) this._textures.push(t);
+    return t;
   }
 
-  _setHandsVisible(v) {
-    if (this._handsPivot) this._handsPivot.visible = v;
-    else if (this._handsRoot) this._handsRoot.visible = v;
-  }
-
-  _addEmptyPfandBottle(qty = 1) {
-    if (!gameState.state.player.inventory) gameState.state.player.inventory = [];
-    const inv = gameState.state.player.inventory;
-    const existing = inv.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
-    if (existing) {
-      existing.qty += qty;
-    } else {
-      inv.push({ id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty });
-    }
-    eventBus.emit('hud:refresh');
-  }
-
-  _addBoxCollider(minX, maxX, minZ, maxZ) {
-    this._colliders.push({ type: 'box', minX, maxX, minZ, maxZ });
-  }
-
-  _addCircleCollider(x, z, r) {
-    this._colliders.push({ type: 'circle', x, z, r });
-  }
-
-  _canMoveTo(x, z, r = 0.28) {
-    // Allow smooth walking inside the hollow 3D bus & through its open doors!
-    if (this._bus && this._bus.visible) {
-      if (!this._busRig.canMoveAt(x, z, 0.2)) return false;
-      if (this._busRig.isPointInsideBus(x, z)) return true;
-    }
-
-    // Destination campus plaza bounds once arrived at TechNova / Berufsschule
-    if (this._busState === 'arrivedDest') {
-      const inPlazaX = x >= 138 && x <= 176;
-      const inPlazaZ = z >= 1.6 && z <= 5.85;
-      // Allow walking right through the automatic sliding glass entrance doors into the lobby!
-      const inDoorVestibule = Math.abs(x - DEST_DOOR_X) < 1.35 && z >= 5.5 && z <= 8.2 && this._destDoorOpen > 0.4;
-      if (!((inPlazaX && inPlazaZ) || inDoorVestibule)) return false;
-      for (const c of this._colliders) {
-        if (c.type === 'box') {
-          if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
-        } else if (Math.hypot(x - c.x, z - c.z) < c.r + r) {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    // Home street bounds (Lindenstraße)
-    if (x < -28.5 || x > 24.5 || z < -9.85 || z > 5.55) return false;
-
-    for (const c of this._colliders) {
-      if (c.type === 'box') {
-        if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
-      } else if (Math.hypot(x - c.x, z - c.z) < c.r + r) {
-        return false;
-      }
-    }
-
-    if (this._traffic?.isBlocked(x, z, r)) return false;
-    return true;
-  }
-
-  _canvasTex(w, h, draw, repeatX = 1, repeatY = 1) {
+  _canvasTex(w, h, draw, repX = 1, repY = 1) {
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     draw(c.getContext('2d'), w, h);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    if (repeatX > 1 || repeatY > 1) {
+    if (repX > 1 || repY > 1) {
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(repeatX, repeatY);
+      t.repeat.set(repX, repY);
     }
-    this._textures.push(t);
-    return t;
-  }
-
-  _makeBakeryWindowTex() {
-    return this._canvasTex(512, 256, (ctx, w, h) => {
-      const bg = ctx.createLinearGradient(0, 0, 0, h);
-      bg.addColorStop(0, '#3a2210');
-      bg.addColorStop(1, '#1d1007');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
-
-      ctx.fillStyle = '#fef3c7';
-      ctx.fillRect(16, 18, w * 0.65, h - 36);
-      ctx.fillStyle = '#78350f';
-      for (let r = 0; r < 3; r++) {
-        const y = 70 + r * 54;
-        ctx.fillRect(24, y, w * 0.62, 7);
-        for (let i = 0; i < 6; i++) {
-          ctx.fillStyle = i % 2 === 0 ? '#b45309' : '#d97706';
-          ctx.beginPath();
-          ctx.ellipse(54 + i * 48, y - 10, 17, 10, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.fillStyle = '#78350f';
-      }
-
-      const dx = w * 0.72;
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(dx, 14, w - dx - 16, h - 18);
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(dx + 10, 26, w - dx - 36, h * 0.56);
-      ctx.fillStyle = '#4ade80';
-      ctx.fillRect(dx + 24, 58, 56, 20);
-      ctx.fillStyle = '#052e16';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('OFFEN', dx + 52, 73);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(dx + 14, h * 0.54, 6, 36);
-
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.beginPath();
-      ctx.moveTo(40, 0);
-      ctx.lineTo(130, 0);
-      ctx.lineTo(60, h);
-      ctx.lineTo(-10, h);
-      ctx.closePath();
-      ctx.fill();
-    });
+    const maxAniso = this._renderer?.capabilities?.getMaxAnisotropy?.() || 1;
+    t.anisotropy = Math.min(4, maxAniso);
+    return this._trackTex(t);
   }
 
   _init3D() {
-    const wrap = this.root.querySelector('#gs-canvas-wrap');
+    const wrap = this.root.querySelector('#st-canvas-wrap');
     const w = Math.max(window.innerWidth, 320);
     const h = Math.max(window.innerHeight, 240);
 
     this._scene = new THREE.Scene();
-    const dp = this._dayPhase();
-    const skyColors = {
-      morning: '#c7e2f7',
-      noon: '#93c5fd',
-      sunset: '#f5b07c',
-      night: '#0b1124'
-    };
-    const skyCol = new THREE.Color(skyColors[dp]);
-    this._scene.background = skyCol;
-    this._scene.fog = new THREE.Fog(skyCol, 28, 86);
+    this._scene.background = new THREE.Color('#0d1016');
+    this._scene.fog = new THREE.Fog('#0d1016', 10, 26);
 
-    this._camera = new THREE.PerspectiveCamera(62, w / h, 0.08, 120);
+    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 45);
     this._camera.rotation.order = 'YXZ';
-    this._scene.add(this._camera);
 
     this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = dp === 'night' ? 0.95 : 1.1;
+    this._renderer.toneMappingExposure = 1.05;
     wrap.appendChild(this._renderer.domElement);
 
-    const camBefore = new Set(this._camera.children);
-    const sceneBefore = new Set(this._scene.children);
     this._hands = new FPSHandsModule(this._camera, this._scene);
-    this._handsRoot =
-      this._camera.children.find((c) => !camBefore.has(c)) ||
-      this._scene.children.find((c) => !sceneBefore.has(c)) ||
-      null;
-    if (this._handsRoot && this._handsRoot.parent === this._camera) {
-      const pivot = new THREE.Group();
-      pivot.position.set(0, -0.09, 0.08);
-      this._camera.remove(this._handsRoot);
-      pivot.add(this._handsRoot);
-      this._camera.add(pivot);
-      this._handsPivot = pivot;
-    }
 
-    const isNight = dp === 'night';
-    const isSunset = dp === 'sunset';
-    const hemi = new THREE.HemisphereLight(
-      isNight ? '#334155' : isSunset ? '#fed7aa' : '#e0f2fe',
-      '#475569',
-      isNight ? 0.62 : 1.0
-    );
-    this._scene.add(hemi);
+    this._ambient = new THREE.AmbientLight('#c9d2e0', 0.42);
+    this._hemi = new THREE.HemisphereLight('#dfe8f5', '#2e2c28', 0.5);
+    this._scene.add(this._ambient, this._hemi);
 
-    const sun = new THREE.DirectionalLight(
-      isNight ? '#93c5fd' : isSunset ? '#fb923c' : '#fffbeb',
-      isNight ? 0.48 : 1.35
-    );
-    sun.position.set(16, 22, 12);
-    this._scene.add(sun);
+    this._group = new THREE.Group();
+    this._scene.add(this._group);
 
-    this._streetGroup = new THREE.Group();
-    this._scene.add(this._streetGroup);
-
-    this._buildRoadAndSidewalks();
-    this._buildGermanBuildings(true);
-    this._buildBriefkastenAndHomeDoor();
-    this._buildBaeckerei();
-    this._buildTrafficLight();
-    this._buildBusStop();
-    this._buildStreetFurniture(isNight || isSunset);
-    this._buildWalkableBus();
-    this._buildTransitBoulevardAndDestination(isNight || isSunset);
-
-    // Living home-street traffic & pedestrians
-    this._traffic = new StreetLivingTraffic(this._streetGroup, this._textures);
-    this._pedestrians = new StreetPedestrians(this._streetGroup);
-
-    // Pfandautomat static collider (x = -1, z = 5.5)
-    this._addBoxCollider(-1.62, -0.38, 5.02, 6.0);
-
-    AtmosphereModule.tryAttach(this._scene);
+    this._buildMaterials();
+    this._buildStructure();
+    this._buildStairs();
+    this._buildCeilings();
+    this._buildApartmentDoor();
+    this._buildEntrance();
+    this._buildDetails();
+    this._buildLamps();
   }
 
-  _buildRoadAndSidewalks() {
-    // Continuous 280m German boulevard from Lindenstraße (-65) all the way to TechNova IT-Park (+215)!
-    const roadLen = 280;
-    const roadCenterX = 75;
+  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._group) {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, 0);
+    parent.add(m);
+    return m;
+  }
 
-    const asphaltTex = createAsphaltTexture(48, 2);
-    const paveTex = createSidewalkTexture(70, 2);
-    const bikeTex = createBikeLaneTexture(1, 70);
-    const curbTex = createCurbTexture(84, 1);
-    this._textures.push(asphaltTex, paveTex, bikeTex, curbTex);
+  _buildMaterials() {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
 
-    this._asphaltMat = new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      roughness: 0.88,
-      metalness: 0.03
-    });
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(roadLen, 8.2), this._asphaltMat);
-    road.rotation.x = -Math.PI / 2;
-    road.position.set(roadCenterX, 0, -2.1);
-    this._streetGroup.add(road);
+    const plasterTex = this._trackTex(createPlasterTexture('#e9e4d8', 3, 3));
+    const greenTex = this._trackTex(createPlasterTexture('#75816f', 2, 2));
+    const woodTex = this._trackTex(createWoodTexture('#7a5230', '#4e321a', 1, 2));
 
-    const dashMat = new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.72 });
-    const dashGeo = new THREE.PlaneGeometry(2.4, 0.14);
-    const dashCount = 44;
-    const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashCount);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < dashCount; i++) {
-      dummy.position.set(-58 + i * 6.0, 0.008, -2.1);
-      dummy.rotation.set(-Math.PI / 2, 0, 0);
-      dummy.updateMatrix();
-      dashes.setMatrixAt(i, dummy.matrix);
-    }
-    dashes.instanceMatrix.needsUpdate = true;
-    this._streetGroup.add(dashes);
-
-    // Stop lines near home crosswalk
-    const stopEast = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.8), dashMat);
-    stopEast.rotation.x = -Math.PI / 2;
-    stopEast.position.set(-0.45, 0.014, -0.1);
-    const stopWest = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.8), dashMat);
-    stopWest.rotation.x = -Math.PI / 2;
-    stopWest.position.set(4.45, 0.014, -4.1);
-    this._streetGroup.add(stopEast, stopWest);
-
-    this._sidewalkMat = new THREE.MeshStandardMaterial({
-      map: paveTex,
-      roughness: 0.86,
-      metalness: 0.02
-    });
-    const curbMat = new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.8 });
-
-    const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
-    nearWalk.position.set(roadCenterX, 0.07, 4.2);
-    const nearCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
-    nearCurb.position.set(roadCenterX, 0.08, 2.02);
-
-    const farWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
-    farWalk.position.set(roadCenterX, 0.07, -8.4);
-    const farCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
-    farCurb.position.set(roadCenterX, 0.08, -6.22);
-
-    this._streetGroup.add(nearWalk, nearCurb, farWalk, farCurb);
-
-    this._radMat = new THREE.MeshStandardMaterial({
-      map: bikeTex,
-      roughness: 0.84,
-      metalness: 0.02
-    });
-    const radweg = new THREE.Mesh(new THREE.PlaneGeometry(0.95, roadLen), this._radMat);
-    radweg.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-    radweg.position.set(roadCenterX, 0.146, 2.58);
-    this._streetGroup.add(radweg);
-
-    // Crosswalks at home (x = 2.0) and destination plaza (x = 143.0)
-    const stripeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
-    [2.0, 143.0].forEach((cx) => {
-      for (let i = -3; i <= 3; i++) {
-        const stripe = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.52), stripeMat);
-        stripe.rotation.x = -Math.PI / 2;
-        stripe.position.set(cx, 0.015, -2.1 + i * 1.02);
-        this._streetGroup.add(stripe);
+    const terrazzoTex = this._canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#b9b6ae';
+      g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 900; i++) {
+        const c = ['#8f8c85', '#d6d3cc', '#6f6c66', '#a39f97'][i % 4];
+        g.fillStyle = c;
+        g.globalAlpha = 0.45 + Math.random() * 0.35;
+        const s = 1 + Math.random() * 3;
+        g.fillRect(Math.random() * w, Math.random() * h, s, s);
       }
-    });
-  }
+      g.globalAlpha = 1;
+      g.strokeStyle = '#6e6b64';
+      g.lineWidth = 2;
+      g.strokeRect(1, 1, w - 2, h - 2);
+    }, 2, 8);
 
-  _buildGermanBuildings(litWindows) {
-    buildGermanStreetBuildingsV2(this._streetGroup, litWindows, this._textures, {
-      autoAttachAtmosphere: false
-    });
-  }
-
-  _buildBriefkastenAndHomeDoor() {
-    const g = new THREE.Group();
-    g.position.set(-15.5, 0.14, 6.35);
-
-    const doorFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.5, 2.55, 0.22),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
-    );
-    doorFrame.position.set(0, 1.275, 0);
-
-    this._homeDoorPivot = new THREE.Group();
-    this._homeDoorPivot.position.set(-0.575, 1.25, 0);
-    const homeGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 2.25, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.2, metalness: 0.3 })
-    );
-    homeGlass.position.set(0.575, 0, 0);
-    const homeHandle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.42, 0.06),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.4, roughness: 0.25 })
-    );
-    homeHandle.position.set(1.02, -0.05, -0.09);
-    const homeBar = new THREE.Mesh(
-      new THREE.BoxGeometry(1.0, 0.06, 0.08),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.35, roughness: 0.3 })
-    );
-    homeBar.position.set(0.575, -0.88, -0.06);
-    this._homeDoorPivot.add(homeGlass, homeHandle, homeBar);
-
-    const nrTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(8, 8, w - 16, h - 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 64px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('14', w / 2, h / 2 + 4);
-    });
-    const nrPlate = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.38, 0.38),
-      new THREE.MeshBasicMaterial({ map: nrTex })
-    );
-    nrPlate.rotation.y = Math.PI;
-    nrPlate.position.set(1.15, 2.2, -0.12);
-
-    const mailBox = new THREE.Mesh(
-      new THREE.BoxGeometry(1.05, 0.85, 0.18),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.35, roughness: 0.4 })
-    );
-    mailBox.position.set(-1.35, 1.35, -0.05);
-
-    const mailTex = this._canvasTex(256, 192, (ctx, w, h) => {
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(0, 0, w, h);
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 2; c++) {
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillRect(10 + c * 120, 10 + r * 58, 112, 50);
-          ctx.fillStyle = '#1e293b';
-          ctx.fillRect(20 + c * 120, 20 + r * 58, 92, 6);
-          ctx.fillStyle = '#f8fafc';
-          ctx.fillRect(24 + c * 120, 34 + r * 58, 60, 16);
-        }
-      }
-    });
-    const mailFace = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.0, 0.8),
-      new THREE.MeshBasicMaterial({ map: mailTex })
-    );
-    mailFace.rotation.y = Math.PI;
-    mailFace.position.set(-1.35, 1.35, -0.15);
-
-    g.add(doorFrame, this._homeDoorPivot, nrPlate, mailBox, mailFace);
-    this._streetGroup.add(g);
-  }
-
-  _buildBaeckerei() {
-    const g = new THREE.Group();
-    g.position.set(-5.2, 0.14, 6.32);
-
-    const surround = new THREE.Mesh(
-      new THREE.BoxGeometry(4.5, 2.38, 0.24),
-      new THREE.MeshStandardMaterial({ color: '#291709', roughness: 0.6 })
-    );
-    surround.position.set(0, 1.25, 0);
-
-    const bakeryTex = this._makeBakeryWindowTex();
-    const shopWin = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.24, 2.12),
-      new THREE.MeshStandardMaterial({
-        map: bakeryTex,
-        emissive: '#ffedd5',
-        emissiveMap: bakeryTex,
-        emissiveIntensity: 0.35,
-        roughness: 0.2
-      })
-    );
-    shopWin.rotation.y = Math.PI;
-    shopWin.position.set(0, 1.25, -0.13);
-
-    const awningTex = this._canvasTex(256, 64, (ctx, w, h) => {
-      for (let i = 0; i < 8; i++) {
-        ctx.fillStyle = i % 2 === 0 ? '#b91c1c' : '#fef3c7';
-        ctx.fillRect(i * 32, 0, 32, h);
-      }
-    });
-    const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(4.6, 0.14, 1.15),
-      new THREE.MeshStandardMaterial({ map: awningTex, roughness: 0.85 })
-    );
-    awning.position.set(0, 2.55, -0.52);
-    awning.rotation.x = 0.24;
-
-    const signTex = this._canvasTex(512, 96, (ctx, w, h) => {
-      ctx.fillStyle = '#451a03';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(6, 6, w - 12, h - 12);
-      ctx.fillStyle = '#fef3c7';
-      ctx.font = 'bold 44px serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('🥨 BÄCKEREI MÜLLER', w / 2, h / 2 + 2);
-    });
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.4, 0.72),
-      new THREE.MeshBasicMaterial({ map: signTex })
-    );
-    sign.rotation.y = Math.PI;
-    sign.position.set(0, 3.1, -0.14);
-
-    g.add(surround, shopWin, awning, sign);
-    this._streetGroup.add(g);
-  }
-
-  _makeAmpelmaennchenTex(color, walking) {
-    return this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#090d14';
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = color;
-      ctx.fillRect(46, 20, 36, 7);
-      ctx.beginPath();
-      ctx.arc(64, 35, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillRect(54, 48, 20, 32);
-      ctx.lineWidth = 9;
-      ctx.strokeStyle = color;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      if (walking) {
-        ctx.moveTo(54, 54); ctx.lineTo(34, 68);
-        ctx.moveTo(74, 54); ctx.lineTo(94, 66);
-        ctx.moveTo(58, 78); ctx.lineTo(42, 108);
-        ctx.moveTo(70, 78); ctx.lineTo(88, 108);
-      } else {
-        ctx.moveTo(54, 56); ctx.lineTo(30, 56);
-        ctx.moveTo(74, 56); ctx.lineTo(98, 56);
-        ctx.moveTo(58, 78); ctx.lineTo(54, 108);
-        ctx.moveTo(70, 78); ctx.lineTo(74, 108);
-      }
-      ctx.stroke();
-    });
-  }
-
-  _buildTrafficLight() {
-    const g = new THREE.Group();
-    g.position.set(3.6, 0.14, 2.05);
-    this._addCircleCollider(3.6, 2.05, 0.24);
-
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.4, roughness: 0.45 });
-    const housingMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5 });
-
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 3.65, 12), poleMat);
-    pole.position.y = 1.825;
-
-    const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.64, 0.24), housingMat);
-    pedBox.position.set(0, 2.65, 0.12);
-
-    const redManTex = this._makeAmpelmaennchenTex('#ef4444', false);
-    const grnManTex = this._makeAmpelmaennchenTex('#22c55e', true);
-    this._ampelRedMat = new THREE.MeshStandardMaterial({
-      map: redManTex,
-      emissive: '#ef4444',
-      emissiveMap: redManTex,
-      emissiveIntensity: 0.08
-    });
-    this._ampelGreenMat = new THREE.MeshStandardMaterial({
-      map: grnManTex,
-      emissive: '#22c55e',
-      emissiveMap: grnManTex,
-      emissiveIntensity: 1.8
-    });
-
-    const pedRedFace = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), this._ampelRedMat);
-    pedRedFace.position.set(0, 2.8, 0.245);
-    const pedGrnFace = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), this._ampelGreenMat);
-    pedGrnFace.position.set(0, 2.5, 0.245);
-
-    const carBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.92, 0.28), housingMat);
-    carBox.position.set(-0.18, 3.25, -0.05);
-
-    this._carRedMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.8 });
-    this._carYelMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#fb923c', emissiveIntensity: 0.05 });
-    this._carGrnMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 0.05 });
-
-    const carRed = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carRedMat);
-    carRed.position.set(-0.3, 3.52, -0.05);
-    const carYel = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carYelMat);
-    carYel.position.set(-0.3, 3.25, -0.05);
-    const carGrn = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carGrnMat);
-    carGrn.position.set(-0.3, 2.98, -0.05);
-
-    const pushBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.15, 0.24, 0.13),
-      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.42 })
-    );
-    pushBox.position.set(0, 1.15, 0.1);
-    this._waitLightMat = new THREE.MeshStandardMaterial({
-      color: '#fef08a',
-      emissive: '#fb923c',
-      emissiveIntensity: 0.05
-    });
-    const waitStrip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 0.02), this._waitLightMat);
-    waitStrip.position.set(0, 1.2, 0.17);
-
-    g.add(pole, pedBox, pedRedFace, pedGrnFace, carBox, carRed, carYel, carGrn, pushBox, waitStrip);
-    this._streetGroup.add(g);
-  }
-
-  _updateAmpel(dt) {
-    this._ampelTimer += dt;
-    const durations = {
-      pedGreen: 7.5,
-      redYellow: 1.4,
-      carGreen: this._ampelRequested ? 1.8 : 8.0,
-      carYellow: 1.5
+    this._m = {
+      wall: S({ map: plasterTex, roughness: 0.94 }),
+      wainscot: S({ map: greenTex, roughness: 0.82 }),
+      trim: S({ color: '#f1ede4', roughness: 0.55 }),
+      ceiling: S({ color: '#f3f1ea', roughness: 0.96 }),
+      floor: S({ map: terrazzoTex, roughness: 0.55 }),
+      step: S({ map: terrazzoTex, color: '#dcd9d2', roughness: 0.6 }),
+      nosing: S({ color: '#3b404c', roughness: 0.35, metalness: 0.7 }),
+      concrete: S({ color: '#95938d', roughness: 0.92 }),
+      rail: S({ color: '#2c3140', roughness: 0.32, metalness: 0.75 }),
+      wood: S({ map: woodTex, roughness: 0.6 }),
+      woodDark: S({ color: '#5b3d24', roughness: 0.7 }),
+      metal: S({ color: '#c9ced6', roughness: 0.28, metalness: 0.85 }),
+      steel: S({ color: '#8d949e', roughness: 0.4, metalness: 0.6 }),
+      doorGlass: S({ color: '#3b4a5c', roughness: 0.12, metalness: 0.35 }),
+      red: S({ color: '#b91c1c', roughness: 0.45 }),
+      black: S({ color: '#111827', roughness: 0.5 }),
+      mat: S({ color: '#2f3a4a', roughness: 0.95 })
     };
 
-    if (this._ampelTimer >= durations[this._ampelPhase]) {
-      this._ampelTimer = 0;
-      if (this._ampelPhase === 'pedGreen') this._ampelPhase = 'redYellow';
-      else if (this._ampelPhase === 'redYellow') this._ampelPhase = 'carGreen';
-      else if (this._ampelPhase === 'carGreen') this._ampelPhase = 'carYellow';
-      else {
-        this._ampelPhase = 'pedGreen';
-        this._ampelRequested = false;
-      }
-    }
+    this._winMat = S({
+      color: '#d8e6f6',
+      emissive: '#9fc1e8',
+      emissiveIntensity: 0.55,
+      roughness: 0.35
+    });
 
-    const p = this._ampelPhase;
-    this._ampelGreen = p === 'pedGreen';
-
-    if (this._ampelRedMat && this._ampelGreenMat) {
-      this._ampelRedMat.emissiveIntensity = this._ampelGreen ? 0.08 : 1.9;
-      this._ampelGreenMat.emissiveIntensity = this._ampelGreen ? 1.9 : 0.08;
-    }
-    if (this._carRedMat && this._carYelMat && this._carGrnMat) {
-      this._carRedMat.emissiveIntensity = (p === 'pedGreen' || p === 'redYellow') ? 1.9 : 0.05;
-      this._carYelMat.emissiveIntensity = (p === 'redYellow' || p === 'carYellow') ? 1.9 : 0.05;
-      this._carGrnMat.emissiveIntensity = p === 'carGreen' ? 1.9 : 0.05;
-    }
-    if (this._waitLightMat) {
-      this._waitLightMat.emissiveIntensity = this._ampelRequested ? 2.2 : 0.05;
-    }
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const isNight = hour < 6 || hour >= 20.5;
+    this._winMat.emissiveIntensity = isNight ? 0.12 : 0.6;
+    this._winMat.color.set(isNight ? '#334155' : '#d8e6f6');
   }
 
-  _buildBusStop() {
-    const g = new THREE.Group();
-    g.position.set(11.2, 0.14, 4.95);
-    this._addBoxCollider(9.45, 12.95, 5.15, 5.65);
-    this._addCircleCollider(8.9, 3.35, 0.25);
+  _buildStructure() {
+    const M = this._m;
+    const W = HALF_W * 2;
 
-    const metal = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.45 });
-    const glass = new THREE.MeshStandardMaterial({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.1 });
+    this._put(new THREE.BoxGeometry(W, 0.12, TOP_WALL_Z - TOP_Z), M.floor, 0, -0.06, (TOP_Z + TOP_WALL_Z) / 2);
+    this._put(new THREE.BoxGeometry(W, 0.12, MID_DEPTH), M.floor, 0, -FLIGHT_RISE - 0.06, (MID_Z0 + MID_Z1) / 2);
+    this._put(new THREE.BoxGeometry(W, 0.12, BOT_Z0 - CORRIDOR_END_Z), M.floor, 0, GROUND_Y - 0.06, (BOT_Z0 + CORRIDOR_END_Z) / 2);
 
-    [-1.7, 1.7].forEach((px) => {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.45, 0.1), metal);
-      post.position.set(px, 1.225, 0.5);
-      g.add(post);
-    });
-    const backGlass = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.1, 0.06), glass);
-    backGlass.position.set(0, 1.25, 0.5);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 1.65), metal);
-    roof.position.set(0, 2.48, -0.1);
-    const bench = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2, 0.08, 0.42),
-      new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.75 })
-    );
-    bench.position.set(0, 0.52, 0.18);
+    this._put(new THREE.BoxGeometry(W + 0.3, 3.4, 0.14), M.wall, 0, 1.4, TOP_WALL_Z + 0.07);
+    this._put(new THREE.BoxGeometry(W + 0.3, 3.4, 0.14), M.wall, 0, GROUND_Y + 1.4, CORRIDOR_END_Z - 0.07);
 
-    const hPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 12), metal);
-    hPole.position.set(-2.3, 1.6, -1.6);
+    const wallLen = TOP_WALL_Z - CORRIDOR_END_Z;
+    const wallZ = (TOP_WALL_Z + CORRIDOR_END_Z) / 2;
+    this._put(new THREE.BoxGeometry(0.14, 6.0, wallLen), M.wall, -HALF_W - 0.07, 0, wallZ);
+    this._put(new THREE.BoxGeometry(0.14, 6.0, wallLen), M.wall, HALF_W + 0.07, 0, wallZ);
 
-    const hTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      ctx.arc(64, 64, 60, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#15803d';
-      ctx.lineWidth = 10;
-      ctx.stroke();
-      ctx.fillStyle = '#15803d';
-      ctx.font = 'bold 74px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('H', 64, 68);
-    });
-    const hSign = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.32, 0.06, 24),
-      [metal, new THREE.MeshBasicMaterial({ map: hTex }), new THREE.MeshBasicMaterial({ map: hTex })]
-    );
-    hSign.rotation.x = Math.PI / 2;
-    hSign.position.set(-2.3, 3.05, -1.6);
-
-    this._boardCanvas = document.createElement('canvas');
-    this._boardCanvas.width = 512;
-    this._boardCanvas.height = 128;
-    this._boardCtx = this._boardCanvas.getContext('2d');
-    this._boardTex = new THREE.CanvasTexture(this._boardCanvas);
-    this._boardTex.colorSpace = THREE.SRGBColorSpace;
-    this._textures.push(this._boardTex);
-    this._drawDepartureBoard(1);
-
-    const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.48, 0.12), metal);
-    boardFrame.position.set(-2.3, 2.32, -1.6);
-    const boardScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.64, 0.38),
-      new THREE.MeshBasicMaterial({ map: this._boardTex })
-    );
-    boardScreen.rotation.y = Math.PI;
-    boardScreen.position.set(-2.3, 2.32, -1.67);
-    const boardScreenFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.64, 0.38),
-      new THREE.MeshBasicMaterial({ map: this._boardTex })
-    );
-    boardScreenFront.position.set(-2.3, 2.32, -1.53);
-
-    g.add(backGlass, roof, bench, hPole, hSign, boardFrame, boardScreen, boardScreenFront);
-    this._streetGroup.add(g);
-  }
-
-  _drawDepartureBoard(mins) {
-    const ctx = this._boardCtx;
-    if (!ctx) return;
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(0, 0, 512, 128);
-    ctx.fillStyle = '#f59e0b';
-    ctx.font = 'bold 28px monospace';
-    const dest = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    ctx.fillText(`42  ${dest}`, 18, 48);
-    ctx.fillStyle = mins <= 0 ? '#4ade80' : '#fbbf24';
-    ctx.fillText(mins <= 0 ? 'SOFORT' : `${mins} Min`, 390, 48);
-    ctx.fillStyle = '#fb923c';
-    ctx.font = '22px monospace';
-    ctx.fillText('18  Hauptbahnhof (+2)', 18, 96);
-    ctx.fillText('7 Min', 415, 96);
-    this._boardTex.needsUpdate = true;
-  }
-
-  _buildStreetFurniture(lampsOn) {
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.35, roughness: 0.45 });
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: '#fef9c3',
-      emissive: '#fde047',
-      emissiveIntensity: lampsOn ? 1.8 : 0.1
-    });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: '#2f6f3e', roughness: 0.85 });
-
-    const glowTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-      g.addColorStop(0, 'rgba(255, 224, 150, 0.85)');
-      g.addColorStop(0.45, 'rgba(255, 200, 110, 0.32)');
-      g.addColorStop(1, 'rgba(255, 190, 90, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-    });
-
-    // Placed carefully so Bus 42 front door (13.45..14.75) & mid door (9.75..11.05) stay 100% clear!
-    [-32, -20, -9, 1, 17, 27, 38].forEach((x) => {
-      const lamp = new THREE.Group();
-      lamp.position.set(x, 0.14, 2.15);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 10), poleMat);
-      pole.position.y = 2.3;
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), poleMat);
-      arm.position.set(0, 4.55, -0.42);
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.42), bulbMat);
-      head.position.set(0, 4.48, -0.82);
-      lamp.add(pole, arm, head);
-      this._streetGroup.add(lamp);
-      this._addCircleCollider(x, 2.15, 0.22);
-
-      const poolMat = new THREE.MeshBasicMaterial({
-        map: glowTex,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
+    const wains = (z0, z1, yFloor) => {
+      const len = z1 - z0;
+      const zc = (z0 + z1) / 2;
+      [-1, 1].forEach((s) => {
+        this._put(new THREE.BoxGeometry(0.02, 1.05, len), M.wainscot, s * (HALF_W - 0.011), yFloor + 0.525, zc);
+        this._put(new THREE.BoxGeometry(0.035, 0.045, len), M.trim, s * (HALF_W - 0.018), yFloor + 1.07, zc);
       });
-      this._lampGlowMats.push(poolMat);
-      const pool = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), poolMat);
-      pool.rotation.x = -Math.PI / 2;
-      pool.position.set(x, 0.018, 0.95);
-      this._streetGroup.add(pool);
-
-      const tree = new THREE.Group();
-      tree.position.set(x + 3.5, 0.14, -6.8);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 10), trunkMat);
-      trunk.position.y = 1.1;
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(1.35, 12, 10), leafMat);
-      crown.position.y = 2.8;
-      tree.add(trunk, crown);
-      this._streetGroup.add(tree);
-      this._addCircleCollider(x + 3.5, -6.8, 0.38);
-    });
-
-    // Parked German hatchback tucked neatly against far curb
-    const car = new THREE.Group();
-    car.userData._newTree = true;
-    car.position.set(-12, 0, -5.25);
-    const carMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.42 });
-    const cBody = new THREE.Mesh(new RoundedBoxGeometry(3.8, 0.72, 1.65, 3, 0.12), carMat);
-    cBody.position.y = 0.62;
-    const cTop = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.58, 1.48, 3, 0.12), carMat);
-    cTop.position.set(-0.15, 1.18, 0);
-    const wMat = new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.85 });
-    [[-1.15, 0.82], [1.15, 0.82], [-1.15, -0.82], [1.15, -0.82]].forEach(([wx, wz]) => {
-      const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.2, 14), wMat);
-      wh.rotation.x = Math.PI / 2;
-      wh.position.set(wx, 0.32, wz);
-      car.add(wh);
-    });
-    car.add(cBody, cTop);
-    this._streetGroup.add(car);
-    this._addBoxCollider(-14.0, -10.0, -6.12, -4.38);
+    };
+    wains(TOP_Z, TOP_WALL_Z - 0.07, 0);
+    wains(MID_Z1, MID_Z0, -FLIGHT_RISE);
+    wains(CORRIDOR_END_Z + 0.07, BOT_Z0, GROUND_Y);
   }
 
-  _buildWalkableBus() {
-    this._busRig = new WalkableGermanBus({
-      destination: this.destination,
-      texturesSink: this._textures
+  _buildStairs() {
+    const M = this._m;
+    const W = HALF_W * 2;
+
+    const addStep = (i, zStart, baseY) => {
+      const zc = zStart - (i + 0.5) * STEP_RUN;
+      const topY = baseY - (i + 1) * STEP_RISE;
+      const h = STEP_RISE + 0.02;
+      this._put(new THREE.BoxGeometry(W, h, STEP_RUN + 0.01), M.step, 0, topY - h / 2, zc);
+      this._put(new THREE.BoxGeometry(W, 0.012, 0.05), M.nosing, 0, topY + 0.003, zc - STEP_RUN / 2 + 0.025);
+    };
+
+    for (let i = 0; i < STEPS_PER_FLIGHT; i++) addStep(i, TOP_Z, 0);
+    for (let i = 0; i < STEPS_PER_FLIGHT; i++) addStep(i, MID_Z1, -FLIGHT_RISE);
+
+    const addSlab = (zStart, baseY) => {
+      this._put(
+        new THREE.BoxGeometry(W, 0.12, FLIGHT_LEN + 0.15),
+        M.concrete,
+        0,
+        baseY - FLIGHT_RISE / 2 - 0.13,
+        zStart - FLIGHT_RUN / 2,
+        0,
+        -SLOPE
+      );
+    };
+    addSlab(TOP_Z, 0);
+    addSlab(MID_Z1, -FLIGHT_RISE);
+
+    const addRail = (zStart, baseY) => {
+      [-1, 1].forEach((s) => {
+        this._put(
+          new THREE.BoxGeometry(0.045, 0.05, FLIGHT_LEN + 0.3),
+          M.rail,
+          s * (HALF_W - 0.06),
+          baseY - FLIGHT_RISE / 2 + 0.95,
+          zStart - FLIGHT_RUN / 2,
+          0,
+          -SLOPE
+        );
+        [zStart - 0.25, zStart - FLIGHT_RUN / 2, zStart - FLIGHT_RUN + 0.25].forEach((bz) => {
+          const by = floorYAt(bz) + 0.95;
+          this._put(
+            new THREE.BoxGeometry(0.07, 0.03, 0.03),
+            M.rail,
+            s * (HALF_W - 0.035),
+            by,
+            bz
+          );
+        });
+      });
+    };
+    addRail(TOP_Z, 0);
+    addRail(MID_Z1, -FLIGHT_RISE);
+
+    [
+      [TOP_Z + 0.1, TOP_WALL_Z - 0.15, 0],
+      [MID_Z1 + 0.05, MID_Z0 - 0.05, -FLIGHT_RISE]
+    ].forEach(([z0, z1, yF]) => {
+      const len = z1 - z0;
+      [-1, 1].forEach((s) => {
+        this._put(
+          new THREE.BoxGeometry(0.045, 0.05, len),
+          M.rail,
+          s * (HALF_W - 0.06),
+          yF + 0.95,
+          (z0 + z1) / 2
+        );
+      });
     });
-    this._bus = this._busRig.group;
-    this._bus.position.set(-46, 0, BUS_LANE_Z);
-    this._streetGroup.add(this._bus);
   }
 
-  /**
-   * Builds the real 3D Transit Boulevard (x = 58..142) + Modern Destination Campus
-   * (TechNova IT-Park / Berufsschule IT at x = 144..195) with automatic sliding glass doors!
-   */
-  _buildTransitBoulevardAndDestination(isDark) {
-    const g = new THREE.Group();
-    g.name = 'transit-and-destination';
-    g.userData._newTree = true;
-    this._streetGroup.add(g);
+  _buildCeilings() {
+    const M = this._m;
+    const W = HALF_W * 2 + 0.2;
 
-    const wallColors = ['#d9c39b', '#c8b898', '#cbd5e1', '#d4a585', '#b8c4cf'];
-    const putzMats = wallColors.map((hex) => {
-      const t = createPutzTexture(hex, 2, 2);
-      this._textures.push(t);
-      return new THREE.MeshStandardMaterial({ map: t, roughness: 0.88 });
+    const addCeil = (depth, yBottom, z, rx = 0) => {
+      this._put(new THREE.BoxGeometry(W, 0.1, depth), M.ceiling, 0, yBottom + 0.05, z, 0, rx);
+    };
+
+    addCeil(TOP_WALL_Z - TOP_Z + 0.2, CEIL_H, (TOP_Z + TOP_WALL_Z) / 2);
+    addCeil(FLIGHT_LEN + 0.2, CEIL_H - FLIGHT_RISE / 2, TOP_Z - FLIGHT_RUN / 2, -SLOPE);
+    addCeil(MID_DEPTH + 0.2, -FLIGHT_RISE + CEIL_H, (MID_Z0 + MID_Z1) / 2);
+    addCeil(FLIGHT_LEN + 0.2, -FLIGHT_RISE + CEIL_H - FLIGHT_RISE / 2, MID_Z1 - FLIGHT_RUN / 2, -SLOPE);
+    addCeil(BOT_Z0 - CORRIDOR_END_Z + 0.2, 0, (BOT_Z0 + CORRIDOR_END_Z) / 2);
+  }
+
+  _buildApartmentDoor() {
+    const M = this._m;
+    const z = TOP_WALL_Z - 0.05;
+
+    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, -0.56, 1.08, z);
+    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.1), M.trim, 0.56, 1.08, z);
+    this._put(new THREE.BoxGeometry(1.24, 0.12, 0.1), M.trim, 0, 2.2, z);
+
+    this._aptDoorPivot = new THREE.Group();
+    this._aptDoorPivot.position.set(-0.5, 0, z - 0.02);
+    this._group.add(this._aptDoorPivot);
+
+    this._put(new THREE.BoxGeometry(1.0, 2.1, 0.06), M.wood, 0.5, 1.05, 0, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 0.62, -0.04, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 1.5, -0.04, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.13, 0.025, 0.03), M.metal, 0.86, 1.02, -0.055, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.015, 12), M.metal, 0.9, 1.02, -0.05, 0, Math.PI / 2, this._aptDoorPivot);
+    this._put(new THREE.CylinderGeometry(0.015, 0.015, 0.02, 10), M.metal, 0.5, 1.62, -0.04, 0, Math.PI / 2, this._aptDoorPivot);
+
+    const pName = String(gameState.state.player?.name || 'Azubi').slice(0, 12);
+    const plateTex = this._canvasTex(256, 128, (g, w, h) => {
+      g.fillStyle = '#16357a';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#e5e7eb';
+      g.lineWidth = 6;
+      g.strokeRect(5, 5, w - 10, h - 10);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 52px sans-serif';
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.fillText('14', 18, h / 2 + 2);
+      g.font = 'bold 22px sans-serif';
+      g.fillText(pName, 108, h / 2 - 14);
+      g.font = '16px sans-serif';
+      g.fillStyle = '#cbd5e1';
+      g.fillText('Azubi', 108, h / 2 + 18);
     });
-    const roofTex = createRoofTileTexture(4, 2);
-    this._textures.push(roofTex);
-    const roofMat = new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.85 });
-    const winDark = new THREE.MeshStandardMaterial({ color: '#1b2838', roughness: 0.16, metalness: 0.28 });
-    const winLit = new THREE.MeshStandardMaterial({
-      color: '#fef3c7',
-      emissive: '#f59e0b',
-      emissiveIntensity: isDark ? 0.85 : 0.12
+    const plate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.28, 0.14),
+      new THREE.MeshBasicMaterial({ map: plateTex })
+    );
+    plate.position.set(0.5, 1.84, -0.036);
+    plate.rotation.y = Math.PI;
+    this._aptDoorPivot.add(plate);
+
+    const bellTex = this._canvasTex(96, 128, (g, w, h) => {
+      g.fillStyle = '#b9c0c9';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#6b7280';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      g.fillStyle = '#f8fafc';
+      g.fillRect(18, 18, 60, 30);
+      g.fillStyle = '#111827';
+      g.font = 'bold 12px sans-serif';
+      g.textAlign = 'center';
+      g.fillText(pName.slice(0, 8), 48, 37);
+      g.fillStyle = '#374151';
+      g.beginPath();
+      g.arc(48, 78, 14, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#e5e7eb';
+      g.beginPath();
+      g.arc(48, 78, 9, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#22c55e';
+      g.beginPath();
+      g.arc(48, 108, 4, 0, Math.PI * 2);
+      g.fill();
     });
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45, metalness: 0.35 });
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: '#fef9c3',
-      emissive: '#fde047',
-      emissiveIntensity: isDark ? 1.8 : 0.15
+    this._put(new THREE.BoxGeometry(0.1, 0.14, 0.025), M.steel, 0.78, 1.38, TOP_WALL_Z - 0.015);
+    const bell = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.095, 0.135),
+      new THREE.MeshBasicMaterial({ map: bellTex })
+    );
+    bell.position.set(0.78, 1.38, TOP_WALL_Z - 0.03);
+    bell.rotation.y = Math.PI;
+    this._group.add(bell);
+  }
+
+  _buildEntrance() {
+    const M = this._m;
+    const zIn = CORRIDOR_END_Z;
+    const gY = GROUND_Y;
+
+    const doorW = 1.12;
+    const doorH = 2.16;
+
+    this._put(new THREE.BoxGeometry(0.09, doorH + 0.1, 0.12), M.steel, -doorW / 2 - 0.045, gY + doorH / 2, zIn + 0.05);
+    this._put(new THREE.BoxGeometry(0.09, doorH + 0.1, 0.12), M.steel, doorW / 2 + 0.045, gY + doorH / 2, zIn + 0.05);
+    this._put(new THREE.BoxGeometry(doorW + 0.3, 0.1, 0.12), M.steel, 0, gY + doorH + 0.05, zIn + 0.05);
+
+    this._streetDoorPivot = new THREE.Group();
+    this._streetDoorPivot.position.set(-doorW / 2, 0, zIn + 0.05);
+    this._group.add(this._streetDoorPivot);
+
+    const leafW = doorW - 0.04;
+    this._put(new THREE.BoxGeometry(leafW, doorH - 0.12, 0.05), M.doorGlass, doorW / 2, gY + doorH / 2, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW, 0.24, 0.06), M.steel, doorW / 2, gY + 0.16, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW - 0.12, 0.045, 0.045), M.metal, doorW / 2, gY + 1.05, 0.07, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, doorW - 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
+
+    this._put(new THREE.BoxGeometry(doorW, 0.32, 0.05), M.doorGlass, 0, gY + doorH + 0.3, zIn + 0.05);
+
+    const hausTex = this._canvasTex(512, 96, (g, w, h) => {
+      g.fillStyle = '#1b2432';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#b48a3c';
+      g.lineWidth = 6;
+      g.strokeRect(6, 6, w - 12, h - 12);
+      g.fillStyle = '#e6c67c';
+      g.font = 'bold 46px Georgia, serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('HAUS NR. 14', w / 2, h / 2 + 2);
     });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#4a3520', roughness: 0.92 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: isDark ? '#1e4620' : '#3a7535', roughness: 0.86 });
+    const plaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.0, 0.2),
+      new THREE.MeshBasicMaterial({ map: hausTex })
+    );
+    plaque.position.set(0, gY + doorH + 0.56, zIn + 0.09);
+    this._group.add(plaque);
 
-    // 1. Continuous German buildings along both sides of the transit corridor (x = 60..136)
-    for (let i = 0; i < 8; i++) {
-      const bx = 60 + i * 10.6;
-      const hNear = 10.0 + (i % 3) * 1.5;
-      const hFar = 9.8 + ((i + 1) % 3) * 1.6;
-
-      [
-        { z: 9.5, h: hNear, sign: -1, colIdx: i },
-        { z: -13.8, h: hFar, sign: 1, colIdx: i + 2 }
-      ].forEach(({ z, h, sign, colIdx }) => {
-        const body = new THREE.Mesh(new THREE.BoxGeometry(10.0, h, 6.2), putzMats[colIdx % putzMats.length]);
-        body.position.set(bx, h / 2, z);
-        g.add(body);
-
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(10.3, 0.55, 6.5), roofMat);
-        roof.position.set(bx, h + 0.27, z);
-        g.add(roof);
-
-        // Windows facing the boulevard
-        for (let r = 0; r < 3; r++) {
-          for (let c = -1; c <= 1; c++) {
-            const wm = new THREE.Mesh(
-              new THREE.PlaneGeometry(1.15, 1.5),
-              (i + r + c) % 2 === 0 ? winLit : winDark
-            );
-            wm.position.set(bx + c * 2.7, 2.3 + r * 2.7, z + sign * 3.13);
-            wm.rotation.y = sign < 0 ? Math.PI : 0;
-            g.add(wm);
-          }
+    const mailTex = this._canvasTex(256, 320, (g, w, h) => {
+      g.fillStyle = '#9aa2ab';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#6b7280';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 2; c++) {
+          const bx = 14 + c * 120;
+          const by = 14 + r * 100;
+          g.fillStyle = '#c8ced6';
+          g.fillRect(bx, by, 108, 86);
+          g.strokeStyle = '#69707a';
+          g.strokeRect(bx, by, 108, 86);
+          g.fillStyle = '#1f2937';
+          g.fillRect(bx + 10, by + 12, 88, 6);
+          g.fillStyle = '#f8fafc';
+          g.fillRect(bx + 12, by + 28, 80, 22);
+          g.fillStyle = '#334155';
+          g.font = 'bold 14px sans-serif';
+          g.fillText(String(12 + r * 2 + c), bx + 14, by + 44);
+          g.fillStyle = '#374151';
+          g.fillRect(bx + 22, by + 64, 64, 10);
         }
+      }
+    });
+    this._put(new THREE.BoxGeometry(0.56, 0.8, 0.1), M.steel, -0.87, gY + 1.35, zIn + 0.06);
+    const mailFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.54, 0.78),
+      new THREE.MeshBasicMaterial({ map: mailTex })
+    );
+    mailFace.position.set(-0.87, gY + 1.35, zIn + 0.115);
+    this._group.add(mailFace);
+
+    const intercomTex = this._canvasTex(128, 192, (g, w, h) => {
+      g.fillStyle = '#b9c0c9';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#6b7280';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      g.fillStyle = '#4b5563';
+      for (let i = 0; i < 5; i++) g.fillRect(22, 22 + i * 8, 84, 4);
+      for (let i = 0; i < 4; i++) {
+        g.fillStyle = '#e5e7eb';
+        g.fillRect(22, 76 + i * 24, 84, 16);
+        g.fillStyle = '#111827';
+        g.font = 'bold 11px sans-serif';
+        g.fillText((12 + i) + '. OG', 28, 88 + i * 24);
+        g.fillStyle = '#22c55e';
+        g.beginPath();
+        g.arc(98, 84 + i * 24, 4, 0, Math.PI * 2);
+        g.fill();
+      }
+    });
+    this._put(new THREE.BoxGeometry(0.2, 0.32, 0.06), M.steel, 0.9, gY + 1.42, zIn + 0.04);
+    const intercom = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.19, 0.3),
+      new THREE.MeshBasicMaterial({ map: intercomTex })
+    );
+    intercom.position.set(0.9, gY + 1.42, zIn + 0.075);
+    this._group.add(intercom);
+
+    const boardTex = this._canvasTex(256, 320, (g, w, h) => {
+      g.fillStyle = '#d9cbb0';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#8a5a2b';
+      g.fillRect(0, 0, w, 26);
+      g.fillStyle = '#fef3c7';
+      g.font = 'bold 15px sans-serif';
+      g.fillText('SCHWARZES BRETT', 10, 18);
+      const notes = [
+        ['#fef9c3', 'Müllabfuhr: Di 7:00', 'Restmüll + Gelber Sack'],
+        ['#dbeafe', 'Treppenhaus putzen', 'Woche: Familie Müller (3. OG)'],
+        ['#fce7f3', 'Paket für Nr. 15', 'beim Nachbarn abgeben!'],
+        ['#dcfce7', 'Fahrradkeller', 'Bitte Tür schließen']
+      ];
+      notes.forEach(([c, t1, t2], i) => {
+        const y = 42 + i * 66;
+        g.fillStyle = c;
+        g.fillRect(14, y, 228, 56);
+        g.strokeStyle = 'rgba(0,0,0,0.15)';
+        g.strokeRect(14, y, 228, 56);
+        g.fillStyle = '#111827';
+        g.font = 'bold 13px sans-serif';
+        g.fillText(t1, 22, y + 22);
+        g.fillStyle = '#374151';
+        g.font = '11px sans-serif';
+        g.fillText(t2, 22, y + 42);
+      });
+    });
+    const board = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.62, 0.78),
+      new THREE.MeshBasicMaterial({ map: boardTex })
+    );
+    board.position.set(HALF_W - 0.012, gY + 1.55, -4.35);
+    board.rotation.y = -Math.PI / 2;
+    this._group.add(board);
+
+    const exitTex = this._canvasTex(256, 96, (g, w, h) => {
+      g.fillStyle = '#15803d';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 5;
+      g.strokeRect(5, 5, w - 10, h - 10);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 32px sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('NOTAUSGANG', w / 2, h / 2 + 2);
+    });
+    const exitSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.5, 0.19),
+      new THREE.MeshBasicMaterial({ map: exitTex })
+    );
+    exitSign.position.set(HALF_W - 0.012, gY + 2.38, -4.35);
+    exitSign.rotation.y = -Math.PI / 2;
+    this._group.add(exitSign);
+  }
+
+  _buildDetails() {
+    const M = this._m;
+
+    const winFrame = (y, z) => {
+      this._put(new THREE.BoxGeometry(0.06, 1.5, 1.1), M.trim, -HALF_W + 0.03, y, z);
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.94, 1.34), this._winMat);
+      glass.position.set(-HALF_W + 0.065, y, z);
+      glass.rotation.y = Math.PI / 2;
+      this._group.add(glass);
+      this._put(new THREE.BoxGeometry(0.03, 1.34, 0.05), M.trim, -HALF_W + 0.08, y, z);
+    };
+    winFrame(1.75, 2.95);
+    winFrame(0.35, -0.46);
+
+    const floorTex = (label) =>
+      this._canvasTex(256, 128, (g, w, h) => {
+        g.fillStyle = '#f8fafc';
+        g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#1e3a8a';
+        g.lineWidth = 8;
+        g.strokeRect(6, 6, w - 12, h - 12);
+        g.fillStyle = '#1e3a8a';
+        g.font = 'bold 64px sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(label, w / 2, h / 2 + 4);
       });
 
-      // Streetlamps & boulevard trees
-      const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 8), poleMat);
-      lp.position.set(bx, 2.44, 2.15);
-      const lhead = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.5), bulbMat);
-      lhead.position.set(bx, 4.68, 1.75);
-      g.add(lp, lhead);
-
-      const tr = new THREE.Group();
-      tr.userData._newTree = true;
-      tr.position.set(bx + 4.0, 0.14, -6.8);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.21, 2.3, 8), trunkMat);
-      trunk.position.y = 1.15;
-      const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(1.3, 1), leafMat);
-      foliage.position.y = 3.1;
-      tr.add(trunk, foliage);
-      g.add(tr);
-    }
-
-    // Mid-way Hauptbahnhof Bus Stop Sign (x = 84)
-    const hbfPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8), poleMat);
-    hbfPole.position.set(84, 1.74, 3.2);
-    const hbfTex = createShopSignTexture('H HAUPTBAHNHOF', 'Linie 42 • 18', '#facc15', '#0f172a', '#15803d');
-    this._textures.push(hbfTex);
-    const hbfBoard = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.46), new THREE.MeshBasicMaterial({ map: hbfTex, side: THREE.DoubleSide }));
-    hbfBoard.position.set(84, 2.95, 3.2);
-    g.add(hbfPole, hbfBoard);
-
-    // 2. DESTINATION CAMPUS PLAZA (x = 144..195): Modern German TechNova IT / Berufsschule Building!
-    const isWork = this.destination === 'work';
-    const concreteMat = new THREE.MeshStandardMaterial({ color: isWork ? '#cbd5e1' : '#e2e8f0', roughness: 0.72 });
-    const accentSteel = new THREE.MeshStandardMaterial({ color: isWork ? '#0f172a' : '#1e3a8a', roughness: 0.4, metalness: 0.45 });
-    const facadeGlass = new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.12, metalness: 0.55 });
-    const lobbyWall = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.7 });
-    const lobbyFloor = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.45 });
-    const doorGlassMat = new THREE.MeshStandardMaterial({
-      color: '#bae6fd',
-      transparent: true,
-      opacity: 0.42,
-      roughness: 0.08,
-      metalness: 0.35
-    });
-
-    // Main modern 4-story glass & steel headquarters (x = 160, z = 11.4, front face at z = 6.4)
-    const hqW = 24;
-    const hqH = 14.5;
-    const hqD = 10;
-    const hqLeft = new THREE.Mesh(new THREE.BoxGeometry(10.2, hqH, hqD), concreteMat);
-    hqLeft.position.set(DEST_DOOR_X - 6.9, hqH / 2, 11.4);
-    const hqRight = new THREE.Mesh(new THREE.BoxGeometry(10.2, hqH, hqD), concreteMat);
-    hqRight.position.set(DEST_DOOR_X + 6.9, hqH / 2, 11.4);
-    const hqUpper = new THREE.Mesh(new THREE.BoxGeometry(3.8, hqH - 3.0, hqD), concreteMat);
-    hqUpper.position.set(DEST_DOOR_X, 3.0 + (hqH - 3.0) / 2, 11.4);
-    g.add(hqLeft, hqRight, hqUpper);
-
-    // Modern horizontal glass ribbon windows on upper floors
-    for (let fl = 1; fl <= 3; fl++) {
-      const band = new THREE.Mesh(new THREE.BoxGeometry(hqW - 1.2, 2.0, 0.14), facadeGlass);
-      band.position.set(DEST_DOOR_X, 1.6 + fl * 3.2, 6.38);
-      g.add(band);
-    }
-
-    // Steel entrance canopy + huge crisp German Company/School Sign
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.18, 2.4), accentSteel);
-    canopy.position.set(DEST_DOOR_X, 3.15, 5.4);
-    const signTex = createShopSignTexture(
-      isWork ? 'TECHNOVA IT GmbH' : 'BERUFSSCHULE IT',
-      isWork ? 'Software • Cloud • Ausbildung' : 'Fachinformatik & Technik',
-      isWork ? '#0f172a' : '#1e3a8a',
-      isWork ? '#38bdf8' : '#ffffff',
-      isWork ? '#22d3ee' : '#facc15'
+    const ogSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.34, 0.17),
+      new THREE.MeshBasicMaterial({ map: floorTex('1. OG') })
     );
-    this._textures.push(signTex);
-    const signBoard = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.35), new THREE.MeshBasicMaterial({ map: signTex }));
-    signBoard.rotation.y = Math.PI;
-    signBoard.position.set(DEST_DOOR_X, 4.1, 6.3);
-    g.add(canopy, signBoard);
+    ogSign.position.set(HALF_W - 0.012, 2.0, 2.85);
+    ogSign.rotation.y = -Math.PI / 2;
+    this._group.add(ogSign);
 
-    // Real glowing 3D Lobby Vestibule visible right behind the automatic sliding glass doors!
-    const lobbyBack = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.2, 0.14), lobbyWall);
-    lobbyBack.position.set(DEST_DOOR_X, 1.7, 9.6);
-    const lobbyDeck = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.14, 3.6), lobbyFloor);
-    lobbyDeck.position.set(DEST_DOOR_X, 0.08, 7.9);
-    const receptionDesk = new THREE.Mesh(new RoundedBoxGeometry(2.1, 1.0, 0.65, 2, 0.04), accentSteel);
-    receptionDesk.position.set(DEST_DOOR_X, 0.65, 8.75);
-    const lobbyLight = new THREE.PointLight('#e0f2fe', 1.4, 9);
-    lobbyLight.position.set(DEST_DOOR_X, 2.7, 7.8);
-    g.add(lobbyBack, lobbyDeck, receptionDesk, lobbyLight);
-
-    // Automatic Sliding Glass Entrance Doors!
-    const dFrameL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.0, 0.2), accentSteel);
-    dFrameL.position.set(DEST_DOOR_X - 1.55, 1.64, DEST_DOOR_Z);
-    const dFrameR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.0, 0.2), accentSteel);
-    dFrameR.position.set(DEST_DOOR_X + 1.55, 1.64, DEST_DOOR_Z);
-    this._destDoorL = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.75, 0.06), doorGlassMat);
-    this._destDoorL.position.set(DEST_DOOR_X - 0.72, 1.52, DEST_DOOR_Z);
-    this._destDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.75, 0.06), doorGlassMat);
-    this._destDoorR.position.set(DEST_DOOR_X + 0.72, 1.52, DEST_DOOR_Z);
-    g.add(dFrameL, dFrameR, this._destDoorL, this._destDoorR);
-
-    // Destination Bus Stop Shelter (Haltestelle TechNova / Berufsschule at x = 152)
-    const dstPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8), accentSteel);
-    dstPole.position.set(DEST_BUS_STOP_X - 3.0, 1.74, 3.2);
-    const dstSignTex = createShopSignTexture(
-      isWork ? 'H TECHNOVA IT-PARK' : 'H BERUFSSCHULE IT',
-      'Linie 42 · Endhaltestelle',
-      '#facc15', '#0f172a', '#15803d'
+    const egSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.34, 0.17),
+      new THREE.MeshBasicMaterial({ map: floorTex('EG') })
     );
-    this._textures.push(dstSignTex);
-    const dstSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.85, 0.48),
-      new THREE.MeshBasicMaterial({ map: dstSignTex, side: THREE.DoubleSide })
-    );
-    dstSign.position.set(DEST_BUS_STOP_X - 3.0, 2.95, 3.2);
-    g.add(dstPole, dstSign);
-    this._addCircleCollider(DEST_BUS_STOP_X - 3.0, 3.2, 0.25);
+    egSign.position.set(HALF_W - 0.012, GROUND_Y + 1.9, -3.6);
+    egSign.rotation.y = -Math.PI / 2;
+    this._group.add(egSign);
 
-    // Modern neighbor office & across-the-street buildings so destination looks like a real German campus
-    [146, 174, 188].forEach((ox, idx) => {
-      const fBody = new THREE.Mesh(new THREE.BoxGeometry(11.5, 11.5 + idx, 6.5), putzMats[(idx + 2) % putzMats.length]);
-      fBody.position.set(ox, (11.5 + idx) / 2, -13.8);
-      g.add(fBody);
-    });
-    const sideOffice = new THREE.Mesh(new THREE.BoxGeometry(14, 12.5, 8), concreteMat);
-    sideOffice.position.set(182, 6.25, 10.6);
-    g.add(sideOffice);
+    this._put(new THREE.BoxGeometry(0.92, 0.02, 0.52), M.mat, 0, 0.012, 3.25);
 
-    // 3. Dedicated oncoming Westbound transit cars (z = -3.15) that whoosh past Bus 42 during the ride!
-    const carColors = ['#1e3a8a', '#e2e8f0', '#991b1b', '#334155'];
-    const tGlass = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.4 });
-    const tHead = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.4 });
-    const tTail = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.0 });
+    this._put(new THREE.CylinderGeometry(0.075, 0.075, 0.5, 16), M.red, 1.0, GROUND_Y + 0.75, -4.82);
+    this._put(new THREE.CylinderGeometry(0.03, 0.03, 0.1, 10), M.black, 1.0, GROUND_Y + 1.05, -4.82);
+    this._put(new THREE.BoxGeometry(0.1, 0.05, 0.08), M.steel, 1.0, GROUND_Y + 0.95, -4.87);
+  }
 
-    carColors.forEach((col, i) => {
-      const cg = new THREE.Group();
-      const cMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.34, metalness: 0.35 });
-      const b1 = new THREE.Mesh(new RoundedBoxGeometry(4.2, 0.68, 1.72, 2, 0.1), cMat);
-      b1.position.y = 0.62;
-      const b2 = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.56, 1.5, 2, 0.1), cMat);
-      b2.position.set(0.15, 1.16, 0);
-      const wb = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.4, 1.54), tGlass);
-      wb.position.set(0.15, 1.16, 0);
-      [-0.58, 0.58].forEach((lz) => {
-        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.28), tHead);
-        hl.position.set(-2.1, 0.7, lz);
-        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.28), tTail);
-        tl.position.set(2.1, 0.72, lz);
-        cg.add(hl, tl);
+  _buildLamps() {
+    const M = this._m;
+    const spots = [
+      { x: 0, y: CEIL_H, z: 2.95 },
+      { x: 0, y: -FLIGHT_RISE + CEIL_H, z: (MID_Z0 + MID_Z1) / 2 },
+      { x: 0, y: 0, z: -4.0 }
+    ];
+
+    spots.forEach((s) => {
+      this._put(new THREE.CylinderGeometry(0.16, 0.18, 0.05, 20), M.trim, s.x, s.y - 0.03, s.z);
+
+      const domeMat = new THREE.MeshStandardMaterial({
+        color: '#fff7e0',
+        emissive: '#ffe4b0',
+        emissiveIntensity: 0.12,
+        roughness: 0.35
       });
-      cg.add(b1, b2, wb);
-      const startX = 55 + i * 38;
-      cg.position.set(startX, 0, -3.15);
-      g.add(cg);
-      this._transitCars.push({ group: cg, x: startX, speed: 9.5 + (i % 2) * 2.2 });
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.13, 18, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
+        domeMat
+      );
+      dome.position.set(s.x, s.y - 0.06, s.z);
+      this._group.add(dome);
+
+      const light = new THREE.PointLight('#ffe6b8', 0.05, 7.5, 1.8);
+      light.position.set(s.x, s.y - 0.35, s.z);
+      this._group.add(light);
+
+      this._lamps.push({
+        light,
+        domeMat,
+        pos: new THREE.Vector3(s.x, s.y, s.z)
+      });
+    });
+  }
+
+  _updateLamps(dt) {
+    const cam = this._camera.position;
+    this._lamps.forEach((l) => {
+      const near = cam.distanceTo(l.pos) < 4.0;
+      const targetI = near ? 1.15 : 0.05;
+      const targetE = near ? 1.1 : 0.12;
+      const k = Math.min(1, dt * 5);
+      l.light.intensity += (targetI - l.light.intensity) * k;
+      l.domeMat.emissiveIntensity += (targetE - l.domeMat.emissiveIntensity) * k;
     });
   }
 
   _bindControls() {
-    const joyZone = this.root.querySelector('#gs-joy-zone');
-    const joyKnob = this.root.querySelector('#gs-joy-knob');
-    const canvasWrap = this.root.querySelector('#gs-canvas-wrap');
+    const joyZone = this.root.querySelector('#st-joy-zone');
+    const joyKnob = this.root.querySelector('#st-joy-knob');
+    const canvasWrap = this.root.querySelector('#st-canvas-wrap');
 
     const onJoyDown = (e) => {
-      if (this.phase !== 'street' || this._homeDoorOpening || this._enteringDest) return;
+      if (this._transitioning) return;
       e.stopPropagation();
       this._joyPointerId = e.pointerId;
       const r = joyZone.getBoundingClientRect();
       this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       this._updateJoy(e.clientX, e.clientY, joyKnob);
     };
+
     const onPointerMove = (e) => {
-      if (this.phase === 'street') {
-        if (e.pointerId === this._joyPointerId) {
-          this._updateJoy(e.clientX, e.clientY, joyKnob);
-        } else if (e.pointerId === this._lookPointerId) {
-          const dx = e.clientX - this._lastLook.x;
-          const dy = e.clientY - this._lastLook.y;
-          this._lastLook = { x: e.clientX, y: e.clientY };
-          this._yaw -= dx * 0.0045;
-          this._pitch = Math.max(-0.55, Math.min(0.45, this._pitch - dy * 0.0038));
-        }
-      } else if (this.phase === 'busRide' && e.pointerId === this._lookPointerId) {
+      if (e.pointerId === this._joyPointerId) {
+        this._updateJoy(e.clientX, e.clientY, joyKnob);
+      } else if (e.pointerId === this._lookPointerId) {
         const dx = e.clientX - this._lastLook.x;
         const dy = e.clientY - this._lastLook.y;
         this._lastLook = { x: e.clientX, y: e.clientY };
-        this._busYaw -= dx * 0.0042;
-        this._busPitch = THREE.MathUtils.clamp(this._busPitch - dy * 0.0035, -0.45, 0.45);
+        this._yaw -= dx * 0.0045;
+        this._pitch = Math.max(-0.85, Math.min(0.6, this._pitch - dy * 0.0038));
       }
     };
+
     const onPointerUp = (e) => {
       if (e.pointerId === this._joyPointerId) {
         this._joyPointerId = null;
@@ -1637,9 +936,10 @@ export class GermanStreetScene {
         this._lookPointerId = null;
       }
     };
+
     const onLookDown = (e) => {
-      if (this.phase !== 'street' && this.phase !== 'busRide') return;
-      if (e.target.closest('button') || e.target.closest('#gs-joy-zone')) return;
+      if (this._transitioning) return;
+      if (e.target.closest('button') || e.target.closest('#st-joy-zone')) return;
       this._lookPointerId = e.pointerId;
       this._lastLook = { x: e.clientX, y: e.clientY };
     };
@@ -1653,7 +953,7 @@ export class GermanStreetScene {
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
       if (e.code === 'KeyE' && this._currentInteract) {
-        this._triggerInteract(this._currentInteract);
+        this._triggerInteract(this._currentInteract.id);
       }
     };
     const onKeyUp = (e) => {
@@ -1664,30 +964,16 @@ export class GermanStreetScene {
 
     const onResize = () => {
       if (!this._renderer || !this._camera) return;
-      this._camera.aspect = window.innerWidth / window.innerHeight;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      this._camera.aspect = w / h;
       this._camera.updateProjectionMatrix();
-      this._renderer.setSize(window.innerWidth, window.innerHeight);
+      this._renderer.setSize(w, h);
     };
     window.addEventListener('resize', onResize);
 
-    this.root.querySelector('#gs-interact-btn').addEventListener('click', () => {
-      if (this._currentInteract) this._triggerInteract(this._currentInteract);
-    });
-
-    this.root.querySelector('#gs-atm-close').addEventListener('click', () => {
-      this.root.querySelector('#gs-atm-modal')?.classList.remove('open');
-      this.phase = 'street';
-      this._setHandsVisible(true);
-    });
-
-    // Optional fast-forward straight to arrival at the destination stop
-    this.root.querySelector('#gs-skip-ride').addEventListener('click', () => {
-      if (this.phase !== 'busRide') return;
-      this._busX = DEST_BUS_STOP_X - 4;
-      this._bus.position.x = this._busX;
-      this._stopRequested = true;
-      const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-      this._busRig.updateRouteDisplay('Ankunft', destName, 0.96, true);
+    this.root.querySelector('#st-interact-btn').addEventListener('click', () => {
+      if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
     });
 
     this._unbind = () => {
@@ -1715,623 +1001,111 @@ export class GermanStreetScene {
     knob.style.transform = `translate(${dx}px, ${dy}px)`;
   }
 
-  _openSparkasseAtm() {
-    this.phase = 'modal';
-    this._joyVec = { x: 0, y: 0 };
-    this._setHandsVisible(false);
-
-    const p = gameState.state.player;
-    const meta = gameState.state.meta || {};
-    const money = Number(p.money || 0).toFixed(2).replace('.', ',');
-    const xp = meta.ausbildungXp || 0;
-    const bottles = (p.inventory || []).find((i) => i.id === 'bottle' || i.id === 'pfand_bottle')?.qty || 0;
-
-    if (!this._checkedBank) {
-      this._checkedBank = true;
-      if (p.needs) p.needs.stress = Math.max(0, (p.needs.stress || 20) - 6);
-    }
-    this._sfx('scan');
-
-    const body = this.root.querySelector('#gs-atm-body');
-    if (body) {
-      body.innerHTML = `
-        <div class="gs-atm-row">
-          <span>${this._tr('صاحب الحساب', 'Kontoinhaber', 'Account Holder')}</span>
-          <strong>${p.name || 'Azubi'}</strong>
-        </div>
-        <div class="gs-atm-row">
-          <span>${this._tr('الرصيد الحالي (Girokonto)', 'Aktueller Kontostand', 'Current Balance')}</span>
-          <strong style="color:#4ade80;">${money} €</strong>
-        </div>
-        <div class="gs-atm-row">
-          <span>${this._tr('تقدّم الأوسبيلدونغ (XP)', 'Ausbildung-Fortschritt', 'Ausbildung XP')}</span>
-          <strong style="color:#38bdf8;">${xp} XP</strong>
-        </div>
-        <div class="gs-atm-row">
-          <span>${this._tr('رصيد قناني Pfand', 'Leergut (Pfand)', 'Pfand Bottles')}</span>
-          <strong>${bottles} × 0,25 €</strong>
-        </div>
-      `;
-    }
-    this.root.querySelector('#gs-atm-modal')?.classList.add('open');
-  }
-
-  _setInteractButton(found) {
-    this._currentInteract = found;
-    const btn = this.root?.querySelector('#gs-interact-btn');
-    if (!btn) return;
-    btn.classList.remove('danger', 'success');
-    if (found) {
-      btn.textContent = found.label;
-      if (found.style === 'danger') btn.classList.add('danger');
-      if (found.style === 'success') btn.classList.add('success');
-      btn.classList.add('visible');
-    } else {
-      btn.classList.remove('visible');
-    }
-  }
-
   _checkInteractables() {
-    if (this._homeDoorOpening || this._enteringDest) {
-      this._setInteractButton(null);
+    if (this._transitioning) {
+      this._currentInteract = null;
+      this.root?.querySelector('#st-interact-btn')?.classList.remove('visible');
       return;
     }
 
     const p = this._playerPos;
-
-    // 1. SEATED INSIDE BUS 42 DURING THE 3D RIDE
-    if (this.phase === 'busRide') {
-      if (this._busState === 'arrivedDest') {
-        this._setInteractButton({
-          id: 'standUpBus',
-          style: 'success',
-          label: this._tr('🚶 قم من المقعد وانزل من الباص', '🚶 Aufstehen & Aussteigen', '🚶 Stand Up & Exit Bus')
-        });
-        return;
-      }
-      // 3D Inspector standing beside our seat waiting to check our Deutschlandticket!
-      if (this._busRig?.getInspectorState() === 'waiting' && !this._inspectorCleared) {
-        this._setInteractButton({
-          id: 'showInspectorTicket',
-          style: 'success',
-          label: this._tr('🎫 عرض Deutschlandticket للمفتّش', '🎫 Ticket dem Kontrolleur zeigen', '🎫 Show Ticket to Inspector')
-        });
-        return;
-      }
-      // Physical STOP request when approaching TechNova / Berufsschule
-      if (!this._stopRequested && this._busX >= 92) {
-        this._setInteractButton({
-          id: 'pressBusStop',
-          style: 'danger',
-          label: this._tr('🔴 اضغط زر STOP (Wagen hält)', '🔴 STOP drücken (Wagen hält)', '🔴 Press STOP Button')
-        });
-        return;
-      }
-      this._setInteractButton(null);
-      return;
-    }
-
-    // 2. WALKING INSIDE THE HOLLOW 3D BUS (Boarding at home stop)
-    if (this._busRig && this._busRig.isPointInsideBus(p.x, p.z) && this._busState === 'boarding') {
-      const scanWorldX = this._busX + 3.2;
-      const scanWorldZ = BUS_LANE_Z + 0.48;
-      if (!this._ticketScanned && Math.hypot(p.x - scanWorldX, p.z - scanWorldZ) < 1.85) {
-        this._setInteractButton({
-          id: 'busScan3D',
-          style: 'success',
-          label: this._tr('📲 مسح بطاقة Deutschlandticket', '📲 Deutschlandticket scannen', '📲 Scan Deutschlandticket')
-        });
-        return;
-      }
-
-      // Check closest available 3D seat along the aisle
-      let nearSeat = null;
-      let bestDist = 1.45;
-      for (const s of this._busRig.getAvailableSeats()) {
-        const sx = this._busX + s.lx;
-        const sz = BUS_LANE_Z + s.lz;
-        const d = Math.hypot(p.x - sx, p.z - sz);
-        if (d < bestDist) {
-          bestDist = d;
-          nearSeat = s;
-        }
-      }
-      if (nearSeat) {
-        this._setInteractButton({
-          id: 'sitBusSeat',
-          seat: nearSeat,
-          label: this._ticketScanned
-            ? this._tr('💺 الجلوس على هذا المقعد', '💺 Auf diesem Platz sitzen', '💺 Sit in this Seat')
-            : this._tr('📲 امسح البطاقة عند السائق أولاً', '📲 Erst Ticket vorne scannen', '📲 Scan Ticket at Front First')
-        });
-        return;
-      }
-      this._setInteractButton(null);
-      return;
-    }
-
-    // 3. AT DESTINATION CAMPUS PLAZA (Walking off bus into TechNova IT / Berufsschule)
-    if (this._busState === 'arrivedDest') {
-      const distDoor = Math.hypot(p.x - DEST_DOOR_X, p.z - DEST_DOOR_Z);
-      if (distDoor < 3.2) {
-        const lbl = this.destination === 'work'
-          ? this._tr('🏢 دخول شركة TechNova IT', '🏢 TechNova IT betreten', '🏢 Enter TechNova IT')
-          : this._tr('🏫 دخول المدرسة المهنية', '🏫 Berufsschule betreten', '🏫 Enter Berufsschule');
-        this._setInteractButton({ id: 'enterDestination', style: 'success', label: lbl });
-        return;
-      }
-      this._setInteractButton(null);
-      return;
-    }
-
-    // 4. HOME STREET (Lindenstraße) INTERACTABLES
-    const spots = [
-      {
-        id: 'homeDoor',
-        x: -15.5, z: 5.4, r: 2.3,
-        label: this._tr('🚪 افتح باب العمارة (رقم 14)', '🚪 Haustür Nr. 14 öffnen', '🚪 Open Building Door Nr. 14')
-      },
-      {
-        id: 'mailbox',
-        x: -16.8, z: 5.4, r: 1.9,
-        label: this._tr('📬 تفقد صندوق البريد', '📬 Briefkasten prüfen', '📬 Check Mailbox')
-      },
-      {
-        id: 'bakery',
-        x: -5.2, z: 5.3, r: 2.6,
-        label: this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)')
-      },
-      {
-        id: 'spaeti',
-        x: -25.5, z: 5.3, r: 2.6,
-        label: this._tr('🥤 Späti: مشروب بارد (-2 € + قنينة Pfand)', '🥤 Späti: Getränk (-2 € + Pfandflasche)', '🥤 Späti: Cold Drink (-2 € + Pfand)')
-      },
-      {
-        id: 'ampelBtn',
-        x: 3.6, z: 2.35, r: 1.8,
-        label: this._ampelGreen
-          ? this._tr('🟢 الإشارة خضراء — يمكنك العبور', '🟢 Ampel ist Grün!', '🟢 Green Light — Walk!')
-          : this._tr('🟡 اضغط زر عبور المشاة (Bitte warten)', '🟡 Ampel drücken (Bitte warten)', '🟡 Press Crosswalk Button')
-      },
-      {
-        id: 'apotheke',
-        x: 7.5, z: 5.3, r: 2.3,
-        label: this._tr('💊 صيدلية Apotheke: فيتامينات (-5 €)', '💊 Apotheke: Vitamine (-5 €)', '💊 Pharmacy: Vitamins (-5 €)')
-      },
-      {
-        id: 'doener',
-        x: 19.2, z: 5.3, r: 2.6,
-        label: this._tr('🥙 دونر كباب Döner (-6 €)', '🥙 Döner Kebab (-6 €)', '🥙 Döner Kebab (-6 €)')
-      },
-      {
-        id: 'sparkasse',
-        x: -19.8, z: -9.5, r: 2.8,
-        label: this._tr('🏦 صراف Sparkasse (كشف حساب)', '🏦 Sparkasse Geldautomat', '🏦 Sparkasse ATM')
-      },
-      {
-        id: 'cafe',
-        x: 0.6, z: -9.5, r: 2.7,
-        label: this._tr('☕ مقهى Café: إسبريسو وكيك (-4,50 €)', '☕ Café am Markt: Espresso & Kuchen (-4,50 €)', '☕ Café: Espresso & Cake (-4.50 €)')
-      },
-      {
-        id: 'edeka',
-        x: 10.8, z: -9.5, r: 2.9,
-        label: this._tr('🛒 سوبرماركت EDEKA: وجبة وبقالة (-7 € + Pfand)', '🛒 EDEKA: Einkauf & Snack (-7 € + Pfand)', '🛒 EDEKA: Groceries (-7 € + Pfand)')
-      }
-    ];
-
     let found = null;
-    for (const sp of spots) {
-      if (Math.hypot(p.x - sp.x, p.z - sp.z) <= sp.r) {
-        found = sp;
-        break;
-      }
-    }
 
-    // Helpful nudge if waiting at bus stop before bus arrives
-    if (!found && this._busState === 'approaching' && Math.hypot(p.x - 11.2, p.z - 3.6) < 3.0) {
+    if (p.z > 3.05 && Math.abs(p.x) < 0.95) {
       found = {
-        id: 'waitBusHint',
-        label: this._tr('⏳ الباص 42 عم يقرب عالموقف...', '⏳ Bus 42 kommt gleich...', '⏳ Bus 42 is pulling in...')
+        id: 'aptDoor',
+        label: this.startAt === 'bottom'
+          ? this._tr('🚪 افتح باب شقتك (رقم 14) وادخل', '🚪 Wohnung Nr. 14 aufschließen & eintreten', '🚪 Open Apartment Nr. 14 & Enter')
+          : this._tr('🚪 العودة إلى الشقة (رقم 14)', '🚪 Zurück in Wohnung Nr. 14', '🚪 Back to Apartment Nr. 14')
+      };
+    } else if (p.z < CORRIDOR_END_Z + 0.85) {
+      found = {
+        id: 'streetDoor',
+        label: this._tr('🚪 افتح باب العمارة واخرج للشارع (EG)', '🚪 Haustür öffnen & auf die Straße', '🚪 Open Building Door to Street (EG)')
       };
     }
 
-    if (!found && this._pedestrians) {
-      const npc = this._pedestrians.getNearbyNpc(p, 2.35);
-      if (npc) {
-        found = {
-          id: 'npcGreet',
-          npc,
-          label: this._tr(`👋 تحية ${npc.name} (Hallo!)`, `👋 ${npc.name} grüßen`, `👋 Greet ${npc.name}`)
-        };
+    this._currentInteract = found;
+    const btn = this.root?.querySelector('#st-interact-btn');
+    if (btn) {
+      if (found) {
+        btn.textContent = found.label;
+        btn.classList.add('visible');
+      } else {
+        btn.classList.remove('visible');
       }
     }
-
-    this._setInteractButton(found);
   }
 
-  _beginSeated3DBusRide(seat) {
-    this._seatedSeat = seat;
-    this.phase = 'busRide';
-    this._busState = 'driving';
-    this._joyVec = { x: 0, y: 0 };
-    this._busYaw = -Math.PI * 0.5 + (seat.lz > 0 ? 0.35 : -0.35); // Looking forward & slightly out the window
-    this._busPitch = -0.04;
+  _triggerInteract(id) {
+    if (this._transitioning) return;
 
-    this.root.querySelector('#gs-joy-zone').style.display = 'none';
-    this.root.querySelector('#gs-skip-ride')?.classList.add('show');
-    this._setHandsVisible(false);
-
-    // Close bus doors with hydraulic hiss & start moving!
-    this._busRig.setDoors(false, false);
-    this._sfx('door');
-    this._setEngineSound(true, 1);
-
-    const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    this._busRig.updateRouteDisplay('Lindenstraße', 'Hauptbahnhof', 0.12, false);
-    this._setObjective(this._tr(`🚌 على متن الباص 42 — متجه إلى ${destName}`, `🚌 Im Bus 42 — Richtung ${destName}`, `🚌 On Bus 42 — Heading to ${destName}`));
-    this._toast(this._tr('🚌 السائق: "Bitte festhalten, es geht los!"', '🚌 Fahrer: "Bitte festhalten, es geht los!"', '🚌 Driver: "Hold on, departing!"'));
-  }
-
-  _standUpFromBus() {
-    if (!this._seatedSeat) return;
-    const seat = this._seatedSeat;
-    this._seatedSeat = null;
-    this.phase = 'street';
-
-    // Step cleanly into the aisle right beside the seat
-    this._playerPos.set(this._busX + seat.lx, 1.65 + 0.34, BUS_LANE_Z);
-    this._groundY = 0.34;
-    this._yaw = Math.PI; // Facing the open +Z doors
-    this._pitch = -0.05;
-
-    this.root.querySelector('#gs-joy-zone').style.display = 'flex';
-    this.root.querySelector('#gs-skip-ride')?.classList.remove('show');
-    this._setHandsVisible(true);
-    this._setEngineSound(false, 0);
-
-    const destLabel = this.destination === 'work'
-      ? this._tr('شركة TechNova IT', 'TechNova IT', 'TechNova IT')
-      : this._tr('المدرسة المهنية', 'Berufsschule IT', 'Vocational School');
-    this._setObjective(this._tr(`🚶 انزل من الباص وامشِ لمدخل ${destLabel}`, `🚶 Aussteigen & zu ${destLabel} gehen`, `🚶 Exit bus & walk to ${destLabel}`));
-  }
-
-  _enterDestinationBuilding() {
-    if (this._enteringDest) return;
-    this._enteringDest = true;
-    this._joyVec = { x: 0, y: 0 };
-    this._sfx('door');
-    timeSystem.advanceMinutes(22);
-
-    const destName = this.destination === 'work' ? 'TechNova IT GmbH' : 'Berufsschule IT';
-    this._toast(this._tr(`🚪 جاري الدخول إلى ${destName}...`, `🚪 Betrete ${destName}...`, `🚪 Entering ${destName}...`));
-
-    setTimeout(() => {
-      if (!this._active) return;
-      const dest = this.destination;
-      this.destroy();
-      this.onArrive(dest);
-    }, 650);
-  }
-
-  _triggerInteract(target) {
-    if (this._homeDoorOpening || this._enteringDest || !target) return;
-    const id = target.id;
-    const n = gameState.state.player.needs;
-
-    if (id === 'busScan3D') {
-      this._ticketScanned = true;
-      this._busRig.setTicketScanned(true);
-      this._sfx('scan');
-      this._setObjective(this._tr('💺 امشِ بالممر واختر مقعداً فارغاً للجلوس', '💺 Such dir einen freien Sitzplatz', '💺 Walk down the aisle & pick an empty seat'));
-      this._toast(this._tr('✅ السائق: "Guten Morgen! التذكرة صالحة، تفضل اجلس"', '✅ Fahrer: "Guten Morgen! Gültig, bitte Platz nehmen!"', '✅ Driver: "Valid ticket! Have a seat!"'));
-      return;
-    }
-
-    if (id === 'sitBusSeat') {
-      if (!this._ticketScanned) {
-        this._sfx('warn');
-        this._toast(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق أولاً!', '📲 Bitte erst vorne das Ticket scannen!', '📲 Please scan your ticket at the front scanner first!'));
-        return;
-      }
-      this._beginSeated3DBusRide(target.seat);
-      return;
-    }
-
-    if (id === 'showInspectorTicket') {
-      this._inspectorCleared = true;
-      this._sfx('scan');
-      this._busRig.finishInspectorWalk();
-      const meta = (gameState.state.meta = gameState.state.meta || {});
-      meta.ausbildungXp = (meta.ausbildungXp || 0) + 10;
-      if (n) n.mood = Math.min(100, (n.mood || 70) + 6);
-      this._toast(this._tr('✅ المفتّش: "Danke! Alles in Ordnung!" (+10 XP)', '✅ Kontrolleur: "Danke, gute Weiterfahrt!" (+10 XP)', '✅ Inspector: "All good, thanks!" (+10 XP)'));
-      return;
-    }
-
-    if (id === 'pressBusStop') {
-      this._stopRequested = true;
-      this._sfx('stop');
-      const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-      this._busRig.updateRouteDisplay('Nächster Halt', destName, 0.85, true);
-      this._toast(this._tr('🔔 WAGEN HÄLT — الباص رح يوقف بالمحطة القادمة!', '🔔 WAGEN HÄLT — Bus hält an der nächsten Haltestelle!', '🔔 STOP requested — Bus stopping ahead!'));
-      return;
-    }
-
-    if (id === 'standUpBus') {
-      this._standUpFromBus();
-      return;
-    }
-
-    if (id === 'enterDestination') {
-      this._enterDestinationBuilding();
-      return;
-    }
-
-    if (id === 'waitBusHint') {
-      this._busX = Math.max(this._busX, 2);
-      this._toast(this._tr('🚌 الباص 42 عم يقرب! اول ما ينفتح الباب اطلع لجوا', '🚌 Bus 42 kommt! Steig einfach ein!', '🚌 Bus 42 is pulling in — walk right in!'));
-      return;
-    }
-
-    if (id === 'homeDoor') {
-      this._homeDoorOpening = true;
-      this._homeDoorTarget = 1.25;
+    if (id === 'aptDoor') {
+      this._transitioning = true;
+      this._aptDoorTarget = 1.35;
       this._sfx('door');
-      this._toast(this._tr('🚪 جاري فتح باب العمارة (Nr. 14)...', '🚪 Haustür Nr. 14 wird geöffnet...', '🚪 Opening Building Nr. 14 door...'));
+      this._toast(this._tr('🚪 جاري فتح باب الشقة...', '🚪 Wohnungstür wird geöffnet...', '🚪 Opening apartment door...'));
       setTimeout(() => {
-        if (!this._active) return;
-        this.destroy();
-        this.onReturnHome();
-      }, 700);
-      return;
-    }
-
-    if (id === 'ampelBtn') {
-      if (this._ampelGreen) {
-        this._toast(this._tr('🟢 الإشارة خضراء بالفعل — تفضل بالعبور!', '🟢 Es ist schon Grün!', '🟢 Already green!'));
-      } else {
-        this._ampelRequested = true;
-        this._sfx('buy');
-        this._toast(this._tr('🟡 Bitte warten — الإشارة رح تصير خضراء خلال لحظات', '🟡 Bitte warten — Signal kommt gleich!', '🟡 Signal requested — green coming up!'));
-      }
-      return;
-    }
-
-    if (id === 'npcGreet' && target.npc) {
-      const hour = timeSystem.getNormalizedDayTime() * 24;
-      const rain = this._scene?.userData?._weatherParams?.rain || 0;
-      const line = this._pedestrians.getGreetingLine(target.npc, { hour, rain, lang: this._lang() });
-      this._sfx('greet');
-      if (!target.npc.greeted) {
-        target.npc.greeted = true;
-        if (n) n.mood = Math.min(100, (n.mood || 70) + 4);
-      }
-      this._toast(line);
-      return;
-    }
-
-    if (id === 'sparkasse') {
-      this._openSparkasseAtm();
-      return;
-    }
-
-    if (id === 'mailbox') {
-      if (this._checkedMail) {
-        this._toast(this._tr('📬 صندوق البريد فارغ اليوم', '📬 Heute keine neue Post', '📬 No new mail today'));
-      } else {
-        this._checkedMail = true;
-        this._sfx('buy');
-        this._toast(this._tr('✉️ رسالة من الشركة: "لا تنسَ دفتر التقارير Berichtsheft!"', '✉️ Brief von der Firma: "Berichtsheft nicht vergessen!"', '✉️ Mail: "Don\'t forget your Berichtsheft!"'));
-      }
-    } else if (id === 'bakery') {
-      if (this._boughtCoffee) {
-        this._toast(this._tr('☕ اشتريت فطورك الصباحي بالفعل!', '☕ Du hast schon gefrühstückt!', '☕ Already grabbed breakfast!'));
-        return;
-      }
-      if (gameState.state.player.money < 4) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 4 €)', '💸 Nicht genug Geld (4 €)', '💸 Not enough money (4 €)'));
-        return;
-      }
-      this._boughtCoffee = true;
-      gameState.state.player.money -= 4;
-      n.hunger = Math.min(100, (n.hunger || 50) + 22);
-      n.energy = Math.min(100, (n.energy || 50) + 15);
-      n.mood = Math.min(100, (n.mood || 60) + 10);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
-    } else if (id === 'spaeti') {
-      if (gameState.state.player.money < 2) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 2 €)', '💸 Nicht genug Geld (2 €)', '💸 Not enough money (2 €)'));
-        return;
-      }
-      gameState.state.player.money -= 2;
-      n.energy = Math.min(100, (n.energy || 50) + 12);
-      n.mood = Math.min(100, (n.mood || 60) + 6);
-      this._addEmptyPfandBottle(1);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥤 انتعاش! حصلت على قنينة فارغة للـ Pfand (+0,25€)', '🥤 Erfrischend! +1 Pfandflasche im Inventar', '🥤 Refreshing! +1 Pfand bottle added'));
-    } else if (id === 'apotheke') {
-      if (this._boughtMed) {
-        this._toast(this._tr('💊 اشتريت فيتاميناتك اليوم بالفعل', '💊 Du hast heute schon Vitamine geholt', '💊 Already bought vitamins today'));
-        return;
-      }
-      if (gameState.state.player.money < 5) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 5 €)', '💸 Nicht genug Geld (5 €)', '💸 Not enough money (5 €)'));
-        return;
-      }
-      this._boughtMed = true;
-      gameState.state.player.money -= 5;
-      n.stress = Math.max(0, (n.stress || 20) - 22);
-      n.energy = Math.min(100, (n.energy || 50) + 18);
-      n.focus = Math.min(100, (n.focus || 60) + 15);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
-    } else if (id === 'doener') {
-      if (this._boughtDoener) {
-        this._toast(this._tr('🥙 أكلت دونر اليوم — صحتين!', '🥙 Du hast heute schon Döner gegessen!', '🥙 Already had Döner today!'));
-        return;
-      }
-      if (gameState.state.player.money < 6) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 6 €)', '💸 Nicht genug Geld (6 €)', '💸 Not enough money (6 €)'));
-        return;
-      }
-      this._boughtDoener = true;
-      gameState.state.player.money -= 6;
-      n.hunger = Math.min(100, (n.hunger || 40) + 38);
-      n.mood = Math.min(100, (n.mood || 60) + 14);
-      n.stress = Math.max(0, (n.stress || 20) - 8);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -6 €)', '🥙 Lecker Döner! (+Satt +Laune · -6 €)', '🥙 Best Döner in town! (+Hunger +Mood)'));
-    } else if (id === 'cafe') {
-      if (this._boughtCafe) {
-        this._toast(this._tr('☕ شربت قهوتك بالمقهى اليوم بالفعل', '☕ Du warst heute schon im Café', '☕ Already visited the café today'));
-        return;
-      }
-      if (gameState.state.player.money < 4.5) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 4,50 €)', '💸 Nicht genug Geld (4,50 €)', '💸 Not enough money (4.50 €)'));
-        return;
-      }
-      this._boughtCafe = true;
-      gameState.state.player.money = Math.round((gameState.state.player.money - 4.5) * 100) / 100;
-      n.energy = Math.min(100, (n.energy || 50) + 25);
-      n.focus = Math.min(100, (n.focus || 60) + 18);
-      n.mood = Math.min(100, (n.mood || 60) + 12);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('☕🍰 إسبريسو وكيك رائع! (+طاقة +تركيز · -4,50 €)', '☕🍰 Perfekter Espresso! (+Energie +Fokus)', '☕🍰 Great espresso & cake! (+Energy +Focus)'));
-    } else if (id === 'edeka') {
-      if (this._boughtEdeka) {
-        this._toast(this._tr('🛒 تسوّقت من EDEKA اليوم بالفعل', '🛒 Du hast heute schon bei EDEKA eingekauft', '🛒 Already shopped at EDEKA today'));
-        return;
-      }
-      if (gameState.state.player.money < 7) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 7 €)', '💸 Nicht genug Geld (7 €)', '💸 Not enough money (7 €)'));
-        return;
-      }
-      this._boughtEdeka = true;
-      gameState.state.player.money -= 7;
-      n.hunger = Math.min(100, (n.hunger || 40) + 42);
-      n.energy = Math.min(100, (n.energy || 50) + 12);
-      n.mood = Math.min(100, (n.mood || 60) + 8);
-      this._addEmptyPfandBottle(1);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🛒 مشتريات EDEKA! (+شبع +قنينة Pfand · -7 €)', '🛒 EDEKA Einkauf erledigt! (+Satt +1 Pfand)', '🛒 EDEKA groceries done! (+Hunger +1 Pfand)'));
+        this._goBack();
+      }, 680);
+    } else if (id === 'streetDoor') {
+      this._transitioning = true;
+      this._streetDoorTarget = -1.25;
+      this._sfx('door');
+      this._toast(this._tr('🚪 جاري فتح باب العمارة...', '🚪 Haustür wird geöffnet...', '🚪 Opening building door...'));
+      setTimeout(() => {
+        this._goStreet();
+      }, 680);
     }
   }
 
-  _updateWetnessAndSkyFollow() {
-    const rain = this._scene?.userData?._weatherParams?.rain || 0;
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const isNight = hour < 6.2 || hour > 18.8 ? 1 : 0;
-    const duskFactor = hour >= 17.5 && hour <= 19.5 ? (hour - 17.5) / 2 : isNight;
-
-    if (this._asphaltMat) {
-      this._asphaltMat.roughness = THREE.MathUtils.lerp(0.88, 0.24, rain);
-      this._asphaltMat.metalness = THREE.MathUtils.lerp(0.03, 0.26, rain);
-      this._asphaltMat.color.copy(this._wetColorDry).lerp(this._wetColorRoad, rain * 0.72);
-    }
-    if (this._sidewalkMat) {
-      this._sidewalkMat.roughness = THREE.MathUtils.lerp(0.86, 0.36, rain);
-      this._sidewalkMat.color.copy(this._wetColorDry).lerp(this._wetColorWalk, rain * 0.55);
-    }
-    if (this._radMat) {
-      this._radMat.roughness = THREE.MathUtils.lerp(0.84, 0.32, rain);
-    }
-
-    const poolOpacity = duskFactor * (0.24 + rain * 0.22);
-    for (const m of this._lampGlowMats) {
-      m.opacity = poolOpacity;
-    }
-
-    // Keep sky dome, stars & distant skyline centered around camera X as the bus travels 150m!
-    const atm = this._scene?.userData?._atmosphere;
-    if (atm) {
-      const cx = this._camera.position.x;
-      if (atm._skyMesh) atm._skyMesh.position.x = cx;
-      if (atm._stars) atm._stars.position.x = cx;
-      if (atm._skyline) atm._skyline.position.x = cx;
-    }
-
-    // Publish live walkable bus bounding box so WeatherModule keeps rain & snow strictly outside!
-    if (this._busRig && this._bus?.visible) {
-      const wb = this._busRig.getWorldBox();
-      this._scene.userData._busBounds = {
-        minX: wb.minX,
-        maxX: wb.maxX,
-        minZ: wb.minZ,
-        maxZ: wb.maxZ,
-        maxY: 3.15,
-        riding: this._busState === 'driving',
-        speedX: this._busSpeed
-      };
-    }
+  _goBack() {
+    if (!this._active) return;
+    const cb = this.onBackToApartment;
+    this.destroy();
+    cb();
   }
 
-  _updateTransitCars(dt) {
-    for (const tc of this._transitCars) {
-      tc.x -= tc.speed * dt;
-      if (tc.x < 38) tc.x = 204;
-      tc.group.position.x = tc.x;
-    }
-  }
-
-  _updateDestinationDoors(dt) {
-    if (!this._destDoorL || !this._destDoorR) return;
-    const dist = Math.hypot(this._playerPos.x - DEST_DOOR_X, this._playerPos.z - DEST_DOOR_Z);
-    const targetOpen = dist < 3.6 ? 1 : 0;
-    const prevOpen = this._destDoorOpen;
-    this._destDoorOpen += (targetOpen - this._destDoorOpen) * Math.min(1, dt * 6);
-    if (prevOpen < 0.08 && this._destDoorOpen >= 0.08) this._sfx('door');
-
-    this._destDoorL.position.x = DEST_DOOR_X - 0.72 - this._destDoorOpen * 1.05;
-    this._destDoorR.position.x = DEST_DOOR_X + 0.72 + this._destDoorOpen * 1.05;
-
-    // Walking physically through the sliding glass doors into the lit lobby enters the building automatically!
-    if (this._busState === 'arrivedDest' && !this._enteringDest && Math.abs(this._playerPos.x - DEST_DOOR_X) < 1.3 && this._playerPos.z > 6.75) {
-      this._enterDestinationBuilding();
-    }
+  _goStreet() {
+    if (!this._active) return;
+    const cb = this.onReachStreet;
+    this.destroy();
+    cb();
   }
 
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
+
     const dt = Math.min(this._clock.getDelta(), 0.05);
+    this._updateDoors(dt);
+    this._updateWalk(dt);
+    this._updateLamps(dt);
+    this._updateHud();
 
-    this._updateTransitCars(dt);
-
-    if (this.phase === 'street') {
-      this._updateStreet(dt);
-    } else if (this.phase === 'busRide') {
-      this._updateSeatedBusRide(dt);
-    }
-
-    this._updateDestinationDoors(dt);
-    this._updateWetnessAndSkyFollow();
     this._renderer.render(this._scene, this._camera);
   }
 
-  _updateStreet(dt) {
-    if (this._homeDoorPivot) {
-      const k = Math.min(1, dt * 6.5);
-      this._homeDoorAngle += (this._homeDoorTarget - this._homeDoorAngle) * k;
-      this._homeDoorPivot.rotation.y = this._homeDoorAngle;
+  _updateDoors(dt) {
+    const k = Math.min(1, dt * 6.5);
+    if (this._aptDoorPivot) {
+      this._aptDoorAngle += (this._aptDoorTarget - this._aptDoorAngle) * k;
+      this._aptDoorPivot.rotation.y = this._aptDoorAngle;
+    }
+    if (this._streetDoorPivot) {
+      this._streetDoorAngle += (this._streetDoorTarget - this._streetDoorAngle) * k;
+      this._streetDoorPivot.rotation.y = this._streetDoorAngle;
+    }
+  }
+
+  _updateWalk(dt) {
+    if (this._transitioning) {
+      this._joyVec = { x: 0, y: 0 };
     }
 
-    let moveZ = (this._homeDoorOpening || this._enteringDest) ? 0 : this._joyVec.y;
-    let moveX = (this._homeDoorOpening || this._enteringDest) ? 0 : this._joyVec.x;
-    if (!this._homeDoorOpening && !this._enteringDest) {
+    let moveZ = this._joyVec.y;
+    let moveX = this._joyVec.x;
+    if (!this._transitioning) {
       if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
       if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
       if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
@@ -2339,230 +1113,74 @@ export class GermanStreetScene {
     }
 
     const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08 && !this._homeDoorOpening && !this._enteringDest) {
-      const normX = moveX / Math.max(1, len);
-      const normZ = moveZ / Math.max(1, len);
-      const insideBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-      const speed = (insideBus ? 2.5 : 4.3) * dt;
+    if (len > 0.08 && !this._transitioning) {
+      const nX = moveX / Math.max(1, len);
+      const nZ = moveZ / Math.max(1, len);
+      const speed = 2.6 * dt;
 
       const sin = Math.sin(this._yaw);
       const cos = Math.cos(this._yaw);
-      const dx = (-sin * -normZ + cos * normX) * speed;
-      const dz = (-cos * -normZ - sin * normX) * speed;
+      const dx = (-sin * -nZ + cos * nX) * speed;
+      const dz = (-cos * -nZ - sin * nX) * speed;
 
-      const tryX = this._playerPos.x + dx;
-      if (this._canMoveTo(tryX, this._playerPos.z)) this._playerPos.x = tryX;
-      const tryZ = this._playerPos.z + dz;
-      if (this._canMoveTo(this._playerPos.x, tryZ)) this._playerPos.z = tryZ;
+      let nextX = this._playerPos.x + dx;
+      let nextZ = this._playerPos.z + dz;
 
-      this._walkBob += dt * (insideBus ? 7.5 : 9.5);
+      nextX = Math.max(-0.95, Math.min(0.95, nextX));
+      nextZ = Math.max(CORRIDOR_END_Z + 0.38, Math.min(TOP_WALL_Z - 0.35, nextZ));
+
+      this._playerPos.x = nextX;
+      this._playerPos.z = nextZ;
+      this._walkBob += dt * 8.5 * Math.min(1, len);
+
+      const stepPhase = Math.floor(this._walkBob / Math.PI);
+      if (stepPhase !== this._lastStepPhase) {
+        this._lastStepPhase = stepPhase;
+        this._sfx('step');
+      }
     } else {
       this._walkBob = 0;
     }
 
-    // Dynamic 3-level floor height: 0.34m inside Bus 42, 0.14m on sidewalks, 0.0m on asphalt road
-    const inBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-    const onSidewalk = this._playerPos.z > 2.02 || this._playerPos.z < -6.22;
-    const targetGround = inBus ? 0.34 : onSidewalk ? 0.14 : 0.0;
-    this._groundY += (targetGround - this._groundY) * Math.min(1, dt * 14);
-    this._playerPos.y = 1.65 + this._groundY;
+    this._playerPos.y = floorYAt(this._playerPos.z);
 
-    // Update objective when player physically steps inside Bus 42 at home stop
-    if (inBus && this._busState === 'boarding' && !this._ticketScanned) {
-      this._setObjective(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق', '📲 Scanne dein Ticket am Gerät vorne', '📲 Scan your ticket at the 3D validator'));
-    }
-
-    // In return mode, once player walks off Bus 42 onto home sidewalk, close doors & depart!
-    if (this._busState === 'returnUnload' && !inBus && this._playerPos.z > 2.25) {
-      this._busState = 'departing';
-      this._busRig.setDoors(false, false);
-      this._sfx('door');
-      this._setObjective(this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh nach Hause (Haus Nr. 14)', '🏠 Walk home to Building Nr. 14'));
-    }
-
-    this._updateAmpel(dt);
-
-    const atCrosswalk = Math.abs(this._playerPos.x - 2.0) < 4.5 && this._playerPos.z < 1.8 && this._playerPos.z > -6.0;
-    if (!this._ampelGreen && atCrosswalk && !this._jaywalkWarned) {
-      this._jaywalkWarned = true;
-      this._sfx('warn');
-      this._toast(this._tr('🚦 بألمانيا ما منقطع الإشارة عالأحمر! (Bei Rot stehen!)', '🚦 Bei Rot stehen, bei Grün gehen!', '🚦 Red light! Don\'t jaywalk in Germany!'));
-      setTimeout(() => { this._jaywalkWarned = false; }, 5000);
-    }
-
-    const rain = this._scene?.userData?._weatherParams?.rain || 0;
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const night = hour < 6.2 || hour > 19.0 ? 1 : hour > 17.5 ? (hour - 17.5) / 1.5 : 0;
-
-    let busDeltaX = 0;
-    if (this._busState === 'approaching') {
-      const dist = HOME_BUS_STOP_X - this._busX;
-      const spd = Math.max(1.8, Math.min(10.5, dist * 0.7));
-      this._busSpeed = spd;
-      busDeltaX = spd * dt;
-      this._busX += busDeltaX;
-      this._bus.position.x = this._busX;
-
-      if (this._busX >= HOME_BUS_STOP_X - 0.1) {
-        this._busX = HOME_BUS_STOP_X;
-        this._bus.position.x = HOME_BUS_STOP_X;
-        this._busSpeed = 0;
-        this._busState = 'boarding';
-        this._drawDepartureBoard(0);
-        this._sfx('door');
-        this._busRig.setDoors(true, false);
-        this._toast(this._tr('🚌 وصل الباص 42! ادخل من الباب الأمامي وامسح بطاقتك', '🚌 Bus 42 ist da! Vorne einsteigen & Ticket scannen!', '🚌 Bus 42 arrived! Walk in through the front door!'));
-      }
-    } else if (this._busState === 'departing') {
-      this._busSpeed = 7.5;
-      busDeltaX = this._busSpeed * dt;
-      this._busX += busDeltaX;
-      this._bus.position.x = this._busX;
-      if (this._busX > 48) {
-        this._busState = 'hidden';
-        this._busSpeed = 0;
-        this._bus.visible = false;
-      }
-    } else {
-      this._busSpeed = 0;
-    }
-
-    this._busRig.update(busDeltaX, dt, {
-      braking: this._busState === 'boarding' || this._busState === 'returnUnload' || this._busState === 'arrivedDest' || (this._busState === 'approaching' && this._busX > 2),
-      hazards: this._busState === 'boarding' || this._busState === 'returnUnload' || this._busState === 'arrivedDest' || (this._busState === 'approaching' && this._busX > 4),
-      night,
-      speed: this._busSpeed
-    });
-
-    const carLight =
-      this._ampelPhase === 'pedGreen' ? 'red'
-        : this._ampelPhase === 'redYellow' ? 'redYellow'
-          : this._ampelPhase === 'carYellow' ? 'yellow'
-            : 'green';
-
-    this._traffic?.update(dt, {
-      carLight,
-      playerPos: this._playerPos,
-      busX: this._busX,
-      busVisible: Boolean(this._bus && this._bus.visible),
-      rain,
-      night,
-      onHorn: () => {
-        this._sfx('horn');
-        this._toast(this._tr('🚗 بيب! انتبه عم تعبر قدّام السيارة!', '🚗 Hup! Vorsicht auf der Straße!', '🚗 Honk! Watch out for traffic!'));
-      },
-      onBell: () => {
-        this._sfx('bell');
-        this._toast(this._tr('🚲 ترن ترن! "Achtung, Radweg!" (هاد مسار بسكليت!)', '🚲 Klingeling! "Achtung, Radweg!"', '🚲 Ring-ring! "Watch out, bike lane!"'));
-      }
-    });
-
-    this._pedestrians?.update(dt, {
-      pedGreen: this._ampelGreen,
-      rain,
-      busState: this._busState,
-      playerPos: this._playerPos
-    });
-
-    const bobY = len > 0.08 && !this._homeDoorOpening && !this._enteringDest ? Math.sin(this._walkBob) * 0.038 : 0;
-    this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
+    const bob = len > 0.08 ? Math.sin(this._walkBob) * 0.04 : 0;
+    this._camera.position.set(
+      this._playerPos.x,
+      this._playerPos.y + EYE + bob,
+      this._playerPos.z
+    );
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
 
     this._checkInteractables();
 
     this._hands?.update(dt, {
-      moving: len > 0.08 && !this._homeDoorOpening && !this._enteringDest,
-      speed: len * 4.2,
+      moving: len > 0.08 && !this._transitioning,
+      speed: len * 2.6,
       bobTime: this._walkBob
     });
   }
 
-  _updateSeatedBusRide(dt) {
-    const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const night = hour < 6.2 || hour > 19.0 ? 1 : hour > 17.5 ? (hour - 17.5) / 1.5 : 0;
-
-    let busDeltaX = 0;
-    let braking = false;
-
-    if (this._busState === 'driving') {
-      const distLeft = DEST_BUS_STOP_X - this._busX;
-
-      if (distLeft <= 0.12) {
-        // Arrived smoothly at TechNova IT-Park / Berufsschule IT!
-        this._busX = DEST_BUS_STOP_X;
-        this._bus.position.x = DEST_BUS_STOP_X;
-        this._busSpeed = 0;
-        this._busState = 'arrivedDest';
-        this._busRig.setDoors(true, true);
-        this._busRig.updateRouteDisplay('Endhaltestelle', destName, 1, false);
-        this._setEngineSound(false, 0);
-        this._sfx('door');
-        this.root.querySelector('#gs-skip-ride')?.classList.remove('show');
-        this._setObjective(this._tr(`📍 وصلت ${destName}! قم من مقعدك وانزل من الباص`, `📍 ${destName} erreicht! Bitte aussteigen`, `📍 Arrived at ${destName}! Stand up & exit`));
-        this._toast(this._tr(`🚌 السائق: "Endhaltestelle ${destName} — schönen Tag!"`, `🚌 Fahrer: "Endhaltestelle ${destName}!"`, `🚌 Driver: "Final stop ${destName}!"`));
-      } else {
-        const targetSpeed = distLeft < 24 ? Math.max(1.6, distLeft * 0.56) : 13.5;
-        braking = targetSpeed < this._busSpeed - 0.25;
-        const accel = braking ? 4.5 : 2.6;
-        this._busSpeed += (targetSpeed - this._busSpeed) * Math.min(1, dt * accel);
-        busDeltaX = this._busSpeed * dt;
-        this._busX += busDeltaX;
-        this._bus.position.x = this._busX;
-        this._setEngineSound(true, this._busSpeed);
-
-        const progress = Math.min(1, Math.max(0, (this._busX - HOME_BUS_STOP_X) / (DEST_BUS_STOP_X - HOME_BUS_STOP_X)));
-
-        // Mid-route landmark: Hauptbahnhof
-        if (!this._passedHbf && this._busX >= 72) {
-          this._passedHbf = true;
-          this._busRig.updateRouteDisplay('Hauptbahnhof', destName, progress, this._stopRequested);
-        }
-
-        // 3D Ticket Inspector walks down the bus aisle to check our Deutschlandticket!
-        if (!this._inspectorStarted && this._busX >= 48 && this._seatedSeat) {
-          this._inspectorStarted = true;
-          this._busRig.startInspectorWalk(this._seatedSeat.lx);
-          this._toast(this._tr('👮 مفتّش التذاكر قادم بالممر: "Fahrkartenkontrolle, bitte!"', '👮 Kontrolleur kommt: "Die Fahrscheine, bitte!"', '👮 Inspector approaching: "Tickets please!"'));
-        }
-
-        // Remind player to press physical STOP button when approaching destination
-        if (!this._stopHintShown && this._busX >= 100) {
-          this._stopHintShown = true;
-          this._busRig.updateRouteDisplay('Nächster Halt', destName, progress, this._stopRequested);
-          this._toast(this._tr(`🔔 المحطة القادمة: ${destName} — اضغط زر STOP!`, `🔔 Nächster Halt: ${destName} — STOP drücken!`, `🔔 Next stop: ${destName} — press STOP!`));
-        }
-
-        // Auto-trigger stop near terminus so player can't miss the station
-        if (!this._stopRequested && this._busX >= 134) {
-          this._stopRequested = true;
-          this._busRig.updateRouteDisplay('Nächster Halt', destName, progress, true);
-        }
-      }
+  _updateHud() {
+    const fl =
+      this._playerPos.z >= MID_Z0
+        ? '1. OG'
+        : this._playerPos.z >= MID_Z1
+          ? 'Podest'
+          : 'EG';
+    if (fl !== this._lastFloor) {
+      this._lastFloor = fl;
+      const el = this.root?.querySelector('#st-floor');
+      if (el) el.textContent = fl;
     }
 
-    this._busRig.update(busDeltaX, dt, {
-      braking: braking || this._busState === 'arrivedDest',
-      hazards: this._busState === 'arrivedDest' || (DEST_BUS_STOP_X - this._busX < 18),
-      night,
-      speed: this._busSpeed,
-      playerSeatLz: this._seatedSeat ? this._seatedSeat.lz : 0
-    });
-
-    // Lock seated camera to the real moving 3D bus seat + gentle realistic suspension vibration
-    if (this._seatedSeat) {
-      const t = performance.now() * 0.001;
-      const vib = this._busSpeed > 0.5 ? Math.sin(t * 16) * 0.005 : 0;
-      const sx = this._busX + this._seatedSeat.lx + 0.08;
-      const sz = BUS_LANE_Z + this._seatedSeat.lz;
-      this._playerPos.set(sx, 0.34 + 1.24 + vib, sz);
-      this._camera.position.copy(this._playerPos);
-      this._camera.rotation.y = this._busYaw;
-      this._camera.rotation.x = this._busPitch;
+    const t = timeSystem.getFormattedTime();
+    if (t !== this._lastClock) {
+      this._lastClock = t;
+      const el = this.root?.querySelector('#st-clock');
+      if (el) el.textContent = t;
     }
-
-    this._checkInteractables();
   }
 
   destroy() {
@@ -2571,64 +1189,65 @@ export class GermanStreetScene {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
-    if (this._unsubHud) {
-      this._unsubHud();
-      this._unsubHud = null;
-    }
     if (this._unbind) {
       this._unbind();
       this._unbind = null;
     }
-    if (this._engineOsc) {
-      try { this._engineOsc.stop(); } catch {}
-      try { this._engineOsc.disconnect(); } catch {}
-      this._engineOsc = null;
-    }
-    if (this._engineGain) {
-      try { this._engineGain.disconnect(); } catch {}
-      this._engineGain = null;
-    }
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
-    }
-    this._busRig?.dispose();
-    this._busRig = null;
-    this._traffic?.dispose();
-    this._traffic = null;
-    this._pedestrians?.dispose();
-    this._pedestrians = null;
-
-    if (this._scene?.userData?._weather) {
-      try { this._scene.userData._weather.dispose(); } catch {}
-    }
-    if (this._scene?.userData?._atmosphere) {
-      try { this._scene.userData._atmosphere.dispose(); } catch {}
     }
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
         if (obj.geometry) obj.geometry.dispose();
         if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => {
-            if (m.map) m.map.dispose();
-            m.dispose();
-          });
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material.dispose();
         }
       });
       this._scene = null;
     }
     this._textures.forEach((t) => t?.dispose());
     this._textures = [];
-    this._lampGlowMats = [];
-    this._transitCars = [];
     if (this._renderer) {
       this._renderer.dispose();
       this._renderer.forceContextLoss();
       this._renderer = null;
     }
     this.root?.remove();
-    document.getElementById('gs-commute-styles')?.remove();
+    document.getElementById('st-stair-styles')?.remove();
   }
+}
+
+/* ==================================================================== */
+/*  Launcher                                                             */
+/* ==================================================================== */
+
+let activeStairwell = null;
+
+export function destroyStairwell() {
+  if (activeStairwell) {
+    activeStairwell.destroy();
+    activeStairwell = null;
+  }
+}
+
+export function launchStairwell({
+  startAt = 'top',
+  onBackToApartment = () => {},
+  onReachStreet = () => {}
+} = {}) {
+  destroyStairwell();
+  activeStairwell = new StairwellScene({
+    startAt,
+    onBackToApartment: () => {
+      activeStairwell = null;
+      onBackToApartment();
+    },
+    onReachStreet: () => {
+      activeStairwell = null;
+      onReachStreet();
+    }
+  });
 }
