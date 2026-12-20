@@ -379,7 +379,7 @@ export class StairwellScene {
     this._doorPivot = new THREE.Group();
     this._doorPivot.position.set(-0.62, 1.175, -8.6);
     const exitDoor = new THREE.Mesh(
-      new RoundedBoxGeometry(1.25, 2.35, 0.14, 2, 0.03)
+      new RoundedBoxGeometry(1.25, 2.35, 0.14, 2, 0.03),
       new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.55 })
     );
     exitDoor.position.set(0.62, 0, 0);
@@ -431,6 +431,18 @@ export class StairwellScene {
     window.addEventListener('pointerup', onPointerUp);
     window.addEventListener('pointercancel', onPointerUp);
 
+    const onKeyDown = (e) => {
+      this._keys[e.code] = true;
+      if (e.code === 'KeyE' && this._currentInteract && !this._doorOpening) {
+        this._triggerInteract(this._currentInteract.id);
+      }
+    };
+    const onKeyUp = (e) => {
+      this._keys[e.code] = false;
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
     const onResize = () => {
       if (!this._renderer || !this._camera) return;
       this._camera.aspect = window.innerWidth / window.innerHeight;
@@ -451,6 +463,8 @@ export class StairwellScene {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
     };
   }
@@ -471,11 +485,11 @@ export class StairwellScene {
   _checkInteractables() {
     const p = this._playerPos;
     let found = null;
-    if (Math.hypot(p.x, p.z - -7.6) < 2.5) {
+    if (Math.hypot(p.x, p.z + 7.6) < 2.5) {
       found = { id: 'exitStreet', label: this._tr('🚪 افتح باب العمارة للشارع', '🚪 Haustür öffnen', '🚪 Open Door to Street') };
     } else if (Math.hypot(p.x, p.z - 7.6) < 2.5) {
       found = { id: 'enterApt', label: this._tr('🏠 ادخل شقتك', '🏠 Wohnung betreten', '🏠 Enter Apartment') };
-    } else if (Math.hypot(p.x - -1.4, p.z - 1.2) < 2.6) {
+    } else if (Math.hypot(p.x + 1.4, p.z - 1.2) < 2.6) {
       found = { id: 'board', label: this._tr('📋 اقرأ لوحة الإعلانات', '📋 Schwarzes Brett lesen', '📋 Read Notice Board') };
     }
 
@@ -526,13 +540,24 @@ export class StairwellScene {
       this._doorPivot.rotation.y = this._doorAngle;
     }
 
-    const len = Math.hypot(this._joyVec.x, this._joyVec.y);
+    let moveX = this._doorOpening ? 0 : this._joyVec.x;
+    let moveZ = this._doorOpening ? 0 : this._joyVec.y;
+    if (!this._doorOpening) {
+      if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
+      if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
+      if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
+      if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
+    }
+
+    const len = Math.hypot(moveX, moveZ);
     if (len > 0.08 && !this._doorOpening) {
+      const normX = moveX / Math.max(1, len);
+      const normZ = moveZ / Math.max(1, len);
       const spd = 3.8 * dt;
       const sin = Math.sin(this._yaw);
       const cos = Math.cos(this._yaw);
-      const dx = (-sin * -this._joyVec.y + cos * this._joyVec.x) * spd;
-      const dz = (-cos * -this._joyVec.y - sin * this._joyVec.x) * spd;
+      const dx = (-sin * -normZ + cos * normX) * spd;
+      const dz = (-cos * -normZ - sin * normX) * spd;
       this._playerPos.x = Math.max(-2.0, Math.min(2.0, this._playerPos.x + dx));
       this._playerPos.z = Math.max(-7.6, Math.min(7.6, this._playerPos.z + dz));
       this._walkBob += dt * 9;
@@ -540,12 +565,20 @@ export class StairwellScene {
       this._walkBob = 0;
     }
 
-    this._camera.position.set(this._playerPos.x, this._playerPos.y + (len > 0.08 ? Math.sin(this._walkBob) * 0.035 : 0), this._playerPos.z);
+    this._camera.position.set(
+      this._playerPos.x,
+      this._playerPos.y + (len > 0.08 && !this._doorOpening ? Math.sin(this._walkBob) * 0.035 : 0),
+      this._playerPos.z
+    );
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
 
     this._checkInteractables();
-    this._hands?.update(dt, { moving: len > 0.08 && !this._doorOpening, speed: len * 3.8, bobTime: this._walkBob });
+    this._hands?.update(dt, {
+      moving: len > 0.08 && !this._doorOpening,
+      speed: Math.min(1, len) * 3.8,
+      bobTime: this._walkBob
+    });
     this._renderer.render(this._scene, this._camera);
   }
 
