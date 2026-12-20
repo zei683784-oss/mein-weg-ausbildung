@@ -13,6 +13,7 @@ import { HUD } from './ui/HUD.js';
 import { feedback } from './ui/Feedback.js';
 import { polish } from './ui/Polish.js';
 import { autoSave } from './ui/AutoSave.js';
+import { muellTrennung } from './systems/MuellTrennungModule.js'; // ✅ جديد
 
 class App {
   constructor() {
@@ -33,7 +34,6 @@ class App {
     this.activeUI = null;
     this._lastTime = performance.now();
 
-    // FPS Counter
     this._fpsEl = null;
     this._fpsFrames = 0;
     this._fpsLastUpdate = performance.now();
@@ -62,6 +62,7 @@ class App {
     feedback.start();
     polish.start();
     autoSave.start();
+    muellTrennung.init(); // ✅ جديد
     this.navigate('menu');
     this._loop();
   }
