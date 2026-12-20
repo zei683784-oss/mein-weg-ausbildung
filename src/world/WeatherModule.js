@@ -105,10 +105,11 @@ export class WeatherModule {
     this._ensureCamera();
     const cx = this._camera ? this._camera.position.x : 0;
     const cz = this._camera ? this._camera.position.z : 0;
+    const insideBus = Boolean(this.scene.userData?._insideBus);
 
     const pos = sys.positions;
-    const windX = -2.5 * intensity;
-    const windZ = 0.4 * intensity;
+    const windX = insideBus ? 0 : -2.5 * intensity;
+    const windZ = insideBus ? 12.0 : 0.4 * intensity;
     const fall = sys.fallSpeed * (0.7 + intensity * 0.5);
     const ddx = windX * dt;
     const ddy = fall * dt;
@@ -127,14 +128,24 @@ export class WeatherModule {
       if (pos[idx + 1] < 0) {
         const len = pos[idx + 1] - pos[idx + 4];
         const newY = 16 + Math.random() * 4;
-        const newX = (Math.random() - 0.5) * 32 + cx;
+        let newX = (Math.random() - 0.5) * 32 + cx;
         const newZ = (Math.random() - 0.5) * 32 + cz;
+        // Keep every drop strictly outside the bus cabin windows
+        if (insideBus && Math.abs(newX) < 2.4) {
+          newX = newX >= 0 ? 2.4 + Math.random() * 10 : -2.4 - Math.random() * 10;
+        }
         pos[idx] = newX;
         pos[idx + 1] = newY;
         pos[idx + 2] = newZ;
         pos[idx + 3] = newX;
         pos[idx + 4] = newY - len;
         pos[idx + 5] = newZ;
+      }
+
+      if (insideBus && Math.abs(pos[idx]) < 2.4 && Math.abs(pos[idx + 2]) < 5.0) {
+        const shift = pos[idx] >= 0 ? 3.2 : -3.2;
+        pos[idx] += shift;
+        pos[idx + 3] += shift;
       }
 
       const dx = pos[idx] - cx;
@@ -223,6 +234,7 @@ export class WeatherModule {
     this._ensureCamera();
     const cx = this._camera ? this._camera.position.x : 0;
     const cz = this._camera ? this._camera.position.z : 0;
+    const insideBus = Boolean(this.scene.userData?._insideBus);
 
     const t = performance.now() / 1000;
     const pos = sys.positions;
@@ -236,12 +248,16 @@ export class WeatherModule {
       pos[idx + 1] -= fall * dt;
       const drift = Math.sin(t * 1.5 + phase) * 0.6;
       pos[idx] += drift * dt;
-      pos[idx + 2] += Math.cos(t * 1.2 + phase * 0.7) * 0.4 * dt;
+      pos[idx + 2] += (insideBus ? 9.0 : Math.cos(t * 1.2 + phase * 0.7) * 0.4) * dt;
 
       if (pos[idx + 1] < 0) {
         pos[idx + 1] = 16 + Math.random() * 4;
         pos[idx] = (Math.random() - 0.5) * 32 + cx;
         pos[idx + 2] = (Math.random() - 0.5) * 32 + cz;
+      }
+
+      if (insideBus && Math.abs(pos[idx]) < 2.4 && Math.abs(pos[idx + 2]) < 5.0) {
+        pos[idx] = pos[idx] >= 0 ? 2.8 + Math.random() * 6 : -2.8 - Math.random() * 6;
       }
 
       const dx = pos[idx] - cx;
@@ -259,11 +275,11 @@ export class WeatherModule {
   _ensureRainSound() {
     if (this._rainSound) return;
     if (!audioModule.ctx) {
-      try { audioModule._ensureCtx(); } catch (e) {}
+      try { audioModule._ensureCtx(); } catch {}
     }
     const ctx = audioModule.ctx;
     if (!ctx) return;
-    try { audioModule._resume(); } catch (e) {}
+    try { audioModule._resume(); } catch {}
 
     const bufSize = ctx.sampleRate * 3;
     const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
@@ -300,7 +316,8 @@ export class WeatherModule {
     }
     if (!this._rainSound) this._ensureRainSound();
     if (this._rainSoundGain) {
-      this._rainSoundGain.gain.value = 0.08 * intensity;
+      const muffle = this.scene.userData?._insideBus ? 0.45 : 1;
+      this._rainSoundGain.gain.value = 0.08 * intensity * muffle;
     }
   }
 
@@ -423,11 +440,11 @@ export class WeatherModule {
     }
 
     if (this._rainSound) {
-      try { this._rainSound.stop(); } catch (e) {}
-      try { this._rainSound.disconnect(); } catch (e) {}
+      try { this._rainSound.stop(); } catch {}
+      try { this._rainSound.disconnect(); } catch {}
     }
     if (this._rainSoundGain) {
-      try { this._rainSoundGain.disconnect(); } catch (e) {}
+      try { this._rainSoundGain.disconnect(); } catch {}
     }
 
     if (this._rainSys) {
