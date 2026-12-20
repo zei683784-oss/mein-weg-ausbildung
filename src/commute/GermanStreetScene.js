@@ -3,7 +3,21 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
+import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
+import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
+import { AtmosphereModule } from '../world/AtmosphereModule.js';
+import {
+  createAsphaltTexture,
+  createSidewalkTexture,
+  createBikeLaneTexture,
+  createCurbTexture,
+  createStorefrontWindowTexture,
+  createBusSeatTexture,
+  createBusFloorTexture,
+  createPutzTexture,
+  createRoofTileTexture
+} from '../world/GermanWorldTextures.js';
 
 export class GermanStreetScene {
   constructor(options = {}) {
@@ -18,39 +32,58 @@ export class GermanStreetScene {
     this.phase = 'street';
     this._active = true;
     this._textures = [];
-    this._streetLights = [];
-    this._windowMats = [];
+    this._lampGlowMats = [];
+    this._colliders = [];
     this._scrollGroup = null;
+    this._busStraps = [];
     this._bus = null;
     this._busDoors = [];
     this._busWheels = [];
     this._busState = 'hidden';
     this._busX = -46;
-    this._busCountdown = 6;
-    this._busTimer = 0;
+
+    // Ground materials for dynamic rain wetness
+    this._asphaltMat = null;
+    this._sidewalkMat = null;
+    this._radMat = null;
+    this._wetColorDry = new THREE.Color('#ffffff');
+    this._wetColorRoad = new THREE.Color('#9aa6b8');
+    this._wetColorWalk = new THREE.Color('#b4bcc8');
 
     this._ampelGreen = true;
     this._ampelTimer = 0;
     this._jaywalkWarned = false;
     this._boughtCoffee = false;
+    this._boughtDoener = false;
+    this._boughtMed = false;
+    this._boughtCafe = false;
+    this._boughtEdeka = false;
+    this._checkedBank = false;
     this._checkedMail = false;
 
     this._rideElapsed = 0;
     this._rideDuration = 13;
     this._stopPressed = false;
     this._rideDone = false;
+    this._busYaw = -0.62;
+    this._busPitch = -0.04;
 
     this._playerPos =
       this.mode === 'return'
         ? (nearHome
-            ? new THREE.Vector3(-12.6, 1.65, 4.1)
-            : new THREE.Vector3(11.5, 1.65, 3.85))
-        : new THREE.Vector3(-15.5, 1.65, 3.85);
+            ? new THREE.Vector3(-12.6, 1.79, 4.1)
+            : new THREE.Vector3(11.5, 1.79, 3.85))
+        : new THREE.Vector3(-15.5, 1.79, 3.85);
+    this._groundY = 0.14;
     this._yaw = this.mode === 'return'
       ? (nearHome ? Math.PI * 0.64 : Math.PI * 0.5)
       : -Math.PI * 0.5;
     this._pitch = -0.04;
     this._walkBob = 0;
+
+    this._hands = null;
+    this._handsPivot = null;
+    this._handsRoot = null;
 
     this._homeDoorPivot = null;
     this._homeDoorAngle = 0;
@@ -68,6 +101,7 @@ export class GermanStreetScene {
     this._audioCtx = null;
     this._clock = new THREE.Clock();
     this._rafId = null;
+    this._unsubHud = null;
 
     this._mount();
   }
@@ -213,18 +247,7 @@ export class GermanStreetScene {
         font-weight: 700;
         color: #e0f2fe;
         text-align: center;
-        max-width: 55%;
-      }
-      .gs-back-btn {
-        background: rgba(30, 41, 59, 0.85);
-        border: 1px solid rgba(148, 163, 184, 0.32);
-        color: #f8fafc;
-        padding: 7px 12px;
-        border-radius: 10px;
-        font-size: 0.76rem;
-        font-weight: 700;
-        cursor: pointer;
-        pointer-events: auto !important;
+        max-width: 58%;
       }
 
       .gs-crosshair {
@@ -390,6 +413,33 @@ export class GermanStreetScene {
         color: #020617;
       }
 
+      /* Sparkasse ATM Modal */
+      .gs-atm-card {
+        width: min(390px, 94vw);
+        background: linear-gradient(155deg, #18080c, #0f172a);
+        border: 1px solid rgba(239, 68, 68, 0.55);
+        border-radius: 20px;
+        padding: 18px;
+        box-shadow: 0 22px 52px rgba(0, 0, 0, 0.7);
+      }
+      .gs-atm-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding-bottom: 10px;
+        margin-bottom: 12px;
+        border-bottom: 1px solid rgba(255,255,255,0.12);
+      }
+      .gs-atm-row {
+        display: flex;
+        justify-content: space-between;
+        padding: 7px 10px;
+        background: rgba(15, 23, 42, 0.7);
+        border-radius: 10px;
+        margin-bottom: 8px;
+        font-size: 0.84rem;
+      }
+
       .gs-bus-ui {
         position: absolute;
         inset: 0;
@@ -483,7 +533,7 @@ export class GermanStreetScene {
         <div class="gs-chip">
           <span id="gs-clock">🕒 ${timeSystem.getFormattedTime()}</span>
           <span>·</span>
-          <span id="gs-money">💶 ${Math.round(gameState.state.player.money)} €</span>
+          <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
         </div>
         <div class="gs-objective" id="gs-objective">${objText}</div>
       </div>
@@ -521,6 +571,20 @@ export class GermanStreetScene {
         </div>
       </div>
 
+      <!-- Sparkasse 24h ATM Modal -->
+      <div class="gs-modal" id="gs-atm-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
+        <div class="gs-atm-card">
+          <div class="gs-atm-head">
+            <strong style="color:#f87171; font-size:1.05rem;">🏦 Sparkasse · Geldautomat</strong>
+            <span style="font-size:0.72rem; color:#94a3b8;">24h Girokonto</span>
+          </div>
+          <div id="gs-atm-body"></div>
+          <button type="button" class="gs-scan-btn" id="gs-atm-close" style="margin-top:8px; background:#dc2626; color:#fff; box-shadow:none;">
+            ${this._tr('إخراج البطاقة وإغلاق', 'Karte entnehmen', 'Take Card & Close')}
+          </button>
+        </div>
+      </div>
+
       <div class="gs-bus-ui" id="gs-bus-ui">
         <div class="gs-bus-banner" id="gs-bus-banner">
           LINIE 42 ▸ ${this.destination === 'work' ? 'TECHNOVA IT-PARK' : 'BERUFSSCHULE IT'}
@@ -537,6 +601,8 @@ export class GermanStreetScene {
 
     this._init3D();
     this._bindControls();
+
+    this._unsubHud = eventBus.on('hud:refresh', () => this._updateHudStats());
 
     if (this.mode === 'morning') {
       this._busState = 'approaching';
@@ -565,7 +631,59 @@ export class GermanStreetScene {
     const c = this.root?.querySelector('#gs-clock');
     const m = this.root?.querySelector('#gs-money');
     if (c) c.textContent = `🕒 ${timeSystem.getFormattedTime()}`;
-    if (m) m.textContent = `💶 ${Math.round(gameState.state.player.money)} €`;
+    if (m) {
+      const val = Number(gameState.state.player.money || 0);
+      m.textContent = `💶 ${val.toFixed(2).replace('.00', '')} €`;
+    }
+  }
+
+  _setHandsVisible(v) {
+    if (this._handsPivot) this._handsPivot.visible = v;
+    else if (this._handsRoot) this._handsRoot.visible = v;
+  }
+
+  _addEmptyPfandBottle(qty = 1) {
+    if (!gameState.state.player.inventory) gameState.state.player.inventory = [];
+    const inv = gameState.state.player.inventory;
+    const existing = inv.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
+    if (existing) {
+      existing.qty += qty;
+    } else {
+      inv.push({ id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty });
+    }
+    eventBus.emit('hud:refresh');
+  }
+
+  _addBoxCollider(minX, maxX, minZ, maxZ) {
+    this._colliders.push({ type: 'box', minX, maxX, minZ, maxZ });
+  }
+
+  _addCircleCollider(x, z, r) {
+    this._colliders.push({ type: 'circle', x, z, r });
+  }
+
+  _canMoveTo(x, z, r = 0.34) {
+    if (x < -28.5 || x > 23.5 || z < -9.85 || z > 5.55) return false;
+
+    for (const c of this._colliders) {
+      if (c.type === 'box') {
+        if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) {
+          return false;
+        }
+      } else {
+        if (Math.hypot(x - c.x, z - c.z) < c.r + r) return false;
+      }
+    }
+
+    // Dynamic Bus 42 collision when visible on the road
+    if (this._bus && this._bus.visible) {
+      const bx = this._bus.position.x;
+      const bz = this._bus.position.z;
+      if (x + r > bx - 4.95 && x - r < bx + 4.95 && z + r > bz - 1.3 && z - r < bz + 1.3) {
+        return false;
+      }
+    }
+    return true;
   }
 
   _canvasTex(w, h, draw, repeatX = 1, repeatY = 1) {
@@ -598,33 +716,49 @@ export class GermanStreetScene {
     };
     const skyCol = new THREE.Color(skyColors[dp]);
     this._scene.background = skyCol;
-    this._scene.fog = new THREE.Fog(skyCol, 24, 72);
+    this._scene.fog = new THREE.Fog(skyCol, 28, 86);
 
-    this._camera = new THREE.PerspectiveCamera(62, w / h, 0.1, 100);
+    this._camera = new THREE.PerspectiveCamera(62, w / h, 0.1, 115);
     this._camera.rotation.order = 'YXZ';
+    this._scene.add(this._camera);
 
     this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = dp === 'night' ? 0.85 : 1.08;
+    this._renderer.toneMappingExposure = dp === 'night' ? 0.95 : 1.1;
     wrap.appendChild(this._renderer.domElement);
 
+    // Mount FPSHands and tuck them slightly lower so they sit naturally while walking
+    const camBefore = new Set(this._camera.children);
+    const sceneBefore = new Set(this._scene.children);
     this._hands = new FPSHandsModule(this._camera, this._scene);
+    this._handsRoot =
+      this._camera.children.find((c) => !camBefore.has(c)) ||
+      this._scene.children.find((c) => !sceneBefore.has(c)) ||
+      null;
+    if (this._handsRoot && this._handsRoot.parent === this._camera) {
+      const pivot = new THREE.Group();
+      pivot.position.set(0, -0.09, 0.08);
+      this._camera.remove(this._handsRoot);
+      pivot.add(this._handsRoot);
+      this._camera.add(pivot);
+      this._handsPivot = pivot;
+    }
 
     const isNight = dp === 'night';
     const isSunset = dp === 'sunset';
     const hemi = new THREE.HemisphereLight(
       isNight ? '#334155' : isSunset ? '#fed7aa' : '#e0f2fe',
-      '#334155',
-      isNight ? 0.55 : 0.95
+      '#475569',
+      isNight ? 0.6 : 1.0
     );
     this._scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(
       isNight ? '#93c5fd' : isSunset ? '#fb923c' : '#fffbeb',
-      isNight ? 0.45 : 1.35
+      isNight ? 0.48 : 1.35
     );
     sun.position.set(16, 22, 12);
     this._scene.add(sun);
@@ -633,7 +767,7 @@ export class GermanStreetScene {
     this._scene.add(this._streetGroup);
 
     this._buildRoadAndSidewalks();
-    this._buildGermanBuildings(isNight || isSunset);
+    this._buildGermanBuildings(true);
     this._buildBriefkastenAndHomeDoor();
     this._buildBaeckerei();
     this._buildTrafficLight();
@@ -641,56 +775,72 @@ export class GermanStreetScene {
     this._buildStreetFurniture(isNight || isSunset);
     this._build3DBus();
     this._buildBusCabinScene(isNight || isSunset);
+
+    // Register static collider for Pfandautomat (x = -1, z = 5.5)
+    this._addBoxCollider(-1.62, -0.38, 5.02, 6.0);
+
+    AtmosphereModule.tryAttach(this._scene);
   }
 
   _buildRoadAndSidewalks() {
-    const asphaltTex = this._canvasTex(256, 256, (g, w, h) => {
-      g.fillStyle = '#272c35';
-      g.fillRect(0, 0, w, h);
-      for (let i = 0; i < 600; i++) {
-        const v = 32 + Math.floor(Math.random() * 28);
-        g.fillStyle = `rgb(${v},${v + 2},${v + 6})`;
-        g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
-      }
-      g.fillStyle = '#e2e8f0';
-      g.fillRect(0, h / 2 - 4, w * 0.55, 8);
-    }, 16, 1);
+    const roadLen = 136;
+    const asphaltTex = createAsphaltTexture(24, 2);
+    const paveTex = createSidewalkTexture(34, 2);
+    const bikeTex = createBikeLaneTexture(1, 34);
+    const curbTex = createCurbTexture(42, 1);
+    this._textures.push(asphaltTex, paveTex, bikeTex, curbTex);
 
-    const road = new THREE.Mesh(
-      new THREE.PlaneGeometry(96, 8.2),
-      new THREE.MeshStandardMaterial({ map: asphaltTex, roughness: 0.92 })
-    );
+    this._asphaltMat = new THREE.MeshStandardMaterial({
+      map: asphaltTex,
+      roughness: 0.88,
+      metalness: 0.03
+    });
+    const road = new THREE.Mesh(new THREE.PlaneGeometry(roadLen, 8.2), this._asphaltMat);
     road.rotation.x = -Math.PI / 2;
     road.position.set(0, 0, -2.1);
     this._streetGroup.add(road);
 
-    const paveTex = this._canvasTex(128, 128, (g, w, h) => {
-      g.fillStyle = '#9ca3af';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#6b7280';
-      g.lineWidth = 3;
-      g.strokeRect(1.5, 1.5, w - 3, h - 3);
-      g.beginPath();
-      g.moveTo(w / 2, 0);
-      g.lineTo(w / 2, h);
-      g.moveTo(0, h / 2);
-      g.lineTo(w, h / 2);
-      g.stroke();
-    }, 34, 3);
+    const dashMat = new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.72 });
+    const dashGeo = new THREE.PlaneGeometry(2.4, 0.14);
+    const dashCount = 21;
+    const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashCount);
+    const dummy = new THREE.Object3D();
+    for (let i = 0; i < dashCount; i++) {
+      dummy.position.set(-60 + i * 6.0, 0.008, -2.1);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.updateMatrix();
+      dashes.setMatrixAt(i, dummy.matrix);
+    }
+    dashes.instanceMatrix.needsUpdate = true;
+    this._streetGroup.add(dashes);
 
-    const sideMat = new THREE.MeshStandardMaterial({ map: paveTex, roughness: 0.88 });
-    const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(96, 0.14, 4.4), sideMat);
+    this._sidewalkMat = new THREE.MeshStandardMaterial({
+      map: paveTex,
+      roughness: 0.86,
+      metalness: 0.02
+    });
+    const curbMat = new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.8 });
+
+    const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
     nearWalk.position.set(0, 0.07, 4.2);
-    this._streetGroup.add(nearWalk);
+    const nearCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
+    nearCurb.position.set(0, 0.08, 2.02);
 
-    const farWalk = new THREE.Mesh(new THREE.BoxGeometry(96, 0.14, 4.4), sideMat);
+    const farWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
     farWalk.position.set(0, 0.07, -8.4);
-    this._streetGroup.add(farWalk);
+    const farCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
+    farCurb.position.set(0, 0.08, -6.22);
 
-    const radMat = new THREE.MeshStandardMaterial({ color: '#9f3a38', roughness: 0.85 });
-    const radweg = new THREE.Mesh(new THREE.PlaneGeometry(96, 0.95), radMat);
-    radweg.rotation.x = -Math.PI / 2;
-    radweg.position.set(0, 0.146, 2.55);
+    this._streetGroup.add(nearWalk, nearCurb, farWalk, farCurb);
+
+    this._radMat = new THREE.MeshStandardMaterial({
+      map: bikeTex,
+      roughness: 0.84,
+      metalness: 0.02
+    });
+    const radweg = new THREE.Mesh(new THREE.PlaneGeometry(0.95, roadLen), this._radMat);
+    radweg.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
+    radweg.position.set(0, 0.146, 2.58);
     this._streetGroup.add(radweg);
 
     const stripeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
@@ -703,81 +853,9 @@ export class GermanStreetScene {
   }
 
   _buildGermanBuildings(litWindows) {
-    const palette = ['#e8dcc8', '#d9c5b2', '#cfd8dc', '#e6ccb2', '#d6ccc2', '#e9d8a6'];
-    const roofPalette = ['#8c3b2b', '#4a4e57', '#7c2d12', '#52525b'];
-
-    const createBuilding = (x, z, w, h, d, col, roofCol, facingSign) => {
-      const g = new THREE.Group();
-      g.position.set(x, 0, z);
-
-      const body = new THREE.Mesh(
-        new THREE.BoxGeometry(w, h, d),
-        new THREE.MeshStandardMaterial({ color: col, roughness: 0.9 })
-      );
-      body.position.y = h / 2;
-      g.add(body);
-
-      const roof = new THREE.Mesh(
-        new THREE.ConeGeometry(Math.max(w, d) * 0.72, 2.4, 4),
-        new THREE.MeshStandardMaterial({ color: roofCol, roughness: 0.85 })
-      );
-      roof.rotation.y = Math.PI / 4;
-      roof.scale.set(w / Math.max(w, d), 1, d / Math.max(w, d));
-      roof.position.y = h + 1.15;
-      g.add(roof);
-
-      const cols = Math.max(2, Math.floor(w / 2.6));
-      const rows = Math.max(2, Math.floor((h - 2.5) / 2.6));
-      const frameMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 });
-      const winZ = facingSign * (d / 2 + 0.04);
-
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          const wx = -w / 2 + (w / (cols + 1)) * (c + 1);
-          const wy = 3.6 + r * 2.55;
-          const isLit = litWindows && (r + c + Math.abs(Math.round(x))) % 2 === 0;
-          const wMat = new THREE.MeshStandardMaterial({
-            color: isLit ? '#fef08a' : '#334155',
-            emissive: isLit ? '#facc15' : '#000000',
-            emissiveIntensity: isLit ? 0.9 : 0,
-            roughness: 0.2
-          });
-          const frame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 1.55, 0.08), frameMat);
-          frame.position.set(wx, wy, winZ);
-          const glass = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.38, 0.1), wMat);
-          glass.position.set(wx, wy, winZ + facingSign * 0.01);
-          g.add(frame, glass);
-        }
-      }
-
-      this._streetGroup.add(g);
-    };
-
-    const nearSpecs = [
-      [-26, 9.5, 9, 10.5],
-      [-15.5, 9.5, 10.5, 11.2],
-      [-5.2, 9.5, 9.6, 10.2],
-      [6.5, 9.5, 10.5, 11.0],
-      [17.5, 9.5, 10.2, 10.4],
-      [28.5, 9.5, 10.5, 11.2]
-    ];
-    nearSpecs.forEach(([x, z, w, h], i) => {
-      createBuilding(x, z, w, h, 6.2, palette[i % palette.length], roofPalette[i % roofPalette.length], -1);
+    buildGermanStreetBuildingsV2(this._streetGroup, litWindows, this._textures, {
+      autoAttachAtmosphere: false
     });
-
-    for (let i = 0; i < 7; i++) {
-      const x = -30 + i * 10.2;
-      createBuilding(
-        x,
-        -13.8,
-        9.6,
-        9.8 + (i % 3) * 1.4,
-        6.2,
-        palette[(i + 2) % palette.length],
-        roofPalette[(i + 1) % roofPalette.length],
-        1
-      );
-    }
   }
 
   _buildBriefkastenAndHomeDoor() {
@@ -799,12 +877,12 @@ export class GermanStreetScene {
     homeGlass.position.set(0.575, 0, 0);
     const homeHandle = new THREE.Mesh(
       new THREE.BoxGeometry(0.05, 0.42, 0.06),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.85, roughness: 0.2 })
+      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.4, roughness: 0.25 })
     );
     homeHandle.position.set(1.02, -0.05, -0.09);
     const homeBar = new THREE.Mesh(
       new THREE.BoxGeometry(1.0, 0.06, 0.08),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.7, roughness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.35, roughness: 0.3 })
     );
     homeBar.position.set(0.575, -0.88, -0.06);
     this._homeDoorPivot.add(homeGlass, homeHandle, homeBar);
@@ -830,7 +908,7 @@ export class GermanStreetScene {
 
     const mailBox = new THREE.Mesh(
       new THREE.BoxGeometry(1.05, 0.85, 0.18),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.65, roughness: 0.35 })
+      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.35, roughness: 0.4 })
     );
     mailBox.position.set(-1.35, 1.35, -0.05);
 
@@ -863,16 +941,26 @@ export class GermanStreetScene {
     const g = new THREE.Group();
     g.position.set(-5.2, 0.14, 6.32);
 
+    const surround = new THREE.Mesh(
+      new THREE.BoxGeometry(4.5, 2.38, 0.24),
+      new THREE.MeshStandardMaterial({ color: '#291709', roughness: 0.6 })
+    );
+    surround.position.set(0, 1.25, 0);
+
+    const bakeryTex = createStorefrontWindowTexture('bakery');
+    this._textures.push(bakeryTex);
     const shopWin = new THREE.Mesh(
-      new THREE.BoxGeometry(4.2, 2.2, 0.16),
+      new THREE.PlaneGeometry(4.24, 2.12),
       new THREE.MeshStandardMaterial({
-        color: '#fef3c7',
-        emissive: '#f59e0b',
-        emissiveIntensity: 0.45,
-        roughness: 0.25
+        map: bakeryTex,
+        emissive: '#ffedd5',
+        emissiveMap: bakeryTex,
+        emissiveIntensity: 0.35,
+        roughness: 0.2
       })
     );
-    shopWin.position.set(0, 1.25, 0);
+    shopWin.rotation.y = Math.PI;
+    shopWin.position.set(0, 1.25, -0.13);
 
     const awningTex = this._canvasTex(256, 64, (ctx, w, h) => {
       for (let i = 0; i < 8; i++) {
@@ -906,17 +994,18 @@ export class GermanStreetScene {
     sign.rotation.y = Math.PI;
     sign.position.set(0, 3.1, -0.14);
 
-    g.add(shopWin, awning, sign);
+    g.add(surround, shopWin, awning, sign);
     this._streetGroup.add(g);
   }
 
   _buildTrafficLight() {
     const g = new THREE.Group();
     g.position.set(3.6, 0.14, 2.05);
+    this._addCircleCollider(3.6, 2.05, 0.24);
 
     const pole = new THREE.Mesh(
       new THREE.CylinderGeometry(0.06, 0.07, 3.3, 12),
-      new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.6, roughness: 0.4 })
+      new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.4, roughness: 0.45 })
     );
     pole.position.y = 1.65;
     const box = new THREE.Mesh(
@@ -954,8 +1043,11 @@ export class GermanStreetScene {
   _buildBusStop() {
     const g = new THREE.Group();
     g.position.set(11.2, 0.14, 4.95);
+    // Shelter back wall & H-sign pole collisions
+    this._addBoxCollider(9.45, 12.95, 5.15, 5.65);
+    this._addCircleCollider(8.9, 3.35, 0.25);
 
-    const metal = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.65, roughness: 0.35 });
+    const metal = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.45 });
     const glass = new THREE.MeshStandardMaterial({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.1 });
 
     [-1.7, 1.7].forEach((px) => {
@@ -1047,7 +1139,7 @@ export class GermanStreetScene {
   }
 
   _buildStreetFurniture(lampsOn) {
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.7, roughness: 0.35 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.35, roughness: 0.45 });
     const bulbMat = new THREE.MeshStandardMaterial({
       color: '#fef9c3',
       emissive: '#fde047',
@@ -1056,7 +1148,16 @@ export class GermanStreetScene {
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 });
     const leafMat = new THREE.MeshStandardMaterial({ color: '#2f6f3e', roughness: 0.85 });
 
-    [-20, -9, 1, 14, 24].forEach((x) => {
+    const glowTex = this._canvasTex(128, 128, (ctx, w, h) => {
+      const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+      g.addColorStop(0, 'rgba(255, 224, 150, 0.85)');
+      g.addColorStop(0.45, 'rgba(255, 200, 110, 0.32)');
+      g.addColorStop(1, 'rgba(255, 190, 90, 0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+    });
+
+    [-32, -20, -9, 1, 14, 24, 36].forEach((x) => {
       const lamp = new THREE.Group();
       lamp.position.set(x, 0.14, 2.15);
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 10), poleMat);
@@ -1067,7 +1168,22 @@ export class GermanStreetScene {
       head.position.set(0, 4.48, -0.82);
       lamp.add(pole, arm, head);
       this._streetGroup.add(lamp);
+      this._addCircleCollider(x, 2.15, 0.22);
 
+      const poolMat = new THREE.MeshBasicMaterial({
+        map: glowTex,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      });
+      this._lampGlowMats.push(poolMat);
+      const pool = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), poolMat);
+      pool.rotation.x = -Math.PI / 2;
+      pool.position.set(x, 0.018, 0.95);
+      this._streetGroup.add(pool);
+
+      // Far-side Linden tree placeholder (auto-upgraded by StreetClutterModule)
       const tree = new THREE.Group();
       tree.position.set(x + 3.5, 0.14, -6.8);
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 10), trunkMat);
@@ -1076,11 +1192,13 @@ export class GermanStreetScene {
       crown.position.y = 2.8;
       tree.add(trunk, crown);
       this._streetGroup.add(tree);
+      this._addCircleCollider(x + 3.5, -6.8, 0.38);
     });
 
+    // Parked German hatchback on far road edge + collider
     const car = new THREE.Group();
     car.position.set(-12, 0, -4.4);
-    const carMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.55, roughness: 0.35 });
+    const carMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.42 });
     const cBody = new THREE.Mesh(new RoundedBoxGeometry(3.8, 0.72, 1.65, 3, 0.12), carMat);
     cBody.position.y = 0.62;
     const cTop = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.58, 1.48, 3, 0.12), carMat);
@@ -1094,14 +1212,16 @@ export class GermanStreetScene {
     });
     car.add(cBody, cTop);
     this._streetGroup.add(car);
+    this._addBoxCollider(-14.0, -10.0, -5.3, -3.5);
   }
+
   _build3DBus() {
     const bus = new THREE.Group();
     bus.position.set(-46, 0, -0.35);
 
     const yellow = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.38, metalness: 0.15 });
     const dark = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45 });
-    const winMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.45 });
+    const winMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.4 });
     const headLight = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef08a', emissiveIntensity: 1.8 });
     const tailLight = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.4 });
 
@@ -1159,66 +1279,219 @@ export class GermanStreetScene {
     this._cabinGroup.visible = false;
     this._scene.add(this._cabinGroup);
 
-    const floorMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.9 });
-    const wallMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.65 });
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.35, metalness: 0.3 });
-    const seatMat = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.85 });
+    const floorTex = createBusFloorTexture();
+    const seatTex = createBusSeatTexture();
+    this._textures.push(floorTex, seatTex);
 
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 7.5), floorMat);
-    floor.position.set(0, 0, 0);
-    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 7.5), wallMat);
-    ceiling.position.set(0, 2.35, 0);
-    const lowerR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 7.5), wallMat);
+    const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.85 });
+    const wallMat = new THREE.MeshStandardMaterial({ color: '#dce2ea', roughness: 0.6 });
+    const darkTrimMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.32, metalness: 0.25 });
+    const seatMat = new THREE.MeshStandardMaterial({ map: seatTex, roughness: 0.82 });
+    const windowGlassMat = new THREE.MeshStandardMaterial({
+      color: '#cfe8ff',
+      transparent: true,
+      opacity: 0.14,
+      roughness: 0.08,
+      metalness: 0.25
+    });
+    const ledStripMat = new THREE.MeshStandardMaterial({
+      color: '#fffbeb',
+      emissive: '#fef3c7',
+      emissiveIntensity: 1.4
+    });
+
+    // Cabin shell
+    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 8.6), floorMat);
+    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.12, 8.6), wallMat);
+    ceiling.position.set(0, 2.38, 0);
+    const lowerR = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.96, 8.6), wallMat);
     lowerR.position.set(1.22, 0.48, 0);
-    const lowerL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 7.5), wallMat);
+    const lowerL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.96, 8.6), wallMat);
     lowerL.position.set(-1.22, 0.48, 0);
-    this._cabinGroup.add(floor, ceiling, lowerR, lowerL);
+    // Side tinted window panes & dark sills
+    const winR = new THREE.Mesh(new THREE.PlaneGeometry(8.2, 1.32), windowGlassMat);
+    winR.rotation.y = -Math.PI / 2;
+    winR.position.set(1.16, 1.62, 0);
+    const sillR = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.06, 8.4), darkTrimMat);
+    sillR.position.set(1.18, 0.97, 0);
+    // Front bulkhead behind driver
+    const frontWall = new THREE.Mesh(new THREE.BoxGeometry(2.5, 1.15, 0.14), darkTrimMat);
+    frontWall.position.set(0, 0.58, -4.25);
+    // Ceiling LED light strips
+    [-0.65, 0.65].forEach((lx) => {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.03, 7.2), ledStripMat);
+      strip.position.set(lx, 2.31, 0);
+      this._cabinGroup.add(strip);
+    });
+    this._cabinGroup.add(floor, ceiling, lowerR, lowerL, winR, sillR, frontWall);
 
-    [-2.4, -0.8, 0.8, 2.4].forEach((z) => {
+    // Overhead horizontal yellow grab rails + hanging straps
+    [-0.45, 0.45].forEach((rx) => {
+      const topRail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 7.6, 8), poleMat);
+      topRail.rotation.x = Math.PI / 2;
+      topRail.position.set(rx, 2.08, 0);
+      this._cabinGroup.add(topRail);
+    });
+    [-2.0, -0.6, 0.8].forEach((sz) => {
+      const strapPivot = new THREE.Group();
+      strapPivot.position.set(-0.45, 2.08, sz);
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.24, 0.015), darkTrimMat);
+      strap.position.y = -0.12;
+      const handle = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 8, 14), poleMat);
+      handle.position.y = -0.27;
+      strapPivot.add(strap, handle);
+      this._busStraps.push(strapPivot);
+      this._cabinGroup.add(strapPivot);
+    });
+
+    // Window mullions + vertical yellow poles
+    [-3.2, -1.6, 0.0, 1.6, 3.2].forEach((z) => {
       [-1.2, 1.2].forEach((x) => {
-        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.4, 0.14), wallMat);
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.4, 0.15), darkTrimMat);
         pillar.position.set(x, 1.65, z);
         this._cabinGroup.add(pillar);
       });
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.3, 10), poleMat);
-      pole.position.set(-0.35, 1.15, z);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.32, 10), poleMat);
+      pole.position.set(-0.28, 1.16, z);
       this._cabinGroup.add(pole);
     });
 
+    // Red STOP button box on vertical pole
     const stopBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.14, 0.07),
-      new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.6 })
+      new THREE.BoxGeometry(0.08, 0.15, 0.08),
+      new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.7 })
     );
-    stopBox.position.set(-0.35, 1.32, -0.8);
+    stopBox.position.set(-0.28, 1.32, -1.6);
     this._cabinGroup.add(stopBox);
 
-    [-1.4, -2.5].forEach((sz) => {
-      const seat = new THREE.Mesh(new RoundedBoxGeometry(0.95, 0.72, 0.14, 2, 0.04), seatMat);
-      seat.position.set(0.68, 0.88, sz);
-      this._cabinGroup.add(seat);
+    // Interior ceiling digital next-stop display
+    const dispTex = this._canvasTex(512, 96, (ctx, w, h) => {
+      ctx.fillStyle = '#090d16';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = 'bold 28px monospace';
+      ctx.fillText('NÄCHSTER HALT:', 22, 38);
+      ctx.fillStyle = '#fef08a';
+      ctx.font = 'bold 34px sans-serif';
+      ctx.fillText(this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT', 22, 78);
+    });
+    const dispBox = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.28, 0.1), darkTrimMat);
+    dispBox.position.set(0, 2.1, -3.5);
+    const dispFace = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 0.22), new THREE.MeshBasicMaterial({ map: dispTex }));
+    dispFace.position.set(0, 2.1, -3.44);
+    this._cabinGroup.add(dispBox, dispFace);
+
+    // Patterned German bus seats (right & left rows)
+    const addSeatPair = (xPos, zPos) => {
+      const sg = new THREE.Group();
+      sg.position.set(xPos, 0, zPos);
+      const back = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.68, 0.12, 2, 0.04), seatMat);
+      back.position.set(0, 0.88, 0);
+      const shell = new THREE.Mesh(new RoundedBoxGeometry(0.94, 0.7, 0.04, 2, 0.03), darkTrimMat);
+      shell.position.set(0, 0.88, 0.06);
+      const cushion = new THREE.Mesh(new RoundedBoxGeometry(0.92, 0.12, 0.44, 2, 0.03), seatMat);
+      cushion.position.set(0, 0.5, -0.2);
+      const topGrab = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.04, 0.04), poleMat);
+      topGrab.position.set(0, 1.24, 0.02);
+      sg.add(back, shell, cushion, topGrab);
+      this._cabinGroup.add(sg);
+    };
+    [-1.2, -2.35, -3.45].forEach((sz) => {
+      addSeatPair(0.68, sz);
+      addSeatPair(-0.74, sz);
     });
 
-    const cabLight = new THREE.PointLight('#fff7ed', 1.2, 8);
-    cabLight.position.set(0, 2.15, -0.6);
+    const cabLight = new THREE.PointLight('#fff7ed', 1.3, 9);
+    cabLight.position.set(0, 2.12, -0.8);
     this._cabinGroup.add(cabLight);
 
+    // Passing road + sidewalk strip outside right window
+    const outRoad = new THREE.Mesh(
+      new THREE.PlaneGeometry(9.5, 96),
+      new THREE.MeshStandardMaterial({ color: '#3f454f', roughness: 0.9 })
+    );
+    outRoad.rotation.x = -Math.PI / 2;
+    outRoad.position.set(3.2, -0.35, 0);
+    const outWalk = new THREE.Mesh(
+      new THREE.BoxGeometry(3.8, 0.14, 96),
+      new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.88 })
+    );
+    outWalk.position.set(6.5, -0.28, 0);
+    this._cabinGroup.add(outRoad, outWalk);
+
+    // Realistic scrolling outside German Altbau street (far enough from glass for clean parallax)
     this._scrollGroup = new THREE.Group();
     this._cabinGroup.add(this._scrollGroup);
-    const cols = ['#e6ccb2', '#d6ccc2', '#cbd5e1', '#e9d8a6', '#d9c5b2'];
-    for (let i = 0; i < 12; i++) {
-      const b = new THREE.Mesh(
-        new THREE.BoxGeometry(4.5, 9 + (i % 3) * 2, 6.2),
-        new THREE.MeshStandardMaterial({ color: isDark ? '#1e293b' : cols[i % cols.length], roughness: 0.9 })
-      );
-      b.position.set(7.2, 3.8, -36 + i * 7.5);
-      this._scrollGroup.add(b);
 
-      const tree = new THREE.Mesh(
-        new THREE.SphereGeometry(1.15, 10, 8),
-        new THREE.MeshStandardMaterial({ color: isDark ? '#14532d' : '#3f7d3a', roughness: 0.9 })
-      );
-      tree.position.set(3.8, 2.1, -34 + i * 7.5);
+    const wallColors = ['#e0d3b8', '#d4c3a3', '#c8b898', '#cfd8dc', '#d4a585'];
+    const putzMats = wallColors.map((hex) => {
+      const t = createPutzTexture(hex, 2, 2);
+      this._textures.push(t);
+      return new THREE.MeshStandardMaterial({ map: t, roughness: 0.9 });
+    });
+    const roofTex = createRoofTileTexture(4, 2);
+    this._textures.push(roofTex);
+    const roofMat = new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.85 });
+    const winDark = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.2 });
+    const winLit = new THREE.MeshStandardMaterial({
+      color: '#fef3c7',
+      emissive: '#f59e0b',
+      emissiveIntensity: isDark ? 0.9 : 0.1
+    });
+    const trunkMat = new THREE.MeshStandardMaterial({ color: '#4a3520', roughness: 0.92 });
+    const foliageMat = new THREE.MeshStandardMaterial({ color: isDark ? '#1e4620' : '#3d7a37', roughness: 0.88 });
+    const lampPoleMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.5 });
+
+    for (let i = 0; i < 10; i++) {
+      const zPos = -40 + i * 9.0;
+      const bH = 8.6 + (i % 3) * 1.6;
+      const bGroup = new THREE.Group();
+      bGroup.position.set(11.8, -0.3, zPos);
+
+      const body = new THREE.Mesh(new THREE.BoxGeometry(6.0, bH, 8.2), putzMats[i % putzMats.length]);
+      body.position.y = bH / 2;
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(5.6, 2.4, 4), roofMat);
+      roof.rotation.y = Math.PI / 4;
+      roof.position.y = bH + 1.15;
+      bGroup.add(body, roof);
+
+      // Windows facing bus (-X)
+      for (let r = 0; r < 3; r++) {
+        for (let c = -1; c <= 1; c++) {
+          const wMesh = new THREE.Mesh(
+            new THREE.PlaneGeometry(1.15, 1.5),
+            (i + r + c) % 2 === 0 ? winLit : winDark
+          );
+          wMesh.rotation.y = -Math.PI / 2;
+          wMesh.position.set(-3.03, 2.2 + r * 2.45, c * 2.3);
+          bGroup.add(wMesh);
+        }
+      }
+      this._scrollGroup.add(bGroup);
+
+      // Properly proportioned tree with brown trunk on sidewalk (marked _newTree so StreetClutter skips it)
+      const tree = new THREE.Group();
+      tree.userData._newTree = true;
+      tree.position.set(6.1, -0.25, zPos + 2.2);
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 2.4, 8), trunkMat);
+      trunk.position.y = 1.2;
+      const c1 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.15, 1), foliageMat);
+      c1.position.set(0, 3.1, 0);
+      const c2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.85, 1), foliageMat);
+      c2.position.set(0.5, 2.7, 0.4);
+      tree.add(trunk, c1, c2);
       this._scrollGroup.add(tree);
+
+      // Streetlamp pole every other building
+      if (i % 2 === 0) {
+        const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 4.6, 8), lampPoleMat);
+        lp.position.set(4.85, 2.05, zPos - 2.0);
+        this._scrollGroup.add(lp);
+      }
     }
   }
 
@@ -1236,15 +1509,22 @@ export class GermanStreetScene {
       this._updateJoy(e.clientX, e.clientY, joyKnob);
     };
     const onPointerMove = (e) => {
-      if (this.phase !== 'street') return;
-      if (e.pointerId === this._joyPointerId) {
-        this._updateJoy(e.clientX, e.clientY, joyKnob);
-      } else if (e.pointerId === this._lookPointerId) {
+      if (this.phase === 'street') {
+        if (e.pointerId === this._joyPointerId) {
+          this._updateJoy(e.clientX, e.clientY, joyKnob);
+        } else if (e.pointerId === this._lookPointerId) {
+          const dx = e.clientX - this._lastLook.x;
+          const dy = e.clientY - this._lastLook.y;
+          this._lastLook = { x: e.clientX, y: e.clientY };
+          this._yaw -= dx * 0.0045;
+          this._pitch = Math.max(-0.55, Math.min(0.45, this._pitch - dy * 0.0038));
+        }
+      } else if (this.phase === 'busRide' && e.pointerId === this._lookPointerId) {
         const dx = e.clientX - this._lastLook.x;
         const dy = e.clientY - this._lastLook.y;
         this._lastLook = { x: e.clientX, y: e.clientY };
-        this._yaw -= dx * 0.0045;
-        this._pitch = Math.max(-0.55, Math.min(0.45, this._pitch - dy * 0.0038));
+        this._busYaw = THREE.MathUtils.clamp(this._busYaw - dx * 0.0038, -1.65, 0.65);
+        this._busPitch = THREE.MathUtils.clamp(this._busPitch - dy * 0.0032, -0.35, 0.35);
       }
     };
     const onPointerUp = (e) => {
@@ -1258,7 +1538,7 @@ export class GermanStreetScene {
       }
     };
     const onLookDown = (e) => {
-      if (this.phase !== 'street') return;
+      if (this.phase !== 'street' && this.phase !== 'busRide') return;
       if (e.target.closest('button') || e.target.closest('#gs-joy-zone')) return;
       this._lookPointerId = e.pointerId;
       this._lastLook = { x: e.clientX, y: e.clientY };
@@ -1305,6 +1585,12 @@ export class GermanStreetScene {
       }, 650);
     });
 
+    this.root.querySelector('#gs-atm-close').addEventListener('click', () => {
+      this.root.querySelector('#gs-atm-modal')?.classList.remove('open');
+      this.phase = 'street';
+      this._setHandsVisible(true);
+    });
+
     const stopBtn = this.root.querySelector('#gs-stop-btn');
     stopBtn.addEventListener('click', () => {
       if (this._stopPressed) return;
@@ -1345,6 +1631,50 @@ export class GermanStreetScene {
     knob.style.transform = `translate(${dx}px, ${dy}px)`;
   }
 
+  _openSparkasseAtm() {
+    this.phase = 'modal';
+    this._joyVec = { x: 0, y: 0 };
+    this._setHandsVisible(false);
+
+    const p = gameState.state.player;
+    const meta = gameState.state.meta || {};
+    const money = Number(p.money || 0).toFixed(2).replace('.', ',');
+    const xp = meta.ausbildungXp || 0;
+    const bottles = (p.inventory || []).find((i) => i.id === 'bottle' || i.id === 'pfand_bottle')?.qty || 0;
+
+    if (!this._checkedBank) {
+      this._checkedBank = true;
+      if (p.needs) p.needs.stress = Math.max(0, (p.needs.stress || 20) - 6);
+    }
+    this._sfx('scan');
+
+    const body = this.root.querySelector('#gs-atm-body');
+    if (body) {
+      body.innerHTML = `
+        <div class="gs-atm-row">
+          <span>${this._tr('صاحب الحساب', 'Kontoinhaber', 'Account Holder')}</span>
+          <strong>${p.name || 'Azubi'}</strong>
+        </div>
+        <div class="gs-atm-row">
+          <span>${this._tr('الرصيد الحالي (Girokonto)', 'Aktueller Kontostand', 'Current Balance')}</span>
+          <strong style="color:#4ade80;">${money} €</strong>
+        </div>
+        <div class="gs-atm-row">
+          <span>${this._tr('تقدّم الأوسبيلدونغ (XP)', 'Ausbildung-Fortschritt', 'Ausbildung XP')}</span>
+          <strong style="color:#38bdf8;">${xp} XP</strong>
+        </div>
+        <div class="gs-atm-row">
+          <span>${this._tr('رصيد قناني Pfand', 'Leergut (Pfand)', 'Pfand Bottles')}</span>
+          <strong>${bottles} × 0,25 €</strong>
+        </div>
+        <div style="font-size:0.74rem; color:#94a3b8; text-align:center; padding:4px 0;">
+          ${this._tr('✅ كل فواتيرك مدفوعة — وضعك المالي مستقر', '✅ Keine offenen Gebühren — Konto im Plus', '✅ All bills paid — account in good standing')}
+        </div>
+      `;
+    }
+    this.root.querySelector('#gs-atm-modal')?.classList.add('open');
+  }
+
   _checkInteractables() {
     if (this._homeDoorOpening) {
       this._currentInteract = null;
@@ -1354,26 +1684,70 @@ export class GermanStreetScene {
 
     const p = this._playerPos;
     const spots = [
+      // Near sidewalk shops & home
       {
         id: 'homeDoor',
         x: -15.5,
-        z: 5.5,
+        z: 5.4,
         r: 2.3,
         label: this._tr('🚪 افتح باب العمارة (رقم 14)', '🚪 Haustür Nr. 14 öffnen', '🚪 Open Building Door Nr. 14')
       },
       {
         id: 'mailbox',
         x: -16.8,
-        z: 5.5,
+        z: 5.4,
         r: 1.9,
         label: this._tr('📬 تفقد صندوق البريد', '📬 Briefkasten prüfen', '📬 Check Mailbox')
       },
       {
         id: 'bakery',
         x: -5.2,
-        z: 5.4,
+        z: 5.3,
         r: 2.6,
         label: this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)')
+      },
+      {
+        id: 'spaeti',
+        x: -25.5,
+        z: 5.3,
+        r: 2.6,
+        label: this._tr('🥤 Späti: مشروب بارد (-2 € + قنينة Pfand)', '🥤 Späti: Getränk (-2 € + Pfandflasche)', '🥤 Späti: Cold Drink (-2 € + Pfand)')
+      },
+      {
+        id: 'apotheke',
+        x: 7.5,
+        z: 5.3,
+        r: 2.3,
+        label: this._tr('💊 صيدلية Apotheke: فيتامينات (-5 €)', '💊 Apotheke: Vitamine (-5 €)', '💊 Pharmacy: Vitamins (-5 €)')
+      },
+      {
+        id: 'doener',
+        x: 19.2,
+        z: 5.3,
+        r: 2.6,
+        label: this._tr('🥙 دونر كباب Döner (-6 €)', '🥙 Döner Kebab (-6 €)', '🥙 Döner Kebab (-6 €)')
+      },
+      // Far sidewalk shops (across the street!)
+      {
+        id: 'sparkasse',
+        x: -19.8,
+        z: -9.5,
+        r: 2.8,
+        label: this._tr('🏦 صراف Sparkasse (كشف حساب)', '🏦 Sparkasse Geldautomat', '🏦 Sparkasse ATM')
+      },
+      {
+        id: 'cafe',
+        x: 0.6,
+        z: -9.5,
+        r: 2.7,
+        label: this._tr('☕ مقهى Café: إسبريسو وكيك (-4,50 €)', '☕ Café am Markt: Espresso & Kuchen (-4,50 €)', '☕ Café: Espresso & Cake (-4.50 €)')
+      },
+      {
+        id: 'edeka',
+        x: 10.8,
+        z: -9.5,
+        r: 2.9,
+        label: this._tr('🛒 سوبرماركت EDEKA: وجبة وبقالة (-7 € + Pfand)', '🛒 EDEKA: Einkauf & Snack (-7 € + Pfand)', '🛒 EDEKA: Groceries (-7 € + Pfand)')
       }
     ];
 
@@ -1426,6 +1800,13 @@ export class GermanStreetScene {
       return;
     }
 
+    const n = gameState.state.player.needs;
+
+    if (id === 'sparkasse') {
+      this._openSparkasseAtm();
+      return;
+    }
+
     if (id === 'mailbox') {
       if (this._checkedMail) {
         this._toast(this._tr('📬 صندوق البريد فارغ اليوم', '📬 Heute keine neue Post', '📬 No new mail today'));
@@ -1446,13 +1827,98 @@ export class GermanStreetScene {
       }
       this._boughtCoffee = true;
       gameState.state.player.money -= 4;
-      const n = gameState.state.player.needs;
       n.hunger = Math.min(100, (n.hunger || 50) + 22);
       n.energy = Math.min(100, (n.energy || 50) + 15);
       n.mood = Math.min(100, (n.mood || 60) + 10);
       this._sfx('buy');
       this._updateHudStats();
       this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
+    } else if (id === 'spaeti') {
+      if (gameState.state.player.money < 2) {
+        this._sfx('warn');
+        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 2 €)', '💸 Nicht genug Geld (2 €)', '💸 Not enough money (2 €)'));
+        return;
+      }
+      gameState.state.player.money -= 2;
+      n.energy = Math.min(100, (n.energy || 50) + 12);
+      n.mood = Math.min(100, (n.mood || 60) + 6);
+      this._addEmptyPfandBottle(1);
+      this._sfx('buy');
+      this._updateHudStats();
+      this._toast(this._tr('🥤 انتعاش! حصلت على قنينة فارغة للـ Pfand (+0,25€)', '🥤 Erfrischend! +1 Pfandflasche im Inventar', '🥤 Refreshing! +1 Pfand bottle added'));
+    } else if (id === 'apotheke') {
+      if (this._boughtMed) {
+        this._toast(this._tr('💊 اشتريت فيتاميناتك اليوم بالفعل', '💊 Du hast heute schon Vitamine geholt', '💊 Already bought vitamins today'));
+        return;
+      }
+      if (gameState.state.player.money < 5) {
+        this._sfx('warn');
+        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 5 €)', '💸 Nicht genug Geld (5 €)', '💸 Not enough money (5 €)'));
+        return;
+      }
+      this._boughtMed = true;
+      gameState.state.player.money -= 5;
+      n.stress = Math.max(0, (n.stress || 20) - 22);
+      n.energy = Math.min(100, (n.energy || 50) + 18);
+      n.focus = Math.min(100, (n.focus || 60) + 15);
+      this._sfx('buy');
+      this._updateHudStats();
+      this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
+    } else if (id === 'doener') {
+      if (this._boughtDoener) {
+        this._toast(this._tr('🥙 أكلت دونر اليوم — صحتين!', '🥙 Du hast heute schon Döner gegessen!', '🥙 Already had Döner today!'));
+        return;
+      }
+      if (gameState.state.player.money < 6) {
+        this._sfx('warn');
+        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 6 €)', '💸 Nicht genug Geld (6 €)', '💸 Not enough money (6 €)'));
+        return;
+      }
+      this._boughtDoener = true;
+      gameState.state.player.money -= 6;
+      n.hunger = Math.min(100, (n.hunger || 40) + 38);
+      n.mood = Math.min(100, (n.mood || 60) + 14);
+      n.stress = Math.max(0, (n.stress || 20) - 8);
+      this._sfx('buy');
+      this._updateHudStats();
+      this._toast(this._tr('🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -6 €)', '🥙 Lecker Döner! (+Satt +Laune · -6 €)', '🥙 Best Döner in town! (+Hunger +Mood)'));
+    } else if (id === 'cafe') {
+      if (this._boughtCafe) {
+        this._toast(this._tr('☕ شربت قهوتك بالمقهى اليوم بالفعل', '☕ Du warst heute schon im Café', '☕ Already visited the café today'));
+        return;
+      }
+      if (gameState.state.player.money < 4.5) {
+        this._sfx('warn');
+        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 4,50 €)', '💸 Nicht genug Geld (4,50 €)', '💸 Not enough money (4.50 €)'));
+        return;
+      }
+      this._boughtCafe = true;
+      gameState.state.player.money = Math.round((gameState.state.player.money - 4.5) * 100) / 100;
+      n.energy = Math.min(100, (n.energy || 50) + 25);
+      n.focus = Math.min(100, (n.focus || 60) + 18);
+      n.mood = Math.min(100, (n.mood || 60) + 12);
+      this._sfx('buy');
+      this._updateHudStats();
+      this._toast(this._tr('☕🍰 إسبريسو وكيك رائع! (+طاقة +تركيز · -4,50 €)', '☕🍰 Perfekter Espresso! (+Energie +Fokus)', '☕🍰 Great espresso & cake! (+Energy +Focus)'));
+    } else if (id === 'edeka') {
+      if (this._boughtEdeka) {
+        this._toast(this._tr('🛒 تسوّقت من EDEKA اليوم بالفعل', '🛒 Du hast heute schon bei EDEKA eingekauft', '🛒 Already shopped at EDEKA today'));
+        return;
+      }
+      if (gameState.state.player.money < 7) {
+        this._sfx('warn');
+        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 7 €)', '💸 Nicht genug Geld (7 €)', '💸 Not enough money (7 €)'));
+        return;
+      }
+      this._boughtEdeka = true;
+      gameState.state.player.money -= 7;
+      n.hunger = Math.min(100, (n.hunger || 40) + 42);
+      n.energy = Math.min(100, (n.energy || 50) + 12);
+      n.mood = Math.min(100, (n.mood || 60) + 8);
+      this._addEmptyPfandBottle(1);
+      this._sfx('buy');
+      this._updateHudStats();
+      this._toast(this._tr('🛒 مشتريات EDEKA! (+شبع +قنينة Pfand · -7 €)', '🛒 EDEKA Einkauf erledigt! (+Satt +1 Pfand)', '🛒 EDEKA groceries done! (+Hunger +1 Pfand)'));
     } else if (id === 'bus') {
       if (this._busState !== 'boarding') {
         this._busX = Math.max(this._busX, 3);
@@ -1461,6 +1927,7 @@ export class GermanStreetScene {
       }
       this.phase = 'ticket';
       this._joyVec = { x: 0, y: 0 };
+      this._setHandsVisible(false);
       this.root.querySelector('#gs-ticket-modal')?.classList.add('open');
     }
   }
@@ -1469,6 +1936,8 @@ export class GermanStreetScene {
     this.phase = 'busRide';
     this._rideElapsed = 0;
     this._stopPressed = false;
+    this._busYaw = -0.62;
+    this._busPitch = -0.04;
 
     this.root.querySelector('#gs-ticket-modal')?.classList.remove('open');
     this.root.querySelector('#gs-joy-zone').style.display = 'none';
@@ -1478,21 +1947,49 @@ export class GermanStreetScene {
     this.root.querySelector('#gs-bus-ui')?.classList.add('active');
 
     this._sfx('door');
+    this._setHandsVisible(false);
+    this._scene.userData._insideBus = true;
     this._streetGroup.visible = false;
     this._cabinGroup.visible = true;
 
-    this._camera.position.set(0.62, 1.42, 0.35);
-    this._camera.rotation.set(-0.04, -0.58, 0);
+    this._camera.position.set(0.58, 1.44, -0.05);
+    this._camera.rotation.set(this._busPitch, this._busYaw, 0);
   }
 
   _finishBusRide() {
     if (this._rideDone) return;
     this._rideDone = true;
+    this._scene.userData._insideBus = false;
     this._sfx('door');
     timeSystem.advanceMinutes(22);
     const dest = this.destination;
     this.destroy();
     this.onArrive(dest);
+  }
+
+  _updateWetnessAndGlow() {
+    const rain = this._scene?.userData?._weatherParams?.rain || 0;
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const isNight = hour < 6.2 || hour > 18.8 ? 1 : 0;
+    const duskFactor = hour >= 17.5 && hour <= 19.5 ? (hour - 17.5) / 2 : isNight;
+
+    if (this._asphaltMat) {
+      this._asphaltMat.roughness = THREE.MathUtils.lerp(0.88, 0.24, rain);
+      this._asphaltMat.metalness = THREE.MathUtils.lerp(0.03, 0.26, rain);
+      this._asphaltMat.color.copy(this._wetColorDry).lerp(this._wetColorRoad, rain * 0.72);
+    }
+    if (this._sidewalkMat) {
+      this._sidewalkMat.roughness = THREE.MathUtils.lerp(0.86, 0.36, rain);
+      this._sidewalkMat.color.copy(this._wetColorDry).lerp(this._wetColorWalk, rain * 0.55);
+    }
+    if (this._radMat) {
+      this._radMat.roughness = THREE.MathUtils.lerp(0.84, 0.32, rain);
+    }
+
+    const poolOpacity = duskFactor * (0.24 + rain * 0.22);
+    for (const m of this._lampGlowMats) {
+      m.opacity = poolOpacity;
+    }
   }
 
   _loop() {
@@ -1502,6 +1999,7 @@ export class GermanStreetScene {
 
     if (this.phase === 'street') {
       this._updateStreet(dt);
+      this._updateWetnessAndGlow();
     } else if (this.phase === 'busRide') {
       this._updateBusRide(dt);
     }
@@ -1536,15 +2034,26 @@ export class GermanStreetScene {
       const dx = (-sin * -normZ + cos * normX) * speed;
       const dz = (-cos * -normZ - sin * normX) * speed;
 
-      const nextX = Math.max(-21.5, Math.min(18.5, this._playerPos.x + dx));
-      const nextZ = Math.max(-5.8, Math.min(5.6, this._playerPos.z + dz));
-      this._playerPos.x = nextX;
-      this._playerPos.z = nextZ;
+      // Slide cleanly along X and Z with full obstacle collision
+      const tryX = this._playerPos.x + dx;
+      if (this._canMoveTo(tryX, this._playerPos.z)) {
+        this._playerPos.x = tryX;
+      }
+      const tryZ = this._playerPos.z + dz;
+      if (this._canMoveTo(this._playerPos.x, tryZ)) {
+        this._playerPos.z = tryZ;
+      }
 
       this._walkBob += dt * 9.5;
     } else {
       this._walkBob = 0;
     }
+
+    // Smooth sidewalk curb height transition (0.14m on sidewalks, 0.0m on road)
+    const onSidewalk = this._playerPos.z > 2.02 || this._playerPos.z < -6.22;
+    const targetGround = onSidewalk ? 0.14 : 0.0;
+    this._groundY += (targetGround - this._groundY) * Math.min(1, dt * 14);
+    this._playerPos.y = 1.65 + this._groundY;
 
     this._ampelTimer += dt;
     if (this._ampelTimer > 7) {
@@ -1554,7 +2063,9 @@ export class GermanStreetScene {
       this._ampelGreenMat.emissiveIntensity = this._ampelGreen ? 1.8 : 0.1;
     }
 
-    if (!this._ampelGreen && this._playerPos.z < 1.5 && !this._jaywalkWarned) {
+    // Only warn for red-light jaywalking near the actual Zebrastreifen crosswalk (x ≈ 2.0)
+    const atCrosswalk = Math.abs(this._playerPos.x - 2.0) < 4.5 && this._playerPos.z < 1.8 && this._playerPos.z > -6.0;
+    if (!this._ampelGreen && atCrosswalk && !this._jaywalkWarned) {
       this._jaywalkWarned = true;
       this._sfx('warn');
       this._toast(this._tr('🚦 بألمانيا ما منقطع الإشارة عالأحمر! (Bei Rot stehen!)', '🚦 Bei Rot stehen, bei Grün gehen!', '🚦 Red light! Don\'t jaywalk in Germany!'));
@@ -1589,7 +2100,7 @@ export class GermanStreetScene {
       }
     }
 
-    const bobY = len > 0.08 && !this._homeDoorOpening ? Math.sin(this._walkBob) * 0.045 : 0;
+    const bobY = len > 0.08 && !this._homeDoorOpening ? Math.sin(this._walkBob) * 0.042 : 0;
     this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
@@ -1606,13 +2117,23 @@ export class GermanStreetScene {
   _updateBusRide(dt) {
     this._rideElapsed += dt;
 
-    this._camera.position.y = 1.42 + Math.sin(this._rideElapsed * 14) * 0.008;
-    this._camera.position.x = 0.62 + Math.sin(this._rideElapsed * 2.2) * 0.015;
+    // Gentle bus engine vibration + seated look-around
+    this._camera.position.y = 1.44 + Math.sin(this._rideElapsed * 14) * 0.006;
+    this._camera.position.x = 0.58 + Math.sin(this._rideElapsed * 2.1) * 0.012;
+    this._camera.rotation.y = this._busYaw;
+    this._camera.rotation.x = this._busPitch;
 
-    const speed = this._rideElapsed > this._rideDuration - 2.5 ? 6.5 : 18.0;
+    // Sway hanging overhead grab straps naturally
+    const sway = Math.sin(this._rideElapsed * 3.2) * 0.14;
+    this._busStraps.forEach((st, idx) => {
+      st.rotation.z = sway * (idx % 2 === 0 ? 1 : 0.85);
+      st.rotation.x = Math.cos(this._rideElapsed * 2.4 + idx) * 0.08;
+    });
+
+    const speed = this._rideElapsed > this._rideDuration - 2.5 ? 6.5 : 17.5;
     this._scrollGroup.children.forEach((obj) => {
       obj.position.z += speed * dt;
-      if (obj.position.z > 28) obj.position.z -= 90;
+      if (obj.position.z > 42) obj.position.z -= 90;
     });
 
     if (this._rideElapsed >= this._rideDuration - 3 && !this._stopPressed) {
@@ -1636,6 +2157,10 @@ export class GermanStreetScene {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    if (this._unsubHud) {
+      this._unsubHud();
+      this._unsubHud = null;
+    }
     if (this._unbind) {
       this._unbind();
       this._unbind = null;
@@ -1644,19 +2169,30 @@ export class GermanStreetScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    if (this._scene?.userData?._weather) {
+      try { this._scene.userData._weather.dispose(); } catch {}
+    }
+    if (this._scene?.userData?._atmosphere) {
+      try { this._scene.userData._atmosphere.dispose(); } catch {}
+    }
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
         if (obj.geometry) obj.geometry.dispose();
         if (obj.material) {
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => {
+            if (m.map) m.map.dispose();
+            m.dispose();
+          });
         }
       });
       this._scene = null;
     }
     this._textures.forEach((t) => t?.dispose());
     this._textures = [];
+    this._lampGlowMats = [];
+    this._busStraps = [];
     if (this._renderer) {
       this._renderer.dispose();
       this._renderer.forceContextLoss();
