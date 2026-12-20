@@ -5,17 +5,17 @@ import { StreetClutterModule } from './StreetClutterModule.js';
 import { WeatherModule } from './WeatherModule.js';
 
 const HOUR_KEYS = [
-  { h: 0,    top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 },
-  { h: 4.5,  top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 },
-  { h: 5.6,  top: '#1c2949', hor: '#7a4b55', sun: '#d29a72', sunI: 0.50, hs: '#5c5f79', hg: '#282530', hi: 0.45, fogN: 14, fogF: 50, night: 0.85 },
-  { h: 6.6,  top: '#3a5a8c', hor: '#eba06a', sun: '#ffb877', sunI: 0.85, hs: '#9aa0b8', hg: '#3f3a36', hi: 0.65, fogN: 14, fogF: 52, night: 0.35 },
-  { h: 8.0,  top: '#4f7fc0', hor: '#f2d5ae', sun: '#ffe0a8', sunI: 1.15, hs: '#c9d3e4', hg: '#57534b', hi: 0.85, fogN: 22, fogF: 74, night: 0.05 },
-  { h: 12.0, top: '#3d7ac9', hor: '#c8e0f5', sun: '#fff7e8', sunI: 1.35, hs: '#dbe8f7', hg: '#6b675c', hi: 1.00, fogN: 26, fogF: 82, night: 0.00 },
-  { h: 16.5, top: '#4a79b8', hor: '#e9d4b3', sun: '#ffe5b5', sunI: 1.20, hs: '#ced8e7', hg: '#605b51', hi: 0.90, fogN: 24, fogF: 78, night: 0.02 },
-  { h: 18.6, top: '#5b4a80', hor: '#f38f52', sun: '#ff9d52', sunI: 0.90, hs: '#b9a9ba', hg: '#4a3f3c', hi: 0.70, fogN: 18, fogF: 64, night: 0.25 },
-  { h: 19.8, top: '#34275c', hor: '#c96a5a', sun: '#e58a5e', sunI: 0.60, hs: '#80718e', hg: '#383031', hi: 0.50, fogN: 16, fogF: 58, night: 0.60 },
-  { h: 21.0, top: '#0a0f22', hor: '#1a1e3d', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 0.95 },
-  { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 20, fogF: 62, night: 1.00 }
+  { h: 0,    top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, night: 1.00 },
+  { h: 4.5,  top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, night: 1.00 },
+  { h: 5.6,  top: '#1c2949', hor: '#7a4b55', sun: '#d29a72', sunI: 0.50, hs: '#5c5f79', hg: '#282530', hi: 0.45, fogN: 18, fogF: 60, night: 0.85 },
+  { h: 6.6,  top: '#3a5a8c', hor: '#eba06a', sun: '#ffb877', sunI: 0.85, hs: '#9aa0b8', hg: '#3f3a36', hi: 0.65, fogN: 20, fogF: 64, night: 0.35 },
+  { h: 8.0,  top: '#4f7fc0', hor: '#f2d5ae', sun: '#ffe0a8', sunI: 1.15, hs: '#c9d3e4', hg: '#57534b', hi: 0.85, fogN: 28, fogF: 84, night: 0.05 },
+  { h: 12.0, top: '#3d7ac9', hor: '#c8e0f5', sun: '#fff7e8', sunI: 1.35, hs: '#dbe8f7', hg: '#6b675c', hi: 1.00, fogN: 32, fogF: 90, night: 0.00 },
+  { h: 16.5, top: '#4a79b8', hor: '#e9d4b3', sun: '#ffe5b5', sunI: 1.20, hs: '#ced8e7', hg: '#605b51', hi: 0.90, fogN: 30, fogF: 86, night: 0.02 },
+  { h: 18.6, top: '#5b4a80', hor: '#f38f52', sun: '#ff9d52', sunI: 0.90, hs: '#b9a9ba', hg: '#4a3f3c', hi: 0.70, fogN: 22, fogF: 72, night: 0.25 },
+  { h: 19.8, top: '#34275c', hor: '#c96a5a', sun: '#e58a5e', sunI: 0.60, hs: '#80718e', hg: '#383031', hi: 0.50, fogN: 20, fogF: 68, night: 0.60 },
+  { h: 21.0, top: '#0a0f22', hor: '#1a1e3d', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, night: 0.95 },
+  { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, night: 1.00 }
 ];
 
 function makeRng(seed) {
@@ -57,7 +57,7 @@ function lerpKeys(hour) {
 export class AtmosphereModule {
   constructor(scene) {
     this.scene = scene;
-    window.__atmosphere = this; // ✅ جديد لـ PfandModule
+    window.__atmosphere = this;
 
     this._disposed = false;
     this._lastUpdate = 0;
@@ -71,10 +71,9 @@ export class AtmosphereModule {
     this._lampBulbMats = [];
     this._lampLights = [];
 
-    // ألوان جاهزة (حتى ما نعمل كائنات جديدة كل إطار)
     this._glassDay = new THREE.Color();
     this._cGlassBase = new THREE.Color('#46607c');
-    this._cDayBody = new THREE.Color('#a8a49b');
+    this._cDayBody = new THREE.Color('#b6b2a8');
     this._cNightBody = new THREE.Color('#0a0f1c');
     this._cDayRoof = new THREE.Color('#9a5a45');
     this._cNightRoof = new THREE.Color('#0d111b');
@@ -150,7 +149,7 @@ export class AtmosphereModule {
   }
 
   _buildSky() {
-    const geo = new THREE.SphereGeometry(70, 24, 16);
+    const geo = new THREE.SphereGeometry(88, 24, 16);
     this._skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -221,7 +220,7 @@ export class AtmosphereModule {
         opacity: 0.95
       })
     );
-    this._sunSprite.scale.set(15, 15, 1);
+    this._sunSprite.scale.set(16, 16, 1);
     this._sunSprite.position.set(40, 40, 20);
     this.scene.add(this._sunSprite);
 
@@ -235,7 +234,7 @@ export class AtmosphereModule {
         opacity: 0
       })
     );
-    this._moonSprite.scale.set(8, 8, 1);
+    this._moonSprite.scale.set(9, 9, 1);
     this._moonSprite.position.set(-30, 35, -20);
     this.scene.add(this._moonSprite);
   }
@@ -246,7 +245,7 @@ export class AtmosphereModule {
     for (let i = 0; i < count; i++) {
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(0.08 + Math.random() * 0.88);
-      const r = 66;
+      const r = 82;
       pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       pos[i * 3 + 1] = r * Math.cos(phi);
       pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
@@ -255,7 +254,7 @@ export class AtmosphereModule {
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     const mat = new THREE.PointsMaterial({
       color: '#e6ecf5',
-      size: 0.55,
+      size: 0.6,
       sizeAttenuation: true,
       transparent: true,
       opacity: 0,
@@ -268,16 +267,38 @@ export class AtmosphereModule {
     this.scene.add(this._stars);
   }
 
-  /* حلقة مباني بعيدة (أجسام + أسقف هرمية) عشان آخر الشارع ما يبقى فاضي */
+  /* Distant German skyline ring pushed out to 68..80m so it never cuts across the road */
   _buildSkyline() {
     const rng = makeRng(77);
-    const N = 46;
+    const candidates = [];
+    const totalAngles = 54;
 
+    for (let i = 0; i < totalAngles; i++) {
+      const a = (i / totalAngles) * Math.PI * 2 + (rng() - 0.5) * 0.06;
+      const r = 68 + rng() * 12;
+      const x = Math.cos(a) * r;
+      const z = Math.sin(a) * r;
+      // Leave the east/west street corridor open so the road fades naturally into horizon fog
+      if (Math.abs(z) < 16) continue;
+      candidates.push({
+        a, x, z,
+        w: 9 + rng() * 7,
+        d: 9 + rng() * 7,
+        h: 12 + rng() * 12,
+        roofH: 3 + rng() * 3,
+        hue: 0.09 + rng() * 0.05,
+        sat: 0.08 + rng() * 0.1,
+        lig: 0.78 + rng() * 0.2,
+        roofLig: 0.8 + rng() * 0.2
+      });
+    }
+
+    const N = candidates.length;
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
     const roofGeo = new THREE.ConeGeometry(1, 1, 4, 1);
     roofGeo.rotateY(Math.PI / 4);
 
-    this._skyBodyMat = new THREE.MeshBasicMaterial({ color: '#a8a49b' });
+    this._skyBodyMat = new THREE.MeshBasicMaterial({ color: '#b6b2a8' });
     this._skyRoofMat = new THREE.MeshBasicMaterial({ color: '#9a5a45' });
 
     const bodies = new THREE.InstancedMesh(boxGeo, this._skyBodyMat, N);
@@ -286,30 +307,21 @@ export class AtmosphereModule {
     const tint = new THREE.Color();
     const bottom = -8;
 
-    for (let i = 0; i < N; i++) {
-      const a = (i / N) * Math.PI * 2 + (rng() - 0.5) * 0.08;
-      const r = 50 + rng() * 9;
-      const w = 8 + rng() * 6;
-      const d = 8 + rng() * 6;
-      const h = 11 + rng() * 11;
-      const roofH = 3 + rng() * 3;
-      const x = Math.cos(a) * r;
-      const z = Math.sin(a) * r;
-
-      dummy.position.set(x, bottom + (h - bottom) / 2, z);
-      dummy.rotation.set(0, -a, 0);
-      dummy.scale.set(w, h - bottom, d);
+    candidates.forEach((b, i) => {
+      dummy.position.set(b.x, bottom + (b.h - bottom) / 2, b.z);
+      dummy.rotation.set(0, -b.a, 0);
+      dummy.scale.set(b.w, b.h - bottom, b.d);
       dummy.updateMatrix();
       bodies.setMatrixAt(i, dummy.matrix);
-      bodies.setColorAt(i, tint.setHSL(0.09 + rng() * 0.05, 0.08 + rng() * 0.1, 0.78 + rng() * 0.22));
+      bodies.setColorAt(i, tint.setHSL(b.hue, b.sat, b.lig));
 
-      dummy.position.set(x, h + roofH / 2, z);
-      dummy.rotation.set(0, -a, 0);
-      dummy.scale.set((w * 1.04) / 1.4142, roofH, (d * 1.04) / 1.4142);
+      dummy.position.set(b.x, b.h + b.roofH / 2, b.z);
+      dummy.rotation.set(0, -b.a, 0);
+      dummy.scale.set((b.w * 1.04) / 1.4142, b.roofH, (b.d * 1.04) / 1.4142);
       dummy.updateMatrix();
       roofs.setMatrixAt(i, dummy.matrix);
-      roofs.setColorAt(i, tint.setHSL(0, 0, 0.8 + rng() * 0.2));
-    }
+      roofs.setColorAt(i, tint.setHSL(0, 0, b.roofLig));
+    });
 
     bodies.instanceMatrix.needsUpdate = true;
     roofs.instanceMatrix.needsUpdate = true;
@@ -361,10 +373,10 @@ export class AtmosphereModule {
 
     if (this.scene.fog) {
       this.scene.fog.color.copy(horCol);
-      const fogFar = k.fogFar * (1 - wFog * 0.72);
-      const fogNear = k.fogNear * (1 - wFog * 0.4);
-      this.scene.fog.near = Math.max(2, fogNear);
-      this.scene.fog.far = Math.max(18, fogFar);
+      const fogFar = k.fogFar * (1 - wFog * 0.68);
+      const fogNear = k.fogNear * (1 - wFog * 0.35);
+      this.scene.fog.near = Math.max(4, fogNear);
+      this.scene.fog.far = Math.max(24, fogFar);
     }
 
     const sunPhase = ((hour - 6) / 12) * Math.PI;
@@ -394,7 +406,7 @@ export class AtmosphereModule {
 
     if (this._sunSprite) {
       const sunDir = new THREE.Vector3(azim * 0.85, elev, 0.35).normalize();
-      this._sunSprite.position.copy(sunDir).multiplyScalar(64);
+      this._sunSprite.position.copy(sunDir).multiplyScalar(78);
       const dayVis = THREE.MathUtils.smoothstep(elev, -0.22, 0.02);
       const wf = Math.max(0, 1 - wCloud * 0.9 - wSunRed * 0.5);
       const op = 0.95 * dayVis * wf;
@@ -404,7 +416,7 @@ export class AtmosphereModule {
 
     if (this._moonSprite) {
       const moonDir = new THREE.Vector3(-azim * 0.6, Math.max(0.35, -elev * 0.8), -0.4).normalize();
-      this._moonSprite.position.copy(moonDir).multiplyScalar(64);
+      this._moonSprite.position.copy(moonDir).multiplyScalar(78);
       const moonVis = THREE.MathUtils.smoothstep(k.night, 0.35, 0.85);
       const wf = Math.max(0, 1 - wCloud * 0.85);
       const op = 0.9 * moonVis * wf;
@@ -422,14 +434,16 @@ export class AtmosphereModule {
 
     const night = k.night;
 
-    // زجاج الشبابيك: بالنهار بيعكس لون السما والأفق، وبالليل بيضوي
     this._glassDay.copy(horCol).lerp(this._cGlassBase, 0.5);
     for (const m of this._windowMats) {
       m.color.copy(this._glassDay).lerp(m.userData._nightColor, night);
       m.emissiveIntensity = (m.userData._baseEmissiveI || 0.85) * night;
     }
 
-    // المباني البعيدة: بتغمق بالليل وبتتأثر بالغيوم
+    if (this._skyline) {
+      this._skyline.visible = !this.scene.userData?._insideBus;
+    }
+
     if (this._skyBodyMat && this._skyRoofMat) {
       this._skyBodyMat.color.copy(this._cDayBody).lerp(this._cNightBody, night);
       this._skyRoofMat.color.copy(this._cDayRoof).lerp(this._cNightRoof, night);
@@ -494,7 +508,7 @@ export class AtmosphereModule {
   dispose() {
     if (this._disposed) return;
     this._disposed = true;
-    if (window.__atmosphere === this) window.__atmosphere = null; // ✅ جديد
+    if (window.__atmosphere === this) window.__atmosphere = null;
 
     if (this._rafId) {
       cancelAnimationFrame(this._rafId);
