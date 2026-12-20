@@ -296,21 +296,22 @@ export function destroyDoorCommute() {
 
 /**
  * Seamless 3D transition: stepping out of Building Nr. 14 drops the player
- * straight onto the living German 3D street with NO 2D interruption menu!
+ * straight onto the living German 3D street matching their exact facing angle.
  */
-export function launchDoorCommute({ onClose = () => {} } = {}) {
+export function launchDoorCommute({ onClose = () => {}, initialYaw = null, initialPitch = null } = {}) {
   destroyDoorCommute();
 
   const day = gameState.state.time?.day || 1;
   const meta = (gameState.state.meta = gameState.state.meta || {});
   const workedToday = meta.workedDay === day;
-  // Day 1 -> TechNova IT (work) so player immediately experiences IT office commute, alternating with Berufsschule
   const destination = day % 2 === 1 ? 'work' : 'school';
 
   activeStreet = new GermanStreetScene({
     mode: workedToday ? 'freewalk' : 'morning',
     destination,
     spawnNearHome: true,
+    initialYaw,
+    initialPitch,
     onReturnHome: () => {
       activeStreet = null;
       onClose({ worked: false, returnedHome: true });
@@ -465,7 +466,7 @@ function openWorkdaySession(destination, onClose) {
       activeStreet = new GermanStreetScene({
         mode: 'return',
         destination,
-        spawnNearHome: false, // Spawns standing inside Bus 42 at Lindenstraße to physically walk off!
+        spawnNearHome: false,
         onReturnHome: () => {
           activeStreet = null;
           eventBus.emit('ui:toast', tr(
