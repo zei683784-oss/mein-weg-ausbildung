@@ -9,21 +9,24 @@ import { attachLivingWorld } from './LivingWorldEnhancer.js';
 import { attachMeinWegHUD } from './MeinWegJourneySystem.js';
 import { attachRoomLifestyle } from './RoomLifestyleSystem.js';
 import { attachVehicleDrive } from './VehicleDriveSystem.js';
+import { attachGermanSoundscape } from './GermanSoundscapeSystem.js';
+import { attachGermanNightAtmosphere } from './GermanNightAtmosphere.js';
+import { attachServerPatchHUD } from './ServerPatchBench.js';
+import { attachGermanMailboxHUD } from './GermanMailboxSystem.js';
+import { attachKitchenCookHUD } from './KitchenCookBench.js';
+import { attachSimulatorEffects } from './SimulatorEffectsSystem.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
- * Central simulator hub — upgrades ALL scenes automatically without editing them:
- *  1. Balanced PBR Environment Maps + Contact Shadows + Corner AO
- *  2. Printed German EDEKA Grocery Packaging Labels
- *  3. Mobile-tuned Post-Processing (Selective HDR Bloom + ACES + Vignette)
- *  4. Dynamic 3D German Street Weather (Rain, Wet Reflective Asphalt & Audio)
- *  5. AAA Camera Feel (Strafe Banking, Dynamic FOV, Inspect Zoom, Clean HUD)
- *  6. Open-World Top Compass Ribbon with Live 3D Waypoints & Meter Distances
- *  7. Living World (Roaming EDEKA Shoppers, Office Colleague, Dust Motes, Birds)
- *  8. Mein Weg Journey Roadmap + German DATEV Payslip + Hands-on PC Repair Bench
- *  9. 3D Room Lifestyle Studio Upgrade (RGB Desk, Glass PC Tower, Audio, Lamp)
- * 10. 3D First-Person Cockpit Driving (E-Scooter + German Sedan & Blitzer)
- * 11. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
+ * Unified Modular Simulator Hub — upgrades ALL scenes automatically:
+ *  - PBR Environment Maps + Contact Shadows + Corner AO + EDEKA Packaging
+ *  - PostFX (Bloom + ACES + Vignette) + Dynamic Weather + Dusk/Night Street
+ *  - Procedural Soundscapes per Scene + Camera Feel + Open-World Compass
+ *  - Living World (Shoppers, Colleagues, Motes, Sky Birds)
+ *  - Hands-on Benches: PC Hardware Repair, Server Patch Panel & Stove Cooking
+ *  - German Life: Mein Weg Roadmap, DATEV Payslip, Briefkasten Mailbox
+ *  - 3D Studio Room Decor + 3D Cockpit Driving (E-Scooter & German Sedan)
+ *  - Floating Delta Popups (+€ / +XP), Promotion Banners & Daily Report
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -289,15 +292,6 @@ export function applyVisualUpgrade(
 
   let renderTarget = null;
   let envTex = null;
-  let roomDepth = null;
-  let postFX = null;
-  let weather = null;
-  let camFeel = null;
-  let compass = null;
-  let livingWorld = null;
-  let meinWeg = null;
-  let roomLifestyle = null;
-  let vehicleDrive = null;
   const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
 
   try {
@@ -325,37 +319,48 @@ export function applyVisualUpgrade(
     // Graceful fallback if WebGL context does not support PMREM
   }
 
-  // Modular Simulator Add-ons (each isolated so a single error never blocks the rest)
-  roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
-  roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
-  livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
-  postFX = safeAttach(() => attachCinematicPostFX(scene, renderer, { preset }));
-  camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset }));
-  compass = safeAttach(() => attachSimulatorCompass(scene, renderer, { preset }));
-  meinWeg = safeAttach(() => attachMeinWegHUD(scene, renderer, { preset }));
+  // Modular Simulator Add-ons (each isolated safely)
+  const roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
+  const roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
+  const livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
+  const postFX = safeAttach(() => attachCinematicPostFX(scene, renderer, { preset }));
+  const camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset }));
+  const compass = safeAttach(() => attachSimulatorCompass(scene, renderer, { preset }));
+  const soundscape = safeAttach(() => attachGermanSoundscape(scene, renderer, { preset }));
+  const meinWeg = safeAttach(() => attachMeinWegHUD(scene, renderer, { preset }));
+  const serverPatch = safeAttach(() => attachServerPatchHUD(scene, renderer, { preset }));
+  const mailbox = safeAttach(() => attachGermanMailboxHUD(scene, renderer, { preset }));
+  const kitchenCook = safeAttach(() => attachKitchenCookHUD(scene, renderer, { preset }));
+  const simFx = safeAttach(() => attachSimulatorEffects(scene, renderer, { preset }));
+
+  let weather = null;
+  let nightAtmo = null;
+  let vehicleDrive = null;
   if (preset === 'street') {
     weather = safeAttach(() => attachGermanWeather(scene, renderer, { postFX }));
+    nightAtmo = safeAttach(() => attachGermanNightAtmosphere(scene, renderer, { preset, weather }));
     vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
+
+  const disposables = [
+    vehicleDrive, nightAtmo, weather, simFx, kitchenCook, mailbox,
+    serverPatch, meinWeg, soundscape, compass, camFeel, postFX,
+    livingWorld, roomLifestyle, roomDepth
+  ];
 
   return {
     envMap: envTex,
     weather,
+    nightAtmo,
     roomLifestyle,
     refreshMaterials() {
       if (enhanceMaterials) enhanceSceneMaterials(scene, microBumpTex, intensity);
       roomLifestyle?.sync3D?.();
     },
     dispose() {
-      vehicleDrive?.dispose?.();
-      weather?.dispose?.();
-      meinWeg?.dispose?.();
-      compass?.dispose?.();
-      camFeel?.dispose?.();
-      postFX?.dispose?.();
-      livingWorld?.dispose?.();
-      roomLifestyle?.dispose?.();
-      roomDepth?.dispose?.();
+      disposables.forEach((d) => {
+        try { d?.dispose?.(); } catch { /* ignore */ }
+      });
       if (scene.environment === envTex) scene.environment = null;
       if (renderTarget) {
         renderTarget.dispose();
