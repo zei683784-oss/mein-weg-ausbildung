@@ -6,7 +6,7 @@ const BEAT_MS = 100;
 class TimeSystem {
   constructor() {
     this._timer = null;
-    this._tickMs = 1000; // للتوافق مع الكود القديم، السرعة الفعلية من meta.timeSpeed
+    this._tickMs = 1000;
     this._acc = 0;
     this._last = performance.now();
     this.start();
@@ -25,12 +25,13 @@ class TimeSystem {
     }
   }
 
-  // الوقت بيمشي أثناء أي "مشهد لعب": الشقة، الدرج، الشارع، الباص
+  // الوقت بيمشي أثناء أي مشهد لعب: الشقة، الدرج، الشارع، الباص، أو الشركة/المدرسة
   _gameplayActive() {
     return Boolean(
-      document.getElementById('hud-interact-btn') || // الشقة
-      document.querySelector('.gs-root') ||            // الشارع / الباص
-      document.querySelector('.st-root')               // الدرج
+      document.getElementById('hud-interact-btn') ||
+      document.querySelector('.gs-root') ||
+      document.querySelector('.st-root') ||
+      document.querySelector('.wi-root')
     );
   }
 
@@ -43,7 +44,7 @@ class TimeSystem {
     if (gameState.state.meta?.paused) return;
 
     const speed = Number(gameState.state.meta?.timeSpeed) || 1;
-    this._acc += dt * speed; // 1x = دقيقة لعبة كل ثانية حقيقية
+    this._acc += dt * speed;
     const mins = Math.floor(this._acc);
     if (mins >= 1) {
       this._acc -= mins;
@@ -51,7 +52,6 @@ class TimeSystem {
     }
   }
 
-  // بيحوّل minutes (من GameState) إلى hour/minute إذا ناقصين
   _normalize(t) {
     if (!t) return null;
     const hasHour = Number.isFinite(Number(t.hour)) && t.hour !== null && t.hour !== undefined;
@@ -72,18 +72,21 @@ class TimeSystem {
     const add = Number.isFinite(mins) ? Math.floor(mins) : 0;
     const total = (Number(t.hour) || 0) * 60 + (Number(t.minute) || 0) + add;
 
+    const prevDay = Number(t.day) || 1;
     const dayRoll = Math.floor(total / 1440);
     const wrapped = ((total % 1440) + 1440) % 1440;
 
-    t.day = (Number(t.day) || 1) + dayRoll;
+    t.day = prevDay + dayRoll;
     t.hour = Math.floor(wrapped / 60);
     t.minute = wrapped % 60;
     t.minutes = wrapped;
 
     eventBus.emit('time:tick', { day: t.day, hour: t.hour, minute: t.minute });
+    if (dayRoll > 0) {
+      eventBus.emit('time:newDay', { prevDay, day: t.day, dayRoll });
+    }
   }
 
-  // النوم بيستعملها لتخطي ساعات
   advanceHours(hours) {
     const h = Number(hours);
     if (!Number.isFinite(h) || h <= 0) return;
@@ -106,26 +109,25 @@ class TimeSystem {
     return `${hh}:${mm}`;
   }
 
-  _currentDate() {
+  _currentDate(dayOverride = null) {
     const t = gameState.state.time || {};
     const y = Number(t.year) || 2026;
     const mo = Number(t.month) || 9;
-    const d = Number(t.day) || 1;
-    // Date.UTC بيتعامل مع تجاوز أيام الشهر تلقائياً
+    const d = Number.isFinite(dayOverride) ? dayOverride : (Number(t.day) || 1);
     return new Date(Date.UTC(y, mo - 1, d));
   }
 
-  getFormattedDate() {
-    const cur = this._currentDate();
+  getFormattedDate(dayOverride = null) {
+    const cur = this._currentDate(dayOverride);
     const dd = String(cur.getUTCDate()).padStart(2, '0');
     const mo = String(cur.getUTCMonth() + 1).padStart(2, '0');
     const yyyy = cur.getUTCFullYear();
     return `${dd}.${mo}.${yyyy}`;
   }
 
-  // 0 = الأحد ... 6 = السبت (للجدول الأسبوعي لاحقاً)
-  getDayOfWeek() {
-    return this._currentDate().getUTCDay();
+  // 0 = الأحد ... 6 = السبت
+  getDayOfWeek(dayOverride = null) {
+    return this._currentDate(dayOverride).getUTCDay();
   }
 }
 
