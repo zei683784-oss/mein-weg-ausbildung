@@ -5,6 +5,7 @@ import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { ausbildungSystem } from '../systems/AusbildungSystem.js';
+import { enhanceStreetScene } from '../systems/LifeEconomyModule.js';
 
 let activeStreet = null;
 let activeInterior = null;
@@ -307,22 +308,24 @@ export function launchDoorCommute({
   const isFree = sched.isWeekend || workedToday;
   const destination = sched.type === 'school' ? 'school' : 'work';
 
-  activeStreet = new GermanStreetScene({
-    mode: isFree ? 'freewalk' : 'morning',
-    destination,
-    spawnNearHome: true,
-    fromDoor: true,
-    initialYaw,
-    initialPitch,
-    onReturnHome: () => {
-      activeStreet = null;
-      onClose({ worked: false, returnedHome: true });
-    },
-    onArrive: (dest) => {
-      activeStreet = null;
-      openWorkdaySession(dest, onClose);
-    }
-  });
+  activeStreet = enhanceStreetScene(
+    new GermanStreetScene({
+      mode: isFree ? 'freewalk' : 'morning',
+      destination,
+      spawnNearHome: true,
+      fromDoor: true,
+      initialYaw,
+      initialPitch,
+      onReturnHome: () => {
+        activeStreet = null;
+        onClose({ worked: false, returnedHome: true });
+      },
+      onArrive: (dest) => {
+        activeStreet = null;
+        openWorkdaySession(dest, onClose);
+      }
+    })
+  );
 
   if (sched.isWeekend) {
     eventBus.emit('ui:toast', `🌿 ${sched.dayNameAr} — عطلة نهاية الأسبوع! استمتع بجولتك بالشارع`);
@@ -425,19 +428,21 @@ function renderFeierabendSummary(destination, score, onClose) {
   wrap.querySelector('#wd-sunset-walk').addEventListener('click', () => {
     wrap.remove();
     activeOverlay = null;
-    activeStreet = new GermanStreetScene({
-      mode: 'return',
-      destination,
-      spawnNearHome: false,
-      onReturnHome: () => {
-        activeStreet = null;
-        eventBus.emit('ui:toast', tr(
-          `🏠 وصلت شقتك بالسلامة (+${res.earnedMoney} € · +${res.earnedXp} XP)`,
-          `🏠 Sicher zuhause! (+${res.earnedMoney} €)`,
-          `🏠 Safe at home! (+${res.earnedMoney} €)`
-        ));
-        onClose({ worked: true, returnedHome: true });
-      }
-    });
+    activeStreet = enhanceStreetScene(
+      new GermanStreetScene({
+        mode: 'return',
+        destination,
+        spawnNearHome: false,
+        onReturnHome: () => {
+          activeStreet = null;
+          eventBus.emit('ui:toast', tr(
+            `🏠 وصلت شقتك بالسلامة (+${res.earnedMoney} € · +${res.earnedXp} XP)`,
+            `🏠 Sicher zuhause! (+${res.earnedMoney} €)`,
+            `🏠 Safe at home! (+${res.earnedMoney} €)`
+          ));
+          onClose({ worked: true, returnedHome: true });
+        }
+      })
+    );
   });
 }
