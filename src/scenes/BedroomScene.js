@@ -11,6 +11,8 @@ import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js'
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { openFridgeModal, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
 import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
+import { HeldItemRig, ApartmentPropsManager } from '../systems/HeldItemAndPropsModule.js';
+import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
 
 export class BedroomScene {
   constructor() {
@@ -50,6 +52,7 @@ export class BedroomScene {
     this._needsDecayAccum = 0;
     this._lowEnergyWarned = false;
     this._sleeping = false;
+    this._heldClearTimer = null;
 
     this._active = false;
     this._extrasMounted = false;
@@ -69,7 +72,11 @@ export class BedroomScene {
 
     this._setupLighting();
     this._apartment = new ApartmentModule(this.scene, this._textures);
+    this._props = new ApartmentPropsManager(this.scene, this._apartment);
+    this._visualUpgrade = applyVisualUpgrade(this.scene, null, { preset: 'interior' });
     this._hands = new FPSHandsModule(this.camera, this.scene);
+    this._heldItem = new HeldItemRig(this.camera);
+
     this._ensureNeedsState();
     this._updateCamera();
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
@@ -97,6 +104,8 @@ export class BedroomScene {
     }
     meta.dailyTasks = this._dailyTasks;
 
+    this._props?.sync();
+    this._visualUpgrade?.refreshMaterials?.();
     this._mountRoutineWidget();
     audioAndPhone.mount();
     this._extrasMounted = true;
@@ -149,6 +158,16 @@ export class BedroomScene {
 
     const fillLight = new THREE.HemisphereLight('#fffaf0', '#b89f82', 0.65);
     this.scene.add(fillLight);
+  }
+
+  _holdTempCoffee() {
+    if (!this._heldItem) return;
+    clearTimeout(this._heldClearTimer);
+    this._heldItem.setItem('coffee');
+    this._heldItem.playAction('drink', 0.78);
+    this._heldClearTimer = setTimeout(() => {
+      if (this._heldItem?.getItem() === 'coffee') this._heldItem.clear();
+    }, 6500);
   }
 
   _mountRoutineWidget() {
@@ -470,6 +489,7 @@ export class BedroomScene {
         this._camPitch = typeof ret.pitch === 'number' ? ret.pitch : -0.05;
         this._apartment?.setFrontDoorOpen?.(true, true);
         setTimeout(() => this._apartment?.setFrontDoorOpen?.(false), 180);
+        this._props?.sync();
         this._updateCamera();
         eventBus.emit('hud:refresh');
         if (typeof onBackToApartmentCb === 'function') onBackToApartmentCb();
@@ -483,6 +503,7 @@ export class BedroomScene {
             if (result.worked) {
               this._dailyTasks.work = true;
             }
+            this._props?.sync();
             this._renderRoutineWidget();
             this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
             this._updateAtmosphere();
@@ -513,6 +534,25 @@ export class BedroomScene {
       return;
     }
 
+    if (targetId === 'espresso') {
+      const today = Number(gameState.state.time?.day) || 1;
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      if (meta.lastEspressoDay === today) {
+        this._holdTempCoffee();
+        eventBus.emit('ui:toast', '☕ شربت إسبريسو اليوم — الفنجان القادم غداً صباحاً!');
+        return;
+      }
+      meta.lastEspressoDay = today;
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 24);
+      needs.focus = Math.min(100, (needs.focus ?? 70) + 15);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
+      this._holdTempCoffee();
+      audioAndPhone.playTone('cash');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '☕ حضرت إسبريسو طازج من ماكينتك! (+24 طاقة · +15 تركيز)');
+      return;
+    }
+
     if (targetId === 'laptop') {
       this._modalOpen = true;
       this._moveInput.x = 0;
@@ -530,6 +570,7 @@ export class BedroomScene {
         },
         onClose: () => {
           this._modalOpen = false;
+          this._props?.sync();
           this._renderRoutineWidget();
           eventBus.emit('hud:refresh');
         }
@@ -539,18 +580,23 @@ export class BedroomScene {
 
     if (targetId === 'fridge') {
       if (!this._apartment.fridgeOpen) this._apartment.toggleFridge();
+      this._props?.sync();
       this._modalOpen = true;
       this._moveInput.x = 0;
       this._moveInput.y = 0;
 
       openFridgeModal({
         onMealEaten: () => {
+          this._props?.sync();
           if (timeSystem.getNormalizedDayTime() * 24 < 12) {
             this._dailyTasks.breakfast = true;
           } else {
             this._dailyTasks.dinner = true;
           }
           this._renderRoutineWidget();
+        },
+        onEspressoBrewed: () => {
+          this._holdTempCoffee();
         },
         onClose: () => {
           if (this._apartment?.fridgeOpen) this._apartment.toggleFridge();
@@ -638,6 +684,15 @@ export class BedroomScene {
       this._renderRoutineWidget();
     });
 
+    this._unsubUpgrades = eventBus.on('upgrades:changed', () => {
+      this._props?.sync();
+      this._visualUpgrade?.refreshMaterials?.();
+    });
+
+    this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
+      this._props?.sync();
+    });
+
     this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
       if (this._modalOpen || this._sleeping) return;
       this._moveInput.x = x || 0;
@@ -657,7 +712,7 @@ export class BedroomScene {
 
     this._onPointerDown = (e) => {
       if (this._modalOpen) return;
-      if (e.target.closest('button, #joy-base, .hud-pill, #azubi-routine-box')) return;
+      if (e.target.closest('button, #joy-base, .hud-pill, #azubi-routine-box, #azubi-gta-phone')) return;
       if (this._isDragging) return;
       this._isDragging = true;
       this._dragPointerId = e.pointerId;
@@ -690,6 +745,7 @@ export class BedroomScene {
   update(dt = 0.016) {
     const safeDt = Math.min(dt, 0.05);
     this._apartment?.update?.(safeDt);
+    this._props?.update?.(safeDt);
 
     if (!this._active && document.getElementById('hud-interact-btn')) {
       this._activate();
@@ -706,11 +762,13 @@ export class BedroomScene {
     this._updateCamera();
 
     const spd = Math.hypot(this._velocity.x, this._velocity.y);
+    const moving = spd > 0.05;
     this._hands?.update(safeDt, {
-      moving: spd > 0.05,
+      moving,
       speed: spd * this._baseMoveSpeed,
       bobTime: this._bobTime
     });
+    this._heldItem?.update(safeDt, { moving, bobTime: this._bobTime });
 
     this._checkInteractions();
     this._updateNeedsLive(safeDt);
@@ -727,15 +785,21 @@ export class BedroomScene {
   }
 
   destroy() {
+    clearTimeout(this._heldClearTimer);
     closeLaptopHubModal();
     closeLifeEconomyModals();
     destroyStairwell();
     destroyDoorCommute();
+    this._heldItem?.dispose();
     this._hands?.dispose();
+    this._props?.dispose();
+    this._visualUpgrade?.dispose();
     if (this._active) this._savePosition();
     if (this._extrasMounted) audioAndPhone.unmount();
     if (this._unsubTime) this._unsubTime();
     if (this._unsubNewDay) this._unsubNewDay();
+    if (this._unsubUpgrades) this._unsubUpgrades();
+    if (this._unsubHudRefresh) this._unsubHudRefresh();
     if (this._unsubMove) this._unsubMove();
     if (this._unsubTrigger) this._unsubTrigger();
     if (this._unsubLaptopClose) this._unsubLaptopClose();
