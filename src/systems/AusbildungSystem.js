@@ -1,0 +1,625 @@
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from './TimeSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
+
+export const UPGRADES_CATALOG = [
+  {
+    id: 'espresso',
+    icon: '☕',
+    nameAr: 'ماكينة إسبريسو للشقة',
+    nameDe: 'Espresso-Maschine',
+    descAr: 'تقلّل تعب الدوام بنسبة 25% وتزيد نشاطك اليومي',
+    price: 140
+  },
+  {
+    id: 'dual_monitor',
+    icon: '🖥️',
+    nameAr: 'شاشة ثانية للبرمجة',
+    nameDe: 'Zweiter Monitor (27")',
+    descAr: '+20% خبرة IT-XP إضافية في كل يوم عمل أو مدرسة',
+    price: 190
+  },
+  {
+    id: 'deutsch_b2',
+    icon: '📘',
+    nameAr: 'دورة ألماني B2 (Goethe)',
+    nameDe: 'Deutschkurs B2 Zertifikat',
+    descAr: '+12 ثقة الشركة فوراً + زيادة دائمة 10% على الراتب الشهري',
+    price: 240
+  },
+  {
+    id: 'thinkpad',
+    icon: '💻',
+    nameAr: 'لابتوب ThinkPad احترافي',
+    nameDe: 'Pro Developer Laptop',
+    descAr: '+35% خبرة IT-XP + يفتح مشاريع Freelance جانبية من الهاتف',
+    price: 460
+  },
+  {
+    id: 'driver_license',
+    icon: '🪪',
+    nameAr: 'شهادة السواقة الألمانية (Führerschein)',
+    nameDe: 'Deutscher Führerschein (Klasse B)',
+    descAr: 'إنجاز حياة كبير (+25 مزاج) ويفتح هدف شراء السيارة',
+    price: 1450
+  },
+  {
+    id: 'first_car',
+    icon: '🚗',
+    nameAr: 'أول سيارة خاصة بألمانيا',
+    nameDe: 'Erstes eigenes Auto',
+    descAr: 'هدف الحلم — راحة وحرية تنقل كاملة',
+    price: 3800,
+    requires: 'driver_license'
+  }
+];
+
+const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const WEEKDAYS_DE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+
+export function createDefaultCareer() {
+  return {
+    monthCount: 1,
+    trust: 65,             // 0..100 Firma-Vertrauen
+    warnings: 0,           // Abmahnungen (max 3)
+    xp: 0,
+    totalShifts: 0,
+    overdueBills: 0,
+    berichtsheftWeek: 0,
+    lastFreelanceDay: 0,
+    upgrades: [],
+    transactions: [
+      { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
+    ],
+    messages: [
+      {
+        id: 'init_chef',
+        from: 'Herr Schneider (TechNova IT)',
+        text: 'أهلاً بك في فترة التجربة (Probezeit)! دوام الشركة: ثلاثاء، خميس، جمعة — والمدرسة: إثنين وأربعاء. لا تنسَ تسليم Berichtsheft كل جمعة.',
+        day: 1,
+        answered: false,
+        choices: [
+          { label: 'حاضر Herr Schneider، رح ألتزم بالكامل (+5 ثقة)', trust: 5, mood: 4, money: 0 },
+          { label: 'تمام، رح حاول ألحّق (+2 ثقة)', trust: 2, mood: 0, money: 0 }
+        ]
+      },
+      {
+        id: 'init_mama',
+        from: 'Mama',
+        text: 'الله يوفّقك بأول أسبوع أوسبيلدونغ يا ابني! انتبه لأكلك وصحّتك ووفّر شوية من الراتب.',
+        day: 1,
+        answered: false,
+        choices: [
+          { label: 'لا تقلقي يا أمي، عم أطبخ وأوفّر (+8 مزاج)', trust: 0, mood: 8, money: 0 },
+          { label: 'بعتلك هدية بسيطة (-15 €، +14 مزاج)', trust: 0, mood: 14, money: -15 }
+        ]
+      },
+      {
+        id: 'init_lukas',
+        from: 'Lukas (Azubi-Kollege)',
+        text: 'عندي مشروع صغير بـ C++، إذا بتساعدني شوي فيه بشاركك المكافأة!',
+        day: 1,
+        answered: false,
+        choices: [
+          { label: 'يلا! مساعدة سريعة (+25 €، +15 XP)', trust: 2, mood: 4, money: 25, xp: 15 },
+          { label: 'مشغول هلق، المرة الجاية', trust: 0, mood: 0, money: 0 }
+        ]
+      }
+    ]
+  };
+}
+
+class AusbildungSystem {
+  constructor() {
+    this._bound = false;
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('time:newDay', ({ prevDay, day, dayRoll }) => {
+      this._handleDayRollover(prevDay, day, dayRoll);
+    });
+
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+      eventBus.emit('phone:badge');
+    });
+
+    eventBus.on('state:reset', () => {
+      this.ensure();
+      eventBus.emit('phone:badge');
+    });
+  }
+
+  ensure() {
+    const st = gameState.state;
+    const def = createDefaultCareer();
+    if (!st.career || typeof st.career !== 'object') {
+      st.career = def;
+    } else {
+      st.career = {
+        ...def,
+        ...st.career,
+        upgrades: Array.isArray(st.career.upgrades) ? st.career.upgrades : [],
+        transactions: Array.isArray(st.career.transactions) ? st.career.transactions : def.transactions,
+        messages: Array.isArray(st.career.messages) && st.career.messages.length ? st.career.messages : def.messages
+      };
+    }
+
+    // Sync legacy meta.ausbildungXp if present
+    const legacyXp = Number(st.meta?.ausbildungXp) || 0;
+    if (legacyXp > st.career.xp) {
+      st.career.xp = legacyXp;
+    } else if (st.meta) {
+      st.meta.ausbildungXp = st.career.xp;
+    }
+    return st.career;
+  }
+
+  getCurrentWeek(dayOverride = null) {
+    const day = Number.isFinite(dayOverride) ? dayOverride : (Number(gameState.state.time?.day) || 1);
+    return Math.floor((day - 1) / CYCLE_DAYS) + 1;
+  }
+
+  getTodaySchedule(dayOverride = null) {
+    const day = Number.isFinite(dayOverride) ? dayOverride : (Number(gameState.state.time?.day) || 1);
+    const weekday = timeSystem.getDayOfWeek(day); // 0 Sun .. 6 Sat
+    const dayNameAr = WEEKDAYS_AR[weekday] || 'اليوم';
+    const dayNameDe = WEEKDAYS_DE[weekday] || 'Heute';
+
+    let type = 'work';
+    let labelAr = '🏢 دوام شركة TechNova IT';
+    let labelDe = '🏢 Betrieb (TechNova IT)';
+
+    if (weekday === 0 || weekday === 6) {
+      type = 'weekend';
+      labelAr = '🌿 عطلة نهاية الأسبوع (Wochenende)';
+      labelDe = '🌿 Wochenende (Frei)';
+    } else if (weekday === 1 || weekday === 3) {
+      type = 'school';
+      labelAr = '🏫 مدرسة مهنية (Berufsschule IT)';
+      labelDe = '🏫 Berufsschule IT';
+    } else if (weekday === 5) {
+      type = 'work';
+      labelAr = '🏢 دوام شركة + موعد Berichtsheft';
+      labelDe = '🏢 Betrieb + Berichtsheft-Abgabe';
+    }
+
+    return {
+      day,
+      weekday,
+      dayNameAr,
+      dayNameDe,
+      type,
+      isFriday: weekday === 5,
+      isWeekend: type === 'weekend',
+      labelAr,
+      labelDe
+    };
+  }
+
+  hasUpgrade(id) {
+    const c = this.ensure();
+    return c.upgrades.includes(id);
+  }
+
+  getRankInfo() {
+    const c = this.ensure();
+    const m = c.monthCount;
+    const b2Bonus = this.hasUpgrade('deutsch_b2') ? 1.1 : 1.0;
+
+    let stageKey = 'probezeit';
+    let titleAr = 'فترة التجربة (Probezeit)';
+    let titleDe = 'Probezeit';
+    let baseSalary = 920;
+    let nextMonthTarget = 3;
+
+    if (m >= 10 && c.xp >= 600) {
+      stageKey = 'ihk';
+      titleAr = 'خريج IHK معتمد (Fachinformatiker)';
+      titleDe = 'IHK-Abschluss (Ausgelernt)';
+      baseSalary = 2400;
+      nextMonthTarget = null;
+    } else if (m >= 7) {
+      stageKey = 'year3';
+      titleAr = 'السنة الثالثة (3. Lehrjahr)';
+      titleDe = '3. Lehrjahr';
+      baseSalary = 1180;
+      nextMonthTarget = 10;
+    } else if (m >= 4) {
+      stageKey = 'year2';
+      titleAr = 'السنة الثانية (2. Lehrjahr)';
+      titleDe = '2. Lehrjahr';
+      baseSalary = 1040;
+      nextMonthTarget = 7;
+    } else if (m >= 2) {
+      stageKey = 'year1';
+      titleAr = 'السنة الأولى (1. Lehrjahr)';
+      titleDe = '1. Lehrjahr';
+      baseSalary = 950;
+      nextMonthTarget = 4;
+    }
+
+    const monthlySalary = Math.round(baseSalary * b2Bonus);
+    return {
+      stageKey,
+      titleAr,
+      titleDe,
+      monthCount: m,
+      monthlySalary,
+      nextMonthTarget,
+      trust: c.trust,
+      warnings: c.warnings,
+      xp: c.xp
+    };
+  }
+
+  getMonthlyBillSummary() {
+    const c = this.ensure();
+    const rank = this.getRankInfo();
+    const day = Number(gameState.state.time?.day) || 1;
+    const dayInCycle = ((day - 1) % CYCLE_DAYS) + 1;
+    const daysUntilPayday = CYCLE_DAYS - dayInCycle + 1;
+
+    const rent = 420;
+    const ticket = 49;
+    const utilities = 55;
+    const totalBills = rent + ticket + utilities;
+    const net = rank.monthlySalary - totalBills;
+
+    return {
+      salary: rank.monthlySalary,
+      rent,
+      ticket,
+      utilities,
+      totalBills,
+      net,
+      daysUntilPayday,
+      overdueBills: c.overdueBills || 0
+    };
+  }
+
+  addTransaction(title, amount) {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    c.transactions.unshift({
+      day,
+      title,
+      amount: Math.round(amount * 100) / 100
+    });
+    if (c.transactions.length > 14) c.transactions.length = 14;
+  }
+
+  pushMessage(msg) {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    c.messages.unshift({
+      id: `m_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      day,
+      answered: false,
+      ...msg
+    });
+    if (c.messages.length > 18) c.messages.length = 18;
+    eventBus.emit('phone:badge');
+  }
+
+  getUnreadCount() {
+    const c = this.ensure();
+    const unreadMsgs = c.messages.filter((m) => !m.answered).length;
+    const week = this.getCurrentWeek();
+    const reportDue = c.berichtsheftWeek < week ? 1 : 0;
+    const overdue = (c.overdueBills || 0) > 0 ? 1 : 0;
+    return unreadMsgs + reportDue + overdue;
+  }
+
+  isBerichtsheftDoneThisWeek() {
+    const c = this.ensure();
+    return c.berichtsheftWeek >= this.getCurrentWeek();
+  }
+
+  submitBerichtsheft() {
+    const c = this.ensure();
+    const week = this.getCurrentWeek();
+    if (c.berichtsheftWeek >= week) {
+      return { ok: false, msg: '✅ سلّمت دفتر التقارير (Berichtsheft) لهذا الأسبوع بالفعل!' };
+    }
+
+    const needs = gameState.state.player?.needs;
+    if (needs && (needs.energy ?? 80) < 15) {
+      return { ok: false, msg: '😴 طاقتك منخفضة جداً للكتابة — ارتح أو اشرب قهوة أولاً.' };
+    }
+
+    c.berichtsheftWeek = week;
+    c.trust = Math.min(100, c.trust + 6);
+    c.xp += 18;
+    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+
+    if (needs) {
+      needs.energy = Math.max(5, (needs.energy ?? 80) - 10);
+      needs.focus = Math.max(10, (needs.focus ?? 70) - 6);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 5);
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: '📝 تم تسليم Berichtsheft للأسبوع! (+6 ثقة الشركة · +18 XP)' };
+  }
+
+  doFreelanceGig() {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    const sched = this.getTodaySchedule();
+
+    if (!this.hasUpgrade('thinkpad') && !sched.isWeekend) {
+      return { ok: false, msg: '💻 مشاريع الـ Freelance متاحة بعطلة نهاية الأسبوع أو بعد شراء ThinkPad.' };
+    }
+    if (c.lastFreelanceDay === day) {
+      return { ok: false, msg: '⏳ أنجزت مشروعاً جانبياً اليوم بالفعل — جرب غداً!' };
+    }
+
+    const needs = gameState.state.player?.needs;
+    if (needs && ((needs.energy ?? 80) < 28 || (needs.focus ?? 70) < 22)) {
+      return { ok: false, msg: '😴 تحتاج طاقة وتركيز أعلى لإنجاز مشروع برمجي.' };
+    }
+
+    const pay = this.hasUpgrade('thinkpad') ? 75 : 48;
+    const xp = this.hasUpgrade('thinkpad') ? 28 : 16;
+
+    c.lastFreelanceDay = day;
+    c.xp += xp;
+    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + pay) * 100) / 100;
+    this.addTransaction('💻 مشروع برمجي جانبي (Freelance)', pay);
+
+    if (needs) {
+      needs.energy = Math.max(5, (needs.energy ?? 80) - 22);
+      needs.focus = Math.max(10, (needs.focus ?? 70) - 16);
+      needs.stress = Math.min(100, (needs.stress ?? 15) + 8);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
+    }
+    timeSystem.advanceMinutes(90);
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `💻 أنجزت المهمة الجانبية! (+${pay} € · +${xp} XP)` };
+  }
+
+  buyUpgrade(id) {
+    const c = this.ensure();
+    const item = UPGRADES_CATALOG.find((u) => u.id === id);
+    if (!item) return { ok: false, msg: 'العنصر غير موجود' };
+    if (c.upgrades.includes(id)) return { ok: false, msg: 'تم الشراء بالفعل' };
+    if (item.requires && !c.upgrades.includes(item.requires)) {
+      return { ok: false, msg: '🔒 تحتاج شراء شهادة السواقة أولاً!' };
+    }
+
+    const p = gameState.state.player;
+    if ((p.money || 0) < item.price) {
+      return { ok: false, msg: `💸 رصيدك لا يكفي (تحتاج ${item.price} €)` };
+    }
+
+    p.money = Math.round((p.money - item.price) * 100) / 100;
+    c.upgrades.push(id);
+    this.addTransaction(`${item.icon} ${item.nameAr}`, -item.price);
+
+    if (id === 'deutsch_b2') {
+      c.trust = Math.min(100, c.trust + 12);
+    }
+    if (id === 'driver_license' && p.needs) {
+      p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 25);
+    }
+    if (id === 'first_car' && p.needs) {
+      p.needs.mood = 100;
+      p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 30);
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `🎉 مبروك! اشتريت ${item.nameAr}` };
+  }
+
+  payOverdueBills() {
+    const c = this.ensure();
+    const due = c.overdueBills || 0;
+    if (due <= 0) return { ok: false, msg: 'لا توجد فواتير متأخرة' };
+    const p = gameState.state.player;
+    if ((p.money || 0) < due) {
+      return { ok: false, msg: `💸 تحتاج ${due} € لتسديد المتأخرات` };
+    }
+    p.money = Math.round((p.money - due) * 100) / 100;
+    c.overdueBills = 0;
+    this.addTransaction('🏠 تسديد إيجار وفواتير متأخرة', -due);
+    if (p.needs) p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 15);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `✅ تم تسديد المتأخرات (-${due} €)` };
+  }
+
+  answerMessage(msgId, choiceIdx) {
+    const c = this.ensure();
+    const msg = c.messages.find((m) => m.id === msgId);
+    const ch = msg?.choices?.[choiceIdx];
+    if (!msg || !ch || msg.answered) return null;
+
+    msg.answered = true;
+    const p = gameState.state.player;
+
+    if (ch.money) {
+      p.money = Math.round(((p.money || 0) + ch.money) * 100) / 100;
+      this.addTransaction(`📩 ${msg.from}`, ch.money);
+    }
+    if (ch.trust) {
+      c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
+    }
+    if (ch.xp) {
+      c.xp += ch.xp;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    }
+    if (ch.mood && p.needs) {
+      p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 75) + ch.mood));
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return ch;
+  }
+
+  recordShiftResult({ destination, score, baseMoney, baseXp }) {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    const isWork = destination === 'work';
+
+    let xpMult = 1.0;
+    if (this.hasUpgrade('dual_monitor')) xpMult += 0.2;
+    if (this.hasUpgrade('thinkpad')) xpMult += 0.35;
+
+    const earnedXp = Math.round(baseXp * xpMult);
+    const earnedMoney = Math.round(baseMoney);
+    const trustDelta = score === 3 ? 6 : score === 2 ? 3 : -4;
+
+    c.xp += earnedXp;
+    c.trust = Math.max(0, Math.min(100, c.trust + trustDelta));
+    c.totalShifts += 1;
+
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    meta.ausbildungXp = c.xp;
+    meta.workedDay = day;
+
+    const p = gameState.state.player;
+    p.money = Math.round(((p.money || 0) + earnedMoney) * 100) / 100;
+
+    const label = isWork ? '🏢 بدل دوام TechNova IT' : '🏫 مكافأة حصة Berufsschule';
+    this.addTransaction(label, earnedMoney);
+
+    // Espresso machine cuts shift fatigue by 25%
+    const fatigueFactor = this.hasUpgrade('espresso') ? 0.75 : 1.0;
+    const needs = p.needs;
+    if (needs) {
+      const stressDelta = score === 3 ? 6 : 15;
+      needs.energy = Math.max(8, (needs.energy ?? 80) - Math.round(32 * fatigueFactor));
+      needs.hunger = Math.max(10, (needs.hunger ?? 75) - 24);
+      needs.stress = Math.min(100, (needs.stress ?? 15) + Math.round(stressDelta * fatigueFactor));
+      needs.focus = Math.max(15, (needs.focus ?? 70) - Math.round(18 * fatigueFactor));
+      needs.mood = Math.min(100, Math.max(20, (needs.mood ?? 75) + (score >= 2 ? 8 : -5)));
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { earnedMoney, earnedXp, trustDelta, xpMult };
+  }
+
+  _handleDayRollover(prevDay, newDay, dayRoll) {
+    const c = this.ensure();
+    const p = gameState.state.player;
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+
+    const steps = Math.max(1, Math.min(7, Number(dayRoll) || 1));
+    for (let i = 0; i < steps; i++) {
+      const finishedDay = prevDay + i;
+      const sched = this.getTodaySchedule(finishedDay);
+
+      // 1. Check skipped mandatory workday/school
+      if (!sched.isWeekend && meta.workedDay !== finishedDay) {
+        c.trust = Math.max(0, c.trust - 7);
+        this.pushMessage({
+          from: 'Herr Schneider (TechNova IT)',
+          text: `غياب غير مبرّر يوم ${sched.dayNameAr}! الالتزام بالدوام ضروري لتجاوز فترة التجربة.`,
+          choices: [
+            { label: 'أعتذر، لن يتكرر (+2 ثقة)', trust: 2, mood: -4, money: 0 },
+            { label: 'كنت مريضاً (Krankmeldung)', trust: 0, mood: -2, money: 0 }
+          ]
+        });
+        if (c.trust <= 30 && c.warnings < 3) {
+          c.warnings += 1;
+          eventBus.emit('ui:toast', `⚠️ تلقّيت إنذاراً رسمياً (Abmahnung ${c.warnings}/3)!`);
+        }
+      }
+
+      // 2. Check Friday Berichtsheft deadline
+      const finishedWeek = this.getCurrentWeek(finishedDay);
+      if (sched.isFriday && c.berichtsheftWeek < finishedWeek) {
+        c.trust = Math.max(0, c.trust - 9);
+        this.pushMessage({
+          from: 'Herr Schneider (Berichtsheft)',
+          text: 'انتهى يوم الجمعة ولم يصلني تقرير الـ Berichtsheft الأسبوعي! افتح الهاتف وسلّمه بانتظام.',
+          choices: [
+            { label: 'سألتزم به الأسبوع القادم (-4 مزاج)', trust: 1, mood: -4, money: 0 }
+          ]
+        });
+      }
+
+      // 3. Monthly Payday & Bills every CYCLE_DAYS (end of day 7, 14, 21...)
+      if (finishedDay % CYCLE_DAYS === 0) {
+        const bills = this.getMonthlyBillSummary();
+        p.money = Math.round(((p.money || 0) + bills.salary) * 100) / 100;
+        this.addTransaction(`💶 راتب الشهر ${c.monthCount} (Ausbildungsvergütung)`, bills.salary);
+
+        if (p.money >= bills.totalBills) {
+          p.money = Math.round((p.money - bills.totalBills) * 100) / 100;
+          this.addTransaction('🏠 فواتير الشهر (إيجار + تذكرة + إنترنت)', -bills.totalBills);
+          this.pushMessage({
+            from: 'TechNova & Vermieter',
+            text: `تم تحويل راتبك (+${bills.salary} €) وخصم الإيجار والفواتير (-${bills.totalBills} €). الصافي: +${bills.net} €!`,
+            choices: [
+              { label: 'ممتاز! (+6 مزاج)', trust: 0, mood: 6, money: 0 }
+            ]
+          });
+        } else {
+          c.overdueBills = (c.overdueBills || 0) + bills.totalBills;
+          this.pushMessage({
+            from: 'Vermieter (Haus Nr. 14)',
+            text: `تنبيه: لم يكفِ رصيدك لخصم فواتير الشهر (${bills.totalBills} €). يرجى التسديد من تبويب الميزانية.`,
+            choices: [
+              { label: 'سأسدّدها قريباً (-6 مزاج)', trust: 0, mood: -6, money: 0 }
+            ]
+          });
+        }
+
+        // Advance Ausbildung month & check Probezeit milestone
+        c.monthCount += 1;
+        if (c.monthCount === 2) {
+          if (c.trust >= 50) {
+            this.pushMessage({
+              from: 'Herr Schneider (Probezeit)',
+              text: '🎉 مبروك! أداؤك ممتاز وتجاوزت فترة التجربة بنجاح — أهلاً بك رسمياً في السنة الأولى!',
+              choices: [
+                { label: 'شكراً جزيلاً! (+12 مزاج · +50 € مكافأة)', trust: 5, mood: 12, money: 50 }
+              ]
+            });
+          } else {
+            c.warnings = Math.min(3, c.warnings + 1);
+            this.pushMessage({
+              from: 'Herr Schneider (Probezeit)',
+              text: '⚠️ ثقة الشركة بك منخفضة بنهاية فترة التجربة! حسّن التزامك ودفتر التقارير حتى لا تخسر التدريب.',
+              choices: [
+                { label: 'سأثبت نفسي هذا الشهر', trust: 3, mood: -5, money: 0 }
+              ]
+            });
+          }
+        }
+      }
+    }
+
+    // Refresh daily routine tasks for the new morning
+    meta.dailyTasks = {
+      wake: true,
+      shower: false,
+      breakfast: false,
+      work: false,
+      dinner: false,
+      sleep: false
+    };
+
+    const today = this.getTodaySchedule(newDay);
+    eventBus.emit('ui:toast', `📅 ${today.dayNameAr} (اليوم ${newDay}) — ${today.labelAr}`);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+  }
+}
+
+export const ausbildungSystem = new AusbildungSystem();
