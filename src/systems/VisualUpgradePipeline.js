@@ -3,16 +3,21 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { attachCinematicPostFX } from './CinematicPostFX.js';
 import { attachRoomDepthAndDetails } from './RoomDepthAOSystem.js';
 import { attachGermanWeather } from './GermanWeatherSystem.js';
+import { attachSimulatorCameraFeel } from './SimulatorCameraFeel.js';
+import { attachSimulatorCompass } from './SimulatorCompassHUD.js';
+import { attachLivingWorld } from './LivingWorldEnhancer.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
- * Central visual hub — upgrades ALL scenes automatically without touching them:
- *  1. Balanced PBR Environment Maps (IBL reflections without whiteout)
- *  2. Soft Grounding Contact Shadows + Corner Ambient Occlusion
- *  3. Printed German EDEKA Grocery Packaging Labels
- *  4. Mobile-tuned Post-Processing (Selective HDR Bloom + ACES + Vignette)
- *  5. Dynamic 3D German Street Weather (Rain, Wet Reflective Asphalt & Audio)
- *  6. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
+ * Central simulator hub — upgrades ALL scenes automatically without editing them:
+ *  1. Balanced PBR Environment Maps + Contact Shadows + Corner AO
+ *  2. Printed German EDEKA Grocery Packaging Labels
+ *  3. Mobile-tuned Post-Processing (Selective HDR Bloom + ACES + Vignette)
+ *  4. Dynamic 3D German Street Weather (Rain, Wet Reflective Asphalt & Audio)
+ *  5. AAA Camera Feel (Strafe Banking, Dynamic FOV, Inspect Zoom, Clean HUD)
+ *  6. Open-World Top Compass Ribbon with Live 3D Waypoints & Meter Distances
+ *  7. Living World (Roaming EDEKA Shoppers, Office Colleague, Dust Motes, Birds)
+ *  8. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -273,6 +278,9 @@ export function applyVisualUpgrade(
   let roomDepth = null;
   let postFX = null;
   let weather = null;
+  let camFeel = null;
+  let compass = null;
+  let livingWorld = null;
   const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
 
   try {
@@ -297,9 +305,12 @@ export function applyVisualUpgrade(
       enhanceSceneMaterials(scene, microBumpTex, intensity);
     }
 
-    // Phase 1 Upgrade Modules (Zero edits to existing scene files!)
+    // Phase 1 & 2 Modular Simulator Upgrades (Zero edits to existing scene files!)
     roomDepth = attachRoomDepthAndDetails(scene, { preset });
+    livingWorld = attachLivingWorld(scene, { preset });
     postFX = attachCinematicPostFX(scene, renderer, { preset });
+    camFeel = attachSimulatorCameraFeel(scene, renderer, { preset });
+    compass = attachSimulatorCompass(scene, renderer, { preset });
     if (preset === 'street') {
       weather = attachGermanWeather(scene, renderer, { postFX });
     }
@@ -315,7 +326,10 @@ export function applyVisualUpgrade(
     },
     dispose() {
       weather?.dispose?.();
+      compass?.dispose?.();
+      camFeel?.dispose?.();
       postFX?.dispose?.();
+      livingWorld?.dispose?.();
       roomDepth?.dispose?.();
       if (scene.environment === envTex) scene.environment = null;
       if (renderTarget) {
