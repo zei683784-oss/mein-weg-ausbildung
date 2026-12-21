@@ -9,6 +9,7 @@ import { audioAndPhone } from '../systems/AudioAndPhone.js';
 import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.js';
 import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
+import { openFridgeModal, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
 
 export class BedroomScene {
   constructor() {
@@ -48,7 +49,6 @@ export class BedroomScene {
     this._needsDecayAccum = 0;
     this._lowEnergyWarned = false;
     this._sleeping = false;
-    this._lastCookAt = 0;
 
     this._active = false;
     this._extrasMounted = false;
@@ -332,7 +332,6 @@ export class BedroomScene {
       this._bobTime = 0;
     }
 
-    // Seamless GTA-style walk-through: stepping out the open apartment door onto the landing hands off to StairwellScene!
     if (
       this._apartment?.frontDoorOpen &&
       !this._doorTransition &&
@@ -465,7 +464,6 @@ export class BedroomScene {
       onBackToApartment: (ret = {}) => {
         this._modalOpen = false;
         this._doorTransition = false;
-        // Place player right inside doorway walking into the apartment with door closing behind them!
         this._playerRoot.position.set(-0.15, 0, 3.02);
         this._camYaw = typeof ret.yaw === 'number' ? ret.yaw : 0;
         this._camPitch = typeof ret.pitch === 'number' ? ret.pitch : -0.05;
@@ -525,33 +523,27 @@ export class BedroomScene {
     }
 
     if (targetId === 'fridge') {
-      const open = this._apartment.toggleFridge();
-      if (!open) {
-        eventBus.emit('ui:toast', '🧊 أغلقت الثلاجة');
-        return;
-      }
-      const now = Date.now();
-      if (this._lastCookAt && now - this._lastCookAt < 4000) return;
-      if ((needs.hunger ?? 80) > 85) {
-        eventBus.emit('ui:toast', '😌 لست جائعاً الآن');
-        return;
-      }
-      if ((player.money ?? 0) >= 8) {
-        this._lastCookAt = now;
-        player.money -= 8;
-        needs.hunger = Math.min(100, (needs.hunger ?? 80) + 32);
-        needs.energy = Math.min(100, (needs.energy ?? 90) + 10);
-        if ((timeSystem.getNormalizedDayTime() * 24) < 12) {
-          this._dailyTasks.breakfast = true;
-        } else {
-          this._dailyTasks.dinner = true;
+      if (!this._apartment.fridgeOpen) this._apartment.toggleFridge();
+      this._modalOpen = true;
+      this._moveInput.x = 0;
+      this._moveInput.y = 0;
+
+      openFridgeModal({
+        onMealEaten: () => {
+          if (timeSystem.getNormalizedDayTime() * 24 < 12) {
+            this._dailyTasks.breakfast = true;
+          } else {
+            this._dailyTasks.dinner = true;
+          }
+          this._renderRoutineWidget();
+        },
+        onClose: () => {
+          if (this._apartment?.fridgeOpen) this._apartment.toggleFridge();
+          this._modalOpen = false;
+          this._renderRoutineWidget();
+          eventBus.emit('hud:refresh');
         }
-        this._renderRoutineWidget();
-        eventBus.emit('hud:refresh');
-        eventBus.emit('ui:toast', '🍳 طبخت وأكلت (-8 €، +جوع)');
-      } else {
-        eventBus.emit('ui:toast', '💸 لا يوجد رصيد كافٍ للبقالة');
-      }
+      });
       return;
     }
 
@@ -616,6 +608,19 @@ export class BedroomScene {
     this._unsubTime = eventBus.on('time:tick', () => {
       this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
       this._updateAtmosphere();
+    });
+
+    this._unsubNewDay = eventBus.on('time:newDay', () => {
+      this._dailyTasks = {
+        wake: true,
+        shower: false,
+        breakfast: false,
+        work: false,
+        dinner: false,
+        sleep: false
+      };
+      if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
+      this._renderRoutineWidget();
     });
 
     this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
@@ -707,12 +712,14 @@ export class BedroomScene {
   }
 
   destroy() {
+    closeLifeEconomyModals();
     destroyStairwell();
     destroyDoorCommute();
     this._hands?.dispose();
     if (this._active) this._savePosition();
     if (this._extrasMounted) audioAndPhone.unmount();
     if (this._unsubTime) this._unsubTime();
+    if (this._unsubNewDay) this._unsubNewDay();
     if (this._unsubMove) this._unsubMove();
     if (this._unsubTrigger) this._unsubTrigger();
     if (this._unsubLaptopClose) this._unsubLaptopClose();
