@@ -1,15 +1,21 @@
 import { GermanStreetScene } from './GermanStreetScene.js';
 import { WorkdayInteriorScene } from './WorkdayInteriorScene.js';
+import { EdekaShopScene } from './EdekaShopScene.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { ausbildungSystem } from '../systems/AusbildungSystem.js';
 import { enhanceStreetScene } from '../systems/LifeEconomyModule.js';
+import { HeldItemRig } from '../systems/HeldItemAndPropsModule.js';
+import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
 
 let activeStreet = null;
 let activeInterior = null;
+let activeInteriorVisual = null;
 let activeOverlay = null;
+
+const STREET_DEPS = { EdekaShopScene, HeldItemRig, applyVisualUpgrade };
 
 const SCHOOL_TASKS = [
   {
@@ -284,6 +290,10 @@ export function destroyDoorCommute() {
     activeStreet.destroy();
     activeStreet = null;
   }
+  if (activeInteriorVisual) {
+    activeInteriorVisual.dispose();
+    activeInteriorVisual = null;
+  }
   if (activeInterior) {
     activeInterior.destroy();
     activeInterior = null;
@@ -324,7 +334,8 @@ export function launchDoorCommute({
         activeStreet = null;
         openWorkdaySession(dest, onClose);
       }
-    })
+    }),
+    STREET_DEPS
   );
 
   if (sched.isWeekend) {
@@ -343,10 +354,21 @@ function openWorkdaySession(destination, onClose) {
     destination,
     tasks,
     onComplete: ({ score = 0 } = {}) => {
+      activeInteriorVisual?.dispose?.();
+      activeInteriorVisual = null;
       activeInterior = null;
       renderFeierabendSummary(destination, score, onClose);
     }
   });
+
+  // Apply PBR reflections & micro-surface shading to TechNova IT / Berufsschule
+  if (activeInterior._scene) {
+    activeInteriorVisual = applyVisualUpgrade(
+      activeInterior._scene,
+      activeInterior._renderer || null,
+      { preset: 'office' }
+    );
+  }
 }
 
 function renderFeierabendSummary(destination, score, onClose) {
@@ -442,7 +464,8 @@ function renderFeierabendSummary(destination, score, onClose) {
           ));
           onClose({ worked: true, returnedHome: true });
         }
-      })
+      }),
+      STREET_DEPS
     );
   });
 }
