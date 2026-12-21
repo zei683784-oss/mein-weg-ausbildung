@@ -12,6 +12,7 @@ import {
 } from '../systems/LifeEconomyModule.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
+import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.2;
@@ -25,33 +26,39 @@ const SHOP_STATIONS = {
     id: 'week_basket',
     icon: '🥘',
     nameAr: 'سلة الطبخ (4 وجبات + 2 Pfand)',
-    shortAr: 'سلة الطبخ',
+    shortAr: 'سلة الطبخ · 13 €',
     price: 13.0,
     meals: 4,
     pfand: 2,
     boxCol: '#22c55e',
     x: -2.2,
+    y: 1.05,
     z: -1.1,
-    radius: 2.35
+    maxDist: 3.25,
+    hitRadius: 1.25,
+    minDot: 0.83
   },
   mega_basket: {
     id: 'mega_basket',
     icon: '🥗',
     nameAr: 'سلة التوفير الكبيرة (7 وجبات + 3 Pfand)',
-    shortAr: 'سلة التوفير',
+    shortAr: 'سلة التوفير · 19 €',
     price: 19.0,
     meals: 7,
     pfand: 3,
     boxCol: '#16a34a',
-    x: -4.85,
+    x: -5.45,
+    y: 1.25,
     z: -1.5,
-    radius: 2.25
+    maxDist: 3.15,
+    hitRadius: 1.3,
+    minDot: 0.83
   },
   backshop: {
     id: 'backshop',
     icon: '🥪',
     nameAr: 'ساندويش Backshop طازج + عصير',
-    shortAr: 'ساندويش',
+    shortAr: 'ساندويش Backshop · 4,50 €',
     price: 4.5,
     hunger: 30,
     energy: 12,
@@ -59,36 +66,45 @@ const SHOP_STATIONS = {
     pfand: 1,
     boxCol: '#f59e0b',
     x: 0.0,
-    z: -5.2,
-    radius: 2.4
+    y: 1.2,
+    z: -5.9,
+    maxDist: 3.15,
+    hitRadius: 1.45,
+    minDot: 0.82
   },
   drinks_pack: {
     id: 'drinks_pack',
     icon: '🥤',
     nameAr: 'عبوة مشروبات 6er-Pack (+4 Pfand)',
-    shortAr: 'مشروبات',
+    shortAr: 'مشروبات 6er · 6 €',
     price: 6.0,
     energy: 18,
     mood: 8,
     pfand: 4,
     boxCol: '#0284c7',
     x: 2.1,
+    y: 1.2,
     z: -1.1,
-    radius: 2.35
+    maxDist: 3.25,
+    hitRadius: 1.25,
+    minDot: 0.83
   },
   espresso_pack: {
     id: 'espresso_pack',
     icon: '☕',
     nameAr: 'قهوة إسبريسو وشوكولاتة ألمانية',
-    shortAr: 'إسبريسو',
+    shortAr: 'إسبريسو وشوكولاتة · 7 €',
     price: 7.0,
     energy: 28,
     focus: 18,
     mood: 10,
     boxCol: '#78350f',
-    x: 4.9,
+    x: 5.55,
+    y: 1.2,
     z: -2.4,
-    radius: 2.25
+    maxDist: 3.1,
+    hitRadius: 1.15,
+    minDot: 0.84
   }
 };
 
@@ -114,6 +130,7 @@ export class EdekaShopScene {
     this._colliders = [];
     this._beltItems = [];
     this._shadows = null;
+    this._crosshairHud = null;
 
     this._cart = [];
     this._paidAnything = false;
@@ -331,13 +348,6 @@ export class EdekaShopScene {
         font-weight: 800; cursor: pointer;
       }
 
-      .ed-crosshair {
-        position: absolute; top: 50%; left: 50%;
-        width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
-        border-radius: 50%; background: rgba(255, 255, 255, 0.86);
-        box-shadow: 0 0 6px rgba(0, 0, 0, 0.65);
-        z-index: 4; pointer-events: none;
-      }
       .ed-toast {
         position: absolute; top: calc(58px + env(safe-area-inset-top, 0px));
         left: 50%; transform: translateX(-50%);
@@ -411,7 +421,6 @@ export class EdekaShopScene {
     this.root.className = 'ed-root';
     this.root.innerHTML = `
       <div class="ed-canvas-wrap" id="ed-canvas-wrap"></div>
-      <div class="ed-crosshair"></div>
 
       <div class="ed-hud-top" dir="rtl">
         <div class="ed-chip" id="ed-wallet-chip">
@@ -440,13 +449,15 @@ export class EdekaShopScene {
     `;
     document.body.appendChild(this.root);
 
+    this._crosshairHud = createCrosshairHUD({ parent: this.root, zIndex: 12 });
+
     this._init3D();
     this._bindControls();
     this._updateHud();
 
     setTimeout(() => {
       if (!this._active) return;
-      this._toast('🛒 أهلاً بك في EDEKA! خذ أغراضك من الرفوف وادفع عند Kasse 1');
+      this._toast('🛒 وجّه النقطة على أي رف أو ماكينة Pfand للتفاعل — وادفع عند Kasse 1');
     }, 300);
 
     this._clock.start();
@@ -491,7 +502,7 @@ export class EdekaShopScene {
     this._refreshKasseScreen(this._cart.length ? `SUMME: ${fmtEuro(total)} €` : 'KASSE 1 · GEÖFFNET');
   }
 
-  /* ---------------- 3D Supermarket Construction (Real Shadows & Rich Contrast!) ---------------- */
+  /* ---------------- 3D Supermarket Construction ---------------- */
 
   _init3D() {
     const wrap = this.root.querySelector('#ed-canvas-wrap');
@@ -529,7 +540,6 @@ export class EdekaShopScene {
     }
     this._heldItem = new HeldItemRig(this._camera);
 
-    // Balanced German supermarket lighting with real directional shadows (zero whiteout!)
     const amb = new THREE.AmbientLight('#f1f5f9', 0.34);
     const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.44);
     const keyLight = new THREE.DirectionalLight('#fffaf0', 1.05);
@@ -568,7 +578,6 @@ export class EdekaShopScene {
     const D = ROOM_MAX_Z - ROOM_MIN_Z;
     const zC = (ROOM_MIN_Z + ROOM_MAX_Z) / 2;
 
-    // Realistic German stoneware charcoal-gray supermarket floor tiles (makes all aisles pop!)
     const tileFloorTex = this._canvasTex(256, 256, (g, w, h) => {
       g.fillStyle = '#5f6875';
       g.fillRect(0, 0, w, h);
@@ -617,13 +626,11 @@ export class EdekaShopScene {
     floorMesh.receiveShadow = true;
     this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
 
-    // Sleek recessed supermarket LED rows with dark trim housings
     [-3.6, 0, 3.6].forEach((lx) => {
       this._put(new THREE.BoxGeometry(0.36, 0.06, D - 1.8), mKick, lx, ROOM_H - 0.03, zC);
       this._put(new THREE.PlaneGeometry(0.24, D - 2.0), mLed, lx, ROOM_H - 0.064, zC, 0, Math.PI / 2);
     });
 
-    // Warm cream walls + anthracite baseboards + EDEKA yellow/blue branding stripes
     const backW = this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
     const rightW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
     const leftW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
@@ -640,7 +647,6 @@ export class EdekaShopScene {
     this._put(new THREE.BoxGeometry(0.04, 0.22, D), mEdekaYel, ROOM_HALF_W - 0.02, ROOM_H - 0.34, zC);
     this._put(new THREE.BoxGeometry(0.04, 0.1, D), mEdekaBlue, ROOM_HALF_W - 0.02, ROOM_H - 0.5, zC);
 
-    // Front glass storefront + sliding automatic doors
     this._put(new THREE.BoxGeometry(4.6, ROOM_H, 0.16), mWall, -3.9, ROOM_H / 2, ROOM_MAX_Z);
     this._put(new THREE.BoxGeometry(4.6, ROOM_H, 0.16), mWall, 3.9, ROOM_H / 2, ROOM_MAX_Z);
     this._put(new THREE.BoxGeometry(3.2, 0.62, 0.16), mEdekaBlue, 0, ROOM_H - 0.31, ROOM_MAX_Z);
@@ -650,7 +656,6 @@ export class EdekaShopScene {
     this._slideDoorL = this._put(new THREE.BoxGeometry(1.52, 2.66, 0.05), mGlass, -0.76, 1.33, DOOR_Z);
     this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.66, 0.05), mGlass, 0.76, 1.33, DOOR_Z);
 
-    // Dark entrance welcome doormat
     this._put(new THREE.BoxGeometry(2.8, 0.015, 1.25), mKick, 0, 0.008, 4.9);
 
     const exitTex = this._signTex('AUSGANG · EXIT', 'Lindenstraße', '#15803d', '#ffffff', '#86efac');
@@ -658,7 +663,6 @@ export class EdekaShopScene {
 
     this._put(new THREE.BoxGeometry(12, 0.1, 4), this._mat({ color: '#64748b', roughness: 0.9 }), 0, -0.05, DOOR_Z + 2.1);
 
-    // Main EDEKA Banner on Back Wall
     const heroTex = this._signTex('EDEKA', 'Wir lieben Lebensmittel · Frische & Sparangebote', '#1d4ed8', '#facc15', '#facc15', 1024, 192);
     this._put(new THREE.PlaneGeometry(4.4, 0.8), this._basicMat({ map: heroTex }), 0, 2.72, ROOM_MIN_Z + 0.05);
   }
@@ -700,7 +704,6 @@ export class EdekaShopScene {
       }
     }
 
-    // Hanging overhead price sign with realistic ceiling suspension rods!
     [-0.58, 0.58].forEach((rx) => {
       this._put(new THREE.CylinderGeometry(0.01, 0.01, 1.0, 6), mCable, rx, 2.84, 0, 0, 0, g);
     });
@@ -715,7 +718,6 @@ export class EdekaShopScene {
   }
 
   _buildDrinksAisle() {
-    // Modern German supermarket ANTHRACITE metal gondola (high contrast against light walls & stone floor!)
     const mAnth = this._mat({ color: '#273240', roughness: 0.45, metalness: 0.42 });
     const mRail = this._mat({ color: '#eab308', roughness: 0.45 });
     const mBlue = this._mat({ color: '#0284c7', roughness: 0.2, metalness: 0.15 });
@@ -728,7 +730,6 @@ export class EdekaShopScene {
     const g = new THREE.Group();
     g.position.set(2.1, 0, -1.1);
 
-    // Center spine + base plinth + 4 dark shelves with yellow price tag strips!
     this._put(new THREE.BoxGeometry(0.16, 1.98, 2.86), mAnth, 0, 0.99, 0, 0, 0, g, true);
     this._put(new THREE.BoxGeometry(1.06, 0.26, 2.9), mAnth, 0, 0.13, 0, 0, 0, g, true);
 
@@ -758,7 +759,6 @@ export class EdekaShopScene {
     this._shadows.add(2.1, -1.1, 1.75, 3.45, 0.56);
     this._addCollider(1.48, 2.72, -2.6, 0.4);
 
-    // Right wall Espresso & Chocolate Boutique Display Rack (Dark Anthracite + Gold/Brown packages!)
     const eg = new THREE.Group();
     eg.position.set(5.78, 0, -2.4);
     const mBrown = this._mat({ color: '#6b2f10', roughness: 0.58 });
@@ -782,7 +782,6 @@ export class EdekaShopScene {
   }
 
   _buildChilledWall() {
-    // High-contrast Dark-Framed German Supermarket Refrigerator Wall (no longer invisible!)
     const mFrame = this._mat({ color: '#1e293b', roughness: 0.42, metalness: 0.45 });
     const mBack = this._mat({ color: '#dbeafe', emissive: '#93c5fd', emissiveIntensity: 0.28, roughness: 0.5 });
     const mShelf = this._mat({ color: '#cbd5e1', roughness: 0.35, metalness: 0.5 });
@@ -795,12 +794,9 @@ export class EdekaShopScene {
     const g = new THREE.Group();
     g.position.set(-5.78, 0, -1.5);
 
-    // Solid dark-slate refrigeration cabinet body
     this._put(new THREE.BoxGeometry(0.78, 2.2, 3.3), mFrame, 0, 1.1, 0, 0, 0, g, true);
-    // Cool softly illuminated back interior panel
     this._put(new THREE.PlaneGeometry(3.04, 1.62), mBack, 0.395, 1.24, 0, Math.PI / 2, 0, g);
 
-    // 3 metallic shelves stocked with meal boxes, dairy & fresh produce
     [0.62, 1.14, 1.64].forEach((sy, row) => {
       this._put(new THREE.BoxGeometry(0.32, 0.03, 3.04), mShelf, 0.24, sy, 0, 0, 0, g);
       for (let rz = -1.24; rz <= 1.24; rz += 0.41) {
@@ -809,7 +805,6 @@ export class EdekaShopScene {
       }
     });
 
-    // Vertical dark aluminum door mullions + glass pane for authentic supermarket fridge doors
     [-1.52, -0.5, 0.5, 1.52].forEach((dz) => {
       this._put(new THREE.BoxGeometry(0.06, 1.72, 0.06), mFrame, 0.42, 1.24, dz, 0, 0, g);
     });
@@ -837,7 +832,6 @@ export class EdekaShopScene {
     this._put(new THREE.BoxGeometry(4.24, 0.14, 1.02), mSlate, 0, 0.07, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(4.24, 0.06, 1.04), mSlate, 0, 0.98, 0, 0, 0, g);
 
-    // Framed glass bakery display case
     this._put(new THREE.BoxGeometry(4.1, 0.56, 0.88), mGlass, 0, 1.29, 0.04, 0, 0, g);
     [-2.04, 0, 2.04].forEach((fx) => {
       this._put(new THREE.BoxGeometry(0.05, 0.58, 0.05), mAlu, fx, 1.29, 0.48, 0, 0, g);
@@ -858,7 +852,6 @@ export class EdekaShopScene {
   }
 
   _buildInStorePfandautomat() {
-    // FIXED: Proper circular recessed bottle intake tunnel facing +X (no sideways black bar!)
     const mGreen = this._mat({ color: '#15803d', roughness: 0.42 });
     const mDark = this._mat({ color: '#0b1220', roughness: 0.55 });
     const mSteel = this._mat({ color: '#94a3b8', roughness: 0.3, metalness: 0.72 });
@@ -870,11 +863,8 @@ export class EdekaShopScene {
 
     this._put(new RoundedBoxGeometry(0.76, 2.1, 1.28, 2, 0.04), mGreen, 0, 1.05, 0, 0, 0, g, true);
     this._put(new THREE.BoxGeometry(0.78, 0.14, 1.3), mDark, 0, 0.07, 0, 0, 0, g);
-
-    // Stainless recessed front control panel
     this._put(new THREE.BoxGeometry(0.03, 0.92, 0.92), mSteel, 0.38, 1.22, 0, 0, 0, g);
 
-    // PROPERLY oriented circular dark intake tunnel (rotated around Z, facing +X!)
     const tunnel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 24), mDark);
     tunnel.position.set(0.37, 1.22, -0.14);
     tunnel.rotation.z = Math.PI / 2;
@@ -890,7 +880,6 @@ export class EdekaShopScene {
     ring.rotation.y = Math.PI / 2;
     g.add(ring);
 
-    // Side status display & receipt printer slot
     this._put(new THREE.PlaneGeometry(0.32, 0.24), mScreen, 0.402, 1.32, 0.25, Math.PI / 2, 0, g);
     this._put(new THREE.BoxGeometry(0.03, 0.06, 0.22), mDark, 0.402, 1.05, 0.25, 0, 0, g);
 
@@ -931,21 +920,18 @@ export class EdekaShopScene {
     const g = new THREE.Group();
     g.position.set(3.45, 0, 2.55);
 
-    // Kasse counter + plinth + dark moving belt + stainless scanner
     this._put(new RoundedBoxGeometry(1.15, 0.88, 2.75, 2, 0.03), mBlue, 0, 0.44, 0, 0, 0, g, true);
     this._put(new THREE.BoxGeometry(1.18, 0.12, 2.78), mDark, 0, 0.06, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.62, 0.04, 1.85), mDark, -0.18, 0.9, -0.35, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.32, 0.02, 0.26), mSteel, -0.18, 0.91, 0.72, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.24, 0.015, 0.025), mLaser, -0.18, 0.925, 0.72, 0, 0, g);
 
-    // FIXED: Display screen mounted cleanly ON TOP of pole inside dark frame (zero pole clipping!)
     this._put(new THREE.CylinderGeometry(0.022, 0.026, 0.44, 12), mSteel, 0.22, 1.1, 0.72, 0, 0, g);
     this._put(new RoundedBoxGeometry(0.055, 0.25, 0.58, 2, 0.01), mDark, 0.22, 1.44, 0.72, 0, 0, g);
     this._kasseScreenMat = this._basicMat({ color: '#ffffff' });
     this._put(new THREE.PlaneGeometry(0.53, 0.2), this._kasseScreenMat, 0.19, 1.44, 0.72, -Math.PI / 2, 0, g);
     this._refreshKasseScreen('KASSE 1 · GEÖFFNET');
 
-    // Overhead KASSE 1 illuminated sign with suspension rods
     [-0.45, 0.45].forEach((rz) => {
       this._put(new THREE.CylinderGeometry(0.01, 0.01, 0.75, 6), mCable, 0, 2.98, rz, 0, 0, g);
     });
@@ -953,7 +939,6 @@ export class EdekaShopScene {
     this._put(new THREE.BoxGeometry(0.04, 0.39, 1.38), mDark, 0, 2.45, 0, 0, 0, g);
     this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: sign }), -0.024, 2.45, 0, -Math.PI / 2, 0, g);
 
-    // Friendly Cashier NPC (Anna in EDEKA blue polo with collar & clean facial details)
     const npc = new THREE.Group();
     npc.position.set(0.68, 0, 0.75);
     npc.rotation.y = -Math.PI / 2;
@@ -992,7 +977,6 @@ export class EdekaShopScene {
   }
 
   _buildEntranceDetails() {
-    // Stack of yellow EDEKA shopping baskets & stainless barrier rail near entrance
     const mYel = this._mat({ color: '#facc15', roughness: 0.48 });
     const mBlue = this._mat({ color: '#1d4ed8', roughness: 0.5 });
     const mSteel = this._mat({ color: '#cbd5e1', roughness: 0.25, metalness: 0.78 });
@@ -1003,7 +987,6 @@ export class EdekaShopScene {
     this._put(new THREE.BoxGeometry(0.44, 0.03, 0.04), mBlue, -2.55, 0.56, 5.15);
     this._shadows.add(-2.55, 5.15, 0.72, 0.62, 0.45);
 
-    // Chrome entry guide rail
     this._put(new THREE.CylinderGeometry(0.025, 0.025, 0.92, 10), mSteel, -1.9, 0.46, 3.85);
     this._put(new THREE.CylinderGeometry(0.025, 0.025, 0.92, 10), mSteel, -1.9, 0.46, 2.75);
     const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.15, 10), mSteel);
@@ -1012,7 +995,7 @@ export class EdekaShopScene {
     this._world.add(bar);
   }
 
-  /* ---------------- 3D Actions (Pickup, Checkout, Pfand Deposit) ---------------- */
+  /* ---------------- 3D Actions ---------------- */
 
   _addToCart(station) {
     if (this._checkingOut) return;
@@ -1026,7 +1009,7 @@ export class EdekaShopScene {
     this._heldItem?.setItem('edeka_bag');
     this._heldItem?.playAction('raise', 0.45);
     this._updateHud();
-    this._toast(`➕ أضفت ${station.icon} ${station.shortAr} (${fmtEuro(station.price)} €) — اذهب لـ Kasse 1`);
+    this._toast(`➕ أضفت ${station.icon} ${station.shortAr} — اذهب لـ Kasse 1`);
   }
 
   _run3DCheckout() {
@@ -1043,6 +1026,7 @@ export class EdekaShopScene {
     this._checkingOut = true;
     this._joyVec = { x: 0, y: 0 };
     this._setInteractBtn(null);
+    this._crosshairHud?.setTarget('');
     this._updateHud();
 
     const itemsToScan = [...this._cart];
@@ -1151,7 +1135,7 @@ export class EdekaShopScene {
     }, pulses * 300 + 180);
   }
 
-  /* ---------------- Controls & Navigation ---------------- */
+  /* ---------------- Controls & 3D Crosshair Targeting ---------------- */
 
   _canMoveTo(x, z, r = 0.28) {
     if (x < -ROOM_HALF_W + 0.42 || x > ROOM_HALF_W - 0.42 || z < ROOM_MIN_Z + 0.45) return false;
@@ -1280,60 +1264,86 @@ export class EdekaShopScene {
   _checkInteractables() {
     if (this._exiting || this._checkingOut || this._pfandBusy) {
       this._setInteractBtn(null);
+      this._crosshairHud?.setTarget('');
       return;
     }
 
-    const p = this._playerPos;
+    const candidates = [];
 
-    if (Math.hypot(p.x - 1.95, p.z - 2.55) <= 2.25 && this._cart.length > 0) {
-      this._setInteractBtn({
+    // 1. Kasse 1 Checkout Counter (only when cart has items)
+    if (this._cart.length > 0) {
+      candidates.push({
         id: 'checkout',
         cls: 'pay',
+        x: 3.25,
+        y: 1.15,
+        z: 2.55,
+        maxDist: 3.35,
+        hitRadius: 1.25,
+        minDot: 0.82,
+        priority: 0.08,
+        accent: '#4ade80',
+        aimTag: `💳 Kasse 1 (${fmtEuro(this._cartTotal())} €)`,
         label: `💳 الدفع عند Kasse 1 (${fmtEuro(this._cartTotal())} €)`
       });
-      return;
     }
 
-    if (Math.hypot(p.x - (-4.55), p.z - 3.15) <= 1.95) {
-      const cnt = getPfandCount();
-      this._setInteractBtn({
-        id: 'pfand',
-        cls: 'pfand',
-        label: cnt > 0
-          ? `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`
-          : '♻️ ماكينة Pfand (لا توجد قناني بحقيبتك)'
-      });
-      return;
-    }
+    // 2. In-Store 3D Pfandautomat (aim directly at the green machine / intake slot!)
+    const cnt = getPfandCount();
+    candidates.push({
+      id: 'pfand',
+      cls: 'pfand',
+      x: -5.4,
+      y: 1.25,
+      z: 3.15,
+      maxDist: 3.1,
+      hitRadius: 0.95,
+      minDot: 0.85,
+      priority: 0.05,
+      accent: '#4ade80',
+      aimTag: cnt > 0 ? `♻️ Pfandautomat (${cnt} 🍾 · +${fmtEuro(cnt * 0.25)} €)` : '♻️ Pfandautomat',
+      label: cnt > 0
+        ? `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`
+        : '♻️ ماكينة Pfand (لا توجد قناني بحقيبتك)'
+    });
 
-    if (Math.hypot(p.x, p.z - 4.95) <= 2.1 && this._cart.length === 0) {
-      this._setInteractBtn({
+    // 3. Sliding Glass Exit Door (only when cart is empty)
+    if (this._cart.length === 0) {
+      candidates.push({
         id: 'exit',
         cls: 'pay',
+        x: 0,
+        y: 1.35,
+        z: DOOR_Z,
+        maxDist: 3.1,
+        hitRadius: 1.3,
+        minDot: 0.84,
+        accent: '#4ade80',
+        aimTag: '🚪 AUSGANG · Lindenstraße',
         label: '🚪 الخروج إلى الشارع (Lindenstraße)'
       });
-      return;
     }
 
-    let best = null;
-    let bestD = Infinity;
+    // 4. All 5 Grocery Shelves & Counters
     for (const st of Object.values(SHOP_STATIONS)) {
-      const d = Math.hypot(p.x - st.x, p.z - st.z);
-      if (d <= st.radius && d < bestD) {
-        bestD = d;
-        best = st;
-      }
-    }
-    if (best) {
-      this._setInteractBtn({
+      candidates.push({
         id: 'shelf',
-        station: best,
-        label: `➕ ${best.icon} ${best.nameAr} (${fmtEuro(best.price)} €)`
+        station: st,
+        x: st.x,
+        y: st.y,
+        z: st.z,
+        maxDist: st.maxDist,
+        hitRadius: st.hitRadius,
+        minDot: st.minDot,
+        accent: '#facc15',
+        aimTag: `${st.icon} ${st.shortAr}`,
+        label: `➕ ${st.icon} ${st.nameAr} (${fmtEuro(st.price)} €)`
       });
-      return;
     }
 
-    this._setInteractBtn(null);
+    const hit = pickCrosshairTarget(this._camera, candidates);
+    this._setInteractBtn(hit);
+    this._crosshairHud?.setTarget(hit ? hit.aimTag : '', hit?.accent || '#facc15');
   }
 
   _triggerInteract(target) {
@@ -1348,6 +1358,7 @@ export class EdekaShopScene {
     if (this._exiting) return;
     this._exiting = true;
     this._joyVec = { x: 0, y: 0 };
+    this._crosshairHud?.setTarget('');
     this._sfx('door');
     const paid = this._paidAnything;
     const cb = this.onExit;
@@ -1429,6 +1440,7 @@ export class EdekaShopScene {
     this._camera.position.set(this._playerPos.x, EYE_H + bob, this._playerPos.z);
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
+    this._camera.updateMatrixWorld();
 
     this._checkInteractables();
 
@@ -1484,6 +1496,8 @@ export class EdekaShopScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._crosshairHud?.destroy();
+    this._crosshairHud = null;
     this._shadows?.dispose();
     this._heldItem?.dispose();
     this._hands?.dispose();
