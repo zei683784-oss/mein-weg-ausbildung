@@ -7,6 +7,7 @@ import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { openWorkdayMiniGame, getStationTaskMeta } from './WorkdayMiniGames.js';
+import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.5;
@@ -31,8 +32,9 @@ export class WorkdayInteriorScene {
     this._rackLeds = [];
     this._stations = {};
     this._bonusUsed = false;
+    this._shadows = null;
 
-    // Live 3D station visual hooks (updated by mini-games!)
+    // Live 3D station visual hooks (updated by mini-games)
     this._weberScreenMesh = null;
     this._weberFixedMat = null;
     this._serverAlarmLight = null;
@@ -42,7 +44,6 @@ export class WorkdayInteriorScene {
     this._step = 0;
     this._score = 0;
 
-    // Spawn just inside the automatic sliding glass entrance facing straight in (-Z)
     this._playerPos = new THREE.Vector3(0, 0, 4.92);
     this._yaw = 0;
     this._pitch = -0.04;
@@ -100,9 +101,9 @@ export class WorkdayInteriorScene {
 
   _skyHex() {
     const h = timeSystem.getNormalizedDayTime() * 24;
-    if (h >= 6 && h < 10) return '#cfe7fb';
-    if (h >= 10 && h < 17) return '#a5d2fe';
-    if (h >= 17 && h < 20.2) return '#f5b887';
+    if (h >= 6 && h < 10) return '#bddaf5';
+    if (h >= 10 && h < 17) return '#9cc9f5';
+    if (h >= 17 && h < 20.2) return '#eab080';
     return '#131d36';
   }
 
@@ -243,10 +244,14 @@ export class WorkdayInteriorScene {
     this._colliders.push({ minX, maxX, minZ, maxZ });
   }
 
-  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._world) {
+  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._world, shadow = false) {
     const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, 0);
+    if (shadow) {
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
     parent.add(m);
     return m;
   }
@@ -277,8 +282,8 @@ export class WorkdayInteriorScene {
         pointer-events: none;
       }
       .wi-chip {
-        background: rgba(15, 23, 42, 0.84);
-        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: rgba(15, 23, 42, 0.86);
+        border: 1px solid rgba(148, 163, 184, 0.34);
         backdrop-filter: blur(10px);
         padding: 7px 12px; border-radius: 12px;
         font-size: 0.77rem; font-weight: 700;
@@ -323,8 +328,8 @@ export class WorkdayInteriorScene {
         position: absolute; left: 18px;
         bottom: calc(18px + env(safe-area-inset-bottom, 0px));
         width: 118px; height: 118px; border-radius: 50%;
-        background: rgba(15, 23, 42, 0.42);
-        border: 2px solid rgba(255, 255, 255, 0.24);
+        background: rgba(15, 23, 42, 0.45);
+        border: 2px solid rgba(255, 255, 255, 0.26);
         z-index: 6; display: flex; align-items: center; justify-content: center;
         pointer-events: auto !important; touch-action: none;
       }
@@ -366,7 +371,7 @@ export class WorkdayInteriorScene {
 
       .wi-modal {
         position: absolute; inset: 0; z-index: 15;
-        background: rgba(2, 6, 23, 0.66);
+        background: rgba(2, 6, 23, 0.68);
         backdrop-filter: blur(8px);
         display: none; align-items: center; justify-content: center;
         padding: 14px; pointer-events: auto !important;
@@ -469,7 +474,7 @@ export class WorkdayInteriorScene {
     const skyHex = this._skyHex();
     this._scene = new THREE.Scene();
     this._scene.background = new THREE.Color(skyHex);
-    this._scene.fog = new THREE.Fog('#e6eef7', 22, 48);
+    this._scene.fog = new THREE.Fog('#d5dde8', 24, 52);
 
     this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 55);
     this._camera.rotation.order = 'YXZ';
@@ -480,7 +485,9 @@ export class WorkdayInteriorScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.12;
+    this._renderer.toneMappingExposure = 0.96;
+    this._renderer.shadowMap.enabled = true;
+    this._renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     wrap.appendChild(this._renderer.domElement);
 
     const camBefore = new Set(this._camera.children);
@@ -499,19 +506,29 @@ export class WorkdayInteriorScene {
       this._handsPivot = pivot;
     }
 
-    // Crisp, bright modern German interior lighting (eliminates gloomy dark ceiling!)
-    const amb = new THREE.AmbientLight('#f8fafc', 0.62);
-    const hemi = new THREE.HemisphereLight('#ffffff', '#cbd5e1', 0.78);
-    const sun = new THREE.DirectionalLight('#fff8eb', 0.82);
-    sun.position.set(-7, 8, 3);
-    const fill = new THREE.PointLight('#f0f9ff', 0.72, 18, 1.4);
-    fill.position.set(0, ROOM_H - 0.45, 0.6);
-    const frontFill = new THREE.PointLight('#fffbeb', 0.52, 14, 1.5);
-    frontFill.position.set(2.5, ROOM_H - 0.5, 3.8);
-    this._scene.add(amb, hemi, sun, fill, frontFill);
+    // Balanced architectural lighting with real soft shadows (eliminates washed-out white!)
+    const amb = new THREE.AmbientLight('#f1f5f9', 0.34);
+    const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.44);
+    const sun = new THREE.DirectionalLight('#fff6e5', 1.08);
+    sun.position.set(-5.2, 6.8, 2.2);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.camera.near = 1;
+    sun.shadow.camera.far = 20;
+    sun.shadow.camera.left = -8.5;
+    sun.shadow.camera.right = 8.5;
+    sun.shadow.camera.top = 8.5;
+    sun.shadow.camera.bottom = -8.5;
+    sun.shadow.bias = -0.0008;
+    sun.shadow.normalBias = 0.02;
+
+    const fill = new THREE.PointLight('#eef6ff', 0.44, 17, 1.5);
+    fill.position.set(1.8, ROOM_H - 0.5, 0.8);
+    this._scene.add(amb, hemi, sun, fill);
 
     this._world = new THREE.Group();
     this._scene.add(this._world);
+    this._shadows = createContactShadowHelper(this._world);
 
     this._buildRoomShell();
     if (this.destination === 'work') {
@@ -526,9 +543,9 @@ export class WorkdayInteriorScene {
 
   _makeCeilingTileTex() {
     return this._canvasTex(256, 256, (g, w, h) => {
-      g.fillStyle = '#f3f6fa';
+      g.fillStyle = '#dde4ec';
       g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#cbd5e1';
+      g.strokeStyle = '#aeb9c7';
       g.lineWidth = 4;
       g.strokeRect(2, 2, w - 4, h - 4);
       g.lineWidth = 2;
@@ -536,8 +553,8 @@ export class WorkdayInteriorScene {
       g.moveTo(w / 2, 0); g.lineTo(w / 2, h);
       g.moveTo(0, h / 2); g.lineTo(w, h / 2);
       g.stroke();
-      g.fillStyle = 'rgba(148, 163, 184, 0.14)';
-      for (let i = 0; i < 160; i++) {
+      g.fillStyle = 'rgba(100, 116, 139, 0.14)';
+      for (let i = 0; i < 140; i++) {
         g.fillRect((i * 37) % w, (i * 71) % h, 2, 2);
       }
     }, 6, 6);
@@ -546,20 +563,18 @@ export class WorkdayInteriorScene {
   _makeWindowViewTex() {
     return this._canvasTex(384, 256, (g, w, h) => {
       const sky = g.createLinearGradient(0, 0, 0, h * 0.7);
-      sky.addColorStop(0, '#7dd3fc');
-      sky.addColorStop(1, '#e0f2fe');
+      sky.addColorStop(0, '#60a5fa');
+      sky.addColorStop(1, '#dbeafe');
       g.fillStyle = sky;
       g.fillRect(0, 0, w, h);
 
-      // Soft clouds
-      g.fillStyle = 'rgba(255,255,255,0.75)';
+      g.fillStyle = 'rgba(255,255,255,0.72)';
       g.beginPath();
       g.ellipse(85, 58, 48, 18, 0, 0, Math.PI * 2);
       g.ellipse(275, 44, 62, 20, 0, 0, Math.PI * 2);
       g.fill();
 
-      // Distant German street buildings
-      const bCols = ['#d6c7b2', '#cbd5e1', '#e2c9a6', '#b8c4d0'];
+      const bCols = ['#cbbba4', '#bcc8d4', '#d8be9a', '#adb9c6'];
       for (let i = 0; i < 4; i++) {
         const bx = i * 96 + 4;
         const bh = 95 + (i % 2) * 28;
@@ -575,16 +590,14 @@ export class WorkdayInteriorScene {
         }
       }
 
-      // Tree tops in foreground
-      g.fillStyle = '#2f6f3e';
+      g.fillStyle = '#2b6639';
       for (let tx = 20; tx < w; tx += 74) {
         g.beginPath();
         g.arc(tx, h - 14, 34, 0, Math.PI * 2);
         g.fill();
       }
 
-      // Subtle architectural Venetian blinds (Jalousien) pulled partially at top
-      g.fillStyle = 'rgba(241, 245, 249, 0.88)';
+      g.fillStyle = 'rgba(226, 232, 240, 0.9)';
       for (let sy = 4; sy < 46; sy += 8) {
         g.fillRect(0, sy, w, 5);
       }
@@ -734,35 +747,30 @@ export class WorkdayInteriorScene {
 
     if (seated) {
       [-0.095, 0.095].forEach((lx) => {
-        this._put(new RoundedBoxGeometry(0.13, 0.13, 0.4, 2, 0.03), pantsMat, lx, 0.46, 0.14, 0, 0, g);
-        this._put(new RoundedBoxGeometry(0.12, 0.38, 0.12, 2, 0.03), pantsMat, lx, 0.24, 0.29, 0, 0, g);
+        this._put(new RoundedBoxGeometry(0.13, 0.13, 0.4, 2, 0.03), pantsMat, lx, 0.46, 0.14, 0, 0, g, true);
+        this._put(new RoundedBoxGeometry(0.12, 0.38, 0.12, 2, 0.03), pantsMat, lx, 0.24, 0.29, 0, 0, g, true);
         this._put(new RoundedBoxGeometry(0.12, 0.07, 0.21, 2, 0.02), shoeMat, lx, 0.038, 0.33, 0, 0, g);
       });
     } else {
       [-0.095, 0.095].forEach((lx) => {
-        this._put(new RoundedBoxGeometry(0.14, 0.78, 0.15, 2, 0.04), pantsMat, lx, 0.44, 0, 0, 0, g);
+        this._put(new RoundedBoxGeometry(0.14, 0.78, 0.15, 2, 0.04), pantsMat, lx, 0.44, 0, 0, 0, g, true);
         this._put(new RoundedBoxGeometry(0.14, 0.075, 0.24, 2, 0.02), shoeMat, lx, 0.04, 0.04, 0, 0, g);
       });
     }
 
-    // Tailored torso + crisp white shirt collar + neck
-    const torso = this._put(new RoundedBoxGeometry(0.38, 0.56, 0.21, 2, 0.07), shirtMat, 0, 1.12 + yOff, 0, 0, 0, g);
+    const torso = this._put(new RoundedBoxGeometry(0.38, 0.56, 0.21, 2, 0.07), shirtMat, 0, 1.12 + yOff, 0, 0, 0, g, true);
     this._put(new THREE.CylinderGeometry(0.068, 0.085, 0.07, 12), collarMat, 0, 1.4 + yOff, 0, 0, 0, g);
     this._put(new THREE.CylinderGeometry(0.052, 0.058, 0.1, 10), skinMat, 0, 1.44 + yOff, 0, 0, 0, g);
 
-    // Smooth rounded arms
     [-0.245, 0.245].forEach((ax) => {
-      this._put(new RoundedBoxGeometry(0.105, 0.48, 0.115, 2, 0.04), shirtMat, ax, 1.09 + yOff, seated ? 0.12 : 0, 0, seated ? -0.55 : 0, g);
+      this._put(new RoundedBoxGeometry(0.105, 0.48, 0.115, 2, 0.04), shirtMat, ax, 1.09 + yOff, seated ? 0.12 : 0, 0, seated ? -0.55 : 0, g, true);
       this._put(new THREE.SphereGeometry(0.048, 8, 6), skinMat, ax, 0.82 + yOff + (seated ? 0.08 : 0), seated ? 0.24 : 0, 0, 0, g);
     });
 
-    // Head with clean facial details & slim modern glasses
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 1.56 + yOff, 0);
-    this._put(new THREE.SphereGeometry(0.142, 16, 14), skinMat, 0, 0, 0, 0, 0, headPivot);
-    // Hair dome
+    this._put(new THREE.SphereGeometry(0.142, 16, 14), skinMat, 0, 0, 0, 0, 0, headPivot, true);
     this._put(new THREE.SphereGeometry(0.149, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat, 0, 0.022, -0.014, 0, 0, headPivot);
-    // Eyes & subtle smile
     const eyeMat = this._mat({ color: '#0f172a', roughness: 0.35 });
     [-0.048, 0.048].forEach((ex) => {
       this._put(new THREE.SphereGeometry(0.015, 8, 6), eyeMat, ex, 0.014, 0.132, 0, 0, headPivot);
@@ -781,14 +789,13 @@ export class WorkdayInteriorScene {
     }
     g.add(headPivot);
 
-    // Compact, sleek pill name badge (much cleaner than bulky blocks)
     const tagTex = this._canvasTex(256, 64, (ctx, w, h) => {
       ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
       ctx.beginPath();
       ctx.roundRect(12, 10, w - 24, h - 20, 22);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
       ctx.lineWidth = 3;
       ctx.stroke();
       ctx.fillStyle = '#f8fafc';
@@ -805,11 +812,12 @@ export class WorkdayInteriorScene {
     g.add(sprite);
 
     this._world.add(g);
+    this._shadows.add(x, z, 0.78, 0.78, 0.48);
     this._npcs.push({ group: g, torso, headPivot, baseY: 1.12 + yOff, phase: Math.random() * 6.28 });
     return g;
   }
 
-  /* ---------------- Bright Modern Architectural Shell ---------------- */
+  /* ---------------- Rich-Contrast Architectural Shell ---------------- */
 
   _buildRoomShell() {
     const isWork = this.destination === 'work';
@@ -817,60 +825,65 @@ export class WorkdayInteriorScene {
     const D = ROOM_MAX_Z - ROOM_MIN_Z;
     const zC = (ROOM_MIN_Z + ROOM_MAX_Z) / 2;
 
-    const wallTex = this._trackTex(createPlasterTexture(isWork ? '#eef2f6' : '#f1ede4', 4, 2));
+    const wallTex = this._trackTex(createPlasterTexture(isWork ? '#d5dde6' : '#ddd7ca', 4, 2));
     const ceilTex = this._makeCeilingTileTex();
     const floorTex = isWork
-      ? this._trackTex(createWoodTexture('#c7a780', '#a4835c', 6, 6))
+      ? this._trackTex(createWoodTexture('#b0895c', '#88633c', 6, 6))
       : this._canvasTex(256, 256, (g, w, h) => {
-          g.fillStyle = '#d3dbe3';
+          // Authentic German school mid-gray terrazzo linoleum tiles (eliminates whiteout!)
+          g.fillStyle = '#626c7a';
           g.fillRect(0, 0, w, h);
-          g.fillStyle = '#e2e8f0';
-          g.fillRect(2, 2, w - 4, h - 4);
-          for (let i = 0; i < 400; i++) {
-            g.fillStyle = i % 2 === 0 ? '#94a3b8' : '#f8fafc';
-            g.globalAlpha = 0.3;
-            g.fillRect((i * 47) % w, (i * 83) % h, 2, 2);
-          }
-          g.globalAlpha = 1;
+          const drawTile = (tx, ty, tw, th, base) => {
+            g.fillStyle = base;
+            g.fillRect(tx, ty, tw, th);
+            for (let i = 0; i < 80; i++) {
+              g.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)';
+              g.fillRect(tx + ((i * 41) % tw), ty + ((i * 67) % th), 2, 2);
+            }
+          };
+          drawTile(3, 3, 122, 122, '#828c99');
+          drawTile(131, 131, 122, 122, '#7d8794');
+          drawTile(131, 3, 122, 122, '#87919e');
+          drawTile(3, 131, 122, 122, '#798390');
         }, 10, 10);
 
     const mWall = this._mat({ map: wallTex, roughness: 0.88 });
-    const mAccentWall = this._mat({ color: isWork ? '#dce6f2' : '#e6e2d5', roughness: 0.9 });
+    const mAccentWall = this._mat({ color: isWork ? '#bccadd' : '#cac2b2', roughness: 0.9 });
     const mFloor = this._mat({ map: floorTex, roughness: isWork ? 0.56 : 0.44 });
-    // Gently self-lit acoustic ceiling so it NEVER looks dark navy!
+    // Balanced ceiling (clean light gray, NEVER dark navy and NEVER blinding white!)
     const mCeil = this._mat({
       map: ceilTex,
-      color: '#ffffff',
-      emissive: '#e2e8f0',
-      emissiveIntensity: 0.42,
+      color: '#edf2f7',
+      emissive: '#cbd5e1',
+      emissiveIntensity: 0.14,
       roughness: 0.92
     });
-    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.3, metalness: 0.65 });
-    const mDark = this._mat({ color: '#334155', roughness: 0.42, metalness: 0.35 });
-    const mLed = this._mat({ color: '#ffffff', emissive: '#f0f9ff', emissiveIntensity: 1.55 });
-    const mDoorGlass = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.32, roughness: 0.08, metalness: 0.22 });
+    const mAlu = this._mat({ color: '#8a98a8', roughness: 0.3, metalness: 0.68 });
+    const mDark = this._mat({ color: '#273240', roughness: 0.46, metalness: 0.35 });
+    const mLed = this._mat({ color: '#ffffff', emissive: '#f8fafc', emissiveIntensity: 1.38 });
+    const mDoorGlass = this._mat({ color: '#93c5fd', transparent: true, opacity: 0.28, roughness: 0.08, metalness: 0.25 });
 
-    // Floor & Bright Acoustic Ceiling
-    this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
+    const floorMesh = this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
+    floorMesh.receiveShadow = true;
     this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
 
-    // Sleek recessed LED troffer panels
+    // Recessed architectural LED troffers with dark trim
     [-3.6, 0, 3.6].forEach((lx) => {
       [-4.8, -1.0, 2.8].forEach((lz) => {
-        this._put(new THREE.BoxGeometry(1.56, 0.04, 0.48), mAlu, lx, ROOM_H - 0.02, lz);
-        this._put(new THREE.PlaneGeometry(1.48, 0.4), mLed, lx, ROOM_H - 0.042, lz, 0, Math.PI / 2);
+        this._put(new THREE.BoxGeometry(1.58, 0.045, 0.5), mDark, lx, ROOM_H - 0.02, lz);
+        this._put(new THREE.PlaneGeometry(1.46, 0.38), mLed, lx, ROOM_H - 0.045, lz, 0, Math.PI / 2);
       });
     });
 
-    // Walls (Back accent wall + bright side walls)
-    this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mAccentWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
-    this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
-    this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
+    const backW = this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mAccentWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
+    const rightW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
+    const leftW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
+    backW.receiveShadow = rightW.receiveShadow = leftW.receiveShadow = true;
 
-    // Baseboards & crown trim
-    this._put(new THREE.BoxGeometry(W, 0.09, 0.04), mDark, 0, 0.045, ROOM_MIN_Z + 0.02);
-    this._put(new THREE.BoxGeometry(0.04, 0.09, D), mDark, ROOM_HALF_W - 0.02, 0.045, zC);
-    this._put(new THREE.BoxGeometry(0.04, 0.09, D), mDark, -ROOM_HALF_W + 0.02, 0.045, zC);
+    // Anthracite baseboards & subtle upper wall trim
+    this._put(new THREE.BoxGeometry(W, 0.12, 0.04), mDark, 0, 0.06, ROOM_MIN_Z + 0.02);
+    this._put(new THREE.BoxGeometry(0.04, 0.12, D), mDark, ROOM_HALF_W - 0.02, 0.06, zC);
+    this._put(new THREE.BoxGeometry(0.04, 0.12, D), mDark, -ROOM_HALF_W + 0.02, 0.06, zC);
 
     // South (+Z) glass entrance facade
     this._put(new THREE.BoxGeometry(4.9, ROOM_H, 0.16), mWall, -4.05, ROOM_H / 2, ROOM_MAX_Z);
@@ -884,56 +897,54 @@ export class WorkdayInteriorScene {
     this._slideDoorL = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, -0.76, 1.3, DOOR_Z);
     this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, 0.76, 1.3, DOOR_Z);
 
+    // Dark entrance mat
+    this._put(new THREE.BoxGeometry(2.8, 0.015, 1.15), mDark, 0, 0.008, 5.18);
+
     const exitTex = this._makeSignTex('AUSGANG · EXIT', 'Bus 42 → Lindenstraße', '#15803d', '#ffffff', '#86efac', 512, 112);
     this._put(new THREE.PlaneGeometry(1.45, 0.32), this._basicMat({ map: exitTex }), 0, 2.94, DOOR_Z - 0.09, Math.PI);
 
-    // Exterior sidewalk & sunny trees seen through the sliding glass door
-    const outWalk = this._mat({ color: '#94a3b8', roughness: 0.9 });
+    // Exterior sidewalk & trees seen through the sliding glass door
+    const outWalk = this._mat({ color: '#64748b', roughness: 0.9 });
     this._put(new THREE.BoxGeometry(14, 0.1, 4.5), outWalk, 0, -0.05, DOOR_Z + 2.3);
-    const outLeaf = this._mat({ color: '#2f6f3e', roughness: 0.84 });
+    const outLeaf = this._mat({ color: '#2b6639', roughness: 0.84 });
     const outTrunk = this._mat({ color: '#5c4033', roughness: 0.9 });
     [-3.1, 3.2].forEach((tx) => {
       this._put(new THREE.CylinderGeometry(0.15, 0.19, 2.2, 8), outTrunk, tx, 1.1, DOOR_Z + 3.9);
       this._put(new THREE.SphereGeometry(1.15, 10, 8), outLeaf, tx, 2.7, DOOR_Z + 3.9);
     });
 
-    // Architectural Left-Wall Windows with mullions, windowsill, blinds & daylight floor glow!
+    // Architectural Left-Wall Windows with aluminum mullions, radiators & soft sun patch
     const winViewTex = this._makeWindowViewTex();
     const winViewMat = this._basicMat({ map: winViewTex });
-    const sillMat = this._mat({ color: '#f8fafc', roughness: 0.45 });
+    const sillMat = this._mat({ color: '#e2e8f0', roughness: 0.48 });
     const sunPoolMat = new THREE.MeshBasicMaterial({
-      color: '#fffbeb',
+      color: '#fff7d6',
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.08,
       depthWrite: false
     });
     this._materials.add(sunPoolMat);
 
     [-1.4, 2.0].forEach((wz) => {
       const wx = -ROOM_HALF_W + 0.04;
-      // Outer aluminum frame
-      this._put(new THREE.BoxGeometry(0.1, 0.08, 2.52), mAlu, wx, 2.52, wz);
+      this._put(new THREE.BoxGeometry(0.1, 0.08, 2.52), mDark, wx, 2.52, wz);
       this._put(new THREE.BoxGeometry(0.16, 0.07, 2.6), sillMat, wx + 0.04, 0.82, wz);
-      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mAlu, wx, 1.67, wz - 1.24);
-      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mAlu, wx, 1.67, wz + 1.24);
-      // Center vertical & upper horizontal mullions
+      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mDark, wx, 1.67, wz - 1.24);
+      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mDark, wx, 1.67, wz + 1.24);
       this._put(new THREE.BoxGeometry(0.06, 1.66, 0.055), mAlu, wx + 0.03, 1.67, wz);
       this._put(new THREE.BoxGeometry(0.05, 0.045, 2.42), mAlu, wx + 0.03, 2.15, wz);
-      // Cityscape daylight glass plane
       this._put(new THREE.PlaneGeometry(2.4, 1.64), winViewMat, wx + 0.015, 1.67, wz, Math.PI / 2);
-      // Warm radiator under each window (classic German office/school detail!)
-      this._put(new RoundedBoxGeometry(0.12, 0.56, 1.45, 2, 0.02), sillMat, wx + 0.08, 0.44, wz);
-      // Soft sunlight patch on the floor
+      this._put(new RoundedBoxGeometry(0.12, 0.56, 1.45, 2, 0.02), sillMat, wx + 0.08, 0.44, wz, 0, 0, this._world, true);
       this._put(new THREE.PlaneGeometry(2.4, 2.1), sunPoolMat, -ROOM_HALF_W + 1.7, 0.008, wz, 0, -Math.PI / 2);
     });
 
-    // Modern architectural planter boxes by entrance
-    const potMat = this._mat({ color: '#e2e8f0', roughness: 0.5 });
+    // Architectural planter boxes by entrance
+    const potMat = this._mat({ color: '#334155', roughness: 0.52 });
     const soilMat = this._mat({ color: '#452c1e', roughness: 0.95 });
-    const leafA = this._mat({ color: '#16a34a', roughness: 0.7 });
+    const leafA = this._mat({ color: '#16a34a', roughness: 0.68 });
     const leafB = this._mat({ color: '#15803d', roughness: 0.72 });
     [[-5.65, 5.1], [5.65, 5.1]].forEach(([px, pz]) => {
-      this._put(new RoundedBoxGeometry(0.56, 0.52, 0.56, 2, 0.04), potMat, px, 0.26, pz);
+      this._put(new RoundedBoxGeometry(0.56, 0.52, 0.56, 2, 0.04), potMat, px, 0.26, pz, 0, 0, this._world, true);
       this._put(new THREE.BoxGeometry(0.46, 0.04, 0.46), soilMat, px, 0.51, pz);
       this._put(new THREE.CylinderGeometry(0.03, 0.04, 0.58, 8), soilMat, px, 0.78, pz);
       for (let i = 0; i < 6; i++) {
@@ -943,10 +954,12 @@ export class WorkdayInteriorScene {
           i % 2 ? leafA : leafB,
           px + Math.cos(a) * 0.2,
           0.95 + (i % 3) * 0.14,
-          pz + Math.sin(a) * 0.2
+          pz + Math.sin(a) * 0.2,
+          0, 0, this._world, true
         );
         leaf.scale.set(1.5, 0.35, 1.0);
       }
+      this._shadows.add(px, pz, 0.92, 0.92, 0.48);
       this._addBoxCollider(px - 0.36, px + 0.36, pz - 0.36, pz + 0.36);
     });
   }
@@ -958,23 +971,21 @@ export class WorkdayInteriorScene {
     g.position.set(cx, 0, cz);
     g.rotation.y = ry;
 
-    const mPad = this._mat({ color: '#1e293b', roughness: 0.85 });
+    const mPad = this._mat({ color: '#111827', roughness: 0.85 });
     const mCup = this._mat({ color: '#f8fafc', roughness: 0.25 });
     const mPaper = this._mat({ color: '#f8fafc', roughness: 0.9 });
-    const mFolder = this._mat({ color: opts.folderCol || '#2563eb', roughness: 0.7 });
-    const mChairFab = this._mat({ color: '#334155', roughness: 0.85 });
+    const mFolder = this._mat({ color: opts.folderCol || '#2563eb', roughness: 0.68 });
+    const mChairFab = this._mat({ color: '#1e293b', roughness: 0.85 });
 
-    // Desk top + sleek aluminum T-legs + modest privacy panel
-    this._put(new RoundedBoxGeometry(2.05, 0.05, 0.88, 2, 0.015), mOak, 0, 0.74, 0, 0, 0, g);
+    this._put(new RoundedBoxGeometry(2.05, 0.05, 0.88, 2, 0.015), mOak, 0, 0.74, 0, 0, 0, g, true);
     [-0.92, 0.92].forEach((lx) => {
-      this._put(new THREE.BoxGeometry(0.055, 0.72, 0.055), mAlu, lx, 0.36, 0, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.055, 0.72, 0.055), mAlu, lx, 0.36, 0, 0, 0, g, true);
       this._put(new THREE.BoxGeometry(0.07, 0.04, 0.68), mAlu, lx, 0.02, 0, 0, 0, g);
     });
-    this._put(new THREE.BoxGeometry(1.8, 0.32, 0.025), mAlu, 0, 0.56, -0.36, 0, 0, g);
+    this._put(new THREE.BoxGeometry(1.8, 0.32, 0.025), mAlu, 0, 0.56, -0.36, 0, 0, g, true);
 
-    // Primary thin-bezel Monitor
     const sTex = this._makeScreenTex(screenMode);
-    this._put(new THREE.BoxGeometry(0.7, 0.42, 0.032), mDark, 0, 1.06, -0.22, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.7, 0.42, 0.032), mDark, 0, 1.06, -0.22, 0, 0, g, true);
     this._put(new THREE.BoxGeometry(0.055, 0.22, 0.035), mAlu, 0, 0.85, -0.24, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.24, 0.015, 0.16), mAlu, 0, 0.77, -0.22, 0, 0, g);
     const screenMesh = this._put(
@@ -983,7 +994,6 @@ export class WorkdayInteriorScene {
       0, 1.06, -0.202, 0, 0, g
     );
 
-    // Deskmat, Keyboard, Mouse, Mug & Notebook
     this._put(new THREE.BoxGeometry(0.78, 0.006, 0.32), mPad, 0.05, 0.768, 0.14, 0, 0, g);
     this._put(new RoundedBoxGeometry(0.42, 0.018, 0.13, 2, 0.005), mDark, -0.05, 0.78, 0.14, 0, 0, g);
     this._put(new RoundedBoxGeometry(0.065, 0.024, 0.1, 2, 0.012), mDark, 0.31, 0.782, 0.14, 0, 0, g);
@@ -991,7 +1001,6 @@ export class WorkdayInteriorScene {
     this._put(new THREE.BoxGeometry(0.22, 0.018, 0.28), mPaper, 0.72, 0.775, 0.1, 0.14, 0, g);
     this._put(new THREE.BoxGeometry(0.24, 0.045, 0.3), mFolder, 0.72, 0.79, -0.2, -0.1, 0, g);
 
-    // Ergonomic 5-star wheeled office chair
     const ch = new THREE.Group();
     ch.position.set(0, 0, 0.68);
     this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.34, 10), mAlu, 0, 0.24, 0, 0, 0, ch);
@@ -999,11 +1008,12 @@ export class WorkdayInteriorScene {
       const a = (i * Math.PI * 2) / 5;
       this._put(new THREE.BoxGeometry(0.032, 0.024, 0.24), mAlu, Math.sin(a) * 0.12, 0.075, Math.cos(a) * 0.12, a, 0, ch);
     }
-    this._put(new RoundedBoxGeometry(0.48, 0.075, 0.46, 2, 0.03), mChairFab, 0, 0.45, 0, 0, 0, ch);
-    this._put(new RoundedBoxGeometry(0.44, 0.52, 0.065, 2, 0.03), mChairFab, 0, 0.78, 0.21, 0, 0, ch);
+    this._put(new RoundedBoxGeometry(0.48, 0.075, 0.46, 2, 0.03), mChairFab, 0, 0.45, 0, 0, 0, ch, true);
+    this._put(new RoundedBoxGeometry(0.44, 0.52, 0.065, 2, 0.03), mChairFab, 0, 0.78, 0.21, 0, 0, ch, true);
     g.add(ch);
 
     this._world.add(g);
+    this._shadows.add(cx, cz, 2.45, 1.5, 0.5);
     return { group: g, screenMesh };
   }
 
@@ -1012,18 +1022,17 @@ export class WorkdayInteriorScene {
     g.position.set(x, 0, z);
     g.rotation.y = ry;
 
-    const mFrame = this._mat({ color: '#f1f5f9', roughness: 0.55 });
-    const mBack = this._mat({ color: '#e2e8f0', roughness: 0.75 });
+    const mFrame = this._mat({ color: '#334155', roughness: 0.52 });
+    const mBack = this._mat({ color: '#cbd5e1', roughness: 0.75 });
     const binderCols = ['#1d4ed8', '#dc2626', '#15803d', '#0f172a', '#d97706', '#0284c7'];
     const binderMats = binderCols.map((c) => this._mat({ color: c, roughness: 0.65 }));
 
-    this._put(new THREE.BoxGeometry(1.5, 1.82, 0.38), mBack, 0, 0.91, -0.02, 0, 0, g);
-    [-0.73, 0.73].forEach((sx) => this._put(new THREE.BoxGeometry(0.04, 1.82, 0.4), mFrame, sx, 0.91, 0, 0, 0, g));
+    this._put(new THREE.BoxGeometry(1.5, 1.82, 0.38), mBack, 0, 0.91, -0.02, 0, 0, g, true);
+    [-0.73, 0.73].forEach((sx) => this._put(new THREE.BoxGeometry(0.04, 1.82, 0.4), mFrame, sx, 0.91, 0, 0, 0, g, true));
     [0.05, 0.48, 0.92, 1.36, 1.8].forEach((sy) => {
       this._put(new THREE.BoxGeometry(1.5, 0.035, 0.4), mFrame, 0, sy, 0, 0, 0, g);
     });
 
-    // German Aktenordner (lever-arch binders) neatly lined up
     [0.5, 0.94, 1.38].forEach((sy, row) => {
       for (let i = 0; i < 11; i++) {
         if ((i + row) % 5 === 0) continue;
@@ -1039,6 +1048,7 @@ export class WorkdayInteriorScene {
     });
 
     this._world.add(g);
+    this._shadows.add(x, z, 0.9, 1.9, 0.52);
   }
 
   _buildGlassPartition(x, z, len, vertical, mGlass, mAlu) {
@@ -1063,63 +1073,63 @@ export class WorkdayInteriorScene {
   /* ---------------- 1. TechNova IT GmbH Office ---------------- */
 
   _buildTechNovaOffice() {
-    const mOak = this._mat({ map: this._trackTex(createWoodTexture('#c29869', '#997046', 2, 1)), roughness: 0.52 });
-    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.28, metalness: 0.65 });
-    const mDark = this._mat({ color: '#1e293b', roughness: 0.42, metalness: 0.35 });
-    const mWhiteCab = this._mat({ color: '#f1f5f9', roughness: 0.46 });
-    const mGlassPart = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.18, roughness: 0.06, metalness: 0.25 });
+    const mOak = this._mat({ map: this._trackTex(createWoodTexture('#b88958', '#8d6238', 2, 1)), roughness: 0.54 });
+    const mAlu = this._mat({ color: '#64748b', roughness: 0.3, metalness: 0.65 });
+    const mDark = this._mat({ color: '#1e293b', roughness: 0.44, metalness: 0.35 });
+    const mCab = this._mat({ color: '#e2e8f0', roughness: 0.48 });
+    const mGlassPart = this._mat({ color: '#93c5fd', transparent: true, opacity: 0.18, roughness: 0.06, metalness: 0.28 });
     const mSlateFloor = this._mat({ color: '#273549', roughness: 0.65 });
-    const mCarpet = this._mat({ color: '#475569', roughness: 0.92 });
+    const mCarpet = this._mat({ color: '#334155', roughness: 0.92 });
 
-    // Clean central runner carpet with subtle border
-    this._put(new THREE.PlaneGeometry(1.9, 10.6), mCarpet, 0, 0.008, 0.35, 0, -Math.PI / 2);
+    const carpetMesh = this._put(new THREE.PlaneGeometry(1.9, 10.6), mCarpet, 0, 0.008, 0.35, 0, -Math.PI / 2);
+    carpetMesh.receiveShadow = true;
 
-    // Company brand plaque & Sprint Kanban Board on back wall
     const brandTex = this._makeSignTex('TECHNOVA IT GmbH', 'Software • Cloud • IT-Ausbildung', '#0f172a', '#38bdf8', '#0284c7', 1024, 192);
     this._put(new THREE.PlaneGeometry(3.4, 0.66), this._basicMat({ map: brandTex }), 0, 2.48, -7.39);
 
     const kanbanTex = this._canvasTex(512, 256, (g, w, h) => {
-      g.fillStyle = '#ffffff';
+      g.fillStyle = '#f8fafc';
       g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#94a3b8';
+      g.strokeStyle = '#475569';
       g.lineWidth = 6;
       g.strokeRect(3, 3, w - 6, h - 6);
       ['TO DO', 'IN PROGRESS', 'DONE'].forEach((lbl, i) => {
         const cx = 18 + i * 164;
-        g.fillStyle = ['#e2e8f0', '#bae6fd', '#bbf7d0'][i];
+        g.fillStyle = ['#cbd5e1', '#7dd3fc', '#86efac'][i];
         g.fillRect(cx, 16, 148, 30);
         g.fillStyle = '#0f172a';
         g.font = 'bold 16px sans-serif';
         g.textAlign = 'center';
         g.fillText(lbl, cx + 74, 36);
         for (let r = 0; r < 3; r++) {
-          g.fillStyle = ['#fef08a', '#e0f2fe', '#dcfce7'][(i + r) % 3];
+          g.fillStyle = ['#fde047', '#bae6fd', '#bbf7d0'][(i + r) % 3];
           g.fillRect(cx + 10, 62 + r * 58, 128, 44);
         }
       });
     });
     this._put(new THREE.PlaneGeometry(2.0, 1.0), this._basicMat({ map: kanbanTex }), 0, 1.38, -7.39);
 
-    // Modern White & Oak Reception Counter + Sabine
-    this._put(new RoundedBoxGeometry(2.3, 1.04, 0.78, 2, 0.04), mWhiteCab, -2.85, 0.52, 3.35);
-    this._put(new RoundedBoxGeometry(2.36, 0.06, 0.84, 2, 0.02), mOak, -2.85, 1.06, 3.35);
+    // Reception Counter + Sabine
+    this._put(new RoundedBoxGeometry(2.3, 1.04, 0.78, 2, 0.04), mCab, -2.85, 0.52, 3.35, 0, 0, this._world, true);
+    this._put(new RoundedBoxGeometry(2.36, 0.06, 0.84, 2, 0.02), mOak, -2.85, 1.06, 3.35, 0, 0, this._world, true);
     const recSign = this._makeSignTex('EMPFANG', 'Willkommen bei TechNova', '#0f172a', '#38bdf8', '#38bdf8', 256, 80);
     this._put(new THREE.PlaneGeometry(1.15, 0.36), this._basicMat({ map: recSign }), -2.85, 0.62, 3.76);
+    this._shadows.add(-2.85, 3.35, 2.75, 1.35, 0.55);
     this._addBoxCollider(-4.08, -1.62, 2.88, 3.82);
     this._buildNPC({ name: 'Sabine', x: -2.85, z: 2.58, ry: 0, shirtCol: '#0284c7', hairCol: '#78350f', glasses: true });
 
-    // Office Shelving & Multifunction Printer along right wall (makes office feel genuinely lived-in!)
+    // Shelving & Printer along right wall
     this._buildBookshelf(6.18, -2.15, -Math.PI / 2);
     this._addBoxCollider(5.75, 6.5, -2.95, -1.35);
-    // Office Laser Printer stand
-    this._put(new RoundedBoxGeometry(0.65, 0.78, 0.62, 2, 0.03), mWhiteCab, 6.02, 0.39, 0.78);
-    this._put(new RoundedBoxGeometry(0.54, 0.38, 0.5, 2, 0.03), mDark, 6.02, 0.96, 0.78);
+    this._put(new RoundedBoxGeometry(0.65, 0.78, 0.62, 2, 0.03), mCab, 6.02, 0.39, 0.78, 0, 0, this._world, true);
+    this._put(new RoundedBoxGeometry(0.54, 0.38, 0.5, 2, 0.03), mDark, 6.02, 0.96, 0.78, 0, 0, this._world, true);
+    this._shadows.add(6.02, 0.78, 1.05, 1.05, 0.5);
     this._addBoxCollider(5.58, 6.5, 0.38, 1.18);
 
-    // 1. AZUBI WORKSTATION (Your dual-monitor desk)
+    // 1. AZUBI WORKSTATION
     this._buildDesk(-4.05, -0.6, 0, 'code', mOak, mAlu, mDark, { folderCol: '#0284c7' });
     const termTex = this._makeScreenTex('terminal');
-    this._put(new THREE.BoxGeometry(0.58, 0.36, 0.03), mDark, -3.35, 1.05, -0.82, -0.26);
+    this._put(new THREE.BoxGeometry(0.58, 0.36, 0.03), mDark, -3.35, 1.05, -0.82, -0.26, 0, this._world, true);
     this._put(new THREE.PlaneGeometry(0.54, 0.31), this._basicMat({ map: termTex }), -3.35, 1.05, -0.802, -0.26);
     const azTag = this._makeSignTex('AZUBI PC', 'Dein Arbeitsplatz', '#0f172a', '#38bdf8', '#38bdf8', 256, 72);
     this._put(new THREE.PlaneGeometry(0.72, 0.2), this._basicMat({ map: azTag }), -4.05, 0.56, -0.14);
@@ -1131,7 +1141,7 @@ export class WorkdayInteriorScene {
       btnEn: '💻 Open Azubi PC'
     };
 
-    // 2. FRAU WEBER (Accounting / Support Desk — live screen swaps from red error to green OK!)
+    // 2. FRAU WEBER
     const weberPending = this._taskQueue.some((t) => t.stationId === 'weber');
     const weberDesk = this._buildDesk(3.95, -0.45, 0, weberPending ? 'error' : 'fixed', mOak, mAlu, mDark, { folderCol: '#dc2626' });
     this._weberScreenMesh = weberDesk.screenMesh;
@@ -1145,8 +1155,9 @@ export class WorkdayInteriorScene {
       btnEn: '🔌 Fix Frau Weber’s Network'
     };
 
-    // 3. SERVER ROOM (Aluminum-framed glass walls, wide doorway x in [-3.15, -1.35])
-    this._put(new THREE.PlaneGeometry(5.18, 4.1), mSlateFloor, -3.9, 0.01, -5.45, 0, -Math.PI / 2);
+    // 3. SERVER ROOM
+    const srvFloor = this._put(new THREE.PlaneGeometry(5.18, 4.1), mSlateFloor, -3.9, 0.01, -5.45, 0, -Math.PI / 2);
+    srvFloor.receiveShadow = true;
     this._buildGlassPartition(-4.82, -3.4, 3.34, false, mGlassPart, mAlu);
     this._buildGlassPartition(-1.25, -5.45, 4.1, true, mGlassPart, mAlu);
     this._put(new THREE.BoxGeometry(1.9, 0.09, 0.1), mAlu, -2.2, ROOM_H - 0.05, -3.4);
@@ -1155,14 +1166,11 @@ export class WorkdayInteriorScene {
 
     const srvSign = this._makeSignTex('SERVERRAUM', 'IT-Zugang · Nur Admin', '#082f49', '#38bdf8', '#22d3ee', 512, 112);
     this._put(new THREE.PlaneGeometry(1.38, 0.3), this._basicMat({ map: srvSign }), -2.2, 2.75, -3.33);
-
-    // Overhead cable tray inside server room
     this._put(new THREE.BoxGeometry(3.2, 0.05, 0.28), mAlu, -4.15, 2.65, -6.72);
 
-    // 3 Tall 19" Server Racks + Live Status Beacon (Red Alarm -> Green OK when fixed!)
     const rackCols = ['#38bdf8', '#22d3ee', '#38bdf8'];
     [-5.3, -4.15, -3.0].forEach((rx, i) => {
-      this._put(new THREE.BoxGeometry(0.84, 2.38, 0.92), mDark, rx, 1.19, -6.72);
+      this._put(new THREE.BoxGeometry(0.84, 2.38, 0.92), mDark, rx, 1.19, -6.72, 0, 0, this._world, true);
       const isErrRack = this._serverHasError && i === 1;
       const rTex = this._makeRackFrontTex(rackCols[i], isErrRack);
       const faceMat = this._mat({
@@ -1175,16 +1183,16 @@ export class WorkdayInteriorScene {
       this._rackLeds.push({ mat: faceMat, phase: i * 1.9, isErrRack });
     });
 
-    // Server room status dome light (pulses red during server outage, turns calm green when fixed!)
     this._serverAlarmMat = this._mat({
       color: this._serverHasError ? '#ef4444' : '#22c55e',
       emissive: this._serverHasError ? '#ef4444' : '#22c55e',
       emissiveIntensity: 1.5
     });
     this._put(new THREE.SphereGeometry(0.09, 12, 10), this._serverAlarmMat, -4.15, 2.48, -6.45);
-    this._serverAlarmLight = new THREE.PointLight(this._serverHasError ? '#ef4444' : '#38bdf8', 1.3, 7.5, 1.5);
+    this._serverAlarmLight = new THREE.PointLight(this._serverHasError ? '#ef4444' : '#38bdf8', 1.2, 7.5, 1.5);
     this._serverAlarmLight.position.set(-4.15, 2.38, -5.5);
     this._world.add(this._serverAlarmLight);
+    this._shadows.add(-4.15, -6.68, 3.6, 1.45, 0.65);
     this._addBoxCollider(-5.85, -2.55, -7.26, -6.18);
 
     this._stations.server = {
@@ -1194,7 +1202,7 @@ export class WorkdayInteriorScene {
       btnEn: '🗄️ Open Server Terminal'
     };
 
-    // 4. MANAGER OFFICE — Herr Schneider (Aluminum-framed glass walls, doorway x in [1.35, 3.15])
+    // 4. MANAGER OFFICE — Herr Schneider
     this._buildGlassPartition(1.25, -5.45, 4.1, true, mGlassPart, mAlu);
     this._buildGlassPartition(4.82, -3.4, 3.34, false, mGlassPart, mAlu);
     this._put(new THREE.BoxGeometry(1.9, 0.09, 0.1), mAlu, 2.2, ROOM_H - 0.05, -3.4);
@@ -1214,14 +1222,13 @@ export class WorkdayInteriorScene {
       btnEn: '👔 Talk to Herr Schneider'
     };
 
-    // 5. BRIGHT MODERN KAFFEEECKE (Light cabinet + oak worktop + brushed steel espresso machine!)
+    // 5. KAFFEEECKE
     const cof = new THREE.Group();
     cof.position.set(5.92, 0, 2.75);
     cof.rotation.y = -Math.PI / 2;
-    this._put(new RoundedBoxGeometry(1.85, 0.9, 0.72, 2, 0.03), mWhiteCab, 0, 0.45, 0, 0, 0, cof);
-    this._put(new RoundedBoxGeometry(1.9, 0.055, 0.78, 2, 0.02), mOak, 0, 0.925, 0, 0, 0, cof);
-    // Brushed steel espresso machine + cups
-    this._put(new RoundedBoxGeometry(0.42, 0.46, 0.34, 2, 0.03), mAlu, -0.35, 1.18, -0.05, 0, 0, cof);
+    this._put(new RoundedBoxGeometry(1.85, 0.9, 0.72, 2, 0.03), mCab, 0, 0.45, 0, 0, 0, cof, true);
+    this._put(new RoundedBoxGeometry(1.9, 0.055, 0.78, 2, 0.02), mOak, 0, 0.925, 0, 0, 0, cof, true);
+    this._put(new RoundedBoxGeometry(0.42, 0.46, 0.34, 2, 0.03), mAlu, -0.35, 1.18, -0.05, 0, 0, cof, true);
     this._put(new THREE.BoxGeometry(0.32, 0.14, 0.04), mDark, -0.35, 1.28, 0.13, 0, 0, cof);
     const cupMat = this._mat({ color: '#ffffff', roughness: 0.25 });
     [0.25, 0.42, 0.59].forEach((cx) => {
@@ -1230,6 +1237,7 @@ export class WorkdayInteriorScene {
     const cofSign = this._makeSignTex('KAFFEEECKE', 'Gratis für Azubis', '#78350f', '#fef3c7', '#fbbf24', 256, 72);
     this._put(new THREE.PlaneGeometry(1.05, 0.3), this._basicMat({ map: cofSign }), 0, 1.88, -0.34, 0, 0, cof);
     this._world.add(cof);
+    this._shadows.add(5.92, 2.75, 1.15, 2.25, 0.55);
     this._addBoxCollider(5.42, 6.5, 1.75, 3.75);
 
     this._bonusSpot = {
@@ -1243,16 +1251,15 @@ export class WorkdayInteriorScene {
   /* ---------------- 2. Berufsschule IT Classroom ---------------- */
 
   _buildBerufsschule() {
-    const mBirch = this._mat({ map: this._trackTex(createWoodTexture('#cfa97c', '#a98356', 2, 1)), roughness: 0.56 });
-    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.32, metalness: 0.6 });
+    const mBirch = this._mat({ map: this._trackTex(createWoodTexture('#c29869', '#997046', 2, 1)), roughness: 0.56 });
+    const mAlu = this._mat({ color: '#64748b', roughness: 0.34, metalness: 0.6 });
     const mDark = this._mat({ color: '#1e293b', roughness: 0.48 });
-    const mBlue = this._mat({ color: '#1e40af', roughness: 0.52 });
+    const mBlue = this._mat({ color: '#1e3a8a', roughness: 0.52 });
 
-    // Giant framed interactive Smartboard + marker tray
     const boardTex = this._canvasTex(1024, 384, (g, w, h) => {
       g.fillStyle = '#0f3f36';
       g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#cbd5e1';
+      g.strokeStyle = '#94a3b8';
       g.lineWidth = 14;
       g.strokeRect(7, 7, w - 14, h - 14);
       g.fillStyle = '#fef9c3';
@@ -1294,7 +1301,6 @@ export class WorkdayInteriorScene {
       });
     });
 
-    // Classmates seated at desks
     this._buildNPC({ name: 'Lukas', x: 3.45, z: -1.86, ry: Math.PI, shirtCol: '#0369a1', hairCol: '#78350f', seated: true });
     this._buildNPC({ name: 'Mia', x: -3.45, z: -1.86, ry: Math.PI, shirtCol: '#be185d', hairCol: '#92400e', seated: true, glasses: true });
     this._buildNPC({ name: 'Youssef', x: 3.45, z: 0.44, ry: Math.PI, shirtCol: '#15803d', hairCol: '#1f2937', seated: true });
@@ -1307,7 +1313,7 @@ export class WorkdayInteriorScene {
     };
 
     // 3. NETWORK LAB SWITCH RACK
-    this._put(new THREE.BoxGeometry(0.92, 2.22, 1.0), mDark, -5.75, 1.11, -5.1);
+    this._put(new THREE.BoxGeometry(0.92, 2.22, 1.0), mDark, -5.75, 1.11, -5.1, 0, 0, this._world, true);
     const netTex = this._makeRackFrontTex('#22c55e', false);
     const netMat = this._mat({
       map: netTex,
@@ -1319,6 +1325,7 @@ export class WorkdayInteriorScene {
     this._rackLeds.push({ mat: netMat, phase: 0.8, isErrRack: false });
     const netSign = this._makeSignTex('NETZWERK-LABOR', 'Router & Switches', '#064e3b', '#4ade80', '#86efac', 256, 72);
     this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: netSign }), -6.38, 2.4, -5.1, Math.PI / 2);
+    this._shadows.add(-5.75, -5.1, 1.4, 1.45, 0.58);
     this._addBoxCollider(-6.28, -5.18, -5.72, -4.48);
 
     this._stations.netLab = {
@@ -1329,7 +1336,8 @@ export class WorkdayInteriorScene {
     };
 
     // Right wall Lockers, Bookshelf & Timetable
-    this._put(new RoundedBoxGeometry(0.54, 2.04, 2.6, 2, 0.03), mBlue, 6.08, 1.02, 3.15);
+    this._put(new RoundedBoxGeometry(0.54, 2.04, 2.6, 2, 0.03), mBlue, 6.08, 1.02, 3.15, 0, 0, this._world, true);
+    this._shadows.add(6.0, 3.15, 0.95, 2.95, 0.55);
     this._addBoxCollider(5.72, 6.5, 1.8, 4.5);
     this._buildBookshelf(6.18, -3.9, -Math.PI / 2);
     this._addBoxCollider(5.75, 6.5, -4.7, -3.1);
@@ -1337,9 +1345,10 @@ export class WorkdayInteriorScene {
     this._put(new THREE.PlaneGeometry(1.55, 0.34), this._basicMat({ map: schedTex }), 6.38, 1.9, -1.1, -Math.PI / 2);
 
     // Bonus Water Dispenser
-    const mWhite = this._mat({ color: '#f1f5f9', roughness: 0.45 });
-    this._put(new RoundedBoxGeometry(0.68, 1.32, 0.78, 2, 0.03), mWhite, -5.85, 0.66, 3.95);
-    this._put(new THREE.CylinderGeometry(0.18, 0.18, 0.42, 12), this._mat({ color: '#bae6fd', transparent: true, opacity: 0.75 }), -5.85, 1.54, 3.95);
+    const mCoolCab = this._mat({ color: '#cbd5e1', roughness: 0.45 });
+    this._put(new RoundedBoxGeometry(0.68, 1.32, 0.78, 2, 0.03), mCoolCab, -5.85, 0.66, 3.95, 0, 0, this._world, true);
+    this._put(new THREE.CylinderGeometry(0.18, 0.18, 0.42, 12), this._mat({ color: '#7dd3fc', transparent: true, opacity: 0.72 }), -5.85, 1.54, 3.95);
+    this._shadows.add(-5.85, 3.95, 1.05, 1.15, 0.5);
     this._addBoxCollider(-6.3, -5.4, 3.45, 4.45);
     this._bonusSpot = {
       x: -4.65, z: 3.9, radius: 1.75,
@@ -1855,6 +1864,7 @@ export class WorkdayInteriorScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._shadows?.dispose();
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
