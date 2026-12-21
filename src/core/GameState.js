@@ -1,9 +1,27 @@
 import { eventBus } from './EventBus.js';
 
+function createDefaultCareerState() {
+  return {
+    monthCount: 1,
+    trust: 65,
+    warnings: 0,
+    xp: 0,
+    totalShifts: 0,
+    overdueBills: 0,
+    berichtsheftWeek: 0,
+    lastFreelanceDay: 0,
+    upgrades: [],
+    transactions: [
+      { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
+    ],
+    messages: []
+  };
+}
+
 function createDefaultState() {
   return {
     meta: {
-      version: 1,
+      version: 2,
       saveSlot: 1,
       lastSaved: null,
       updatedAt: null
@@ -45,7 +63,8 @@ function createDefaultState() {
         mood: 80,
         bladder: 85
       }
-    }
+    },
+    career: createDefaultCareerState()
   };
 }
 
@@ -74,10 +93,10 @@ class GameState {
     if (!data || typeof data !== 'object') return false;
     const base = createDefaultState();
     const currentSettings = this.state?.settings || base.settings;
+    const rawCareer = data.career && typeof data.career === 'object' ? data.career : {};
 
     this.state = {
       meta: { ...base.meta, ...(data.meta || {}) },
-      // الإعدادات (لغة، صوت، جرافيكس) بتضل متل ما هي عند اللاعب، مش من الحفظ
       settings: { ...base.settings, ...currentSettings },
       time: { ...base.time, ...(data.time || {}) },
       player: {
@@ -91,13 +110,19 @@ class GameState {
           ...base.player.needs,
           ...(data.player?.needs || {})
         }
+      },
+      career: {
+        ...base.career,
+        ...rawCareer,
+        upgrades: Array.isArray(rawCareer.upgrades) ? rawCareer.upgrades : [],
+        transactions: Array.isArray(rawCareer.transactions) ? rawCareer.transactions : base.career.transactions,
+        messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : []
       }
     };
     eventBus.emit('state:loaded', this.state);
     return true;
   }
 
-  // الاسم اللي بيستعمله SaveSystem
   loadFromObject(data) {
     return this.deserialize(data);
   }
