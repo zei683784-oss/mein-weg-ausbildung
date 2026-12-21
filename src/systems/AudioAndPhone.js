@@ -15,28 +15,28 @@ import {
 } from './IHKExamModule.js';
 
 function injectGtaPhoneStyles() {
-  if (document.getElementById('azubi-gtaphone-styles')) return;
+  document.getElementById('azubi-gtaphone-styles')?.remove();
   const s = document.createElement('style');
   s.id = 'azubi-gtaphone-styles';
   s.textContent = `
     .gtap-shell {
       position: fixed;
-      left: 14px;
-      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-      z-index: 95;
-      width: min(332px, calc(100vw - 24px));
-      height: min(555px, calc(100dvh - 86px));
+      left: 12px;
+      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+      z-index: 82;
+      width: min(312px, 42vw);
+      height: min(510px, calc(100dvh - 112px));
       display: flex;
       flex-direction: column;
-      background: linear-gradient(175deg, #0b1220 0%, #111c33 100%);
-      border: 3px solid #334155;
-      border-radius: 30px;
-      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.35);
+      background: linear-gradient(175deg, rgba(11, 18, 32, 0.96) 0%, rgba(17, 28, 51, 0.96) 100%);
+      border: 2.5px solid #334155;
+      border-radius: 26px;
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(56, 189, 248, 0.35);
       overflow: hidden;
       color: #f8fafc;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       pointer-events: auto !important;
-      transform: translateY(24px) scale(0.96);
+      transform: translateY(20px) scale(0.96);
       opacity: 0;
       transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
     }
@@ -49,16 +49,16 @@ function injectGtaPhoneStyles() {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 7px 14px 5px;
+      padding: 6px 12px 4px;
       background: #060b16;
-      font-size: 0.7rem;
+      font-size: 0.66rem;
       font-weight: 800;
       color: #cbd5e1;
       direction: ltr;
     }
     .gtap-notch {
-      width: 56px;
-      height: 11px;
+      width: 48px;
+      height: 9px;
       border-radius: 999px;
       background: #020617;
       border: 1px solid #1e293b;
@@ -67,35 +67,36 @@ function injectGtaPhoneStyles() {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 7px 12px;
+      gap: 6px;
+      padding: 6px 10px;
       background: rgba(15, 23, 42, 0.92);
       border-bottom: 1px solid rgba(148, 163, 184, 0.18);
     }
     .gtap-body {
       flex: 1;
       overflow-y: auto;
-      padding: 10px 10px 6px;
+      padding: 8px 9px 5px;
     }
     .gtap-dock {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 4px;
-      padding: 6px 8px 8px;
+      gap: 3px;
+      padding: 5px 6px 6px;
       background: #060b16;
       border-top: 1px solid rgba(148, 163, 184, 0.18);
     }
     .gtap-tab {
       position: relative;
       border: none;
-      border-radius: 10px;
-      padding: 6px 2px;
-      font-size: 0.67rem;
+      border-radius: 9px;
+      padding: 5px 2px;
+      font-size: 0.64rem;
       font-weight: 800;
       cursor: pointer;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 2px;
+      gap: 1px;
       background: transparent;
       color: #94a3b8;
       touch-action: manipulation;
@@ -105,11 +106,28 @@ function injectGtaPhoneStyles() {
       color: #38bdf8;
     }
     .gtap-homebar {
-      width: 96px;
-      height: 4px;
+      width: 82px;
+      height: 3px;
       border-radius: 999px;
-      background: rgba(148, 163, 184, 0.45);
-      margin: 0 auto 6px;
+      background: rgba(148, 163, 184, 0.42);
+      margin: 0 auto 5px;
+    }
+
+    /* Compact mobile landscape mode: sits cleanly on far-left without colliding with center alerts */
+    @media (max-height: 520px) {
+      .gtap-shell {
+        left: 8px;
+        bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+        width: min(266px, 34vw);
+        height: calc(100dvh - 118px);
+        border-radius: 20px;
+      }
+      .gtap-status { padding: 4px 10px 3px; font-size: 0.62rem; }
+      .gtap-head { padding: 5px 9px; }
+      .gtap-body { padding: 7px 8px 4px; }
+      .gtap-dock { padding: 4px 5px; }
+      .gtap-tab { padding: 3px 1px; font-size: 0.6rem; }
+      .gtap-homebar { margin: 0 auto 3px; }
     }
   `;
   document.head.appendChild(s);
@@ -465,9 +483,9 @@ class AudioAndPhoneSystem {
 
       const crisisHtml = inCrisis
         ? `
-          <div style="background:rgba(127,29,29,0.5); border:1.5px solid #ef4444; border-radius:11px; padding:9px; margin-bottom:8px;">
-            <div style="font-weight:900; color:#fecaca; font-size:0.8rem; margin-bottom:4px;">🚨 Abmahnung 3/3 — عقدك بخطر!</div>
-            <button data-act="crisisRescue" style="width:100%; padding:8px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.76rem;">
+          <div style="background:rgba(127,29,29,0.5); border:1.5px solid #ef4444; border-radius:10px; padding:8px; margin-bottom:7px;">
+            <div style="font-weight:900; color:#fecaca; font-size:0.76rem; margin-bottom:4px;">🚨 Abmahnung 3/3 — عقدك بخطر!</div>
+            <button data-act="crisisRescue" style="width:100%; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.74rem;">
               ⚡ دخول جلسة الإنقاذ الآن
             </button>
           </div>
@@ -477,17 +495,17 @@ class AudioAndPhoneSystem {
       let ihkHtml = '';
       if (career.ihkPassed) {
         ihkHtml = `
-          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:11px; padding:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div style="font-size:0.74rem;">
+          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.71rem;">
               <strong style="color:#fde68a;">🏆 خريج IHK (${career.ihkGrade || '1,7'})</strong><br>
               <span style="color:#bbf7d0;">راتب: ${rank.monthlySalary} €/شهر</span>
             </div>
-            <button data-act="viewCert" style="padding:6px 9px; border-radius:8px; border:none; cursor:pointer; background:#eab308; color:#1e293b; font-weight:800; font-size:0.72rem;">📜 الشهادة</button>
+            <button data-act="viewCert" style="padding:5px 8px; border-radius:7px; border:none; cursor:pointer; background:#eab308; color:#1e293b; font-weight:800; font-size:0.7rem;">📜 الشهادة</button>
           </div>
         `;
       } else if (ihkUnlocked) {
         ihkHtml = `
-          <button data-act="ihkOfficial" style="width:100%; margin-bottom:8px; padding:9px; border-radius:10px; border:none; cursor:pointer; background:linear-gradient(135deg,#facc15,#eab308); color:#1e293b; font-weight:900; font-size:0.78rem;">
+          <button data-act="ihkOfficial" style="width:100%; margin-bottom:7px; padding:8px; border-radius:9px; border:none; cursor:pointer; background:linear-gradient(135deg,#facc15,#eab308); color:#1e293b; font-weight:900; font-size:0.75rem;">
             🏆 بدء امتحان IHK الرسمي (2400 €/شهر)
           </button>
         `;
@@ -495,16 +513,16 @@ class AudioAndPhoneSystem {
         const mPct = Math.min(100, Math.round((rank.monthCount / IHK_REQ_MONTH) * 100));
         const xPct = Math.min(100, Math.round((rank.xp / IHK_REQ_XP) * 100));
         ihkHtml = `
-          <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:8px;">
-            <div style="display:flex; justify-content:space-between; font-size:0.72rem; margin-bottom:5px;">
+          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; margin-bottom:7px;">
+            <div style="display:flex; justify-content:space-between; font-size:0.69rem; margin-bottom:4px;">
               <strong style="color:#fde68a;">🎓 هدف IHK</strong>
               <span style="color:#94a3b8;">شهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:6px;">
               <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${mPct}%; height:100%; background:#38bdf8;"></div></div>
               <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${xPct}%; height:100%; background:#4ade80;"></div></div>
             </div>
-            <button data-act="ihkPractice" style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(250,204,21,0.4); background:rgba(250,204,21,0.12); color:#fde68a; font-weight:800; font-size:0.72rem; cursor:pointer;">
+            <button data-act="ihkPractice" style="width:100%; padding:6px; border-radius:7px; border:1px solid rgba(250,204,21,0.4); background:rgba(250,204,21,0.12); color:#fde68a; font-weight:800; font-size:0.7rem; cursor:pointer;">
               🧪 امتحان IHK التجريبي (+20 XP)
             </button>
           </div>
@@ -513,45 +531,45 @@ class AudioAndPhoneSystem {
 
       bodyHtml = `
         ${crisisHtml}
-        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.26); border-radius:11px; padding:9px; margin-bottom:8px;">
-          <div style="font-size:0.69rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
-          <div style="font-weight:800; font-size:0.84rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
+        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.26); border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="font-size:0.66rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
+          <div style="font-weight:800; font-size:0.79rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
         </div>
 
-        <div style="background:#162032; border:1px solid #334155; border-radius:11px; padding:9px; margin-bottom:8px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-size:0.79rem;">
+        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.75rem;">
             <strong>${rank.titleAr}</strong>
             <span style="color:#4ade80; font-weight:800;">${rank.monthlySalary} €</span>
           </div>
-          <div style="display:flex; justify-content:space-between; font-size:0.71rem; color:#cbd5e1; margin-bottom:3px;">
+          <div style="display:flex; justify-content:space-between; font-size:0.68rem; color:#cbd5e1; margin-bottom:3px;">
             <span>ثقة TechNova IT</span><strong style="color:${trustColor};">${rank.trust}%</strong>
           </div>
-          <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:8px;">
+          <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:7px;">
             <div style="width:${rank.trust}%; height:100%; background:${trustColor};"></div>
           </div>
-          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:5px; text-align:center;">
-            <div style="background:#0f172a; border-radius:7px; padding:5px;">
-              <div style="color:#38bdf8; font-weight:800; font-size:0.8rem;">${rank.xp}</div>
-              <div style="color:#94a3b8; font-size:0.63rem;">XP</div>
+          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px; text-align:center;">
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:#38bdf8; font-weight:800; font-size:0.76rem;">${rank.xp}</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">XP</div>
             </div>
-            <div style="background:#0f172a; border-radius:7px; padding:5px;">
-              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.8rem;">${rank.warnings}/3</div>
-              <div style="color:#94a3b8; font-size:0.63rem;">إنذارات</div>
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.76rem;">${rank.warnings}/3</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">إنذارات</div>
             </div>
-            <div style="background:#0f172a; border-radius:7px; padding:5px;">
-              <div style="color:#fbbf24; font-weight:800; font-size:0.8rem;">${career.totalShifts}</div>
-              <div style="color:#94a3b8; font-size:0.63rem;">أيام</div>
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:#fbbf24; font-weight:800; font-size:0.76rem;">${career.totalShifts}</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">أيام</div>
             </div>
           </div>
         </div>
 
         ${ihkHtml}
 
-        <div style="display:flex; flex-direction:column; gap:6px;">
-          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:8px; border-radius:9px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.75rem;">
+        <div style="display:flex; flex-direction:column; gap:5px;">
+          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.72rem;">
             ${reportDone ? '✅ تم تسليم Berichtsheft للأسبوع' : '📝 تسليم Berichtsheft (+6 ثقة · +18 XP)'}
           </button>
-          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:8px; border-radius:9px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.74rem;">
+          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.71rem;">
             ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
           </button>
         </div>
@@ -565,7 +583,7 @@ class AudioAndPhoneSystem {
         .map((tx) => {
           const pos = tx.amount >= 0;
           return `
-            <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 7px; background:#0f172a; border-radius:7px; font-size:0.72rem; gap:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 6px; background:#0f172a; border-radius:6px; font-size:0.69rem; gap:6px;">
               <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><span style="color:#64748b;">[ي${tx.day}]</span> ${tx.title}</span>
               <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr; white-space:nowrap;">${pos ? '+' : ''}${tx.amount} €</strong>
             </div>
@@ -574,43 +592,43 @@ class AudioAndPhoneSystem {
         .join('');
 
       bodyHtml = `
-        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(74,222,128,0.3); border-radius:11px; padding:10px; margin-bottom:8px;">
+        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(74,222,128,0.3); border-radius:10px; padding:9px; margin-bottom:7px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
-              <div style="font-size:0.68rem; color:#94a3b8;">الرصيد الحالي</div>
-              <div style="font-size:1.22rem; font-weight:900; color:#4ade80;">${moneyStr} €</div>
+              <div style="font-size:0.65rem; color:#94a3b8;">الرصيد الحالي</div>
+              <div style="font-size:1.12rem; font-weight:900; color:#4ade80;">${moneyStr} €</div>
             </div>
             <div style="text-align:left;">
-              <div style="font-size:0.67rem; color:#94a3b8;">الراتب بعد</div>
-              <div style="font-size:0.86rem; font-weight:800; color:#fbbf24;">${bills.daysUntilPayday} يوم</div>
+              <div style="font-size:0.64rem; color:#94a3b8;">الراتب بعد</div>
+              <div style="font-size:0.82rem; font-weight:800; color:#fbbf24;">${bills.daysUntilPayday} يوم</div>
             </div>
           </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-top:8px; font-size:0.71rem;">
-            <div style="background:#162032; padding:5px 6px; border-radius:7px;">الراتب: <strong style="color:#4ade80;">+${bills.salary}€</strong></div>
-            <div style="background:#162032; padding:5px 6px; border-radius:7px;">الإيجار: <strong style="color:#f87171;">-${bills.rent}€</strong></div>
-            <div style="background:#162032; padding:5px 6px; border-radius:7px;">التذكرة: <strong style="color:#f87171;">-${bills.ticket}€</strong></div>
-            <div style="background:#162032; padding:5px 6px; border-radius:7px;">فواتير: <strong style="color:#f87171;">-${bills.utilities}€</strong></div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:7px; font-size:0.68rem;">
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">الراتب: <strong style="color:#4ade80;">+${bills.salary}€</strong></div>
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">الإيجار: <strong style="color:#f87171;">-${bills.rent}€</strong></div>
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">التذكرة: <strong style="color:#f87171;">-${bills.ticket}€</strong></div>
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">فواتير: <strong style="color:#f87171;">-${bills.utilities}€</strong></div>
           </div>
         </div>
 
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
-          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; font-size:0.72rem;">
-            <div style="color:#94a3b8; font-size:0.65rem;">🧊 وجبات الثلاجة</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
+          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
+            <div style="color:#94a3b8; font-size:0.62rem;">🧊 وجبات الثلاجة</div>
             <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} وجبات</strong>
           </div>
-          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; font-size:0.72rem;">
-            <div style="color:#94a3b8; font-size:0.65rem;">♻️ قناني Pfand</div>
+          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
+            <div style="color:#94a3b8; font-size:0.62rem;">♻️ قناني Pfand</div>
             <strong style="color:#fbbf24;">${pfandCount} 🍾 (${pfandVal}€)</strong>
           </div>
         </div>
 
         ${
           bills.overdueBills > 0
-            ? `<button data-act="payOverdue" style="width:100%; margin-bottom:8px; padding:8px; border-radius:9px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.76rem;">⚠️ تسديد متأخرات (-${bills.overdueBills} €)</button>`
+            ? `<button data-act="payOverdue" style="width:100%; margin-bottom:7px; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.73rem;">⚠️ تسديد متأخرات (-${bills.overdueBills} €)</button>`
             : ''
         }
 
-        <div style="font-size:0.71rem; font-weight:700; color:#94a3b8; margin-bottom:5px;">كشف الحساب</div>
+        <div style="font-size:0.68rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">كشف الحساب</div>
         <div style="display:flex; flex-direction:column; gap:4px;">${txHtml}</div>
       `;
     } else if (this._activeTab === 'shop') {
@@ -619,14 +637,14 @@ class AudioAndPhoneSystem {
         const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
         const canAfford = money >= u.price;
         return `
-          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:10px; padding:8px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:7px;">
+          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:9px; padding:7px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
             <div>
-              <div style="font-weight:800; font-size:0.77rem;">${u.icon} ${u.nameAr}</div>
-              <div style="font-size:0.68rem; color:#94a3b8; margin-top:2px; line-height:1.35;">${u.descAr}</div>
+              <div style="font-weight:800; font-size:0.74rem;">${u.icon} ${u.nameAr}</div>
+              <div style="font-size:0.65rem; color:#94a3b8; margin-top:2px; line-height:1.3;">${u.descAr}</div>
             </div>
             <button data-buy="${u.id}" ${(owned || locked) ? 'disabled' : ''} style="
-              padding:6px 9px; border-radius:8px; border:none; white-space:nowrap;
-              cursor:${(owned || locked) ? 'default' : 'pointer'}; font-weight:800; font-size:0.72rem;
+              padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+              cursor:${(owned || locked) ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
               background:${owned ? '#14532d' : locked ? '#334155' : canAfford ? '#0284c7' : '#475569'};
               color:${owned ? '#86efac' : '#fff'};
             ">
@@ -639,22 +657,22 @@ class AudioAndPhoneSystem {
       bodyHtml = career.messages
         .map(
           (m) => `
-          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:9px; padding:7px; margin-bottom:6px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span style="font-weight:800; color:#38bdf8; font-size:0.75rem;">${m.from}</span>
-              <span style="font-size:0.64rem; color:#64748b;">يوم ${m.day || 1}</span>
+              <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
+              <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
             </div>
-            <div style="font-size:0.75rem; margin:4px 0 6px; line-height:1.4;">${m.text}</div>
+            <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.38;">${m.text}</div>
             ${
               m.answered
-                ? `<div style="color:#4ade80; font-size:0.7rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 7px; border-radius:7px;">${m.outcome || '✓ تم الرد'}</div>`
-                : `<div style="display:flex; flex-direction:column; gap:5px;">
+                ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
+                : `<div style="display:flex; flex-direction:column; gap:4px;">
                     ${(m.choices || [])
                       .map(
                         (c, idx) => `
                       <button data-mid="${m.id}" data-cidx="${idx}" style="
-                        width:100%; text-align:start; padding:6px 8px; border-radius:7px; border:none; cursor:pointer;
-                        background:#0284c7; color:#fff; font-size:0.71rem; font-weight:700;
+                        width:100%; text-align:start; padding:5px 7px; border-radius:6px; border:none; cursor:pointer;
+                        background:#0284c7; color:#fff; font-size:0.68rem; font-weight:700; line-height:1.35;
                       ">${c.label}</button>
                     `
                       )
@@ -664,7 +682,7 @@ class AudioAndPhoneSystem {
           </div>
         `
         )
-        .join('') || '<div style="color:#64748b; text-align:center; padding:18px; font-size:0.78rem;">لا توجد رسائل</div>';
+        .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد رسائل</div>';
     }
 
     this._phoneShell.innerHTML = `
@@ -674,8 +692,8 @@ class AudioAndPhoneSystem {
         <span>5G DE 🔋92%</span>
       </div>
       <div class="gtap-head">
-        <strong style="font-size:0.84rem; color:#38bdf8;">MeinWeg Phone · 💶 ${moneyStr} €</strong>
-        <button id="phone-close" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.45); border-radius:7px; padding:3px 9px; font-weight:800; font-size:0.75rem; cursor:pointer;">✕</button>
+        <strong style="font-size:0.78rem; color:#38bdf8; white-space:nowrap;">MeinWeg · <span style="color:#4ade80; direction:ltr; display:inline-block;">${moneyStr} €</span></strong>
+        <button id="phone-close" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.45); border-radius:7px; padding:2px 8px; font-weight:800; font-size:0.72rem; cursor:pointer;">✕</button>
       </div>
       <div class="gtap-body">${bodyHtml}</div>
       <div class="gtap-dock">
@@ -683,9 +701,9 @@ class AudioAndPhoneSystem {
           .map(
             (t) => `
           <button data-tab="${t.id}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}">
-            <span style="font-size:1rem;">${t.icon}</span>
+            <span style="font-size:0.92rem;">${t.icon}</span>
             <span>${t.label}</span>
-            ${t.dot ? '<span style="position:absolute; top:3px; left:6px; width:7px; height:7px; border-radius:50%; background:#ef4444;"></span>' : ''}
+            ${t.dot ? '<span style="position:absolute; top:2px; left:5px; width:6px; height:6px; border-radius:50%; background:#ef4444;"></span>' : ''}
           </button>
         `
           )
