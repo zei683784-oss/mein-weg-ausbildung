@@ -1,14 +1,17 @@
 import { GermanStreetScene } from './GermanStreetScene.js';
+import { WorkdayInteriorScene } from './WorkdayInteriorScene.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 
 let activeStreet = null;
+let activeInterior = null;
 let activeOverlay = null;
 
 const SCHOOL_TASKS = [
   {
+    station: 'netLab',
     titleAr: 'حصة الشبكات (Netzwerktechnik)',
     titleDe: 'Netzwerktechnik',
     titleEn: 'Networking Class',
@@ -22,6 +25,7 @@ const SCHOOL_TASKS = [
     ]
   },
   {
+    station: 'studentDesk',
     titleAr: 'حصة البرمجة (Anwendungsentwicklung)',
     titleDe: 'Programmierung (C++ / JS)',
     titleEn: 'Programming Class',
@@ -35,6 +39,7 @@ const SCHOOL_TASKS = [
     ]
   },
   {
+    station: 'teacher',
     titleAr: 'حصة أنظمة التشغيل (Linux)',
     titleDe: 'Betriebssysteme (Linux)',
     titleEn: 'Operating Systems (Linux)',
@@ -48,6 +53,7 @@ const SCHOOL_TASKS = [
     ]
   },
   {
+    station: 'studentDesk',
     titleAr: 'حصة الويب (Webentwicklung)',
     titleDe: 'Webentwicklung (HTTP)',
     titleEn: 'Web Development',
@@ -61,6 +67,7 @@ const SCHOOL_TASKS = [
     ]
   },
   {
+    station: 'teacher',
     titleAr: 'حصة Git وإدارة المشاريع',
     titleDe: 'Versionskontrolle (Git)',
     titleEn: 'Version Control (Git)',
@@ -74,6 +81,7 @@ const SCHOOL_TASKS = [
     ]
   },
   {
+    station: 'netLab',
     titleAr: 'أمن المعلومات (IT-Sicherheit)',
     titleDe: 'IT-Sicherheit',
     titleEn: 'IT Security',
@@ -90,6 +98,7 @@ const SCHOOL_TASKS = [
 
 const WORK_TASKS = [
   {
+    station: 'weber',
     titleAr: 'تذكرة دعم فني #104 — Frau Weber',
     titleDe: 'IT-Ticket #104 — Frau Weber',
     titleEn: 'IT Ticket #104 — Frau Weber',
@@ -103,6 +112,7 @@ const WORK_TASKS = [
     ]
   },
   {
+    station: 'manager',
     titleAr: 'طلب من المدير — Herr Schneider',
     titleDe: 'Chef: Herr Schneider',
     titleEn: 'Manager: Herr Schneider',
@@ -116,6 +126,7 @@ const WORK_TASKS = [
     ]
   },
   {
+    station: 'server',
     titleAr: 'عطل بالسيرفر قبل التسليم',
     titleDe: 'Server-Fehler vor Release',
     titleEn: 'Server Bug Before Release',
@@ -129,6 +140,7 @@ const WORK_TASKS = [
     ]
   },
   {
+    station: 'azubi',
     titleAr: 'إيميل مشبوه في الشركة',
     titleDe: 'Verdächtige E-Mail',
     titleEn: 'Suspicious Company Email',
@@ -142,6 +154,7 @@ const WORK_TASKS = [
     ]
   },
   {
+    station: 'weber',
     titleAr: 'مراجعة كود (Code Review)',
     titleDe: 'Code Review im Team',
     titleEn: 'Team Code Review',
@@ -155,6 +168,7 @@ const WORK_TASKS = [
     ]
   },
   {
+    station: 'server',
     titleAr: 'تحضير جهاز موظف جديد',
     titleDe: 'Onboarding: Neuer Laptop',
     titleEn: 'Onboarding: New Laptop',
@@ -195,38 +209,25 @@ function injectWorkdayStyles() {
   s.id = 'azubi-workday-styles';
   s.textContent = `
     .wd-backdrop {
-      position: fixed;
-      inset: 0;
-      z-index: 9600;
+      position: fixed; inset: 0; z-index: 9600;
       background: radial-gradient(circle at 50% 25%, rgba(15, 23, 42, 0.92), rgba(2, 6, 23, 0.97));
       backdrop-filter: blur(12px);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 16px;
-      pointer-events: auto !important;
+      display: flex; align-items: center; justify-content: center;
+      padding: 16px; pointer-events: auto !important;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-      user-select: none;
-      -webkit-user-select: none;
+      color: #f8fafc; user-select: none; -webkit-user-select: none;
     }
     .wd-backdrop * { box-sizing: border-box; }
     .wd-card {
-      width: min(520px, 96vw);
-      max-height: 92vh;
-      overflow-y: auto;
+      width: min(520px, 96vw); max-height: 92vh; overflow-y: auto;
       background: linear-gradient(155deg, #0f172a 0%, #16223a 100%);
       border: 1px solid rgba(56, 189, 248, 0.35);
-      border-radius: 20px;
-      padding: 18px 20px;
+      border-radius: 20px; padding: 18px 20px;
       box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
     }
     .wd-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 12px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
     }
     .wd-title { margin: 0; font-size: 1.08rem; font-weight: 800; color: #f8fafc; }
     .wd-badge {
@@ -234,26 +235,11 @@ function injectWorkdayStyles() {
       background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.4);
       color: #7dd3fc; white-space: nowrap;
     }
-    .wd-question-box {
-      background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(148, 163, 184, 0.2);
-      border-radius: 14px; padding: 14px; margin-bottom: 12px;
-    }
-    .wd-q-sub { font-size: 0.74rem; font-weight: 700; color: #38bdf8; margin-bottom: 6px; }
-    .wd-q-text { font-size: 0.92rem; font-weight: 700; line-height: 1.45; color: #f8fafc; }
-    .wd-opt-list { display: flex; flex-direction: column; gap: 8px; }
-    .wd-opt {
-      width: 100%; text-align: start; background: rgba(30, 41, 59, 0.82);
-      border: 1px solid rgba(148, 163, 184, 0.28); color: #f8fafc;
-      padding: 11px 14px; border-radius: 12px; font-size: 0.85rem; font-weight: 700;
-      cursor: pointer; transition: all 0.15s ease; pointer-events: auto !important;
-    }
-    .wd-opt.correct { background: rgba(22, 163, 74, 0.35); border-color: #4ade80; color: #dcfce7; }
-    .wd-opt.wrong { background: rgba(220, 38, 38, 0.35); border-color: #f87171; color: #fee2e2; }
     .wd-progress {
       height: 6px; background: rgba(30, 41, 59, 0.9); border-radius: 999px;
       overflow: hidden; margin-bottom: 14px;
     }
-    .wd-progress-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); transition: width 0.3s ease; }
+    .wd-progress-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); }
     .wd-summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 16px; }
     .wd-stat {
       background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(148, 163, 184, 0.2);
@@ -266,7 +252,6 @@ function injectWorkdayStyles() {
       flex: 1; border: none; border-radius: 12px; padding: 11px 14px;
       font-size: 0.86rem; font-weight: 800; cursor: pointer; pointer-events: auto !important;
     }
-    .wd-btn-sec { background: rgba(30, 41, 59, 0.9); border: 1px solid rgba(148, 163, 184, 0.3); color: #e2e8f0; }
     .wd-btn-pri {
       background: linear-gradient(135deg, #38bdf8, #0284c7); color: #020617;
       box-shadow: 0 6px 20px rgba(56, 189, 248, 0.32);
@@ -288,17 +273,21 @@ export function destroyDoorCommute() {
     activeStreet.destroy();
     activeStreet = null;
   }
+  if (activeInterior) {
+    activeInterior.destroy();
+    activeInterior = null;
+  }
   if (activeOverlay) {
     activeOverlay.remove();
     activeOverlay = null;
   }
 }
 
-/**
- * Seamless 3D transition: stepping out of Building Nr. 14 drops the player
- * straight onto the living German 3D street matching their exact facing angle.
- */
-export function launchDoorCommute({ onClose = () => {}, initialYaw = null, initialPitch = null } = {}) {
+export function launchDoorCommute({
+  initialYaw = null,
+  initialPitch = null,
+  onClose = () => {}
+} = {}) {
   destroyDoorCommute();
 
   const day = gameState.state.time?.day || 1;
@@ -310,6 +299,7 @@ export function launchDoorCommute({ onClose = () => {}, initialYaw = null, initi
     mode: workedToday ? 'freewalk' : 'morning',
     destination,
     spawnNearHome: true,
+    fromDoor: true,
     initialYaw,
     initialPitch,
     onReturnHome: () => {
@@ -324,161 +314,110 @@ export function launchDoorCommute({ onClose = () => {}, initialYaw = null, initi
 }
 
 function openWorkdaySession(destination, onClose) {
-  injectWorkdayStyles();
   const isWork = destination === 'work';
   const pool = isWork ? WORK_TASKS : SCHOOL_TASKS;
   const day = gameState.state.time?.day || 1;
   const startIdx = ((day - 1) * 3) % pool.length;
   const tasks = [0, 1, 2].map((i) => pool[(startIdx + i) % pool.length]);
 
-  let step = 0;
-  let score = 0;
-  let locked = false;
+  activeInterior = new WorkdayInteriorScene({
+    destination,
+    tasks,
+    onComplete: ({ score = 0 } = {}) => {
+      activeInterior = null;
+      renderFeierabendSummary(destination, score, onClose);
+    }
+  });
+}
+
+function renderFeierabendSummary(destination, score, onClose) {
+  injectWorkdayStyles();
+  const isWork = destination === 'work';
   const isRtl = getLang() === 'ar';
+  const day = gameState.state.time?.day || 1;
+
+  advanceTimeSafe(390);
+
+  const player = gameState.state.player;
+  const needs = player.needs;
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+
+  const earnedXp = 20 + score * 15;
+  const dailyAllowance = isWork ? 28 + score * 6 : 12 + score * 4;
+  const stressDelta = score === 3 ? 6 : 15;
+
+  player.money = Math.round((player.money || 0) + dailyAllowance);
+  meta.ausbildungXp = (meta.ausbildungXp || 0) + earnedXp;
+  meta.workedDay = day;
+
+  needs.energy = Math.max(8, (needs.energy ?? 80) - 32);
+  needs.hunger = Math.max(10, (needs.hunger ?? 75) - 26);
+  needs.stress = Math.min(100, (needs.stress ?? 15) + stressDelta);
+  needs.focus = Math.max(15, (needs.focus ?? 70) - 18);
+  needs.mood = Math.min(100, Math.max(20, (needs.mood ?? 75) + (score >= 2 ? 8 : -5)));
+
+  const grade = score === 3 ? '1,0 (Sehr gut!)' : score === 2 ? '2,0 (Gut)' : '3,5 (Ausreichend)';
 
   const wrap = document.createElement('div');
   wrap.className = 'wd-backdrop';
+  wrap.innerHTML = `
+    <div class="wd-card" dir="${isRtl ? 'rtl' : 'ltr'}">
+      <div class="wd-header">
+        <h3 class="wd-title">🎉 ${tr('نهاية الدوام (Feierabend!)', 'Feierabend!', 'Shift Complete!')}</h3>
+        <span class="wd-badge">${grade}</span>
+      </div>
+
+      <div class="wd-progress"><div class="wd-progress-fill" style="width:100%"></div></div>
+
+      <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:8px;">
+        ${tr(
+          `أنجزت ${score} من 3 مهام بنجاح. الباص 42 وصّلك لمحطة حيّك بالمساء — انزل من الباص وارجع لبنايتك!`,
+          `Du hast ${score}/3 Aufgaben gelöst. Bus 42 bringt dich nach Hause — steig aus!`,
+          `You solved ${score}/3 tasks. Bus 42 dropped you off at home — step off the bus!`
+        )}
+      </div>
+
+      <div class="wd-summary-grid">
+        <div class="wd-stat">
+          <div class="wd-stat-val" style="color:#4ade80;">+${dailyAllowance} €</div>
+          <div class="wd-stat-lbl">${tr('بدل تدريب', 'Vergütung', 'Stipend')}</div>
+        </div>
+        <div class="wd-stat">
+          <div class="wd-stat-val">+${earnedXp} XP</div>
+          <div class="wd-stat-lbl">${tr('خبرة IT', 'IT-XP', 'IT XP')}</div>
+        </div>
+        <div class="wd-stat">
+          <div class="wd-stat-val" style="color:#fbbf24;">${timeSystem.getFormattedTime()}</div>
+          <div class="wd-stat-lbl">${tr('الساعة الآن', 'Uhrzeit', 'Time Now')}</div>
+        </div>
+      </div>
+
+      <div class="wd-actions">
+        <button type="button" class="wd-btn wd-btn-pri" id="wd-sunset-walk">
+          🚌 ${tr('النزول من الباص 42 عند الغروب', 'Aus Bus 42 aussteigen (Feierabend)', 'Step off Bus 42 at Sunset')}
+        </button>
+      </div>
+    </div>
+  `;
   document.body.appendChild(wrap);
   activeOverlay = wrap;
 
-  const renderStep = () => {
-    if (step >= tasks.length) {
-      renderSummary();
-      return;
-    }
-    locked = false;
-    const item = tasks[step];
-    const pct = Math.round((step / tasks.length) * 100);
-    const headerTitle = isWork
-      ? tr('🏢 يوم عمل — TechNova GmbH', '🏢 Arbeitstag — TechNova GmbH', '🏢 Workday — TechNova GmbH')
-      : tr('🏫 يوم دراسي — Berufsschule IT', '🏫 Schultag — Berufsschule IT', '🏫 School Day — Berufsschule IT');
-
-    wrap.innerHTML = `
-      <div class="wd-card" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="wd-header">
-          <h3 class="wd-title">${headerTitle}</h3>
-          <span class="wd-badge">${step + 1} / ${tasks.length}</span>
-        </div>
-
-        <div class="wd-progress"><div class="wd-progress-fill" style="width:${pct}%"></div></div>
-
-        <div class="wd-question-box">
-          <div class="wd-q-sub">${tr(item.titleAr, item.titleDe, item.titleEn)}</div>
-          <div class="wd-q-text">${tr(item.qAr, item.qDe, item.qEn)}</div>
-        </div>
-
-        <div class="wd-opt-list">
-          ${item.options
-            .map((opt, idx) => `<button type="button" class="wd-opt" data-idx="${idx}">${opt.txt}</button>`)
-            .join('')}
-        </div>
-      </div>
-    `;
-
-    wrap.querySelectorAll('.wd-opt').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (locked) return;
-        locked = true;
-        const idx = Number(btn.dataset.idx);
-        const chosen = item.options[idx];
-        if (chosen.ok) {
-          score++;
-          btn.classList.add('correct');
-        } else {
-          btn.classList.add('wrong');
-          const rightIdx = item.options.findIndex((o) => o.ok);
-          wrap.querySelector(`.wd-opt[data-idx="${rightIdx}"]`)?.classList.add('correct');
-        }
-        setTimeout(() => {
-          step++;
-          renderStep();
-        }, 850);
-      });
+  wrap.querySelector('#wd-sunset-walk').addEventListener('click', () => {
+    wrap.remove();
+    activeOverlay = null;
+    activeStreet = new GermanStreetScene({
+      mode: 'return',
+      destination,
+      spawnNearHome: false,
+      onReturnHome: () => {
+        activeStreet = null;
+        eventBus.emit('ui:toast', tr(
+          `🏠 وصلت شقتك بالسلامة (+${dailyAllowance} € · +${earnedXp} XP)`,
+          `🏠 Sicher zuhause! (+${dailyAllowance} €)`,
+          `🏠 Safe at home! (+${dailyAllowance} €)`
+        ));
+        onClose({ worked: true, returnedHome: true });
+      }
     });
-  };
-
-  const renderSummary = () => {
-    advanceTimeSafe(390);
-
-    const player = gameState.state.player;
-    const needs = player.needs;
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-
-    const earnedXp = 20 + score * 15;
-    const dailyAllowance = isWork ? 28 + score * 6 : 12 + score * 4;
-    const stressDelta = score === 3 ? 6 : 15;
-
-    player.money = Math.round((player.money || 0) + dailyAllowance);
-    meta.ausbildungXp = (meta.ausbildungXp || 0) + earnedXp;
-    meta.workedDay = day;
-
-    needs.energy = Math.max(8, (needs.energy ?? 80) - 32);
-    needs.hunger = Math.max(10, (needs.hunger ?? 75) - 26);
-    needs.stress = Math.min(100, (needs.stress ?? 15) + stressDelta);
-    needs.focus = Math.max(15, (needs.focus ?? 70) - 18);
-    needs.mood = Math.min(100, Math.max(20, (needs.mood ?? 75) + (score >= 2 ? 8 : -5)));
-
-    const grade = score === 3 ? '1,0 (Sehr gut!)' : score === 2 ? '2,0 (Gut)' : '3,5 (Ausreichend)';
-
-    wrap.innerHTML = `
-      <div class="wd-card" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="wd-header">
-          <h3 class="wd-title">🎉 ${tr('نهاية الدوام (Feierabend!)', 'Feierabend!', 'Shift Complete!')}</h3>
-          <span class="wd-badge">${grade}</span>
-        </div>
-
-        <div class="wd-progress"><div class="wd-progress-fill" style="width:100%"></div></div>
-
-        <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:8px;">
-          ${tr(
-            `أنجزت ${score} من 3 مهام بنجاح. الباص 42 وصّلك لمحطة حيّك بالمساء — انزل من الباص وارجع لبنايتك!`,
-            `Du hast ${score}/3 Aufgaben gelöst. Bus 42 bringt dich nach Hause — steig aus!`,
-            `You solved ${score}/3 tasks. Bus 42 dropped you off at home — step off the bus!`
-          )}
-        </div>
-
-        <div class="wd-summary-grid">
-          <div class="wd-stat">
-            <div class="wd-stat-val" style="color:#4ade80;">+${dailyAllowance} €</div>
-            <div class="wd-stat-lbl">${tr('بدل تدريب', 'Vergütung', 'Stipend')}</div>
-          </div>
-          <div class="wd-stat">
-            <div class="wd-stat-val">+${earnedXp} XP</div>
-            <div class="wd-stat-lbl">${tr('خبرة IT', 'IT-XP', 'IT XP')}</div>
-          </div>
-          <div class="wd-stat">
-            <div class="wd-stat-val" style="color:#fbbf24;">${timeSystem.getFormattedTime()}</div>
-            <div class="wd-stat-lbl">${tr('الساعة الآن', 'Uhrzeit', 'Time Now')}</div>
-          </div>
-        </div>
-
-        <div class="wd-actions">
-          <button type="button" class="wd-btn wd-btn-pri" id="wd-sunset-walk">
-            🚌 ${tr('النزول من الباص 42 عند الغروب', 'Aus Bus 42 aussteigen (Feierabend)', 'Step off Bus 42 at Sunset')}
-          </button>
-        </div>
-      </div>
-    `;
-
-    wrap.querySelector('#wd-sunset-walk').addEventListener('click', () => {
-      wrap.remove();
-      activeOverlay = null;
-      activeStreet = new GermanStreetScene({
-        mode: 'return',
-        destination,
-        spawnNearHome: false,
-        onReturnHome: () => {
-          activeStreet = null;
-          eventBus.emit('ui:toast', tr(
-            `🏠 وصلت شقتك بالسلامة (+${dailyAllowance} € · +${earnedXp} XP)`,
-            `🏠 Sicher zuhause! (+${dailyAllowance} €)`,
-            `🏠 Safe at home! (+${dailyAllowance} €)`
-          ));
-          onClose({ worked: true, returnedHome: true });
-        }
-      });
-    });
-  };
-
-  renderStep();
+  });
 }
