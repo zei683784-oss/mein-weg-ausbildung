@@ -43,20 +43,16 @@ function playEcoSfx(type) {
 
   try {
     if (type === 'bottle') {
-      // Hollow PET/glass clink + short conveyor hum
       tone(1480, 0.07, 0.08, 'triangle', 0, 1120);
       tone(1980, 0.05, 0.05, 'sine', 0.04, 1650);
       tone(135, 0.16, 0.045, 'sawtooth', 0.05, 110);
     } else if (type === 'receipt') {
-      // Cash chime + thermal paper print burst
       tone(880, 0.09, 0.09, 'triangle', 0);
       tone(1174, 0.11, 0.09, 'triangle', 0.08);
       tone(1568, 0.18, 0.1, 'triangle', 0.17);
     } else if (type === 'beep') {
-      // Authentic German supermarket barcode scanner beep
       tone(2150, 0.09, 0.09, 'square', 0);
     } else if (type === 'cook') {
-      // Warm kitchen chime
       tone(523, 0.09, 0.08, 'sine', 0);
       tone(659, 0.1, 0.08, 'sine', 0.08);
       tone(784, 0.16, 0.09, 'sine', 0.16);
@@ -128,7 +124,7 @@ export function addFridgeMeals(delta) {
 }
 
 /* ============================================================================
- * Shared Styles & Modal Host
+ * Shared Compact Styles & Modal Host (Apartment Fridge stays compact & clear)
  * ============================================================================ */
 
 function injectEcoStyles() {
@@ -138,9 +134,9 @@ function injectEcoStyles() {
   s.textContent = `
     .le-backdrop {
       position: fixed; inset: 0; z-index: 9700;
-      background: rgba(2, 6, 23, 0.78);
-      backdrop-filter: blur(10px);
-      display: flex; align-items: center; justify-content: center;
+      background: rgba(2, 6, 23, 0.52);
+      backdrop-filter: blur(4px);
+      display: flex; align-items: flex-end; justify-content: center;
       padding: 14px;
       pointer-events: auto !important;
       user-select: none; -webkit-user-select: none;
@@ -149,103 +145,57 @@ function injectEcoStyles() {
     }
     .le-backdrop * { box-sizing: border-box; }
     .le-card {
-      width: min(500px, 95vw);
-      max-height: 90dvh; overflow-y: auto;
-      background: linear-gradient(160deg, #0f172a 0%, #16223a 100%);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      border-radius: 20px; padding: 16px 18px;
-      box-shadow: 0 26px 65px rgba(0, 0, 0, 0.72);
+      width: min(460px, 95vw);
+      max-height: 78dvh; overflow-y: auto;
+      background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(22, 34, 58, 0.96) 100%);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      border-radius: 20px; padding: 14px 16px;
+      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72);
     }
     .le-head {
       display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      margin-bottom: 12px; padding-bottom: 10px;
+      margin-bottom: 10px; padding-bottom: 8px;
       border-bottom: 1px solid rgba(148, 163, 184, 0.2);
     }
-    .le-title { margin: 0; font-size: 1.02rem; font-weight: 800; }
+    .le-title { margin: 0; font-size: 0.98rem; font-weight: 800; }
     .le-close {
       background: rgba(239, 68, 68, 0.22); color: #fecaca;
       border: 1px solid rgba(239, 68, 68, 0.45);
-      border-radius: 9px; padding: 5px 11px;
-      font-weight: 800; font-size: 0.84rem;
+      border-radius: 9px; padding: 4px 10px;
+      font-weight: 800; font-size: 0.82rem;
       cursor: pointer; touch-action: manipulation;
     }
     .le-stats {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px;
-      margin-bottom: 12px;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+      margin-bottom: 10px;
     }
     .le-stat {
       background: rgba(2, 6, 23, 0.56);
       border: 1px solid rgba(148, 163, 184, 0.22);
-      border-radius: 11px; padding: 8px 6px; text-align: center;
+      border-radius: 10px; padding: 7px 6px; text-align: center;
     }
-    .le-stat-v { font-size: 0.94rem; font-weight: 900; color: #38bdf8; }
-    .le-stat-l { font-size: 0.68rem; color: #94a3b8; margin-top: 2px; }
-
-    /* Pfandautomat Screen & Intake */
-    .le-pfand-screen {
-      background: #06281c;
-      border: 2px solid #22c55e;
-      border-radius: 14px; padding: 12px;
-      margin-bottom: 12px;
-      box-shadow: inset 0 0 22px rgba(34, 197, 94, 0.22);
-    }
-    .le-pfand-slot {
-      width: 82px; height: 82px; margin: 4px auto 10px;
-      border-radius: 50%;
-      background: radial-gradient(circle at 50% 50%, #020617 52%, #064e3b 78%, #22c55e 100%);
-      border: 3px solid #4ade80;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 1.9rem;
-      box-shadow: 0 0 20px rgba(34, 197, 94, 0.4);
-      transition: transform 0.16s ease, box-shadow 0.16s ease;
-    }
-    .le-pfand-slot.feed {
-      transform: scale(0.92);
-      box-shadow: 0 0 32px rgba(74, 222, 128, 0.85);
-    }
-    .le-receipt {
-      background: #f8fafc; color: #0f172a;
-      border-radius: 10px; padding: 12px;
-      margin-bottom: 12px; text-align: center;
-      font-family: ui-monospace, Consolas, monospace;
-      border: 2px dashed #94a3b8;
-    }
-    .le-barcode {
-      height: 26px; margin: 8px auto 4px; width: 78%;
-      background: repeating-linear-gradient(
-        90deg,
-        #0f172a 0px, #0f172a 2px,
-        transparent 2px, transparent 5px,
-        #0f172a 5px, #0f172a 8px,
-        transparent 8px, transparent 10px
-      );
-    }
-
-    /* Item Cards & Action Buttons */
-    .le-list { display: flex; flex-direction: column; gap: 8px; }
+    .le-stat-v { font-size: 0.9rem; font-weight: 900; color: #38bdf8; }
+    .le-stat-l { font-size: 0.66rem; color: #94a3b8; margin-top: 2px; }
+    .le-list { display: flex; flex-direction: column; gap: 7px; }
     .le-item {
-      background: rgba(15, 23, 42, 0.84);
+      background: rgba(15, 23, 42, 0.86);
       border: 1px solid rgba(148, 163, 184, 0.26);
-      border-radius: 13px; padding: 10px 12px;
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      border-radius: 12px; padding: 9px 11px;
+      display: flex; justify-content: space-between; align-items: center; gap: 9px;
     }
     .le-item.highlight {
       border-color: rgba(74, 222, 128, 0.55);
-      background: rgba(20, 83, 45, 0.2);
+      background: rgba(20, 83, 45, 0.22);
     }
-    .le-item-t { font-weight: 800; font-size: 0.86rem; color: #f8fafc; }
-    .le-item-d { font-size: 0.74rem; color: #94a3b8; margin-top: 3px; line-height: 1.38; }
-
+    .le-item-t { font-weight: 800; font-size: 0.83rem; color: #f8fafc; }
+    .le-item-d { font-size: 0.72rem; color: #94a3b8; margin-top: 2px; line-height: 1.35; }
     .le-btn {
-      border: none; border-radius: 10px; padding: 9px 13px;
-      font-weight: 800; font-size: 0.8rem;
+      border: none; border-radius: 10px; padding: 8px 12px;
+      font-weight: 800; font-size: 0.78rem;
       cursor: pointer; white-space: nowrap;
       touch-action: manipulation; pointer-events: auto !important;
-      transition: transform 0.1s ease, opacity 0.15s ease;
     }
-    .le-btn:active { transform: scale(0.97); }
     .le-btn:disabled { opacity: 0.48; cursor: default; }
-    .le-btn-pri { background: linear-gradient(135deg, #38bdf8, #0284c7); color: #020617; }
     .le-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
     .le-btn-yel { background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b; }
     .le-btn-sec {
@@ -253,10 +203,9 @@ function injectEcoStyles() {
       border: 1px solid rgba(148, 163, 184, 0.35);
       color: #e2e8f0;
     }
-    .le-row-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
     .le-note {
-      margin-top: 10px; font-size: 0.77rem; text-align: center;
-      color: #7dd3fc; min-height: 18px; font-weight: 700;
+      margin-top: 8px; font-size: 0.75rem; text-align: center;
+      color: #7dd3fc; min-height: 16px; font-weight: 700;
     }
   `;
   document.head.appendChild(s);
@@ -293,328 +242,14 @@ function createModalHost(onBackdropClose) {
 }
 
 /* ============================================================================
- * 1. Interactive German PFANDAUTOMAT (Leergutrückgabe)
+ * Apartment Fridge Bottom-Sheet (Leaves open 3D fridge food visible behind it!)
  * ============================================================================ */
 
-export function openPfandModal({ onClose = () => {}, onToast = (m) => eventBus.emit('ui:toast', m) } = {}) {
-  ausbildungSystem.ensure();
-
-  let insertedCount = 0;
-  let printedBon = null;
-  let busy = false;
-
-  const finalizeAndClose = () => {
-    // Safety: never lose inserted bottles if player closes without printing
-    if (insertedCount > 0 && !printedBon) {
-      const cash = roundEuro(insertedCount * 0.25);
-      const p = gameState.state.player;
-      p.money = roundEuro((p.money || 0) + cash);
-      ausbildungSystem.addTransaction(`♻️ قسيمة Pfand (${insertedCount}×0,25€)`, cash);
-      eventBus.emit('hud:refresh');
-      onToast(`♻️ تم تحويل رصيد ${insertedCount} قناني (+${fmtEuro(cash)} €)`);
-    }
-    closeLifeEconomyModals();
-    onClose();
-  };
-
-  const { card } = createModalHost(finalizeAndClose);
-
-  const render = (note = '') => {
-    const bagCount = getPfandCount();
-    const insertedVal = roundEuro(insertedCount * 0.25);
-    const balance = roundEuro(gameState.state.player?.money || 0);
-
-    card.innerHTML = `
-      <div class="le-head">
-        <h3 class="le-title" style="color:#4ade80;">♻️ Pfandautomat · ماكينة إرجاع القناني</h3>
-        <button type="button" class="le-close" id="le-close">✕</button>
-      </div>
-
-      <div class="le-stats">
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#fbbf24;">${bagCount} 🍾</div>
-          <div class="le-stat-l">في حقيبتك</div>
-        </div>
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#4ade80;">${insertedCount}</div>
-          <div class="le-stat-l">تم إدخالها</div>
-        </div>
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#38bdf8;">${fmtEuro(balance)} €</div>
-          <div class="le-stat-l">رصيدك</div>
-        </div>
-      </div>
-
-      ${
-        printedBon
-          ? `
-            <div class="le-receipt">
-              <div style="font-weight:900; font-size:0.95rem;">*** PFANDBON · EDEKA ***</div>
-              <div style="font-size:0.74rem; color:#475569; margin:3px 0 8px;">${timeSystem.getFormattedDate()} · ${timeSystem.getFormattedTime()}</div>
-              <div style="display:flex; justify-content:space-between; font-size:0.82rem; padding:4px 0; border-top:1px solid #cbd5e1; border-bottom:1px solid #cbd5e1;">
-                <span>EINWEG DPG (${printedBon.count} × 0,25 €)</span>
-                <strong>+${fmtEuro(printedBon.cash)} €</strong>
-              </div>
-              <div class="le-barcode"></div>
-              <div style="font-size:0.7rem; color:#475569;">تمت إضافة المبلغ لحسابك البنكي فوراً</div>
-            </div>
-            <button type="button" class="le-btn le-btn-pri" style="width:100%;" id="le-done">✅ إغلاق والعودة للشارع</button>
-          `
-          : `
-            <div class="le-pfand-screen">
-              <div style="display:flex; justify-content:space-between; font-size:0.74rem; color:#86efac; margin-bottom:6px;">
-                <span>DPG EINWEG · 0,25 € / Flasche</span>
-                <span>● BEREIT</span>
-              </div>
-              <div class="le-pfand-slot" id="le-slot">🍾</div>
-              <div style="text-align:center;">
-                <div style="font-size:1.35rem; font-weight:900; color:#4ade80; direction:ltr;">+${fmtEuro(insertedVal)} €</div>
-                <div style="font-size:0.74rem; color:#bbf7d0; margin-top:2px;">
-                  ${bagCount > 0 ? 'أدخل القناني الفارغة بالفتحة ثم اطبع قسيمة Pfandbon' : insertedCount > 0 ? 'اضغط طباعة القسيمة لاستلام المبلغ' : 'اشترِ مشروبات من Späti أو EDEKA لتجميع قناني Pfand!'}
-                </div>
-              </div>
-            </div>
-
-            <div class="le-row-btns">
-              <button type="button" class="le-btn le-btn-pri" id="le-feed-one" ${bagCount <= 0 || busy ? 'disabled' : ''}>
-                🍾 إدخال قنينة (+0,25 €)
-              </button>
-              <button type="button" class="le-btn le-btn-sec" id="le-feed-all" ${bagCount <= 0 || busy ? 'disabled' : ''}>
-                ⚡ إدخال الكل (${bagCount})
-              </button>
-            </div>
-
-            <button type="button" class="le-btn le-btn-grn" style="width:100%;" id="le-print" ${insertedCount <= 0 || busy ? 'disabled' : ''}>
-              🖨️ طباعة Pfandbon واستلام (+${fmtEuro(insertedVal)} €)
-            </button>
-          `
-      }
-
-      <div class="le-note">${note}</div>
-    `;
-
-    card.querySelector('#le-close')?.addEventListener('click', finalizeAndClose);
-    card.querySelector('#le-done')?.addEventListener('click', finalizeAndClose);
-
-    card.querySelector('#le-feed-one')?.addEventListener('click', () => {
-      if (busy || getPfandCount() <= 0) return;
-      addPfandBottles(-1);
-      insertedCount++;
-      playEcoSfx('bottle');
-      const slot = card.querySelector('#le-slot');
-      if (slot) slot.classList.add('feed');
-      setTimeout(() => render('✅ تم قبول القنينة (+0,25 €)!'), 130);
-    });
-
-    card.querySelector('#le-feed-all')?.addEventListener('click', () => {
-      const rem = getPfandCount();
-      if (busy || rem <= 0) return;
-      busy = true;
-      let left = rem;
-      const stepFeed = () => {
-        if (!activeModalEl) return;
-        if (left <= 0) {
-          busy = false;
-          render(`✅ تم إدخال ${insertedCount} قنينة بنجاح — اطبع القسيمة!`);
-          return;
-        }
-        addPfandBottles(-1);
-        insertedCount++;
-        left--;
-        playEcoSfx('bottle');
-        render(`⏳ جاري الفحص والمسح الضوئي... (${insertedCount})`);
-        setTimeout(stepFeed, 140);
-      };
-      stepFeed();
-    });
-
-    card.querySelector('#le-print')?.addEventListener('click', () => {
-      if (busy || insertedCount <= 0) return;
-      const count = insertedCount;
-      const cash = roundEuro(count * 0.25);
-      const p = gameState.state.player;
-      p.money = roundEuro((p.money || 0) + cash);
-      ausbildungSystem.addTransaction(`♻️ Pfandbon (${count}×0,25 €)`, cash);
-
-      // Small eco reward for authentic German recycling habit
-      const c = ausbildungSystem.ensure();
-      const xpGain = Math.min(10, count * 2);
-      c.xp += xpGain;
-      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
-
-      printedBon = { count, cash };
-      insertedCount = 0;
-      playEcoSfx('receipt');
-      eventBus.emit('hud:refresh');
-      onToast(`♻️ استلمت +${fmtEuro(cash)} € من الـ Pfand (+${xpGain} XP)`);
-      render('🎉 شكراً لحفاظك على البيئة!');
-    });
-  };
-
-  render();
-}
-
-/* ============================================================================
- * 2. Interactive German EDEKA Supermarket (Fills Apartment Fridge + Pfand!)
- * ============================================================================ */
-
-const EDEKA_ITEMS = [
-  {
-    id: 'week_basket',
-    icon: '🥘',
-    title: 'سلة الطبخ الاقتصادية (Wocheneinkauf)',
-    desc: '+4 وجبات بالثلاجة (تطبخها مجاناً بالبيت) + 2 قنينة Pfand · الأوفر: 3,25 €/وجبة',
-    price: 13,
-    meals: 4,
-    pfand: 2,
-    highlight: true
-  },
-  {
-    id: 'mega_basket',
-    icon: '🥗',
-    title: 'سلة التوفير الأسبوعية الكبيرة (Großeinkauf)',
-    desc: '+7 وجبات بالثلاجة + 3 قناني Pfand · أوفر خيار للأوسبيلدونغ (2,71 €/وجبة)',
-    price: 19,
-    meals: 7,
-    pfand: 3,
-    highlight: true
-  },
-  {
-    id: 'quick_snack',
-    icon: '🥪',
-    title: 'ساندويش طازج + عصير (Mittagssnack)',
-    desc: 'أكل فوري: +28 شبع · +10 طاقة · +1 قنينة Pfand',
-    price: 4.5,
-    hunger: 28,
-    energy: 10,
-    mood: 5,
-    pfand: 1
-  },
-  {
-    id: 'drinks_pack',
-    icon: '🥤',
-    title: 'عبوة مشروبات ومياه (6er-Pack Getränke)',
-    desc: '+18 طاقة · +8 مزاج · +4 قناني Pfand (ترجع منها 1,00 € من ماكينة الـ Pfand!)',
-    price: 6,
-    energy: 18,
-    mood: 8,
-    pfand: 4
-  },
-  {
-    id: 'espresso_beans',
-    icon: '☕',
-    title: 'عبوة إسبريسو وشوكولاتة ألمانية',
-    desc: '+28 طاقة · +18 تركيز · +10 مزاج (ممتازة لأيام الدراسة والضغط)',
-    price: 7,
-    energy: 28,
-    focus: 18,
-    mood: 10
-  }
-];
-
-export function openEdekaModal({ onClose = () => {}, onToast = (m) => eventBus.emit('ui:toast', m) } = {}) {
-  ausbildungSystem.ensure();
-
-  const finish = () => {
-    closeLifeEconomyModals();
-    onClose();
-  };
-
-  const { card } = createModalHost(finish);
-
-  const render = (note = '') => {
-    const money = roundEuro(gameState.state.player?.money || 0);
-    const meals = getFridgeMeals();
-    const pfand = getPfandCount();
-
-    const itemsHtml = EDEKA_ITEMS.map((item) => {
-      const canBuy = money >= item.price;
-      return `
-        <div class="le-item ${item.highlight ? 'highlight' : ''}">
-          <div>
-            <div class="le-item-t">${item.icon} ${item.title}</div>
-            <div class="le-item-d">${item.desc}</div>
-          </div>
-          <button type="button" class="le-btn ${item.highlight ? 'le-btn-yel' : 'le-btn-pri'}" data-edeka="${item.id}" ${!canBuy ? 'disabled' : ''}>
-            ${fmtEuro(item.price)} €
-          </button>
-        </div>
-      `;
-    }).join('');
-
-    card.innerHTML = `
-      <div class="le-head" style="border-bottom-color: rgba(250, 204, 21, 0.35);">
-        <h3 class="le-title" style="color:#facc15;">🛒 EDEKA · Wir lieben Lebensmittel</h3>
-        <button type="button" class="le-close" id="le-close">✕</button>
-      </div>
-
-      <div class="le-stats">
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#4ade80;">${fmtEuro(money)} €</div>
-          <div class="le-stat-l">رصيدك</div>
-        </div>
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#38bdf8;">${meals} 🥘</div>
-          <div class="le-stat-l">وجبات الثلاجة</div>
-        </div>
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#fbbf24;">${pfand} 🍾</div>
-          <div class="le-stat-l">قناني Pfand</div>
-        </div>
-      </div>
-
-      <div class="le-list">${itemsHtml}</div>
-      <div class="le-note">${note}</div>
-    `;
-
-    card.querySelector('#le-close')?.addEventListener('click', finish);
-
-    card.querySelectorAll('[data-edeka]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const item = EDEKA_ITEMS.find((x) => x.id === btn.dataset.edeka);
-        if (!item) return;
-        const p = gameState.state.player;
-        if ((p.money || 0) < item.price) {
-          playEcoSfx('warn');
-          render(`💸 رصيدك لا يكفي (تحتاج ${fmtEuro(item.price)} €)`);
-          return;
-        }
-
-        p.money = roundEuro((p.money || 0) - item.price);
-        ausbildungSystem.addTransaction(`🛒 EDEKA: ${item.title.split('(')[0].trim()}`, -item.price);
-
-        if (item.meals) addFridgeMeals(item.meals);
-        if (item.pfand) addPfandBottles(item.pfand);
-
-        if (p.needs) {
-          const clamp = (v, d) => Math.max(0, Math.min(100, (v ?? 70) + d));
-          if (item.hunger) p.needs.hunger = clamp(p.needs.hunger, item.hunger);
-          if (item.energy) p.needs.energy = clamp(p.needs.energy, item.energy);
-          if (item.focus) p.needs.focus = clamp(p.needs.focus, item.focus);
-          if (item.mood) p.needs.mood = clamp(p.needs.mood, item.mood);
-        }
-
-        playEcoSfx('beep');
-        eventBus.emit('hud:refresh');
-
-        const msg = item.meals
-          ? `🛒 تم الشراء! ثلاجتك فيها الآن ${getFridgeMeals()} وجبات (+${item.pfand || 0} Pfand)`
-          : `🛒 تم الشراء بنجاح (-${fmtEuro(item.price)} €)`;
-        onToast(msg);
-        render(msg);
-      });
-    });
-  };
-
-  render('💡 التسوّق من EDEKA والطبخ بالبيت يوفّر عليك أكثر من 70% من مصروف الأكل!');
-}
-
-/* ============================================================================
- * 3. Interactive Apartment Fridge & Kitchen UI (Connected to EDEKA & Espresso)
- * ============================================================================ */
-
-export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } = {}) {
+export function openFridgeModal({
+  onMealEaten = () => {},
+  onEspressoBrewed = () => {},
+  onClose = () => {}
+} = {}) {
   ausbildungSystem.ensure();
 
   const finish = () => {
@@ -662,8 +297,8 @@ export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } =
             <div class="le-item-d">
               ${
                 meals > 0
-                  ? 'مجاناً (تستهلك وجبة واحدة) · +38 شبع · +14 طاقة · +8 مزاج · 20 د'
-                  : 'الثلاجة فاضية! انزل للشارع وتسوّق من EDEKA لتعبّيها بسعر اقتصادي.'
+                  ? 'مجاناً (تستهلك وجبة واحدة) · +38 شبع · +14 طاقة · +8 مزاج'
+                  : 'الثلاجة فاضية! انزل للشارع وادخل سوبرماركت EDEKA لتعبّيها.'
               }
             </div>
           </div>
@@ -674,26 +309,26 @@ export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } =
 
         <div class="le-item">
           <div>
-            <div class="le-item-t">☕ تحضير إسبريسو صباحي (ماكينتك الخاصة)</div>
+            <div class="le-item-t">☕ تحضير إسبريسو (ماكينتك الخاصة)</div>
             <div class="le-item-d">
               ${
                 hasEspresso
                   ? brewedToday
-                    ? 'شربت فنجانك اليومي من الماكينة — متاح مجدداً غداً!'
-                    : 'مجاناً يومياً · +24 طاقة · +15 تركيز · +6 مزاج'
-                  : '🔒 تُفتح فور شراء ماكينة الإسبريسو من تبويب التطويرات بالهاتف (140 €).'
+                    ? 'شربت فنجانك اليومي — متاح مجدداً غداً!'
+                    : 'مجاناً يومياً · +24 طاقة · +15 تركيز (أو اضغط عالماكينة 3D بالمطبخ!)'
+                  : '🔒 اشترِ ماكينة الإسبريسو من الهاتف (140 €) لتظهر 3D بمطبخك!'
               }
             </div>
           </div>
           <button type="button" class="le-btn le-btn-yel" id="le-espresso" ${!hasEspresso || brewedToday ? 'disabled' : ''}>
-            ${!hasEspresso ? '🔒 مقفل' : brewedToday ? '✓ تم اليوم' : 'تحضير (0 €)'}
+            ${!hasEspresso ? '🔒 مقفل' : brewedToday ? '✓ تم' : 'تحضير'}
           </button>
         </div>
 
         <div class="le-item">
           <div>
             <div class="le-item-t">🛵 طلب طعام سريع (Lieferando)</div>
-            <div class="le-item-d">حل طوارئ إذا الثلاجة فاضية · +42 شبع · +12 طاقة · +1 قنينة Pfand</div>
+            <div class="le-item-d">طوارئ إذا الثلاجة فاضية · +42 شبع · +1 قنينة Pfand</div>
           </div>
           <button type="button" class="le-btn le-btn-sec" id="le-delivery" ${money < 12 || isFull ? 'disabled' : ''}>
             ${isFull ? 'شبعان' : '12,00 €'}
@@ -707,11 +342,7 @@ export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } =
     card.querySelector('#le-close')?.addEventListener('click', finish);
 
     card.querySelector('#le-cook-home')?.addEventListener('click', () => {
-      if (getFridgeMeals() <= 0) return;
-      if ((needs.hunger ?? 80) > 88) {
-        render('😌 لست جائعاً الآن');
-        return;
-      }
+      if (getFridgeMeals() <= 0 || (needs.hunger ?? 80) > 88) return;
       addFridgeMeals(-1);
       needs.hunger = Math.min(100, (needs.hunger ?? 70) + 38);
       needs.energy = Math.min(100, (needs.energy ?? 80) + 14);
@@ -722,8 +353,7 @@ export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } =
       playEcoSfx('cook');
       onMealEaten();
       eventBus.emit('hud:refresh');
-      const rem = getFridgeMeals();
-      const msg = `🍳 طبخت وجبة بيتية مجانية! (المتبقي بالثلاجة: ${rem} وجبات)`;
+      const msg = `🍳 طبخت وجبة بيتية مجانية! (المتبقي بالثلاجة: ${getFridgeMeals()} وجبات)`;
       eventBus.emit('ui:toast', msg);
       render(msg);
     });
@@ -737,8 +367,9 @@ export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } =
       needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
 
       playEcoSfx('coffee');
+      onEspressoBrewed();
       eventBus.emit('hud:refresh');
-      const msg = '☕ إسبريسو طازج من ماكينتك! (+24 طاقة · +15 تركيز)';
+      const msg = '☕ إسبريسو طازج! (+24 طاقة · +15 تركيز)';
       eventBus.emit('ui:toast', msg);
       render(msg);
     });
@@ -759,7 +390,7 @@ export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } =
       playEcoSfx('cook');
       onMealEaten();
       eventBus.emit('hud:refresh');
-      const msg = '🛵 وصل طلب Lieferando (-12 € · +1 قنينة Pfand) — EDEKA أوفر المرة الجاية!';
+      const msg = '🛵 وصل طلب Lieferando (-12 € · +1 قنينة Pfand)';
       eventBus.emit('ui:toast', msg);
       render(msg);
     });
@@ -769,7 +400,11 @@ export function openFridgeModal({ onMealEaten = () => {}, onClose = () => {} } =
 }
 
 /* ============================================================================
- * 4. Non-Destructive Street Economy Enhancer (Hooks GermanStreetScene cleanly!)
+ * 3D Street Immersion Enhancer:
+ *  - Walk-in 3D EDEKA Supermarket (zero 2D popup!)
+ *  - Direct 3D in-hand Pfandautomat deposit (zero 2D popup!)
+ *  - 3D Held Items in hand (Coffee, Döner, Bottle, EDEKA Bag)
+ *  - PBR Environment Map reflections for Street & EDEKA
  * ============================================================================ */
 
 const SHOP_TX_LABELS = {
@@ -780,9 +415,104 @@ const SHOP_TX_LABELS = {
   cafe: '☕ Café am Markt'
 };
 
-export function enhanceStreetScene(street) {
+export function enhanceStreetScene(street, deps = {}) {
   if (!street || street._ecoEnhanced) return street;
   street._ecoEnhanced = true;
+
+  const { EdekaShopScene = null, HeldItemRig = null, applyVisualUpgrade = null } = deps;
+
+  let activeShop = null;
+  let activeShopVisual = null;
+  let pfandBusy = false;
+  let heldClearTimer = null;
+
+  // 1. Apply PBR Environment Map reflections & micro-bump to the street
+  const streetVisual =
+    applyVisualUpgrade && street._scene
+      ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
+      : null;
+
+  // 2. Attach 3D Held Item Rig directly to the street camera
+  const heldRig = HeldItemRig && street._camera ? new HeldItemRig(street._camera) : null;
+  let rigRaf = null;
+  let rigLast = performance.now();
+  let rigBob = 0;
+
+  if (heldRig) {
+    const tickRig = (now) => {
+      if (!street._active) return;
+      rigRaf = requestAnimationFrame(tickRig);
+      const dt = Math.min((now - rigLast) / 1000, 0.05);
+      rigLast = now;
+      const j = street._joyVec || { x: 0, y: 0 };
+      const moving = street.phase === 'street' && Math.hypot(j.x, j.y) > 0.12;
+      if (moving) rigBob += dt * 9.0;
+      else rigBob = 0;
+      heldRig.update(dt, { moving, bobTime: rigBob });
+    };
+    rigRaf = requestAnimationFrame(tickRig);
+  }
+
+  const holdTemporaryItem = (type, action = 'drink', clearAfterMs = 6500) => {
+    if (!heldRig) return;
+    clearTimeout(heldClearTimer);
+    heldRig.setItem(type);
+    if (action) heldRig.playAction(action, 0.72);
+    if (clearAfterMs > 0) {
+      heldClearTimer = setTimeout(() => {
+        if (heldRig.getItem() === type) heldRig.clear();
+      }, clearAfterMs);
+    }
+  };
+
+  // Direct 3D Pfandautomat deposit right on the street sidewalk!
+  const runStreet3DPfand = () => {
+    if (pfandBusy) return;
+    const count = getPfandCount();
+    if (count <= 0) {
+      playEcoSfx('warn');
+      street._toast?.('🍾 لا توجد قناني فارغة — اشترِ مشروباً من Späti أو EDEKA أولاً!');
+      return;
+    }
+
+    pfandBusy = true;
+    clearTimeout(heldClearTimer);
+    const prevHeld = heldRig?.getItem();
+    heldRig?.setItem('pfand');
+
+    const pulses = Math.min(count, 4);
+    for (let i = 0; i < pulses; i++) {
+      setTimeout(() => {
+        if (!street._active) return;
+        heldRig?.playAction('deposit', 0.34);
+        playEcoSfx('bottle');
+      }, i * 290);
+    }
+
+    setTimeout(() => {
+      if (!street._active) return;
+      const cash = roundEuro(count * 0.25);
+      addPfandBottles(-count);
+      const p = gameState.state.player;
+      p.money = roundEuro((p.money || 0) + cash);
+      ausbildungSystem.addTransaction(`♻️ Pfandbon الشارع (${count}×0,25 €)`, cash);
+
+      const c = ausbildungSystem.ensure();
+      const xpGain = Math.min(10, count * 2);
+      c.xp += xpGain;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
+
+      playEcoSfx('receipt');
+      if (prevHeld === 'edeka_bag') heldRig?.setItem('edeka_bag');
+      else heldRig?.clear();
+      pfandBusy = false;
+
+      street._updateHudStats?.();
+      eventBus.emit('hud:refresh');
+      street._toast?.(`♻️ أرجعت ${count} قناني واستلمت +${fmtEuro(cash)} € (+${xpGain} XP)!`);
+    }, pulses * 290 + 180);
+  };
 
   const origCheck = street._checkInteractables.bind(street);
   const origTrigger = street._triggerInteract.bind(street);
@@ -793,6 +523,7 @@ export function enhanceStreetScene(street) {
 
     if (
       this.phase !== 'street' ||
+      pfandBusy ||
       this._homeDoorEntering ||
       this._enteringDest ||
       this._busState === 'arrivedDest' ||
@@ -803,7 +534,7 @@ export function enhanceStreetScene(street) {
 
     const p = this._playerPos;
 
-    // 1. Live Pfandautomat hotspot right in front of the 3D machine at (-1.0, 5.5)
+    // 1. Live 3D Pfandautomat directly in front of the machine at (-1.0, 4.85)
     const distPfand = Math.hypot(p.x - (-1.0), p.z - 4.85);
     if (distPfand <= 2.15 && (!this._currentInteract || this._currentInteract.id === 'npcGreet')) {
       const cnt = getPfandCount();
@@ -812,67 +543,65 @@ export function enhanceStreetScene(street) {
         style: cnt > 0 ? 'success' : undefined,
         label: cnt > 0
           ? this._tr(
-              `♻️ ماكينة Pfand (إرجاع ${cnt} قنينة · +${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ Pfandautomat (${cnt} Flaschen · +${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ Pfand Machine (Return ${cnt} · +${fmtEuro(cnt * 0.25)} €)`
+              `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
+              `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
+              `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
             )
-          : this._tr('♻️ ماكينة Pfand (فحص القناني الفارغة)', '♻️ Pfandautomat (Leergut prüfen)', '♻️ Pfand Machine (Check Bottles)')
+          : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)')
       });
       return;
     }
 
-    // 2. Upgrade EDEKA prompt to interactive supermarket
+    // 2. Walk-in 3D EDEKA Supermarket entrance prompt
     if (this._currentInteract?.id === 'edeka') {
       this._setInteractButton({
         ...this._currentInteract,
         style: 'success',
         label: this._tr(
-          `🛒 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-          `🛒 EDEKA Supermarkt (Kühlschrank: ${getFridgeMeals()})`,
-          `🛒 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
+          `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
+          `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
+          `🚪 Enter 3D EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
         )
       });
     }
   };
 
   street._triggerInteract = function (target) {
-    if (!target || this._homeDoorEntering || this._enteringDest) return;
+    if (!target || pfandBusy || this._homeDoorEntering || this._enteringDest) return;
 
     if (target.id === 'pfandautomat') {
-      this.phase = 'modal';
-      this._joyVec = { x: 0, y: 0 };
-      this._setHandsVisible(false);
-      this._setInteractButton(null);
-      openPfandModal({
-        onToast: (m) => this._toast(m),
-        onClose: () => {
-          if (!this._active) return;
-          this.phase = 'street';
-          this._setHandsVisible(true);
-          this._updateHudStats();
-        }
-      });
+      runStreet3DPfand();
       return;
     }
 
-    if (target.id === 'edeka') {
+    if (target.id === 'edeka' && EdekaShopScene) {
       this.phase = 'modal';
       this._joyVec = { x: 0, y: 0 };
-      this._setHandsVisible(false);
+      this._setHandsVisible?.(false);
       this._setInteractButton(null);
-      openEdekaModal({
-        onToast: (m) => this._toast(m),
-        onClose: () => {
+
+      activeShop = new EdekaShopScene({
+        onExit: ({ bought = false } = {}) => {
+          activeShopVisual?.dispose?.();
+          activeShopVisual = null;
+          activeShop = null;
           if (!this._active) return;
           this.phase = 'street';
-          this._setHandsVisible(true);
-          this._updateHudStats();
+          this._setHandsVisible?.(true);
+          this._updateHudStats?.();
+          if (bought) {
+            holdTemporaryItem('edeka_bag', 'raise', 0);
+            this._toast?.('🛍️ معك كيس EDEKA — ارجع لشقتك لتطبخ من الثلاجة!');
+          }
         }
       });
+
+      if (applyVisualUpgrade && activeShop._scene) {
+        activeShopVisual = applyVisualUpgrade(activeShop._scene, activeShop._renderer || null, { preset: 'shop' });
+      }
       return;
     }
 
-    // Automatically record all street shop expenses in the unified smartphone bank statement
     const beforeMoney = roundEuro(gameState.state.player?.money || 0);
     origTrigger(target);
     const afterMoney = roundEuro(gameState.state.player?.money || 0);
@@ -881,10 +610,34 @@ export function enhanceStreetScene(street) {
     if (diff !== 0 && SHOP_TX_LABELS[target.id]) {
       ausbildungSystem.addTransaction(SHOP_TX_LABELS[target.id], diff);
       eventBus.emit('hud:refresh');
+
+      // Show purchased item directly in player's 3D hand!
+      if (target.id === 'bakery' || target.id === 'cafe') {
+        holdTemporaryItem('coffee', 'drink', 7000);
+      } else if (target.id === 'doener') {
+        holdTemporaryItem('doener', 'drink', 7000);
+      } else if (target.id === 'spaeti') {
+        holdTemporaryItem('pfand', 'drink', 5500);
+      }
     }
   };
 
   street.destroy = function () {
+    clearTimeout(heldClearTimer);
+    if (rigRaf) {
+      cancelAnimationFrame(rigRaf);
+      rigRaf = null;
+    }
+    if (activeShopVisual) {
+      activeShopVisual.dispose();
+      activeShopVisual = null;
+    }
+    if (activeShop) {
+      activeShop.destroy();
+      activeShop = null;
+    }
+    heldRig?.dispose();
+    streetVisual?.dispose();
     closeLifeEconomyModals();
     origDestroy();
   };
