@@ -1,6 +1,7 @@
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from './TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { dailyEventsSystem } from './DailyEventsSystem.js';
 
 export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
 
@@ -70,41 +71,79 @@ export function createDefaultCareer() {
     berichtsheftWeek: 0,
     lastFreelanceDay: 0,
     upgrades: [],
+    seenEvents: [],
     transactions: [
       { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
     ],
     messages: [
       {
         id: 'init_chef',
-        from: 'Herr Schneider (TechNova IT)',
+        from: '🏢 Herr Schneider (TechNova IT)',
         text: 'أهلاً بك في فترة التجربة (Probezeit)! دوام الشركة: ثلاثاء، خميس، جمعة — والمدرسة: إثنين وأربعاء. لا تنسَ تسليم Berichtsheft كل جمعة.',
         day: 1,
         answered: false,
         choices: [
-          { label: 'حاضر Herr Schneider، رح ألتزم بالكامل (+5 ثقة)', trust: 5, mood: 4, money: 0 },
-          { label: 'تمام، رح حاول ألحّق (+2 ثقة)', trust: 2, mood: 0, money: 0 }
+          {
+            label: 'حاضر Herr Schneider، رح ألتزم بالكامل (+5 ثقة)',
+            trust: 5,
+            mood: 4,
+            money: 0,
+            resultText: '👍 Herr Schneider: "Sehr gut! بالتوفيق بأول أسبوع."'
+          },
+          {
+            label: 'تمام، رح حاول ألحّق (+2 ثقة)',
+            trust: 2,
+            mood: 0,
+            money: 0,
+            resultText: '📩 تم تأكيد استلام جدول الدوام.'
+          }
         ]
       },
       {
         id: 'init_mama',
-        from: 'Mama',
+        from: '❤️ Mama',
         text: 'الله يوفّقك بأول أسبوع أوسبيلدونغ يا ابني! انتبه لأكلك وصحّتك ووفّر شوية من الراتب.',
         day: 1,
         answered: false,
         choices: [
-          { label: 'لا تقلقي يا أمي، عم أطبخ وأوفّر (+8 مزاج)', trust: 0, mood: 8, money: 0 },
-          { label: 'بعتلك هدية بسيطة (-15 €، +14 مزاج)', trust: 0, mood: 14, money: -15 }
+          {
+            label: 'لا تقلقي يا أمي، عم أطبخ وأوفّر (+8 مزاج)',
+            trust: 0,
+            mood: 8,
+            money: 0,
+            resultText: '❤️ الله يرضى عليك يا ابني ويفتحها بوشك!'
+          },
+          {
+            label: 'بعتلك هدية بسيطة (-15 €، +14 مزاج)',
+            trust: 0,
+            mood: 14,
+            money: -15,
+            resultText: '❤️ وصلت الهدية وفرحت أمك كتير!'
+          }
         ]
       },
       {
         id: 'init_lukas',
-        from: 'Lukas (Azubi-Kollege)',
+        from: '💻 Lukas (Azubi-Kollege)',
         text: 'عندي مشروع صغير بـ C++، إذا بتساعدني شوي فيه بشاركك المكافأة!',
         day: 1,
         answered: false,
         choices: [
-          { label: 'يلا! مساعدة سريعة (+25 €، +15 XP)', trust: 2, mood: 4, money: 25, xp: 15 },
-          { label: 'مشغول هلق، المرة الجاية', trust: 0, mood: 0, money: 0 }
+          {
+            label: 'يلا! مساعدة سريعة (+25 €، +15 XP)',
+            trust: 2,
+            mood: 4,
+            money: 25,
+            xp: 15,
+            resultText: '💻 خلّصتوا التمرين سوا ونزلتلك حصّتك (+25 € · +15 XP)!'
+          },
+          {
+            label: 'مشغول هلق، المرة الجاية',
+            trust: 0,
+            mood: 0,
+            money: 0,
+            resultText: '👍 Lukas: "Kein Problem، المرة الجاية!"'
+          }
         ]
       }
     ]
@@ -146,12 +185,17 @@ class AusbildungSystem {
         ...def,
         ...st.career,
         upgrades: Array.isArray(st.career.upgrades) ? st.career.upgrades : [],
+        seenEvents: Array.isArray(st.career.seenEvents) ? st.career.seenEvents : [],
         transactions: Array.isArray(st.career.transactions) ? st.career.transactions : def.transactions,
         messages: Array.isArray(st.career.messages) && st.career.messages.length ? st.career.messages : def.messages
       };
     }
 
-    // Sync legacy meta.ausbildungXp if present
+    // Ensure fridgeMeals starts with a couple of starter meals for Step 2 integration
+    if (st.player && !Number.isFinite(Number(st.player.fridgeMeals))) {
+      st.player.fridgeMeals = 2;
+    }
+
     const legacyXp = Number(st.meta?.ausbildungXp) || 0;
     if (legacyXp > st.career.xp) {
       st.career.xp = legacyXp;
@@ -280,7 +324,7 @@ class AusbildungSystem {
       totalBills,
       net,
       daysUntilPayday,
-      overdueBills: c.overdueBills || 0
+      overdueBills: Math.round((c.overdueBills || 0) * 100) / 100
     };
   }
 
@@ -292,7 +336,7 @@ class AusbildungSystem {
       title,
       amount: Math.round(amount * 100) / 100
     });
-    if (c.transactions.length > 14) c.transactions.length = 14;
+    if (c.transactions.length > 16) c.transactions.length = 16;
   }
 
   pushMessage(msg) {
@@ -304,7 +348,7 @@ class AusbildungSystem {
       answered: false,
       ...msg
     });
-    if (c.messages.length > 18) c.messages.length = 18;
+    if (c.messages.length > 20) c.messages.length = 20;
     eventBus.emit('phone:badge');
   }
 
@@ -425,7 +469,7 @@ class AusbildungSystem {
 
   payOverdueBills() {
     const c = this.ensure();
-    const due = c.overdueBills || 0;
+    const due = Math.round((c.overdueBills || 0) * 100) / 100;
     if (due <= 0) return { ok: false, msg: 'لا توجد فواتير متأخرة' };
     const p = gameState.state.player;
     if ((p.money || 0) < due) {
@@ -440,18 +484,41 @@ class AusbildungSystem {
     return { ok: true, msg: `✅ تم تسديد المتأخرات (-${due} €)` };
   }
 
+  _addPfandBottles(qty) {
+    const p = gameState.state.player;
+    if (!p || !qty) return;
+    if (!Array.isArray(p.inventory)) p.inventory = [];
+    const existing = p.inventory.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
+    if (existing) {
+      existing.qty += qty;
+    } else {
+      p.inventory.push({ id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty });
+    }
+  }
+
   answerMessage(msgId, choiceIdx) {
     const c = this.ensure();
     const msg = c.messages.find((m) => m.id === msgId);
     const ch = msg?.choices?.[choiceIdx];
     if (!msg || !ch || msg.answered) return null;
 
-    msg.answered = true;
     const p = gameState.state.player;
+    const curMoney = Number(p.money) || 0;
+
+    // Protect player from selecting an unaffordable optional expense
+    if (ch.money && ch.money < 0 && !ch.allowDebt && curMoney < Math.abs(ch.money)) {
+      eventBus.emit('ui:toast', `💸 رصيدك لا يكفي لهذا الخيار (تحتاج ${Math.abs(ch.money)} €)`);
+      return null;
+    }
+
+    msg.answered = true;
 
     if (ch.money) {
-      p.money = Math.round(((p.money || 0) + ch.money) * 100) / 100;
-      this.addTransaction(`📩 ${msg.from}`, ch.money);
+      p.money = Math.round((curMoney + ch.money) * 100) / 100;
+      this.addTransaction(msg.from, ch.money);
+    }
+    if (ch.addOverdue) {
+      c.overdueBills = Math.round(((c.overdueBills || 0) + ch.addOverdue) * 100) / 100;
     }
     if (ch.trust) {
       c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
@@ -460,8 +527,36 @@ class AusbildungSystem {
       c.xp += ch.xp;
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
     }
-    if (ch.mood && p.needs) {
-      p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 75) + ch.mood));
+    if (ch.addPfand) {
+      this._addPfandBottles(ch.addPfand);
+    }
+    if (ch.addMeals) {
+      p.fridgeMeals = (Number(p.fridgeMeals) || 0) + ch.addMeals;
+    }
+    if (ch.excuseToday) {
+      const today = Number(gameState.state.time?.day) || 1;
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      meta.workedDay = today;
+      meta.excusedDay = today;
+    }
+
+    if (p.needs) {
+      const clamp = (val, delta) => Math.max(0, Math.min(100, (val ?? 70) + delta));
+      if (ch.mood) p.needs.mood = clamp(p.needs.mood, ch.mood);
+      if (ch.energy) p.needs.energy = clamp(p.needs.energy, ch.energy);
+      if (ch.hunger) p.needs.hunger = clamp(p.needs.hunger, ch.hunger);
+      if (ch.stress) p.needs.stress = clamp(p.needs.stress, ch.stress);
+      if (ch.focus) p.needs.focus = clamp(p.needs.focus, ch.focus);
+      if (ch.hygiene) p.needs.hygiene = clamp(p.needs.hygiene, ch.hygiene);
+    }
+
+    if (ch.advanceMins) {
+      timeSystem.advanceMinutes(ch.advanceMins);
+    }
+
+    if (ch.resultText) {
+      msg.outcome = ch.resultText;
+      setTimeout(() => eventBus.emit('ui:toast', ch.resultText), 60);
     }
 
     eventBus.emit('hud:refresh');
@@ -496,7 +591,6 @@ class AusbildungSystem {
     const label = isWork ? '🏢 بدل دوام TechNova IT' : '🏫 مكافأة حصة Berufsschule';
     this.addTransaction(label, earnedMoney);
 
-    // Espresso machine cuts shift fatigue by 25%
     const fatigueFactor = this.hasUpgrade('espresso') ? 0.75 : 1.0;
     const needs = p.needs;
     if (needs) {
@@ -527,11 +621,23 @@ class AusbildungSystem {
       if (!sched.isWeekend && meta.workedDay !== finishedDay) {
         c.trust = Math.max(0, c.trust - 7);
         this.pushMessage({
-          from: 'Herr Schneider (TechNova IT)',
+          from: '🏢 Herr Schneider (TechNova IT)',
           text: `غياب غير مبرّر يوم ${sched.dayNameAr}! الالتزام بالدوام ضروري لتجاوز فترة التجربة.`,
           choices: [
-            { label: 'أعتذر، لن يتكرر (+2 ثقة)', trust: 2, mood: -4, money: 0 },
-            { label: 'كنت مريضاً (Krankmeldung)', trust: 0, mood: -2, money: 0 }
+            {
+              label: 'أعتذر، لن يتكرر (+2 ثقة)',
+              trust: 2,
+              mood: -4,
+              money: 0,
+              resultText: '📩 Herr Schneider قبل اعتذارك — انتبه للأيام الجاية!'
+            },
+            {
+              label: 'كنت مريضاً ونسيت أبعث الـ AU',
+              trust: 0,
+              mood: -2,
+              money: 0,
+              resultText: '📌 تذكير: المرة الجاية ابعت إجازة مرضية من الهاتف قبل الدوام.'
+            }
           ]
         });
         if (c.trust <= 30 && c.warnings < 3) {
@@ -545,15 +651,21 @@ class AusbildungSystem {
       if (sched.isFriday && c.berichtsheftWeek < finishedWeek) {
         c.trust = Math.max(0, c.trust - 9);
         this.pushMessage({
-          from: 'Herr Schneider (Berichtsheft)',
+          from: '📝 Herr Schneider (Berichtsheft)',
           text: 'انتهى يوم الجمعة ولم يصلني تقرير الـ Berichtsheft الأسبوعي! افتح الهاتف وسلّمه بانتظام.',
           choices: [
-            { label: 'سألتزم به الأسبوع القادم (-4 مزاج)', trust: 1, mood: -4, money: 0 }
+            {
+              label: 'سألتزم به الأسبوع القادم (-4 مزاج)',
+              trust: 1,
+              mood: -4,
+              money: 0,
+              resultText: '📝 سجّلت تذكير لنفسك لتسليم التقرير مبكراً.'
+            }
           ]
         });
       }
 
-      // 3. Monthly Payday & Bills every CYCLE_DAYS (end of day 7, 14, 21...)
+      // 3. Monthly Payday & Bills every CYCLE_DAYS
       if (finishedDay % CYCLE_DAYS === 0) {
         const bills = this.getMonthlyBillSummary();
         p.money = Math.round(((p.money || 0) + bills.salary) * 100) / 100;
@@ -563,47 +675,81 @@ class AusbildungSystem {
           p.money = Math.round((p.money - bills.totalBills) * 100) / 100;
           this.addTransaction('🏠 فواتير الشهر (إيجار + تذكرة + إنترنت)', -bills.totalBills);
           this.pushMessage({
-            from: 'TechNova & Vermieter',
+            from: '💶 TechNova & Vermieter',
             text: `تم تحويل راتبك (+${bills.salary} €) وخصم الإيجار والفواتير (-${bills.totalBills} €). الصافي: +${bills.net} €!`,
             choices: [
-              { label: 'ممتاز! (+6 مزاج)', trust: 0, mood: 6, money: 0 }
+              {
+                label: 'ممتاز! (+6 مزاج)',
+                trust: 0,
+                mood: 6,
+                money: 0,
+                resultText: `💶 تم تحديث رصيدك البنكي — صافي الشهر +${bills.net} €!`
+              }
             ]
           });
         } else {
-          c.overdueBills = (c.overdueBills || 0) + bills.totalBills;
+          c.overdueBills = Math.round(((c.overdueBills || 0) + bills.totalBills) * 100) / 100;
           this.pushMessage({
-            from: 'Vermieter (Haus Nr. 14)',
+            from: '🏠 Vermieter (Haus Nr. 14)',
             text: `تنبيه: لم يكفِ رصيدك لخصم فواتير الشهر (${bills.totalBills} €). يرجى التسديد من تبويب الميزانية.`,
             choices: [
-              { label: 'سأسدّدها قريباً (-6 مزاج)', trust: 0, mood: -6, money: 0 }
+              {
+                label: 'سأسدّدها قريباً (-6 مزاج)',
+                trust: 0,
+                mood: -6,
+                money: 0,
+                resultText: '⚠️ افتح تبويب الميزانية فور توفر الرصيد لتسديد المتأخرات.'
+              }
             ]
           });
         }
 
-        // Advance Ausbildung month & check Probezeit milestone
         c.monthCount += 1;
         if (c.monthCount === 2) {
           if (c.trust >= 50) {
             this.pushMessage({
-              from: 'Herr Schneider (Probezeit)',
-              text: '🎉 مبروك! أداؤك ممتاز وتجاوزت فترة التجربة بنجاح — أهلاً بك رسمياً في السنة الأولى!',
+              from: '🎉 Herr Schneider (Probezeit)',
+              text: 'مبروك! أداؤك ممتاز وتجاوزت فترة التجربة بنجاح — أهلاً بك رسمياً في السنة الأولى!',
               choices: [
-                { label: 'شكراً جزيلاً! (+12 مزاج · +50 € مكافأة)', trust: 5, mood: 12, money: 50 }
+                {
+                  label: 'شكراً جزيلاً! (+12 مزاج · +50 € مكافأة)',
+                  trust: 5,
+                  mood: 12,
+                  money: 50,
+                  resultText: '🎓 مبروك تجاوز الـ Probezeit ونزلت مكافأة +50 €!'
+                }
               ]
             });
           } else {
             c.warnings = Math.min(3, c.warnings + 1);
             this.pushMessage({
-              from: 'Herr Schneider (Probezeit)',
-              text: '⚠️ ثقة الشركة بك منخفضة بنهاية فترة التجربة! حسّن التزامك ودفتر التقارير حتى لا تخسر التدريب.',
+              from: '⚠️ Herr Schneider (Probezeit)',
+              text: 'ثقة الشركة بك منخفضة بنهاية فترة التجربة! حسّن التزامك ودفتر التقارير حتى لا تخسر التدريب.',
               choices: [
-                { label: 'سأثبت نفسي هذا الشهر', trust: 3, mood: -5, money: 0 }
+                {
+                  label: 'سأثبت نفسي هذا الشهر',
+                  trust: 3,
+                  mood: -5,
+                  money: 0,
+                  resultText: '💪 بداية جديدة — التزم بالدوام والـ Berichtsheft!'
+                }
               ]
             });
           }
         }
       }
     }
+
+    // 4. Generate 1–2 fresh contextual German daily life events for the new morning!
+    const today = this.getTodaySchedule(newDay);
+    const freshEvents = dailyEventsSystem.generateForDay({
+      day: newDay,
+      sched: today,
+      state: gameState.state,
+      career: c,
+      hasUpgrade: (id) => this.hasUpgrade(id)
+    });
+    freshEvents.forEach((ev) => this.pushMessage(ev));
 
     // Refresh daily routine tasks for the new morning
     meta.dailyTasks = {
@@ -615,8 +761,8 @@ class AusbildungSystem {
       sleep: false
     };
 
-    const today = this.getTodaySchedule(newDay);
-    eventBus.emit('ui:toast', `📅 ${today.dayNameAr} (اليوم ${newDay}) — ${today.labelAr}`);
+    const evHint = freshEvents.length ? ' · 📩 رسالة جديدة!' : '';
+    eventBus.emit('ui:toast', `📅 ${today.dayNameAr} (اليوم ${newDay}) — ${today.labelAr}${evHint}`);
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
   }
