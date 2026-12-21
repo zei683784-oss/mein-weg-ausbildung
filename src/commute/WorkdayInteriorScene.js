@@ -6,12 +6,13 @@ import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
+import { openWorkdayMiniGame, getStationTaskMeta } from './WorkdayMiniGames.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.5;
 const ROOM_MIN_Z = -7.5;
 const ROOM_MAX_Z = 6.0;
-const ROOM_H = 3.15;
+const ROOM_H = 3.25;
 const DOOR_Z = 5.95;
 
 export class WorkdayInteriorScene {
@@ -29,8 +30,14 @@ export class WorkdayInteriorScene {
     this._npcs = [];
     this._rackLeds = [];
     this._stations = {};
-    this._completedStations = new Set();
     this._bonusUsed = false;
+
+    // Live 3D station visual hooks (updated by mini-games!)
+    this._weberScreenMesh = null;
+    this._weberFixedMat = null;
+    this._serverAlarmLight = null;
+    this._serverAlarmMat = null;
+    this._serverHasError = false;
 
     this._step = 0;
     this._score = 0;
@@ -44,7 +51,7 @@ export class WorkdayInteriorScene {
 
     this._slideDoorL = null;
     this._slideDoorR = null;
-    this._doorOpen = 0.85; // Starts opening smoothly as you walk in from street
+    this._doorOpen = 0.85;
     this._beaconGroup = null;
     this._beaconRingMat = null;
     this._beaconBeamMat = null;
@@ -93,26 +100,33 @@ export class WorkdayInteriorScene {
 
   _skyHex() {
     const h = timeSystem.getNormalizedDayTime() * 24;
-    if (h >= 6 && h < 10) return '#c7e2f7';
-    if (h >= 10 && h < 17) return '#93c5fd';
-    if (h >= 17 && h < 20.2) return '#f5b07c';
-    return '#0f172a';
+    if (h >= 6 && h < 10) return '#cfe7fb';
+    if (h >= 10 && h < 17) return '#a5d2fe';
+    if (h >= 17 && h < 20.2) return '#f5b887';
+    return '#131d36';
   }
 
   _assignTaskStations() {
     const pool = this.destination === 'work'
-      ? ['weber', 'manager', 'server', 'azubi']
+      ? ['weber', 'server', 'azubi', 'manager']
       : ['netLab', 'studentDesk', 'teacher'];
     const used = new Set();
+    const count = Math.max(3, this.tasks.length || 3);
 
-    this._taskQueue = this.tasks.map((task, idx) => {
+    this._taskQueue = [];
+    for (let idx = 0; idx < count; idx++) {
+      const task = this.tasks[idx] || {};
       let st = task.station && pool.includes(task.station) ? task.station : pool[idx % pool.length];
       if (used.has(st)) {
         st = pool.find((p) => !used.has(p)) || st;
       }
       used.add(st);
-      return { task, stationId: st };
-    });
+      this._taskQueue.push({ task, stationId: st });
+    }
+
+    this._serverHasError =
+      this.destination === 'work' &&
+      this._taskQueue.some((t) => t.stationId === 'server');
   }
 
   _ensureAudio() {
@@ -149,30 +163,30 @@ export class WorkdayInteriorScene {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = 'triangle';
-        osc.frequency.setValueAtTime(115, now);
-        osc.frequency.exponentialRampToValueAtTime(68, now + 0.06);
-        g.gain.setValueAtTime(0.032, now);
+        osc.frequency.setValueAtTime(118, now);
+        osc.frequency.exponentialRampToValueAtTime(70, now + 0.06);
+        g.gain.setValueAtTime(0.03, now);
         g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
         osc.connect(g).connect(ctx.destination);
         osc.start(now);
         osc.stop(now + 0.09);
       } else if (type === 'ok') {
-        tone(523.25, 0.12, 0.09, 'triangle', 0);
-        tone(659.25, 0.12, 0.09, 'triangle', 0.09);
-        tone(783.99, 0.22, 0.1, 'triangle', 0.18);
+        tone(523.25, 0.11, 0.09, 'triangle', 0);
+        tone(659.25, 0.11, 0.09, 'triangle', 0.08);
+        tone(783.99, 0.2, 0.1, 'triangle', 0.16);
       } else if (type === 'wrong') {
-        tone(220, 0.16, 0.09, 'sawtooth', 0);
-        tone(175, 0.22, 0.08, 'sawtooth', 0.12);
+        tone(220, 0.14, 0.09, 'sawtooth', 0);
+        tone(175, 0.2, 0.08, 'sawtooth', 0.11);
       } else if (type === 'coffee') {
         tone(620, 0.08, 0.06, 'sine', 0);
         tone(840, 0.14, 0.07, 'sine', 0.09);
       } else if (type === 'done') {
-        tone(523.25, 0.14, 0.1, 'triangle', 0);
-        tone(659.25, 0.14, 0.1, 'triangle', 0.11);
-        tone(783.99, 0.14, 0.1, 'triangle', 0.22);
-        tone(1046.5, 0.3, 0.11, 'triangle', 0.33);
+        tone(523.25, 0.13, 0.1, 'triangle', 0);
+        tone(659.25, 0.13, 0.1, 'triangle', 0.1);
+        tone(783.99, 0.13, 0.1, 'triangle', 0.2);
+        tone(1046.5, 0.28, 0.11, 'triangle', 0.3);
       } else if (type === 'door') {
-        const len = Math.floor(ctx.sampleRate * 0.35);
+        const len = Math.floor(ctx.sampleRate * 0.32);
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
         const data = buf.getChannelData(0);
         for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
@@ -180,10 +194,10 @@ export class WorkdayInteriorScene {
         src.buffer = buf;
         const filt = ctx.createBiquadFilter();
         filt.type = 'bandpass';
-        filt.frequency.value = 1650;
+        filt.frequency.value = 1700;
         const g = ctx.createGain();
-        g.gain.setValueAtTime(0.055, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+        g.gain.setValueAtTime(0.05, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
         src.connect(filt).connect(g).connect(ctx.destination);
         src.start(now);
       }
@@ -199,6 +213,12 @@ export class WorkdayInteriorScene {
 
   _mat(opts) {
     const m = new THREE.MeshStandardMaterial(opts);
+    this._materials.add(m);
+    return m;
+  }
+
+  _basicMat(opts) {
+    const m = new THREE.MeshBasicMaterial(opts);
     this._materials.add(m);
     return m;
   }
@@ -238,7 +258,7 @@ export class WorkdayInteriorScene {
     s.textContent = `
       .wi-root {
         position: fixed; inset: 0; z-index: 9550;
-        background: #0b1220; overflow: hidden;
+        background: #0f172a; overflow: hidden;
         pointer-events: auto !important;
         user-select: none; -webkit-user-select: none;
         touch-action: none;
@@ -281,7 +301,7 @@ export class WorkdayInteriorScene {
       .wi-crosshair {
         position: absolute; top: 50%; left: 50%;
         width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
-        border-radius: 50%; background: rgba(255, 255, 255, 0.82);
+        border-radius: 50%; background: rgba(255, 255, 255, 0.84);
         box-shadow: 0 0 6px rgba(0, 0, 0, 0.65);
         z-index: 4; pointer-events: none;
       }
@@ -304,7 +324,7 @@ export class WorkdayInteriorScene {
         bottom: calc(18px + env(safe-area-inset-bottom, 0px));
         width: 118px; height: 118px; border-radius: 50%;
         background: rgba(15, 23, 42, 0.42);
-        border: 2px solid rgba(255, 255, 255, 0.22);
+        border: 2px solid rgba(255, 255, 255, 0.24);
         z-index: 6; display: flex; align-items: center; justify-content: center;
         pointer-events: auto !important; touch-action: none;
       }
@@ -326,7 +346,7 @@ export class WorkdayInteriorScene {
         display: none;
         background: linear-gradient(135deg, #38bdf8, #0284c7);
         color: #020617;
-        border: 2px solid rgba(255, 255, 255, 0.7);
+        border: 2px solid rgba(255, 255, 255, 0.75);
         padding: 12px 18px; border-radius: 14px;
         font-size: 0.87rem; font-weight: 800;
         box-shadow: 0 8px 24px rgba(14, 165, 233, 0.45);
@@ -346,44 +366,20 @@ export class WorkdayInteriorScene {
 
       .wi-modal {
         position: absolute; inset: 0; z-index: 15;
-        background: rgba(2, 6, 23, 0.62);
+        background: rgba(2, 6, 23, 0.66);
         backdrop-filter: blur(8px);
         display: none; align-items: center; justify-content: center;
-        padding: 16px; pointer-events: auto !important;
+        padding: 14px; pointer-events: auto !important;
       }
       .wi-modal.open { display: flex; }
       .wi-card {
-        width: min(500px, 95vw);
+        width: min(520px, 96vw);
+        max-height: 90dvh; overflow-y: auto;
         background: linear-gradient(155deg, #0f172a 0%, #17253f 100%);
-        border: 1px solid rgba(56, 189, 248, 0.42);
-        border-radius: 20px; padding: 18px 20px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        border-radius: 20px; padding: 16px 18px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
       }
-      .wi-card-head {
-        display: flex; justify-content: space-between; align-items: center; gap: 8px;
-        margin-bottom: 10px;
-      }
-      .wi-badge {
-        font-size: 0.72rem; font-weight: 800; padding: 4px 10px; border-radius: 999px;
-        background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.42);
-        color: #7dd3fc; white-space: nowrap;
-      }
-      .wi-q-box {
-        background: rgba(2, 6, 23, 0.56); border: 1px solid rgba(148, 163, 184, 0.22);
-        border-radius: 14px; padding: 13px; margin-bottom: 12px;
-      }
-      .wi-q-sub { font-size: 0.75rem; font-weight: 700; color: #38bdf8; margin-bottom: 5px; }
-      .wi-q-txt { font-size: 0.91rem; font-weight: 700; line-height: 1.45; color: #f8fafc; }
-      .wi-opts { display: flex; flex-direction: column; gap: 8px; }
-      .wi-opt {
-        width: 100%; text-align: start; background: rgba(30, 41, 59, 0.85);
-        border: 1px solid rgba(148, 163, 184, 0.28); color: #f8fafc;
-        padding: 11px 14px; border-radius: 12px; font-size: 0.85rem; font-weight: 700;
-        cursor: pointer; pointer-events: auto !important;
-        transition: all 0.15s ease;
-      }
-      .wi-opt.correct { background: rgba(22, 163, 74, 0.35); border-color: #4ade80; color: #dcfce7; }
-      .wi-opt.wrong { background: rgba(220, 38, 38, 0.35); border-color: #f87171; color: #fee2e2; }
     `;
     document.head.appendChild(s);
   }
@@ -391,9 +387,7 @@ export class WorkdayInteriorScene {
   _mount() {
     this._injectStyles();
     const isRtl = this._lang() === 'ar';
-    const roomChip = this.destination === 'work'
-      ? '🏢 TechNova IT'
-      : '🏫 R204 · IT';
+    const roomChip = this.destination === 'work' ? '🏢 TechNova IT' : '🏫 R204 · IT';
 
     this.root = document.createElement('div');
     this.root.className = 'wi-root';
@@ -436,15 +430,15 @@ export class WorkdayInteriorScene {
       if (!this._active) return;
       if (this.destination === 'work') {
         this._toast(this._tr(
-          '🏢 أهلاً بك في TechNova IT — اتبع الدائرة الزرقاء لتبدأ مهامك!',
+          '🏢 أهلاً بك في TechNova IT — اتبع الإشارة الضوئية لأول مهمة عملية!',
           '🏢 Willkommen bei TechNova IT — folge der blauen Markierung!',
-          '🏢 Welcome to TechNova IT — follow the glowing floor ring!'
+          '🏢 Welcome to TechNova IT — follow the glowing marker!'
         ));
       } else {
         this._toast(this._tr(
-          '🏫 أهلاً بك في المدرسة المهنية — اتبع الدائرة الزرقاء لأول حصة!',
-          '🏫 Willkommen in der Berufsschule — folge der blauen Markierung!',
-          '🏫 Welcome to Berufsschule IT — follow the glowing floor ring!'
+          '🏫 أهلاً بك في المدرسة المهنية — اتبع الإشارة الضوئية لبدء الحصة!',
+          '🏫 Willkommen in der Berufsschule — folge der Markierung!',
+          '🏫 Welcome to Berufsschule IT — follow the glowing marker!'
         ));
       }
     }, 350);
@@ -475,9 +469,9 @@ export class WorkdayInteriorScene {
     const skyHex = this._skyHex();
     this._scene = new THREE.Scene();
     this._scene.background = new THREE.Color(skyHex);
-    this._scene.fog = new THREE.Fog(skyHex, 20, 44);
+    this._scene.fog = new THREE.Fog('#e6eef7', 22, 48);
 
-    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 52);
+    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 55);
     this._camera.rotation.order = 'YXZ';
     this._scene.add(this._camera);
 
@@ -486,7 +480,7 @@ export class WorkdayInteriorScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.08;
+    this._renderer.toneMappingExposure = 1.12;
     wrap.appendChild(this._renderer.domElement);
 
     const camBefore = new Set(this._camera.children);
@@ -505,10 +499,16 @@ export class WorkdayInteriorScene {
       this._handsPivot = pivot;
     }
 
-    const hemi = new THREE.HemisphereLight('#f0f9ff', '#475569', 0.95);
-    const dir = new THREE.DirectionalLight('#fffbeb', 0.85);
-    dir.position.set(4, 9, 5);
-    this._scene.add(hemi, dir);
+    // Crisp, bright modern German interior lighting (eliminates gloomy dark ceiling!)
+    const amb = new THREE.AmbientLight('#f8fafc', 0.62);
+    const hemi = new THREE.HemisphereLight('#ffffff', '#cbd5e1', 0.78);
+    const sun = new THREE.DirectionalLight('#fff8eb', 0.82);
+    sun.position.set(-7, 8, 3);
+    const fill = new THREE.PointLight('#f0f9ff', 0.72, 18, 1.4);
+    fill.position.set(0, ROOM_H - 0.45, 0.6);
+    const frontFill = new THREE.PointLight('#fffbeb', 0.52, 14, 1.5);
+    frontFill.position.set(2.5, ROOM_H - 0.5, 3.8);
+    this._scene.add(amb, hemi, sun, fill, frontFill);
 
     this._world = new THREE.Group();
     this._scene.add(this._world);
@@ -522,21 +522,90 @@ export class WorkdayInteriorScene {
     this._buildGuidanceBeacon();
   }
 
+  /* ---------------- Architectural Textures ---------------- */
+
+  _makeCeilingTileTex() {
+    return this._canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#f3f6fa';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#cbd5e1';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(w / 2, 0); g.lineTo(w / 2, h);
+      g.moveTo(0, h / 2); g.lineTo(w, h / 2);
+      g.stroke();
+      g.fillStyle = 'rgba(148, 163, 184, 0.14)';
+      for (let i = 0; i < 160; i++) {
+        g.fillRect((i * 37) % w, (i * 71) % h, 2, 2);
+      }
+    }, 6, 6);
+  }
+
+  _makeWindowViewTex() {
+    return this._canvasTex(384, 256, (g, w, h) => {
+      const sky = g.createLinearGradient(0, 0, 0, h * 0.7);
+      sky.addColorStop(0, '#7dd3fc');
+      sky.addColorStop(1, '#e0f2fe');
+      g.fillStyle = sky;
+      g.fillRect(0, 0, w, h);
+
+      // Soft clouds
+      g.fillStyle = 'rgba(255,255,255,0.75)';
+      g.beginPath();
+      g.ellipse(85, 58, 48, 18, 0, 0, Math.PI * 2);
+      g.ellipse(275, 44, 62, 20, 0, 0, Math.PI * 2);
+      g.fill();
+
+      // Distant German street buildings
+      const bCols = ['#d6c7b2', '#cbd5e1', '#e2c9a6', '#b8c4d0'];
+      for (let i = 0; i < 4; i++) {
+        const bx = i * 96 + 4;
+        const bh = 95 + (i % 2) * 28;
+        g.fillStyle = bCols[i];
+        g.fillRect(bx, h - bh, 88, bh);
+        g.fillStyle = '#9a3412';
+        g.fillRect(bx - 2, h - bh - 12, 92, 14);
+        g.fillStyle = '#334155';
+        for (let r = 0; r < 2; r++) {
+          for (let c = 0; c < 3; c++) {
+            g.fillRect(bx + 12 + c * 25, h - bh + 18 + r * 30, 14, 18);
+          }
+        }
+      }
+
+      // Tree tops in foreground
+      g.fillStyle = '#2f6f3e';
+      for (let tx = 20; tx < w; tx += 74) {
+        g.beginPath();
+        g.arc(tx, h - 14, 34, 0, Math.PI * 2);
+        g.fill();
+      }
+
+      // Subtle architectural Venetian blinds (Jalousien) pulled partially at top
+      g.fillStyle = 'rgba(241, 245, 249, 0.88)';
+      for (let sy = 4; sy < 46; sy += 8) {
+        g.fillRect(0, sy, w, 5);
+      }
+    });
+  }
+
   _makeSignTex(title, sub, bg, fg, border = '#38bdf8', w = 512, h = 128) {
     return this._canvasTex(w, h, (g) => {
       g.fillStyle = bg;
       g.fillRect(0, 0, w, h);
       g.strokeStyle = border;
-      g.lineWidth = 7;
-      g.strokeRect(5, 5, w - 10, h - 10);
+      g.lineWidth = 6;
+      g.strokeRect(4, 4, w - 8, h - 8);
       g.fillStyle = fg;
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.font = `bold ${sub ? 40 : 48}px sans-serif`;
-      g.fillText(title, w / 2, sub ? h * 0.42 : h * 0.52);
+      g.font = `bold ${sub ? 38 : 46}px sans-serif`;
+      g.fillText(title, w / 2, sub ? h * 0.4 : h * 0.52);
       if (sub) {
         g.fillStyle = '#cbd5e1';
-        g.font = 'bold 24px sans-serif';
+        g.font = 'bold 22px sans-serif';
         g.fillText(sub, w / 2, h * 0.74);
       }
     });
@@ -545,22 +614,39 @@ export class WorkdayInteriorScene {
   _makeScreenTex(mode) {
     return this._canvasTex(256, 160, (g, w, h) => {
       if (mode === 'error') {
-        g.fillStyle = '#1e1b2e';
+        g.fillStyle = '#181426';
         g.fillRect(0, 0, w, h);
         g.fillStyle = '#dc2626';
-        g.fillRect(18, 22, w - 36, 36);
-        g.fillStyle = '#fff';
+        g.fillRect(16, 18, w - 32, 36);
+        g.fillStyle = '#ffffff';
         g.font = 'bold 16px sans-serif';
         g.textAlign = 'center';
-        g.fillText('⚠ KEIN NETZWERK', w / 2, 46);
-        g.fillStyle = '#f87171';
-        g.font = '14px monospace';
-        g.fillText('ERR_DNS_PROBE_FAIL', w / 2, 92);
+        g.fillText('⚠ KEIN NETZWERK', w / 2, 42);
+        g.fillStyle = '#fca5a5';
+        g.font = '13px monospace';
+        g.fillText('ERR_DNS_PROBE_FAILED', w / 2, 86);
         g.fillStyle = '#334155';
-        g.fillRect(42, 114, w - 84, 24);
+        g.fillRect(38, 110, w - 76, 26);
         g.fillStyle = '#e2e8f0';
         g.font = 'bold 12px sans-serif';
-        g.fillText('Diagnose starten', w / 2, 130);
+        g.fillText('IT-Support gerufen...', w / 2, 127);
+        return;
+      }
+      if (mode === 'fixed') {
+        g.fillStyle = '#06281c';
+        g.fillRect(0, 0, w, h);
+        g.fillStyle = '#16a34a';
+        g.fillRect(16, 18, w - 32, 36);
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 15px sans-serif';
+        g.textAlign = 'center';
+        g.fillText('✓ NETZWERK VERBUNDEN', w / 2, 41);
+        g.fillStyle = '#86efac';
+        g.font = 'bold 13px monospace';
+        g.fillText('LAN 1 Gbps · DNS 1.1.1.1', w / 2, 86);
+        g.fillStyle = '#4ade80';
+        g.font = '12px monospace';
+        g.fillText('Ping: 11 ms — OK', w / 2, 118);
         return;
       }
       g.fillStyle = '#0b1220';
@@ -576,16 +662,16 @@ export class WorkdayInteriorScene {
       if (mode === 'terminal') {
         g.fillStyle = '#4ade80';
         g.font = 'bold 12px monospace';
-        g.fillText('$ ls -la /app', 12, 38);
+        g.fillText('$ systemctl status api', 12, 38);
         g.fillStyle = '#93c5fd';
-        g.fillText('drwxr-xr-x src/', 12, 58);
-        g.fillText('-rw-r--r-- server.js', 12, 76);
+        g.fillText('● active (running)', 12, 58);
+        g.fillText('branch: v2.4.0-stable', 12, 78);
         g.fillStyle = '#fbbf24';
-        g.fillText('$ git status', 12, 102);
+        g.fillText('$ git status', 12, 104);
         g.fillStyle = '#e2e8f0';
-        g.fillText('branch: main (clean)', 12, 122);
+        g.fillText('working tree clean', 12, 124);
         g.fillStyle = '#4ade80';
-        g.fillText('✓ HTTPS OK :443', 12, 144);
+        g.fillText('✓ HTTPS TLS 1.3 :443', 12, 145);
       } else {
         const cols = ['#60a5fa', '#a78bfa', '#34d399', '#fbbf24', '#f472b6'];
         for (let i = 0; i < 9; i++) {
@@ -596,26 +682,24 @@ export class WorkdayInteriorScene {
     });
   }
 
-  _makeRackFrontTex(accent = '#38bdf8') {
+  _makeRackFrontTex(accent = '#38bdf8', alertRed = false) {
     return this._canvasTex(128, 384, (g, w, h) => {
-      g.fillStyle = '#090d16';
+      g.fillStyle = '#0b101b';
       g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#334155';
+      g.strokeStyle = '#475569';
       g.lineWidth = 4;
       g.strokeRect(2, 2, w - 4, h - 4);
       for (let u = 0; u < 14; u++) {
         const y = 12 + u * 26;
         g.fillStyle = u % 3 === 0 ? '#1e293b' : '#111827';
         g.fillRect(8, y, w - 16, 20);
-        // Vents
         g.fillStyle = '#020617';
         for (let vx = 16; vx < 82; vx += 8) g.fillRect(vx, y + 6, 4, 8);
-        // Status LEDs
-        g.fillStyle = u % 4 === 1 ? '#facc15' : '#22c55e';
+        g.fillStyle = alertRed && u < 5 ? '#ef4444' : u % 4 === 1 ? '#facc15' : '#22c55e';
         g.beginPath();
         g.arc(98, y + 10, 3.2, 0, Math.PI * 2);
         g.fill();
-        g.fillStyle = u % 2 === 0 ? accent : '#4ade80';
+        g.fillStyle = alertRed && u < 5 ? '#f87171' : u % 2 === 0 ? accent : '#4ade80';
         g.beginPath();
         g.arc(110, y + 10, 3.2, 0, Math.PI * 2);
         g.fill();
@@ -623,74 +707,101 @@ export class WorkdayInteriorScene {
     });
   }
 
-  _buildNPC({ name, x, z, ry = 0, shirtCol = '#1e3a8a', hairCol = '#3b2416', skinCol = '#ecc5a2', seated = false, glasses = false }) {
+  /* ---------------- Refined Realistic NPCs ---------------- */
+
+  _buildNPC({
+    name,
+    x,
+    z,
+    ry = 0,
+    shirtCol = '#1e3a8a',
+    hairCol = '#3b2416',
+    skinCol = '#ebc3a1',
+    seated = false,
+    glasses = false
+  }) {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     g.rotation.y = ry;
 
-    const skinMat = this._mat({ color: skinCol, roughness: 0.72 });
-    const shirtMat = this._mat({ color: shirtCol, roughness: 0.78 });
-    const pantsMat = this._mat({ color: '#1e293b', roughness: 0.85 });
-    const hairMat = this._mat({ color: hairCol, roughness: 0.85 });
-    const shoeMat = this._mat({ color: '#0f172a', roughness: 0.6 });
-
+    const skinMat = this._mat({ color: skinCol, roughness: 0.7 });
+    const shirtMat = this._mat({ color: shirtCol, roughness: 0.75 });
+    const collarMat = this._mat({ color: '#f8fafc', roughness: 0.8 });
+    const pantsMat = this._mat({ color: '#1e293b', roughness: 0.84 });
+    const hairMat = this._mat({ color: hairCol, roughness: 0.82 });
+    const shoeMat = this._mat({ color: '#0f172a', roughness: 0.55 });
     const yOff = seated ? -0.34 : 0;
 
-    // Legs
     if (seated) {
-      [-0.1, 0.1].forEach((lx) => {
-        this._put(new THREE.BoxGeometry(0.14, 0.14, 0.42), pantsMat, lx, 0.46, 0.14, 0, 0, g);
-        this._put(new THREE.BoxGeometry(0.13, 0.38, 0.13), pantsMat, lx, 0.24, 0.3, 0, 0, g);
-        this._put(new THREE.BoxGeometry(0.13, 0.08, 0.22), shoeMat, lx, 0.04, 0.34, 0, 0, g);
+      [-0.095, 0.095].forEach((lx) => {
+        this._put(new RoundedBoxGeometry(0.13, 0.13, 0.4, 2, 0.03), pantsMat, lx, 0.46, 0.14, 0, 0, g);
+        this._put(new RoundedBoxGeometry(0.12, 0.38, 0.12, 2, 0.03), pantsMat, lx, 0.24, 0.29, 0, 0, g);
+        this._put(new RoundedBoxGeometry(0.12, 0.07, 0.21, 2, 0.02), shoeMat, lx, 0.038, 0.33, 0, 0, g);
       });
     } else {
-      [-0.1, 0.1].forEach((lx) => {
-        this._put(new THREE.BoxGeometry(0.15, 0.78, 0.16), pantsMat, lx, 0.44, 0, 0, 0, g);
-        this._put(new THREE.BoxGeometry(0.15, 0.08, 0.25), shoeMat, lx, 0.04, 0.04, 0, 0, g);
+      [-0.095, 0.095].forEach((lx) => {
+        this._put(new RoundedBoxGeometry(0.14, 0.78, 0.15, 2, 0.04), pantsMat, lx, 0.44, 0, 0, 0, g);
+        this._put(new RoundedBoxGeometry(0.14, 0.075, 0.24, 2, 0.02), shoeMat, lx, 0.04, 0.04, 0, 0, g);
       });
     }
 
-    // Torso
-    const torso = this._put(new RoundedBoxGeometry(0.42, 0.58, 0.22, 2, 0.06), shirtMat, 0, 1.12 + yOff, 0, 0, 0, g);
-    // Arms
-    [-0.27, 0.27].forEach((ax) => {
-      this._put(new THREE.BoxGeometry(0.12, 0.52, 0.13), shirtMat, ax, 1.09 + yOff, seated ? 0.12 : 0, 0, seated ? -0.55 : 0, g);
-      this._put(new THREE.SphereGeometry(0.055, 8, 6), skinMat, ax, 0.8 + yOff + (seated ? 0.09 : 0), seated ? 0.25 : 0, 0, 0, g);
+    // Tailored torso + crisp white shirt collar + neck
+    const torso = this._put(new RoundedBoxGeometry(0.38, 0.56, 0.21, 2, 0.07), shirtMat, 0, 1.12 + yOff, 0, 0, 0, g);
+    this._put(new THREE.CylinderGeometry(0.068, 0.085, 0.07, 12), collarMat, 0, 1.4 + yOff, 0, 0, 0, g);
+    this._put(new THREE.CylinderGeometry(0.052, 0.058, 0.1, 10), skinMat, 0, 1.44 + yOff, 0, 0, 0, g);
+
+    // Smooth rounded arms
+    [-0.245, 0.245].forEach((ax) => {
+      this._put(new RoundedBoxGeometry(0.105, 0.48, 0.115, 2, 0.04), shirtMat, ax, 1.09 + yOff, seated ? 0.12 : 0, 0, seated ? -0.55 : 0, g);
+      this._put(new THREE.SphereGeometry(0.048, 8, 6), skinMat, ax, 0.82 + yOff + (seated ? 0.08 : 0), seated ? 0.24 : 0, 0, 0, g);
     });
 
-    // Head group (gently tracks nearby player!)
+    // Head with clean facial details & slim modern glasses
     const headPivot = new THREE.Group();
-    headPivot.position.set(0, 1.54 + yOff, 0);
-    this._put(new THREE.SphereGeometry(0.155, 14, 12), skinMat, 0, 0, 0, 0, 0, headPivot);
-    this._put(new THREE.SphereGeometry(0.162, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat, 0, 0.025, -0.01, 0, 0, headPivot);
-    if (glasses) {
-      const gMat = this._mat({ color: '#111827', roughness: 0.3, metalness: 0.6 });
-      this._put(new THREE.BoxGeometry(0.24, 0.045, 0.02), gMat, 0, 0.01, 0.145, 0, 0, headPivot);
-    }
-    const eyeMat = this._mat({ color: '#0f172a', roughness: 0.4 });
-    [-0.055, 0.055].forEach((ex) => {
-      this._put(new THREE.SphereGeometry(0.018, 6, 6), eyeMat, ex, 0.015, 0.142, 0, 0, headPivot);
+    headPivot.position.set(0, 1.56 + yOff, 0);
+    this._put(new THREE.SphereGeometry(0.142, 16, 14), skinMat, 0, 0, 0, 0, 0, headPivot);
+    // Hair dome
+    this._put(new THREE.SphereGeometry(0.149, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat, 0, 0.022, -0.014, 0, 0, headPivot);
+    // Eyes & subtle smile
+    const eyeMat = this._mat({ color: '#0f172a', roughness: 0.35 });
+    [-0.048, 0.048].forEach((ex) => {
+      this._put(new THREE.SphereGeometry(0.015, 8, 6), eyeMat, ex, 0.014, 0.132, 0, 0, headPivot);
     });
+    const smileMat = this._mat({ color: '#b4705d', roughness: 0.7 });
+    this._put(new THREE.BoxGeometry(0.048, 0.01, 0.01), smileMat, 0, -0.048, 0.132, 0, 0, headPivot);
+
+    if (glasses) {
+      const rimMat = this._mat({ color: '#334155', roughness: 0.28, metalness: 0.7 });
+      const lensMat = this._mat({ color: '#e0f2fe', transparent: true, opacity: 0.28, roughness: 0.1 });
+      [-0.048, 0.048].forEach((gx) => {
+        this._put(new THREE.TorusGeometry(0.03, 0.0045, 6, 14), rimMat, gx, 0.015, 0.138, 0, 0, headPivot);
+        this._put(new THREE.CircleGeometry(0.027, 12), lensMat, gx, 0.015, 0.137, 0, 0, headPivot);
+      });
+      this._put(new THREE.BoxGeometry(0.032, 0.005, 0.005), rimMat, 0, 0.017, 0.14, 0, 0, headPivot);
+    }
     g.add(headPivot);
 
-    // Floating crisp name tag above NPC
+    // Compact, sleek pill name badge (much cleaner than bulky blocks)
     const tagTex = this._canvasTex(256, 64, (ctx, w, h) => {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-      ctx.fillRect(4, 4, w - 8, h - 8);
-      ctx.strokeStyle = '#38bdf8';
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.beginPath();
+      ctx.roundRect(12, 10, w - 24, h - 20, 22);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
       ctx.lineWidth = 3;
-      ctx.strokeRect(4, 4, w - 8, h - 8);
+      ctx.stroke();
       ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 26px sans-serif';
+      ctx.font = 'bold 24px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(name, w / 2, h / 2 + 2);
+      ctx.fillText(name, w / 2, h / 2 + 1);
     });
     const tagMat = new THREE.SpriteMaterial({ map: tagTex, transparent: true });
     this._materials.add(tagMat);
     const sprite = new THREE.Sprite(tagMat);
-    sprite.scale.set(0.95, 0.24, 1);
-    sprite.position.set(0, 1.9 + yOff, 0);
+    sprite.scale.set(0.68, 0.17, 1);
+    sprite.position.set(0, 1.84 + yOff, 0);
     g.add(sprite);
 
     this._world.add(g);
@@ -698,150 +809,284 @@ export class WorkdayInteriorScene {
     return g;
   }
 
+  /* ---------------- Bright Modern Architectural Shell ---------------- */
+
   _buildRoomShell() {
     const isWork = this.destination === 'work';
     const W = ROOM_HALF_W * 2;
     const D = ROOM_MAX_Z - ROOM_MIN_Z;
     const zC = (ROOM_MIN_Z + ROOM_MAX_Z) / 2;
 
-    const wallTex = this._trackTex(createPlasterTexture(isWork ? '#e8edf2' : '#ece8dc', 4, 2));
+    const wallTex = this._trackTex(createPlasterTexture(isWork ? '#eef2f6' : '#f1ede4', 4, 2));
+    const ceilTex = this._makeCeilingTileTex();
     const floorTex = isWork
-      ? this._trackTex(createWoodTexture('#b89974', '#947652', 6, 6))
+      ? this._trackTex(createWoodTexture('#c7a780', '#a4835c', 6, 6))
       : this._canvasTex(256, 256, (g, w, h) => {
-          g.fillStyle = '#cbd5e1';
+          g.fillStyle = '#d3dbe3';
           g.fillRect(0, 0, w, h);
-          g.fillStyle = '#dde3ea';
+          g.fillStyle = '#e2e8f0';
           g.fillRect(2, 2, w - 4, h - 4);
-          for (let i = 0; i < 450; i++) {
-            g.fillStyle = i % 2 === 0 ? '#94a3b8' : '#f1f5f9';
-            g.globalAlpha = 0.35;
+          for (let i = 0; i < 400; i++) {
+            g.fillStyle = i % 2 === 0 ? '#94a3b8' : '#f8fafc';
+            g.globalAlpha = 0.3;
             g.fillRect((i * 47) % w, (i * 83) % h, 2, 2);
           }
           g.globalAlpha = 1;
         }, 10, 10);
 
-    const mWall = this._mat({ map: wallTex, roughness: 0.9 });
-    const mFloor = this._mat({ map: floorTex, roughness: isWork ? 0.62 : 0.45 });
-    const mCeil = this._mat({ color: '#f8fafc', roughness: 0.95 });
-    const mTrim = this._mat({ color: isWork ? '#0f172a' : '#334155', roughness: 0.45, metalness: 0.35 });
-    const mLed = this._mat({ color: '#ffffff', emissive: '#e0f2fe', emissiveIntensity: 1.15 });
-    const mDoorGlass = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.36, roughness: 0.08, metalness: 0.25 });
+    const mWall = this._mat({ map: wallTex, roughness: 0.88 });
+    const mAccentWall = this._mat({ color: isWork ? '#dce6f2' : '#e6e2d5', roughness: 0.9 });
+    const mFloor = this._mat({ map: floorTex, roughness: isWork ? 0.56 : 0.44 });
+    // Gently self-lit acoustic ceiling so it NEVER looks dark navy!
+    const mCeil = this._mat({
+      map: ceilTex,
+      color: '#ffffff',
+      emissive: '#e2e8f0',
+      emissiveIntensity: 0.42,
+      roughness: 0.92
+    });
+    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.3, metalness: 0.65 });
+    const mDark = this._mat({ color: '#334155', roughness: 0.42, metalness: 0.35 });
+    const mLed = this._mat({ color: '#ffffff', emissive: '#f0f9ff', emissiveIntensity: 1.55 });
+    const mDoorGlass = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.32, roughness: 0.08, metalness: 0.22 });
 
-    // Floor & Ceiling
+    // Floor & Bright Acoustic Ceiling
     this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
     this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
 
-    // Ceiling LED Panels
+    // Sleek recessed LED troffer panels
     [-3.6, 0, 3.6].forEach((lx) => {
       [-4.8, -1.0, 2.8].forEach((lz) => {
-        this._put(new THREE.BoxGeometry(1.5, 0.05, 0.46), mTrim, lx, ROOM_H - 0.025, lz);
-        this._put(new THREE.PlaneGeometry(1.42, 0.38), mLed, lx, ROOM_H - 0.052, lz, 0, Math.PI / 2);
+        this._put(new THREE.BoxGeometry(1.56, 0.04, 0.48), mAlu, lx, ROOM_H - 0.02, lz);
+        this._put(new THREE.PlaneGeometry(1.48, 0.4), mLed, lx, ROOM_H - 0.042, lz, 0, Math.PI / 2);
       });
     });
 
-    // Back (-Z), Right (+X), Left (-X) walls
-    this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
+    // Walls (Back accent wall + bright side walls)
+    this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mAccentWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
     this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
     this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
 
-    // Baseboards
-    this._put(new THREE.BoxGeometry(W, 0.1, 0.04), mTrim, 0, 0.05, ROOM_MIN_Z + 0.02);
-    this._put(new THREE.BoxGeometry(0.04, 0.1, D), mTrim, ROOM_HALF_W - 0.02, 0.05, zC);
-    this._put(new THREE.BoxGeometry(0.04, 0.1, D), mTrim, -ROOM_HALF_W + 0.02, 0.05, zC);
+    // Baseboards & crown trim
+    this._put(new THREE.BoxGeometry(W, 0.09, 0.04), mDark, 0, 0.045, ROOM_MIN_Z + 0.02);
+    this._put(new THREE.BoxGeometry(0.04, 0.09, D), mDark, ROOM_HALF_W - 0.02, 0.045, zC);
+    this._put(new THREE.BoxGeometry(0.04, 0.09, D), mDark, -ROOM_HALF_W + 0.02, 0.045, zC);
 
-    // South (+Z) glass entrance facade matching street exterior!
+    // South (+Z) glass entrance facade
     this._put(new THREE.BoxGeometry(4.9, ROOM_H, 0.16), mWall, -4.05, ROOM_H / 2, ROOM_MAX_Z);
     this._put(new THREE.BoxGeometry(4.9, ROOM_H, 0.16), mWall, 4.05, ROOM_H / 2, ROOM_MAX_Z);
-    this._put(new THREE.BoxGeometry(3.2, 0.52, 0.16), mWall, 0, ROOM_H - 0.26, ROOM_MAX_Z);
+    this._put(new THREE.BoxGeometry(3.2, 0.58, 0.16), mWall, 0, ROOM_H - 0.29, ROOM_MAX_Z);
 
-    // Automatic Sliding Glass Exit Doors at (0, z = 5.95)
-    this._put(new THREE.BoxGeometry(0.14, 2.66, 0.22), mTrim, -1.6, 1.33, DOOR_Z);
-    this._put(new THREE.BoxGeometry(0.14, 2.66, 0.22), mTrim, 1.6, 1.33, DOOR_Z);
-    this._slideDoorL = this._put(new THREE.BoxGeometry(1.52, 2.58, 0.05), mDoorGlass, -0.76, 1.29, DOOR_Z);
-    this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.58, 0.05), mDoorGlass, 0.76, 1.29, DOOR_Z);
+    // Automatic Sliding Glass Exit Doors with brushed aluminum frames
+    this._put(new THREE.BoxGeometry(0.12, 2.7, 0.22), mAlu, -1.6, 1.35, DOOR_Z);
+    this._put(new THREE.BoxGeometry(0.12, 2.7, 0.22), mAlu, 1.6, 1.35, DOOR_Z);
+    this._put(new THREE.BoxGeometry(3.32, 0.1, 0.22), mAlu, 0, 2.72, DOOR_Z);
+    this._slideDoorL = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, -0.76, 1.3, DOOR_Z);
+    this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, 0.76, 1.3, DOOR_Z);
 
-    // Exit sign above door
     const exitTex = this._makeSignTex('AUSGANG · EXIT', 'Bus 42 → Lindenstraße', '#15803d', '#ffffff', '#86efac', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.85, 0.4), new THREE.MeshBasicMaterial({ map: exitTex }), 0, 2.86, DOOR_Z - 0.09, Math.PI);
+    this._put(new THREE.PlaneGeometry(1.45, 0.32), this._basicMat({ map: exitTex }), 0, 2.94, DOOR_Z - 0.09, Math.PI);
 
-    // Exterior sidewalk strip seen behind the glass exit door
+    // Exterior sidewalk & sunny trees seen through the sliding glass door
     const outWalk = this._mat({ color: '#94a3b8', roughness: 0.9 });
     this._put(new THREE.BoxGeometry(14, 0.1, 4.5), outWalk, 0, -0.05, DOOR_Z + 2.3);
-    const outTreeLeaf = this._mat({ color: '#2f6f3e', roughness: 0.85 });
-    const outTrunk = this._mat({ color: '#4a3520', roughness: 0.9 });
-    [-3.2, 3.4].forEach((tx) => {
-      this._put(new THREE.CylinderGeometry(0.16, 0.2, 2.2, 8), outTrunk, tx, 1.1, DOOR_Z + 4.0);
-      this._put(new THREE.SphereGeometry(1.2, 10, 8), outTreeLeaf, tx, 2.7, DOOR_Z + 4.0);
+    const outLeaf = this._mat({ color: '#2f6f3e', roughness: 0.84 });
+    const outTrunk = this._mat({ color: '#5c4033', roughness: 0.9 });
+    [-3.1, 3.2].forEach((tx) => {
+      this._put(new THREE.CylinderGeometry(0.15, 0.19, 2.2, 8), outTrunk, tx, 1.1, DOOR_Z + 3.9);
+      this._put(new THREE.SphereGeometry(1.15, 10, 8), outLeaf, tx, 2.7, DOOR_Z + 3.9);
     });
 
-    // Side daylight windows on left wall (-X)
-    const skyWinMat = this._mat({
-      color: this._skyHex(),
-      emissive: this._skyHex(),
-      emissiveIntensity: 0.55,
-      roughness: 0.2
+    // Architectural Left-Wall Windows with mullions, windowsill, blinds & daylight floor glow!
+    const winViewTex = this._makeWindowViewTex();
+    const winViewMat = this._basicMat({ map: winViewTex });
+    const sillMat = this._mat({ color: '#f8fafc', roughness: 0.45 });
+    const sunPoolMat = new THREE.MeshBasicMaterial({
+      color: '#fffbeb',
+      transparent: true,
+      opacity: 0.12,
+      depthWrite: false
     });
+    this._materials.add(sunPoolMat);
+
     [-1.4, 2.0].forEach((wz) => {
-      this._put(new THREE.BoxGeometry(0.08, 1.7, 2.45), mTrim, -ROOM_HALF_W + 0.03, 1.65, wz);
-      this._put(new THREE.PlaneGeometry(2.28, 1.54), skyWinMat, -ROOM_HALF_W + 0.08, 1.65, wz, Math.PI / 2);
+      const wx = -ROOM_HALF_W + 0.04;
+      // Outer aluminum frame
+      this._put(new THREE.BoxGeometry(0.1, 0.08, 2.52), mAlu, wx, 2.52, wz);
+      this._put(new THREE.BoxGeometry(0.16, 0.07, 2.6), sillMat, wx + 0.04, 0.82, wz);
+      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mAlu, wx, 1.67, wz - 1.24);
+      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mAlu, wx, 1.67, wz + 1.24);
+      // Center vertical & upper horizontal mullions
+      this._put(new THREE.BoxGeometry(0.06, 1.66, 0.055), mAlu, wx + 0.03, 1.67, wz);
+      this._put(new THREE.BoxGeometry(0.05, 0.045, 2.42), mAlu, wx + 0.03, 2.15, wz);
+      // Cityscape daylight glass plane
+      this._put(new THREE.PlaneGeometry(2.4, 1.64), winViewMat, wx + 0.015, 1.67, wz, Math.PI / 2);
+      // Warm radiator under each window (classic German office/school detail!)
+      this._put(new RoundedBoxGeometry(0.12, 0.56, 1.45, 2, 0.02), sillMat, wx + 0.08, 0.44, wz);
+      // Soft sunlight patch on the floor
+      this._put(new THREE.PlaneGeometry(2.4, 2.1), sunPoolMat, -ROOM_HALF_W + 1.7, 0.008, wz, 0, -Math.PI / 2);
     });
 
-    // Potted lobby plant helper
-    const potMat = this._mat({ color: '#c2410c', roughness: 0.8 });
-    const leafMat = this._mat({ color: '#16a34a', roughness: 0.72 });
-    [[-5.6, 5.1], [5.6, 5.1]].forEach(([px, pz]) => {
-      this._put(new THREE.CylinderGeometry(0.24, 0.18, 0.42, 12), potMat, px, 0.21, pz);
-      this._put(new THREE.SphereGeometry(0.36, 10, 8), leafMat, px, 0.68, pz);
-      this._addBoxCollider(px - 0.35, px + 0.35, pz - 0.35, pz + 0.35);
+    // Modern architectural planter boxes by entrance
+    const potMat = this._mat({ color: '#e2e8f0', roughness: 0.5 });
+    const soilMat = this._mat({ color: '#452c1e', roughness: 0.95 });
+    const leafA = this._mat({ color: '#16a34a', roughness: 0.7 });
+    const leafB = this._mat({ color: '#15803d', roughness: 0.72 });
+    [[-5.65, 5.1], [5.65, 5.1]].forEach(([px, pz]) => {
+      this._put(new RoundedBoxGeometry(0.56, 0.52, 0.56, 2, 0.04), potMat, px, 0.26, pz);
+      this._put(new THREE.BoxGeometry(0.46, 0.04, 0.46), soilMat, px, 0.51, pz);
+      this._put(new THREE.CylinderGeometry(0.03, 0.04, 0.58, 8), soilMat, px, 0.78, pz);
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI * 2) / 6;
+        const leaf = this._put(
+          new THREE.SphereGeometry(0.16, 8, 6),
+          i % 2 ? leafA : leafB,
+          px + Math.cos(a) * 0.2,
+          0.95 + (i % 3) * 0.14,
+          pz + Math.sin(a) * 0.2
+        );
+        leaf.scale.set(1.5, 0.35, 1.0);
+      }
+      this._addBoxCollider(px - 0.36, px + 0.36, pz - 0.36, pz + 0.36);
     });
   }
 
-  _buildDesk(cx, cz, ry, screenMode = 'code', mOak, mMetal, mBlack) {
+  /* ---------------- Detailed Office / Student Workstation ---------------- */
+
+  _buildDesk(cx, cz, ry, screenMode, mOak, mAlu, mDark, opts = {}) {
     const g = new THREE.Group();
     g.position.set(cx, 0, cz);
     g.rotation.y = ry;
-    this._put(new RoundedBoxGeometry(2.05, 0.055, 0.86, 2, 0.015), mOak, 0, 0.74, 0, 0, 0, g);
-    [[-0.94, -0.35], [0.94, -0.35], [-0.94, 0.35], [0.94, 0.35]].forEach(([lx, lz]) => {
-      this._put(new THREE.BoxGeometry(0.06, 0.72, 0.06), mMetal, lx, 0.36, lz, 0, 0, g);
+
+    const mPad = this._mat({ color: '#1e293b', roughness: 0.85 });
+    const mCup = this._mat({ color: '#f8fafc', roughness: 0.25 });
+    const mPaper = this._mat({ color: '#f8fafc', roughness: 0.9 });
+    const mFolder = this._mat({ color: opts.folderCol || '#2563eb', roughness: 0.7 });
+    const mChairFab = this._mat({ color: '#334155', roughness: 0.85 });
+
+    // Desk top + sleek aluminum T-legs + modest privacy panel
+    this._put(new RoundedBoxGeometry(2.05, 0.05, 0.88, 2, 0.015), mOak, 0, 0.74, 0, 0, 0, g);
+    [-0.92, 0.92].forEach((lx) => {
+      this._put(new THREE.BoxGeometry(0.055, 0.72, 0.055), mAlu, lx, 0.36, 0, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.07, 0.04, 0.68), mAlu, lx, 0.02, 0, 0, 0, g);
     });
-    // Monitor
+    this._put(new THREE.BoxGeometry(1.8, 0.32, 0.025), mAlu, 0, 0.56, -0.36, 0, 0, g);
+
+    // Primary thin-bezel Monitor
     const sTex = this._makeScreenTex(screenMode);
-    this._put(new THREE.BoxGeometry(0.68, 0.4, 0.04), mBlack, 0, 1.06, -0.22, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.06, 0.2, 0.04), mMetal, 0, 0.85, -0.24, 0, 0, g);
-    this._put(new THREE.PlaneGeometry(0.62, 0.34), new THREE.MeshBasicMaterial({ map: sTex }), 0, 1.06, -0.196, 0, 0, g);
-    // Keyboard
-    this._put(new THREE.BoxGeometry(0.44, 0.02, 0.14), mBlack, 0, 0.775, 0.14, 0, 0, g);
-    // Chair slightly tucked
-    this._put(new RoundedBoxGeometry(0.5, 0.08, 0.48, 2, 0.03), mMetal, 0, 0.46, 0.62, 0, 0, g);
-    this._put(new RoundedBoxGeometry(0.46, 0.5, 0.07, 2, 0.02), mMetal, 0, 0.78, 0.84, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.7, 0.42, 0.032), mDark, 0, 1.06, -0.22, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.055, 0.22, 0.035), mAlu, 0, 0.85, -0.24, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.24, 0.015, 0.16), mAlu, 0, 0.77, -0.22, 0, 0, g);
+    const screenMesh = this._put(
+      new THREE.PlaneGeometry(0.65, 0.37),
+      this._basicMat({ map: sTex }),
+      0, 1.06, -0.202, 0, 0, g
+    );
+
+    // Deskmat, Keyboard, Mouse, Mug & Notebook
+    this._put(new THREE.BoxGeometry(0.78, 0.006, 0.32), mPad, 0.05, 0.768, 0.14, 0, 0, g);
+    this._put(new RoundedBoxGeometry(0.42, 0.018, 0.13, 2, 0.005), mDark, -0.05, 0.78, 0.14, 0, 0, g);
+    this._put(new RoundedBoxGeometry(0.065, 0.024, 0.1, 2, 0.012), mDark, 0.31, 0.782, 0.14, 0, 0, g);
+    this._put(new THREE.CylinderGeometry(0.04, 0.036, 0.095, 12), mCup, -0.74, 0.81, 0.12, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.22, 0.018, 0.28), mPaper, 0.72, 0.775, 0.1, 0.14, 0, g);
+    this._put(new THREE.BoxGeometry(0.24, 0.045, 0.3), mFolder, 0.72, 0.79, -0.2, -0.1, 0, g);
+
+    // Ergonomic 5-star wheeled office chair
+    const ch = new THREE.Group();
+    ch.position.set(0, 0, 0.68);
+    this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.34, 10), mAlu, 0, 0.24, 0, 0, 0, ch);
+    for (let i = 0; i < 5; i++) {
+      const a = (i * Math.PI * 2) / 5;
+      this._put(new THREE.BoxGeometry(0.032, 0.024, 0.24), mAlu, Math.sin(a) * 0.12, 0.075, Math.cos(a) * 0.12, a, 0, ch);
+    }
+    this._put(new RoundedBoxGeometry(0.48, 0.075, 0.46, 2, 0.03), mChairFab, 0, 0.45, 0, 0, 0, ch);
+    this._put(new RoundedBoxGeometry(0.44, 0.52, 0.065, 2, 0.03), mChairFab, 0, 0.78, 0.21, 0, 0, ch);
+    g.add(ch);
+
     this._world.add(g);
-    return g;
+    return { group: g, screenMesh };
   }
 
+  _buildBookshelf(x, z, ry) {
+    const g = new THREE.Group();
+    g.position.set(x, 0, z);
+    g.rotation.y = ry;
+
+    const mFrame = this._mat({ color: '#f1f5f9', roughness: 0.55 });
+    const mBack = this._mat({ color: '#e2e8f0', roughness: 0.75 });
+    const binderCols = ['#1d4ed8', '#dc2626', '#15803d', '#0f172a', '#d97706', '#0284c7'];
+    const binderMats = binderCols.map((c) => this._mat({ color: c, roughness: 0.65 }));
+
+    this._put(new THREE.BoxGeometry(1.5, 1.82, 0.38), mBack, 0, 0.91, -0.02, 0, 0, g);
+    [-0.73, 0.73].forEach((sx) => this._put(new THREE.BoxGeometry(0.04, 1.82, 0.4), mFrame, sx, 0.91, 0, 0, 0, g));
+    [0.05, 0.48, 0.92, 1.36, 1.8].forEach((sy) => {
+      this._put(new THREE.BoxGeometry(1.5, 0.035, 0.4), mFrame, 0, sy, 0, 0, 0, g);
+    });
+
+    // German Aktenordner (lever-arch binders) neatly lined up
+    [0.5, 0.94, 1.38].forEach((sy, row) => {
+      for (let i = 0; i < 11; i++) {
+        if ((i + row) % 5 === 0) continue;
+        this._put(
+          new THREE.BoxGeometry(0.082, 0.31, 0.28),
+          binderMats[(i + row * 2) % binderMats.length],
+          -0.58 + i * 0.115,
+          sy + 0.17,
+          0.02,
+          0, 0, g
+        );
+      }
+    });
+
+    this._world.add(g);
+  }
+
+  _buildGlassPartition(x, z, len, vertical, mGlass, mAlu) {
+    const frameH = ROOM_H;
+    if (vertical) {
+      this._put(new THREE.BoxGeometry(0.045, frameH - 0.16, len), mGlass, x, frameH / 2, z);
+      this._put(new THREE.BoxGeometry(0.08, 0.08, len + 0.04), mAlu, x, 0.04, z);
+      this._put(new THREE.BoxGeometry(0.08, 0.08, len + 0.04), mAlu, x, frameH - 0.04, z);
+      this._put(new THREE.BoxGeometry(0.08, frameH, 0.07), mAlu, x, frameH / 2, z - len / 2);
+      this._put(new THREE.BoxGeometry(0.08, frameH, 0.07), mAlu, x, frameH / 2, z + len / 2);
+      this._put(new THREE.BoxGeometry(0.07, frameH, 0.05), mAlu, x, frameH / 2, z);
+    } else {
+      this._put(new THREE.BoxGeometry(len, frameH - 0.16, 0.045), mGlass, x, frameH / 2, z);
+      this._put(new THREE.BoxGeometry(len + 0.04, 0.08, 0.08), mAlu, x, 0.04, z);
+      this._put(new THREE.BoxGeometry(len + 0.04, 0.08, 0.08), mAlu, x, frameH - 0.04, z);
+      this._put(new THREE.BoxGeometry(0.07, frameH, 0.08), mAlu, x - len / 2, frameH / 2, z);
+      this._put(new THREE.BoxGeometry(0.07, frameH, 0.08), mAlu, x + len / 2, frameH / 2, z);
+      this._put(new THREE.BoxGeometry(0.05, frameH, 0.07), mAlu, x, frameH / 2, z);
+    }
+  }
+
+  /* ---------------- 1. TechNova IT GmbH Office ---------------- */
+
   _buildTechNovaOffice() {
-    const mOak = this._mat({ map: this._trackTex(createWoodTexture('#b08354', '#875f36', 2, 1)), roughness: 0.58 });
-    const mDark = this._mat({ color: '#0f172a', roughness: 0.4, metalness: 0.45 });
-    const mBlack = this._mat({ color: '#111827', roughness: 0.5 });
-    const mGlassPart = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.2, roughness: 0.08, metalness: 0.25 });
-    const mSlateFloor = this._mat({ color: '#1e293b', roughness: 0.72 });
-    const mCarpet = this._mat({ color: '#334155', roughness: 0.94 });
+    const mOak = this._mat({ map: this._trackTex(createWoodTexture('#c29869', '#997046', 2, 1)), roughness: 0.52 });
+    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.28, metalness: 0.65 });
+    const mDark = this._mat({ color: '#1e293b', roughness: 0.42, metalness: 0.35 });
+    const mWhiteCab = this._mat({ color: '#f1f5f9', roughness: 0.46 });
+    const mGlassPart = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.18, roughness: 0.06, metalness: 0.25 });
+    const mSlateFloor = this._mat({ color: '#273549', roughness: 0.65 });
+    const mCarpet = this._mat({ color: '#475569', roughness: 0.92 });
 
-    // Center aisle runner carpet
-    this._put(new THREE.PlaneGeometry(2.0, 10.6), mCarpet, 0, 0.008, 0.4, 0, -Math.PI / 2);
+    // Clean central runner carpet with subtle border
+    this._put(new THREE.PlaneGeometry(1.9, 10.6), mCarpet, 0, 0.008, 0.35, 0, -Math.PI / 2);
 
-    // Company brand sign & Sprint Kanban Board on back wall
-    const brandTex = this._makeSignTex('TECHNOVA IT GmbH', 'Fachinformatik • Systemintegration • Cloud', '#0f172a', '#38bdf8', '#22d3ee', 1024, 192);
-    this._put(new THREE.PlaneGeometry(4.4, 0.84), new THREE.MeshBasicMaterial({ map: brandTex }), 0, 2.35, -7.39);
+    // Company brand plaque & Sprint Kanban Board on back wall
+    const brandTex = this._makeSignTex('TECHNOVA IT GmbH', 'Software • Cloud • IT-Ausbildung', '#0f172a', '#38bdf8', '#0284c7', 1024, 192);
+    this._put(new THREE.PlaneGeometry(3.4, 0.66), this._basicMat({ map: brandTex }), 0, 2.48, -7.39);
 
     const kanbanTex = this._canvasTex(512, 256, (g, w, h) => {
-      g.fillStyle = '#f8fafc';
+      g.fillStyle = '#ffffff';
       g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#334155';
+      g.strokeStyle = '#94a3b8';
       g.lineWidth = 6;
       g.strokeRect(3, 3, w - 6, h - 6);
       ['TO DO', 'IN PROGRESS', 'DONE'].forEach((lbl, i) => {
         const cx = 18 + i * 164;
-        g.fillStyle = ['#cbd5e1', '#bae6fd', '#bbf7d0'][i];
+        g.fillStyle = ['#e2e8f0', '#bae6fd', '#bbf7d0'][i];
         g.fillRect(cx, 16, 148, 30);
         g.fillStyle = '#0f172a';
         g.font = 'bold 16px sans-serif';
@@ -853,212 +1098,249 @@ export class WorkdayInteriorScene {
         }
       });
     });
-    this._put(new THREE.PlaneGeometry(2.15, 1.08), new THREE.MeshBasicMaterial({ map: kanbanTex }), 0, 1.32, -7.39);
+    this._put(new THREE.PlaneGeometry(2.0, 1.0), this._basicMat({ map: kanbanTex }), 0, 1.38, -7.39);
 
-    // Reception desk near entrance (left side) + Receptionist Sabine
-    this._put(new RoundedBoxGeometry(2.4, 1.02, 0.82, 2, 0.04), mDark, -2.8, 0.51, 3.3);
-    const recSign = this._makeSignTex('EMPFANG', 'Willkommen', '#0284c7', '#ffffff', '#7dd3fc', 256, 80);
-    this._put(new THREE.PlaneGeometry(1.3, 0.4), new THREE.MeshBasicMaterial({ map: recSign }), -2.8, 0.56, 3.72);
-    this._addBoxCollider(-4.05, -1.55, 2.82, 3.78);
-    this._buildNPC({ name: 'Sabine', x: -2.8, z: 2.55, ry: 0, shirtCol: '#0284c7', hairCol: '#78350f', glasses: true });
+    // Modern White & Oak Reception Counter + Sabine
+    this._put(new RoundedBoxGeometry(2.3, 1.04, 0.78, 2, 0.04), mWhiteCab, -2.85, 0.52, 3.35);
+    this._put(new RoundedBoxGeometry(2.36, 0.06, 0.84, 2, 0.02), mOak, -2.85, 1.06, 3.35);
+    const recSign = this._makeSignTex('EMPFANG', 'Willkommen bei TechNova', '#0f172a', '#38bdf8', '#38bdf8', 256, 80);
+    this._put(new THREE.PlaneGeometry(1.15, 0.36), this._basicMat({ map: recSign }), -2.85, 0.62, 3.76);
+    this._addBoxCollider(-4.08, -1.62, 2.88, 3.82);
+    this._buildNPC({ name: 'Sabine', x: -2.85, z: 2.58, ry: 0, shirtCol: '#0284c7', hairCol: '#78350f', glasses: true });
 
-    // 1. AZUBI WORKSTATION (Your desk!)
-    this._buildDesk(-3.8, -0.6, 0, 'code', mOak, mDark, mBlack);
-    // Second monitor for dual-screen setup
+    // Office Shelving & Multifunction Printer along right wall (makes office feel genuinely lived-in!)
+    this._buildBookshelf(6.18, -2.15, -Math.PI / 2);
+    this._addBoxCollider(5.75, 6.5, -2.95, -1.35);
+    // Office Laser Printer stand
+    this._put(new RoundedBoxGeometry(0.65, 0.78, 0.62, 2, 0.03), mWhiteCab, 6.02, 0.39, 0.78);
+    this._put(new RoundedBoxGeometry(0.54, 0.38, 0.5, 2, 0.03), mDark, 6.02, 0.96, 0.78);
+    this._addBoxCollider(5.58, 6.5, 0.38, 1.18);
+
+    // 1. AZUBI WORKSTATION (Your dual-monitor desk)
+    this._buildDesk(-4.05, -0.6, 0, 'code', mOak, mAlu, mDark, { folderCol: '#0284c7' });
     const termTex = this._makeScreenTex('terminal');
-    this._put(new THREE.BoxGeometry(0.56, 0.34, 0.03), mBlack, -3.12, 1.05, -0.8, -0.25);
-    this._put(new THREE.PlaneGeometry(0.52, 0.29), new THREE.MeshBasicMaterial({ map: termTex }), -3.12, 1.05, -0.782, -0.25);
-    const azTag = this._makeSignTex('AZUBI PC', 'Dein Arbeitsplatz', '#1e3a8a', '#f8fafc', '#38bdf8', 256, 72);
-    this._put(new THREE.PlaneGeometry(0.8, 0.22), new THREE.MeshBasicMaterial({ map: azTag }), -3.8, 0.52, -0.15);
-    this._addBoxCollider(-4.88, -2.72, -1.08, -0.12);
+    this._put(new THREE.BoxGeometry(0.58, 0.36, 0.03), mDark, -3.35, 1.05, -0.82, -0.26);
+    this._put(new THREE.PlaneGeometry(0.54, 0.31), this._basicMat({ map: termTex }), -3.35, 1.05, -0.802, -0.26);
+    const azTag = this._makeSignTex('AZUBI PC', 'Dein Arbeitsplatz', '#0f172a', '#38bdf8', '#38bdf8', 256, 72);
+    this._put(new THREE.PlaneGeometry(0.72, 0.2), this._basicMat({ map: azTag }), -4.05, 0.56, -0.14);
+    this._addBoxCollider(-5.14, -2.96, -1.1, -0.1);
     this._stations.azubi = {
-      x: -3.8, z: 0.75, radius: 2.05,
+      x: -4.05, z: 0.75, radius: 2.1,
       btnAr: '💻 فتح جهاز الأوسبيلدونغ (Azubi PC)',
       btnDe: '💻 Azubi-PC öffnen',
       btnEn: '💻 Open Azubi PC'
     };
 
-    // 2. FRAU WEBER (Accounting / Support Desk)
-    this._buildDesk(3.8, -0.4, 0, 'error', mOak, mDark, mBlack);
-    this._addBoxCollider(2.72, 4.88, -0.92, 0.12);
-    this._buildNPC({ name: 'Frau Weber', x: 3.8, z: -1.15, ry: 0, shirtCol: '#9d174d', hairCol: '#5c4033', glasses: true });
+    // 2. FRAU WEBER (Accounting / Support Desk — live screen swaps from red error to green OK!)
+    const weberPending = this._taskQueue.some((t) => t.stationId === 'weber');
+    const weberDesk = this._buildDesk(3.95, -0.45, 0, weberPending ? 'error' : 'fixed', mOak, mAlu, mDark, { folderCol: '#dc2626' });
+    this._weberScreenMesh = weberDesk.screenMesh;
+    this._weberFixedMat = this._basicMat({ map: this._makeScreenTex('fixed') });
+    this._addBoxCollider(2.86, 5.04, -0.95, 0.08);
+    this._buildNPC({ name: 'Frau Weber', x: 3.95, z: -1.18, ry: 0, shirtCol: '#9d174d', hairCol: '#5c4033', glasses: true });
     this._stations.weber = {
-      x: 3.8, z: 0.65, radius: 2.15,
-      btnAr: '🧰 فحص جهاز Frau Weber (Ticket)',
-      btnDe: '🧰 PC von Frau Weber prüfen',
-      btnEn: '🧰 Inspect Frau Weber’s PC'
+      x: 3.95, z: 0.72, radius: 2.15,
+      btnAr: '🔌 فحص وإصلاح شبكة Frau Weber',
+      btnDe: '🔌 Netzwerk von Frau Weber prüfen',
+      btnEn: '🔌 Fix Frau Weber’s Network'
     };
 
-    // 3. SERVER ROOM (Glass-walled, walkable doorway x in [-3.15, -1.37]!)
-    this._put(new THREE.PlaneGeometry(5.15, 4.1), mSlateFloor, -3.9, 0.01, -5.45, 0, -Math.PI / 2);
-    // Front glass wall + right glass wall
-    this._put(new THREE.BoxGeometry(3.35, ROOM_H, 0.08), mGlassPart, -4.82, ROOM_H / 2, -3.4);
-    this._put(new THREE.BoxGeometry(3.35, 0.1, 0.12), mDark, -4.82, 0.05, -3.4);
-    this._put(new THREE.BoxGeometry(0.08, ROOM_H, 4.1), mGlassPart, -1.25, ROOM_H / 2, -5.45);
-    this._put(new THREE.BoxGeometry(0.12, ROOM_H, 0.12), mDark, -3.15, ROOM_H / 2, -3.4);
-    this._addBoxCollider(-6.5, -3.15, -3.54, -3.26);
+    // 3. SERVER ROOM (Aluminum-framed glass walls, wide doorway x in [-3.15, -1.35])
+    this._put(new THREE.PlaneGeometry(5.18, 4.1), mSlateFloor, -3.9, 0.01, -5.45, 0, -Math.PI / 2);
+    this._buildGlassPartition(-4.82, -3.4, 3.34, false, mGlassPart, mAlu);
+    this._buildGlassPartition(-1.25, -5.45, 4.1, true, mGlassPart, mAlu);
+    this._put(new THREE.BoxGeometry(1.9, 0.09, 0.1), mAlu, -2.2, ROOM_H - 0.05, -3.4);
+    this._addBoxCollider(-6.5, -3.14, -3.54, -3.26);
     this._addBoxCollider(-1.38, -1.12, -7.5, -3.4);
 
-    const srvSign = this._makeSignTex('SERVERRAUM', 'IT-Zugang · Nur Azubi/Admin', '#082f49', '#38bdf8', '#22d3ee', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.7, 0.38), new THREE.MeshBasicMaterial({ map: srvSign }), -2.25, 2.55, -3.32);
+    const srvSign = this._makeSignTex('SERVERRAUM', 'IT-Zugang · Nur Admin', '#082f49', '#38bdf8', '#22d3ee', 512, 112);
+    this._put(new THREE.PlaneGeometry(1.38, 0.3), this._basicMat({ map: srvSign }), -2.2, 2.75, -3.33);
 
-    // 3 Tall 19" Server Racks with pulsing LEDs
-    const rackCols = ['#38bdf8', '#22d3ee', '#f59e0b'];
+    // Overhead cable tray inside server room
+    this._put(new THREE.BoxGeometry(3.2, 0.05, 0.28), mAlu, -4.15, 2.65, -6.72);
+
+    // 3 Tall 19" Server Racks + Live Status Beacon (Red Alarm -> Green OK when fixed!)
+    const rackCols = ['#38bdf8', '#22d3ee', '#38bdf8'];
     [-5.3, -4.15, -3.0].forEach((rx, i) => {
-      this._put(new THREE.BoxGeometry(0.82, 2.35, 0.92), mBlack, rx, 1.175, -6.72);
-      const rTex = this._makeRackFrontTex(rackCols[i]);
-      const faceMat = new THREE.MeshStandardMaterial({
+      this._put(new THREE.BoxGeometry(0.84, 2.38, 0.92), mDark, rx, 1.19, -6.72);
+      const isErrRack = this._serverHasError && i === 1;
+      const rTex = this._makeRackFrontTex(rackCols[i], isErrRack);
+      const faceMat = this._mat({
         map: rTex,
-        emissive: rackCols[i],
+        emissive: isErrRack ? '#ef4444' : rackCols[i],
         emissiveMap: rTex,
-        emissiveIntensity: 0.72
+        emissiveIntensity: 0.78
       });
-      this._materials.add(faceMat);
-      this._put(new THREE.PlaneGeometry(0.76, 2.24), faceMat, rx, 1.175, -6.25);
-      this._rackLeds.push({ mat: faceMat, phase: i * 1.9 });
+      this._put(new THREE.PlaneGeometry(0.76, 2.24), faceMat, rx, 1.19, -6.25);
+      this._rackLeds.push({ mat: faceMat, phase: i * 1.9, isErrRack });
     });
-    const srvLight = new THREE.PointLight('#38bdf8', 1.35, 7.5, 1.6);
-    srvLight.position.set(-4.0, 2.5, -5.2);
-    this._world.add(srvLight);
-    this._addBoxCollider(-5.85, -2.55, -7.25, -6.18);
+
+    // Server room status dome light (pulses red during server outage, turns calm green when fixed!)
+    this._serverAlarmMat = this._mat({
+      color: this._serverHasError ? '#ef4444' : '#22c55e',
+      emissive: this._serverHasError ? '#ef4444' : '#22c55e',
+      emissiveIntensity: 1.5
+    });
+    this._put(new THREE.SphereGeometry(0.09, 12, 10), this._serverAlarmMat, -4.15, 2.48, -6.45);
+    this._serverAlarmLight = new THREE.PointLight(this._serverHasError ? '#ef4444' : '#38bdf8', 1.3, 7.5, 1.5);
+    this._serverAlarmLight.position.set(-4.15, 2.38, -5.5);
+    this._world.add(this._serverAlarmLight);
+    this._addBoxCollider(-5.85, -2.55, -7.26, -6.18);
 
     this._stations.server = {
-      x: -4.15, z: -5.25, radius: 2.25,
-      btnAr: '🗄️ فحص راك السيرفرات (Logs / Rollback)',
-      btnDe: '🗄️ Server-Rack prüfen',
-      btnEn: '🗄️ Inspect Server Rack'
+      x: -4.15, z: -5.2, radius: 2.25,
+      btnAr: '🗄️ فتح Terminal غرفة السيرفرات',
+      btnDe: '🗄️ Server-Terminal öffnen',
+      btnEn: '🗄️ Open Server Terminal'
     };
 
-    // 4. MANAGER OFFICE — Herr Schneider (walkable doorway x in [1.37, 3.2]!)
-    this._put(new THREE.BoxGeometry(0.08, ROOM_H, 4.1), mGlassPart, 1.25, ROOM_H / 2, -5.45);
-    this._put(new THREE.BoxGeometry(3.3, ROOM_H, 0.08), mGlassPart, 4.85, ROOM_H / 2, -3.4);
-    this._put(new THREE.BoxGeometry(0.12, ROOM_H, 0.12), mDark, 3.2, ROOM_H / 2, -3.4);
+    // 4. MANAGER OFFICE — Herr Schneider (Aluminum-framed glass walls, doorway x in [1.35, 3.15])
+    this._buildGlassPartition(1.25, -5.45, 4.1, true, mGlassPart, mAlu);
+    this._buildGlassPartition(4.82, -3.4, 3.34, false, mGlassPart, mAlu);
+    this._put(new THREE.BoxGeometry(1.9, 0.09, 0.1), mAlu, 2.2, ROOM_H - 0.05, -3.4);
     this._addBoxCollider(1.12, 1.38, -7.5, -3.4);
-    this._addBoxCollider(3.2, 6.5, -3.54, -3.26);
+    this._addBoxCollider(3.14, 6.5, -3.54, -3.26);
 
     const mgrSign = this._makeSignTex('HERR SCHNEIDER', 'Ausbildungsleiter · IT', '#1e293b', '#f8fafc', '#fbbf24', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.7, 0.38), new THREE.MeshBasicMaterial({ map: mgrSign }), 2.25, 2.55, -3.32);
+    this._put(new THREE.PlaneGeometry(1.38, 0.3), this._basicMat({ map: mgrSign }), 2.2, 2.75, -3.33);
 
-    this._buildDesk(4.25, -5.75, Math.PI, 'terminal', mOak, mDark, mBlack);
-    this._addBoxCollider(3.18, 5.32, -6.22, -5.28);
-    this._buildNPC({ name: 'Herr Schneider', x: 4.25, z: -6.58, ry: 0, shirtCol: '#1e293b', hairCol: '#475569', glasses: true });
+    this._buildDesk(4.25, -5.75, Math.PI, 'terminal', mOak, mAlu, mDark, { folderCol: '#15803d' });
+    this._addBoxCollider(3.18, 5.32, -6.26, -5.24);
+    this._buildNPC({ name: 'Herr Schneider', x: 4.25, z: -6.58, ry: 0, shirtCol: '#1e293b', hairCol: '#64748b', glasses: true });
     this._stations.manager = {
-      x: 4.25, z: -4.4, radius: 2.15,
-      btnAr: '👔 التحدث مع المدير Herr Schneider',
+      x: 4.25, z: -4.35, radius: 2.15,
+      btnAr: '👔 التحدث مع Herr Schneider',
       btnDe: '👔 Mit Herr Schneider sprechen',
       btnEn: '👔 Talk to Herr Schneider'
     };
 
-    // 5. BONUS COFFEE BAR (Kaffeeküche) — free energy boost once per shift!
-    this._put(new RoundedBoxGeometry(1.65, 0.92, 0.72, 2, 0.03), mDark, 5.2, 0.46, 3.9);
-    this._put(new RoundedBoxGeometry(0.46, 0.48, 0.38, 2, 0.03), mBlack, 5.05, 1.15, 3.9);
+    // 5. BRIGHT MODERN KAFFEEECKE (Light cabinet + oak worktop + brushed steel espresso machine!)
+    const cof = new THREE.Group();
+    cof.position.set(5.92, 0, 2.75);
+    cof.rotation.y = -Math.PI / 2;
+    this._put(new RoundedBoxGeometry(1.85, 0.9, 0.72, 2, 0.03), mWhiteCab, 0, 0.45, 0, 0, 0, cof);
+    this._put(new RoundedBoxGeometry(1.9, 0.055, 0.78, 2, 0.02), mOak, 0, 0.925, 0, 0, 0, cof);
+    // Brushed steel espresso machine + cups
+    this._put(new RoundedBoxGeometry(0.42, 0.46, 0.34, 2, 0.03), mAlu, -0.35, 1.18, -0.05, 0, 0, cof);
+    this._put(new THREE.BoxGeometry(0.32, 0.14, 0.04), mDark, -0.35, 1.28, 0.13, 0, 0, cof);
+    const cupMat = this._mat({ color: '#ffffff', roughness: 0.25 });
+    [0.25, 0.42, 0.59].forEach((cx) => {
+      this._put(new THREE.CylinderGeometry(0.042, 0.036, 0.095, 10), cupMat, cx, 1.0, 0.05, 0, 0, cof);
+    });
     const cofSign = this._makeSignTex('KAFFEEECKE', 'Gratis für Azubis', '#78350f', '#fef3c7', '#fbbf24', 256, 72);
-    this._put(new THREE.PlaneGeometry(1.2, 0.34), new THREE.MeshBasicMaterial({ map: cofSign }), 5.2, 1.85, 4.25, Math.PI);
-    this._addBoxCollider(4.3, 6.1, 3.45, 4.35);
+    this._put(new THREE.PlaneGeometry(1.05, 0.3), this._basicMat({ map: cofSign }), 0, 1.88, -0.34, 0, 0, cof);
+    this._world.add(cof);
+    this._addBoxCollider(5.42, 6.5, 1.75, 3.75);
+
     this._bonusSpot = {
-      x: 4.95, z: 2.75, radius: 1.75,
+      x: 4.7, z: 2.75, radius: 1.75,
       btnAr: '☕ قهوة مجانية (+طاقة +تركيز)',
       btnDe: '☕ Gratis Kaffee (+Energie)',
       btnEn: '☕ Free Office Espresso (+Energy)'
     };
   }
 
-  _buildBerufsschule() {
-    const mOak = this._mat({ map: this._trackTex(createWoodTexture('#c29c6e', '#9e7a4e', 2, 1)), roughness: 0.6 });
-    const mMetal = this._mat({ color: '#334155', roughness: 0.45, metalness: 0.4 });
-    const mBlack = this._mat({ color: '#0f172a', roughness: 0.5 });
-    const mBlue = this._mat({ color: '#1d4ed8', roughness: 0.55 });
+  /* ---------------- 2. Berufsschule IT Classroom ---------------- */
 
-    // Front wall giant Smartboard showing IT curriculum
+  _buildBerufsschule() {
+    const mBirch = this._mat({ map: this._trackTex(createWoodTexture('#cfa97c', '#a98356', 2, 1)), roughness: 0.56 });
+    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.32, metalness: 0.6 });
+    const mDark = this._mat({ color: '#1e293b', roughness: 0.48 });
+    const mBlue = this._mat({ color: '#1e40af', roughness: 0.52 });
+
+    // Giant framed interactive Smartboard + marker tray
     const boardTex = this._canvasTex(1024, 384, (g, w, h) => {
-      g.fillStyle = '#0f3c33';
+      g.fillStyle = '#0f3f36';
       g.fillRect(0, 0, w, h);
       g.strokeStyle = '#cbd5e1';
       g.lineWidth = 14;
       g.strokeRect(7, 7, w - 14, h - 14);
       g.fillStyle = '#fef9c3';
-      g.font = 'bold 40px sans-serif';
+      g.font = 'bold 38px sans-serif';
       g.textAlign = 'center';
-      g.fillText('BERUFSSCHULE IT — FACHINFORMATIK', w / 2, 74);
+      g.fillText('BERUFSSCHULE IT — FACHINFORMATIK', w / 2, 72);
       g.fillStyle = '#e0f2fe';
       g.textAlign = 'left';
-      g.font = 'bold 28px monospace';
-      g.fillText('• DNS  →  Domain → IP-Adresse', 76, 152);
-      g.fillText('• C++  →  int* p = new int; delete p;', 76, 208);
-      g.fillText('• Git  →  add → commit → push', 76, 264);
-      g.fillText('• Web  →  HTTP 404 | HTTPS (TLS)', 76, 320);
+      g.font = 'bold 27px monospace';
+      g.fillText('• DNS (53) · HTTPS (443) · SSH (22)', 72, 150);
+      g.fillText('• C++  →  int* p = new int; delete p;', 72, 206);
+      g.fillText('• Git  →  add → commit → push', 72, 262);
+      g.fillText('• Linux → tail -n 20 · systemctl restart', 72, 318);
     });
-    this._put(new THREE.PlaneGeometry(5.2, 1.95), new THREE.MeshBasicMaterial({ map: boardTex }), 0, 1.85, -7.39);
+    this._put(new THREE.PlaneGeometry(5.1, 1.92), this._basicMat({ map: boardTex }), 0, 1.84, -7.39);
+    this._put(new THREE.BoxGeometry(5.1, 0.06, 0.12), mAlu, 0, 0.86, -7.34);
 
     const doorSign = this._makeSignTex('RAUM 204 · IT-LABOR', 'Fachinformatiker Ausbildung', '#1e3a8a', '#facc15', '#ffffff', 512, 112);
-    this._put(new THREE.PlaneGeometry(2.2, 0.48), new THREE.MeshBasicMaterial({ map: doorSign }), 0, 2.86, -7.39);
+    this._put(new THREE.PlaneGeometry(1.85, 0.4), this._basicMat({ map: doorSign }), 0, 2.94, -7.39);
 
-    // 1. TEACHER PODIUM & Herr Prof. Becker
-    this._buildDesk(0, -5.4, Math.PI, 'terminal', mOak, mMetal, mBlack);
-    this._addBoxCollider(-1.08, 1.08, -5.88, -4.92);
-    this._buildNPC({ name: 'Herr Becker', x: 1.15, z: -6.25, ry: -0.25, shirtCol: '#374151', hairCol: '#64748b', glasses: true });
+    // 1. TEACHER PODIUM & Herr Becker
+    this._buildDesk(0, -5.45, Math.PI, 'terminal', mBirch, mAlu, mDark, { folderCol: '#15803d' });
+    this._addBoxCollider(-1.1, 1.1, -5.94, -4.94);
+    this._buildNPC({ name: 'Herr Becker', x: 1.18, z: -6.25, ry: -0.25, shirtCol: '#374151', hairCol: '#64748b', glasses: true });
     this._stations.teacher = {
       x: 0, z: -4.15, radius: 2.15,
-      btnAr: '👨‍🏫 أجب عن سؤال الأستاذ (Smartboard)',
-      btnDe: '👨‍🏫 Frage von Herr Becker',
-      btnEn: '👨‍🏫 Answer Herr Becker'
+      btnAr: '👨‍🏫 تمرين السبورة مع الأستاذ',
+      btnDe: '👨‍🏫 Aufgabe bei Herr Becker',
+      btnEn: '👨‍🏫 Smartboard Task with Herr Becker'
     };
 
-    // 2. THREE ROWS OF STUDENT COMPUTER DESKS (wide 3.0m central aisle!)
-    const rowZs = [-2.6, -0.3, 2.0];
+    // 2. THREE ROWS OF STUDENT COMPUTER DESKS
+    const rowZs = [-2.55, -0.25, 2.05];
     rowZs.forEach((rz, ri) => {
-      [-3.35, 3.35].forEach((rx, ci) => {
+      [-3.45, 3.45].forEach((rx, ci) => {
         const mode = (ri + ci) % 2 === 0 ? 'code' : 'terminal';
-        this._buildDesk(rx, rz, 0, mode, mOak, mMetal, mBlack);
-        this._addBoxCollider(rx - 1.06, rx + 1.06, rz - 0.46, rz + 0.46);
+        this._buildDesk(rx, rz, 0, mode, mBirch, mAlu, mDark, { folderCol: '#0284c7' });
+        this._addBoxCollider(rx - 1.08, rx + 1.08, rz - 0.48, rz + 0.48);
       });
     });
 
-    // Seated Classmates so the classroom feels genuinely alive
-    this._buildNPC({ name: 'Lukas', x: 3.35, z: -1.9, ry: Math.PI, shirtCol: '#0369a1', hairCol: '#78350f', seated: true });
-    this._buildNPC({ name: 'Mia', x: -3.35, z: -1.9, ry: Math.PI, shirtCol: '#be185d', hairCol: '#92400e', seated: true, glasses: true });
-    this._buildNPC({ name: 'Youssef', x: 3.35, z: 0.4, ry: Math.PI, shirtCol: '#15803d', hairCol: '#1f2937', seated: true });
+    // Classmates seated at desks
+    this._buildNPC({ name: 'Lukas', x: 3.45, z: -1.86, ry: Math.PI, shirtCol: '#0369a1', hairCol: '#78350f', seated: true });
+    this._buildNPC({ name: 'Mia', x: -3.45, z: -1.86, ry: Math.PI, shirtCol: '#be185d', hairCol: '#92400e', seated: true, glasses: true });
+    this._buildNPC({ name: 'Youssef', x: 3.45, z: 0.44, ry: Math.PI, shirtCol: '#15803d', hairCol: '#1f2937', seated: true });
 
     this._stations.studentDesk = {
-      x: -3.35, z: 0.92, radius: 2.05,
-      btnAr: '💻 حل تمرين البرمجة / الويب على جهازك',
+      x: -3.45, z: 0.95, radius: 2.05,
+      btnAr: '💻 فتح تمرين الكود على جهازك',
       btnDe: '💻 Übung am Schüler-PC lösen',
       btnEn: '💻 Solve Lab Task at Student PC'
     };
 
     // 3. NETWORK LAB SWITCH RACK
-    this._put(new THREE.BoxGeometry(0.92, 2.2, 1.0), mBlack, -5.7, 1.1, -5.2);
-    const netTex = this._makeRackFrontTex('#22c55e');
-    const netMat = new THREE.MeshStandardMaterial({
+    this._put(new THREE.BoxGeometry(0.92, 2.22, 1.0), mDark, -5.75, 1.11, -5.1);
+    const netTex = this._makeRackFrontTex('#22c55e', false);
+    const netMat = this._mat({
       map: netTex,
       emissive: '#22c55e',
       emissiveMap: netTex,
       emissiveIntensity: 0.72
     });
-    this._materials.add(netMat);
-    this._put(new THREE.PlaneGeometry(0.84, 2.05), netMat, -5.23, 1.1, -5.2, Math.PI / 2);
-    this._rackLeds.push({ mat: netMat, phase: 0.8 });
+    this._put(new THREE.PlaneGeometry(0.84, 2.06), netMat, -5.28, 1.11, -5.1, Math.PI / 2);
+    this._rackLeds.push({ mat: netMat, phase: 0.8, isErrRack: false });
     const netSign = this._makeSignTex('NETZWERK-LABOR', 'Router & Switches', '#064e3b', '#4ade80', '#86efac', 256, 72);
-    this._put(new THREE.PlaneGeometry(1.5, 0.4), new THREE.MeshBasicMaterial({ map: netSign }), -6.38, 2.35, -5.2, Math.PI / 2);
-    this._addBoxCollider(-6.25, -5.18, -5.78, -4.62);
+    this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: netSign }), -6.38, 2.4, -5.1, Math.PI / 2);
+    this._addBoxCollider(-6.28, -5.18, -5.72, -4.48);
 
     this._stations.netLab = {
-      x: -4.35, z: -5.15, radius: 2.15,
-      btnAr: '🌐 اختبار عملي في معمل الشبكات',
-      btnDe: '🌐 Praxisaufgabe im Netzwerk-Labor',
-      btnEn: '🌐 Network Lab Practical'
+      x: -4.35, z: -5.1, radius: 2.15,
+      btnAr: '🌐 فتح لوحة معمل الشبكات',
+      btnDe: '🌐 Netzwerk-Labor starten',
+      btnEn: '🌐 Start Network Lab'
     };
 
-    // Right wall German school lockers + timetable
-    this._put(new THREE.BoxGeometry(0.54, 2.05, 2.8), mBlue, 6.08, 1.025, 3.25);
-    this._addBoxCollider(5.72, 6.5, 1.82, 4.68);
+    // Right wall Lockers, Bookshelf & Timetable
+    this._put(new RoundedBoxGeometry(0.54, 2.04, 2.6, 2, 0.03), mBlue, 6.08, 1.02, 3.15);
+    this._addBoxCollider(5.72, 6.5, 1.8, 4.5);
+    this._buildBookshelf(6.18, -3.9, -Math.PI / 2);
+    this._addBoxCollider(5.75, 6.5, -4.7, -3.1);
     const schedTex = this._makeSignTex('STUNDENPLAN', 'Mo: Netz • Di: C++ • Mi: Linux', '#1e3a8a', '#ffffff', '#facc15', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.65, 0.36), new THREE.MeshBasicMaterial({ map: schedTex }), 6.38, 1.85, -1.2, -Math.PI / 2);
+    this._put(new THREE.PlaneGeometry(1.55, 0.34), this._basicMat({ map: schedTex }), 6.38, 1.9, -1.1, -Math.PI / 2);
 
-    // Bonus Water/Snack Dispenser
-    this._put(new THREE.BoxGeometry(0.72, 1.38, 0.88), mMetal, -5.85, 0.69, 4.05);
-    this._put(new THREE.CylinderGeometry(0.18, 0.18, 0.38, 12), this._mat({ color: '#bae6fd', transparent: true, opacity: 0.72 }), -5.85, 1.56, 4.05);
-    this._addBoxCollider(-6.3, -5.4, 3.55, 4.58);
+    // Bonus Water Dispenser
+    const mWhite = this._mat({ color: '#f1f5f9', roughness: 0.45 });
+    this._put(new RoundedBoxGeometry(0.68, 1.32, 0.78, 2, 0.03), mWhite, -5.85, 0.66, 3.95);
+    this._put(new THREE.CylinderGeometry(0.18, 0.18, 0.42, 12), this._mat({ color: '#bae6fd', transparent: true, opacity: 0.75 }), -5.85, 1.54, 3.95);
+    this._addBoxCollider(-6.3, -5.4, 3.45, 4.45);
     this._bonusSpot = {
       x: -4.65, z: 3.9, radius: 1.75,
       btnAr: '💧 استراحة ماء بارد (+طاقة +تركيز)',
@@ -1069,29 +1351,56 @@ export class WorkdayInteriorScene {
 
   _buildGuidanceBeacon() {
     this._beaconGroup = new THREE.Group();
-    this._beaconRingMat = new THREE.MeshBasicMaterial({
+    this._beaconRingMat = this._basicMat({
       color: '#38bdf8',
       transparent: true,
       opacity: 0.88,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this._beaconBeamMat = new THREE.MeshBasicMaterial({
+    this._beaconBeamMat = this._basicMat({
       color: '#38bdf8',
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.12,
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    this._materials.add(this._beaconRingMat, this._beaconBeamMat);
 
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 28), this._beaconRingMat);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.52, 28), this._beaconRingMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.025;
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 1.15, 20, 1, true), this._beaconBeamMat);
-    beam.position.y = 0.6;
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 1.05, 20, 1, true), this._beaconBeamMat);
+    beam.position.y = 0.55;
     this._beaconGroup.add(ring, beam);
     this._world.add(this._beaconGroup);
+  }
+
+  _handleStationVisualUpdate(stationId, state) {
+    if (stationId === 'weber' && state === 'fixed' && this._weberScreenMesh && this._weberFixedMat) {
+      this._weberScreenMesh.material = this._weberFixedMat;
+    }
+    if (stationId === 'server' && state === 'fixed') {
+      this._serverHasError = false;
+      if (this._serverAlarmMat) {
+        this._serverAlarmMat.color.set('#22c55e');
+        this._serverAlarmMat.emissive.set('#22c55e');
+        this._serverAlarmMat.emissiveIntensity = 1.1;
+      }
+      if (this._serverAlarmLight) {
+        this._serverAlarmLight.color.set('#38bdf8');
+        this._serverAlarmLight.intensity = 1.1;
+      }
+      const healthyTex = this._makeRackFrontTex('#22c55e', false);
+      for (const r of this._rackLeds) {
+        if (r.isErrRack) {
+          r.isErrRack = false;
+          r.mat.map = healthyTex;
+          r.mat.emissiveMap = healthyTex;
+          r.mat.emissive.set('#22c55e');
+          r.mat.needsUpdate = true;
+        }
+      }
+    }
   }
 
   _getCurrentTaskEntry() {
@@ -1124,8 +1433,10 @@ export class WorkdayInteriorScene {
     }
 
     objEl.classList.remove('done');
+    const day = Number(gameState.state.time?.day) || 1;
+    const meta = getStationTaskMeta(this.destination, entry.stationId, day);
     const st = this._stations[entry.stationId];
-    const title = this._tr(entry.task.titleAr, entry.task.titleDe, entry.task.titleEn);
+    const title = this._lang() === 'de' ? meta.titleDe : meta.titleAr;
     objEl.textContent = this._tr(
       `المهمة ${this._step + 1}/${this._taskQueue.length}: ${title}`,
       `Aufgabe ${this._step + 1}/${this._taskQueue.length}: ${title}`,
@@ -1140,7 +1451,11 @@ export class WorkdayInteriorScene {
 
   _canMoveTo(x, z, r = 0.28) {
     if (x < -ROOM_HALF_W + 0.42 || x > ROOM_HALF_W - 0.42 || z < ROOM_MIN_Z + 0.45) return false;
-    const inExitThreshold = Math.abs(x) < 1.32 && z >= ROOM_MAX_Z - 0.45 && z <= DOOR_Z + 0.65 && this._step >= this._taskQueue.length;
+    const inExitThreshold =
+      Math.abs(x) < 1.32 &&
+      z >= ROOM_MAX_Z - 0.45 &&
+      z <= DOOR_Z + 0.65 &&
+      this._step >= this._taskQueue.length;
     if (!inExitThreshold && z > ROOM_MAX_Z - 0.45) return false;
 
     for (const c of this._colliders) {
@@ -1268,15 +1583,16 @@ export class WorkdayInteriorScene {
 
     const p = this._playerPos;
     const entry = this._getCurrentTaskEntry();
+    const day = Number(gameState.state.time?.day) || 1;
 
-    // Active task station has top priority!
     if (entry) {
       const st = this._stations[entry.stationId];
       if (st && Math.hypot(p.x - st.x, p.z - st.z) <= st.radius) {
+        const meta = getStationTaskMeta(this.destination, entry.stationId, day);
         this._setInteractBtn({
           id: 'task',
           entry,
-          label: this._tr(st.btnAr, st.btnDe, st.btnEn)
+          label: this._tr(meta.btnAr, st.btnDe, st.btnEn)
         });
         return;
       }
@@ -1289,8 +1605,11 @@ export class WorkdayInteriorScene {
       return;
     }
 
-    // Optional coffee/water boost once per shift
-    if (!this._bonusUsed && this._bonusSpot && Math.hypot(p.x - this._bonusSpot.x, p.z - this._bonusSpot.z) <= this._bonusSpot.radius) {
+    if (
+      !this._bonusUsed &&
+      this._bonusSpot &&
+      Math.hypot(p.x - this._bonusSpot.x, p.z - this._bonusSpot.z) <= this._bonusSpot.radius
+    ) {
       this._setInteractBtn({
         id: 'bonus',
         label: this._tr(this._bonusSpot.btnAr, this._bonusSpot.btnDe, this._bonusSpot.btnEn)
@@ -1301,80 +1620,57 @@ export class WorkdayInteriorScene {
     this._setInteractBtn(null);
   }
 
-  _openTaskModal(entry) {
+  _openTaskMiniGame(entry) {
     this._modalOpen = true;
     this._joyVec = { x: 0, y: 0 };
     this._setInteractBtn(null);
     this._setHandsVisible(false);
 
-    const item = entry.task;
     const modal = this.root.querySelector('#wi-modal');
     const card = this.root.querySelector('#wi-card');
     if (!modal || !card) return;
 
-    let locked = false;
-    card.innerHTML = `
-      <div class="wi-card-head">
-        <strong style="font-size:1rem;">${this._tr(item.titleAr, item.titleDe, item.titleEn)}</strong>
-        <span class="wi-badge">${this._step + 1} / ${this._taskQueue.length}</span>
-      </div>
-      <div class="wi-q-box">
-        <div class="wi-q-sub">${this.destination === 'work' ? 'TechNova IT GmbH' : 'Berufsschule IT · R204'}</div>
-        <div class="wi-q-txt">${this._tr(item.qAr, item.qDe, item.qEn)}</div>
-      </div>
-      <div class="wi-opts">
-        ${item.options.map((o, idx) => `<button type="button" class="wi-opt" data-idx="${idx}">${o.txt}</button>`).join('')}
-      </div>
-    `;
     modal.classList.add('open');
+    const day = Number(gameState.state.time?.day) || 1;
 
-    card.querySelectorAll('.wi-opt').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (locked) return;
-        locked = true;
-        const idx = Number(btn.dataset.idx);
-        const chosen = item.options[idx];
-        if (chosen?.ok) {
-          this._score++;
-          btn.classList.add('correct');
-          this._sfx('ok');
+    openWorkdayMiniGame({
+      cardEl: card,
+      destination: this.destination,
+      stationId: entry.stationId,
+      day,
+      stepIndex: this._step,
+      totalSteps: this._taskQueue.length,
+      sfx: (t) => this._sfx(t),
+      onStationVisualUpdate: (stId, state) => this._handleStationVisualUpdate(stId, state),
+      onFinish: ({ ok = true } = {}) => {
+        if (!this._active) return;
+        if (ok) this._score++;
+        modal.classList.remove('open');
+        this._modalOpen = false;
+        this._setHandsVisible(true);
+        this._step++;
+        this._updateObjectiveUI();
+
+        if (this._step >= this._taskQueue.length) {
+          this._sfx('done');
+          this._toast(this._tr(
+            '🎉 أنجزت كل المهام العملية! توجّه للباب الزجاجي للخروج',
+            '🎉 Alle Aufgaben fertig! Geh zur Ausgangstür',
+            '🎉 All tasks done! Head to the sliding glass exit door'
+          ));
         } else {
-          btn.classList.add('wrong');
-          this._sfx('wrong');
-          const rightIdx = item.options.findIndex((o) => o.ok);
-          card.querySelector(`.wi-opt[data-idx="${rightIdx}"]`)?.classList.add('correct');
+          this._toast(ok
+            ? this._tr('✅ شغل احترافي! اتبع الإشارة للمحطة التالية', '✅ Super gemacht! Weiter zur nächsten Station', '✅ Great work! Head to the next station')
+            : this._tr('📌 تم الإنجاز مع بعض الملاحظات — توجّه للمحطة التالية', '📌 Erledigt — weiter zur nächsten Station', '📌 Done — head to the next station'));
         }
-
-        setTimeout(() => {
-          if (!this._active) return;
-          modal.classList.remove('open');
-          this._modalOpen = false;
-          this._setHandsVisible(true);
-          this._completedStations.add(entry.stationId);
-          this._step++;
-          this._updateObjectiveUI();
-
-          if (this._step >= this._taskQueue.length) {
-            this._sfx('done');
-            this._toast(this._tr(
-              '🎉 أنجزت كل مهام اليوم! توجّه للباب الزجاجي للخروج',
-              '🎉 Alle Aufgaben fertig! Geh zur Ausgangstür',
-              '🎉 All tasks done! Head to the sliding glass exit door'
-            ));
-          } else {
-            this._toast(chosen?.ok
-              ? this._tr('✅ إجابة ممتازة! اتبع الدائرة للمحطة التالية', '✅ Super! Weiter zur nächsten Station', '✅ Great job! Follow the ring to the next station')
-              : this._tr('📌 تم التعلّم! توجّه للمحطة التالية', '📌 Gemerkt! Weiter zur nächsten Station', '📌 Noted! Move to the next station'));
-          }
-        }, 820);
-      });
+      }
     });
   }
 
   _triggerInteract(target) {
     if (this._modalOpen || this._finishing || !target) return;
     if (target.id === 'task') {
-      this._openTaskModal(target.entry);
+      this._openTaskMiniGame(target.entry);
     } else if (target.id === 'bonus' && !this._bonusUsed) {
       this._bonusUsed = true;
       const needs = gameState.state.player?.needs;
@@ -1467,15 +1763,23 @@ export class WorkdayInteriorScene {
       this._walkBob = 0;
     }
 
-    // Auto-finish when player physically walks out the sliding glass exit door after tasks are done!
-    if (!this._finishing && this._step >= this._taskQueue.length && this._playerPos.z > DOOR_Z - 0.12 && Math.abs(this._playerPos.x) < 1.35) {
+    if (
+      !this._finishing &&
+      this._step >= this._taskQueue.length &&
+      this._playerPos.z > DOOR_Z - 0.12 &&
+      Math.abs(this._playerPos.x) < 1.35
+    ) {
       this._finishShift();
       return;
     }
 
-    // Gentle reminder if pushing the exit doors before completing shift tasks
     if (this._exitWarnCooldown > 0) this._exitWarnCooldown -= dt;
-    if (this._step < this._taskQueue.length && this._playerPos.z > ROOM_MAX_Z - 0.56 && Math.abs(this._playerPos.x) < 1.4 && this._exitWarnCooldown <= 0) {
+    if (
+      this._step < this._taskQueue.length &&
+      this._playerPos.z > ROOM_MAX_Z - 0.56 &&
+      Math.abs(this._playerPos.x) < 1.4 &&
+      this._exitWarnCooldown <= 0
+    ) {
       this._exitWarnCooldown = 4.0;
       const rem = this._taskQueue.length - this._step;
       this._toast(this._tr(`📋 لسا عليك ${rem} مهام قبل نهاية الدوام`, `📋 Noch ${rem} Aufgabe(n) bis Feierabend`, `📋 ${rem} task(s) left before shift ends`));
@@ -1508,9 +1812,7 @@ export class WorkdayInteriorScene {
 
   _updateNPCs(dt, t) {
     for (const n of this._npcs) {
-      // Gentle realistic breathing
-      n.torso.position.y = n.baseY + Math.sin(t * 1.9 + n.phase) * 0.012;
-      // Gently turn head toward player when close
+      n.torso.position.y = n.baseY + Math.sin(t * 1.9 + n.phase) * 0.011;
       const dx = this._playerPos.x - n.group.position.x;
       const dz = this._playerPos.z - n.group.position.z;
       const dist = Math.hypot(dx, dz);
@@ -1529,8 +1831,13 @@ export class WorkdayInteriorScene {
       const s = 0.92 + Math.sin(t * 4.2) * 0.08;
       this._beaconGroup.scale.set(s, 1, s);
     }
+    if (this._serverHasError && this._serverAlarmMat && this._serverAlarmLight) {
+      const pulse = 0.55 + Math.abs(Math.sin(t * 4.8)) * 1.35;
+      this._serverAlarmMat.emissiveIntensity = pulse;
+      this._serverAlarmLight.intensity = 0.7 + Math.abs(Math.sin(t * 4.8)) * 1.15;
+    }
     for (const r of this._rackLeds) {
-      r.mat.emissiveIntensity = 0.58 + Math.sin(t * 5.2 + r.phase) * 0.22;
+      r.mat.emissiveIntensity = (r.isErrRack ? 0.85 : 0.62) + Math.sin(t * 5.2 + r.phase) * 0.22;
     }
   }
 
