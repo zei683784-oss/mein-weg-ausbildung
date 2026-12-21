@@ -1,12 +1,18 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { attachCinematicPostFX } from './CinematicPostFX.js';
+import { attachRoomDepthAndDetails } from './RoomDepthAOSystem.js';
+import { attachGermanWeather } from './GermanWeatherSystem.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
- * 1. Balanced PBR Environment Maps (IBL reflections without whiteout!)
- * 2. Lightweight micro-surface bump enhancement
- * 3. Grounding Contact Shadow helper (makes every desk/shelf/NPC feel solid!)
- * 4. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
+ * Central visual hub — upgrades ALL scenes automatically without touching them:
+ *  1. Balanced PBR Environment Maps (IBL reflections without whiteout)
+ *  2. Soft Grounding Contact Shadows + Corner Ambient Occlusion
+ *  3. Printed German EDEKA Grocery Packaging Labels
+ *  4. Mobile-tuned Post-Processing (Selective HDR Bloom + ACES + Vignette)
+ *  5. Dynamic 3D German Street Weather (Rain, Wet Reflective Asphalt & Audio)
+ *  6. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -40,7 +46,6 @@ export function createContactShadowHelper(parent) {
   c.height = size;
   const g = c.getContext('2d');
 
-  // Soft rectangular/oval vignette shadow (looks natural under desks, shelves, NPCs)
   const rad = g.createRadialGradient(size / 2, size / 2, size * 0.14, size / 2, size / 2, size * 0.5);
   rad.addColorStop(0.0, 'rgba(10, 15, 28, 0.72)');
   rad.addColorStop(0.55, 'rgba(10, 15, 28, 0.34)');
@@ -112,7 +117,7 @@ function createMicroBumpTexture() {
   return tex;
 }
 
-/* ---------------- Controlled PMREM Environment Scene (Rich Contrast!) ---------------- */
+/* ---------------- Controlled PMREM Environment Scene ---------------- */
 
 function buildEnvironmentScene(preset) {
   const envScene = new THREE.Scene();
@@ -141,7 +146,6 @@ function buildEnvironmentScene(preset) {
     addPanel(new THREE.CircleGeometry(6, 16), '#fff4cf', 2.2, [-10, 14, -8], [0.7, 0.5, 0]);
     addPanel(new THREE.PlaneGeometry(24, 9), '#cbd5e1', 0.9, [0, 2, -16], [0, 0, 0]);
   } else {
-    // Rich contrast studio box (darker floor & mid-tone walls so metals/glass reflect clearly without washing out!)
     const isWarm = preset === 'interior';
     const wallCol = isWarm ? '#7c7368' : '#64748b';
     const floorCol = isWarm ? '#4c3a28' : '#334155';
@@ -225,7 +229,6 @@ export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.65) 
       const isGlass = Boolean(m.transparent && (m.opacity ?? 1) < 0.72);
       const isEmissiveBright = (Number(m.emissiveIntensity) || 0) > 0.75;
 
-      // Metals & glass get crisp reflections; matte walls/floors stay rich and never blow out!
       if (isGlass) {
         m.envMapIntensity = 1.35 * envIntensity;
         m.roughness = Math.min(rough, 0.14);
@@ -267,6 +270,9 @@ export function applyVisualUpgrade(
 
   let renderTarget = null;
   let envTex = null;
+  let roomDepth = null;
+  let postFX = null;
+  let weather = null;
   const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
 
   try {
@@ -279,7 +285,6 @@ export function applyVisualUpgrade(
       pmrem.dispose();
 
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      // Preserve explicit scene exposure; only clamp excessive exposure
       if (!renderer.toneMappingExposure || renderer.toneMappingExposure > 1.06) {
         renderer.toneMappingExposure = preset === 'street' ? 1.02 : 0.98;
       }
@@ -291,16 +296,27 @@ export function applyVisualUpgrade(
     if (enhanceMaterials) {
       enhanceSceneMaterials(scene, microBumpTex, intensity);
     }
+
+    // Phase 1 Upgrade Modules (Zero edits to existing scene files!)
+    roomDepth = attachRoomDepthAndDetails(scene, { preset });
+    postFX = attachCinematicPostFX(scene, renderer, { preset });
+    if (preset === 'street') {
+      weather = attachGermanWeather(scene, renderer, { postFX });
+    }
   } catch {
-    // Graceful fallback if WebGL context does not support PMREM
+    // Graceful fallback if WebGL context does not support PMREM/PostFX
   }
 
   return {
     envMap: envTex,
+    weather,
     refreshMaterials() {
       if (enhanceMaterials) enhanceSceneMaterials(scene, microBumpTex, intensity);
     },
     dispose() {
+      weather?.dispose?.();
+      postFX?.dispose?.();
+      roomDepth?.dispose?.();
       if (scene.environment === envTex) scene.environment = null;
       if (renderTarget) {
         renderTarget.dispose();
