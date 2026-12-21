@@ -8,6 +8,7 @@ import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { openWorkdayMiniGame, getStationTaskMeta } from './WorkdayMiniGames.js';
 import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
+import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.5;
@@ -33,6 +34,7 @@ export class WorkdayInteriorScene {
     this._stations = {};
     this._bonusUsed = false;
     this._shadows = null;
+    this._crosshairHud = null;
 
     // Live 3D station visual hooks (updated by mini-games)
     this._weberScreenMesh = null;
@@ -303,13 +305,6 @@ export class WorkdayInteriorScene {
         color: #dcfce7;
       }
 
-      .wi-crosshair {
-        position: absolute; top: 50%; left: 50%;
-        width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
-        border-radius: 50%; background: rgba(255, 255, 255, 0.84);
-        box-shadow: 0 0 6px rgba(0, 0, 0, 0.65);
-        z-index: 4; pointer-events: none;
-      }
       .wi-toast {
         position: absolute; top: calc(58px + env(safe-area-inset-top, 0px));
         left: 50%; transform: translateX(-50%);
@@ -398,7 +393,6 @@ export class WorkdayInteriorScene {
     this.root.className = 'wi-root';
     this.root.innerHTML = `
       <div class="wi-canvas-wrap" id="wi-canvas-wrap"></div>
-      <div class="wi-crosshair"></div>
 
       <div class="wi-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}">
         <div class="wi-chip">
@@ -427,6 +421,11 @@ export class WorkdayInteriorScene {
     `;
     document.body.appendChild(this.root);
 
+    this._crosshairHud = createCrosshairHUD({
+      parent: this.root,
+      zIndex: 8
+    });
+
     this._init3D();
     this._bindControls();
     this._updateObjectiveUI();
@@ -435,15 +434,15 @@ export class WorkdayInteriorScene {
       if (!this._active) return;
       if (this.destination === 'work') {
         this._toast(this._tr(
-          '🏢 أهلاً بك في TechNova IT — اتبع الإشارة الضوئية لأول مهمة عملية!',
-          '🏢 Willkommen bei TechNova IT — folge der blauen Markierung!',
-          '🏢 Welcome to TechNova IT — follow the glowing marker!'
+          '🏢 أهلاً بك في TechNova IT — وجّه النقطة نحو المحطة المضيئة لبدء أول مهمة!',
+          '🏢 Willkommen bei TechNova IT — richte den Punkt auf die markierte Station!',
+          '🏢 Welcome to TechNova IT — aim your crosshair at the glowing station!'
         ));
       } else {
         this._toast(this._tr(
-          '🏫 أهلاً بك في المدرسة المهنية — اتبع الإشارة الضوئية لبدء الحصة!',
-          '🏫 Willkommen in der Berufsschule — folge der Markierung!',
-          '🏫 Welcome to Berufsschule IT — follow the glowing marker!'
+          '🏫 أهلاً بك في المدرسة المهنية — وجّه النقطة نحو المحطة المضيئة لبدء الحصة!',
+          '🏫 Willkommen in der Berufsschule — richte den Punkt auf die Station!',
+          '🏫 Welcome to Berufsschule IT — aim your crosshair at the glowing station!'
         ));
       }
     }, 350);
@@ -830,7 +829,6 @@ export class WorkdayInteriorScene {
     const floorTex = isWork
       ? this._trackTex(createWoodTexture('#b0895c', '#88633c', 6, 6))
       : this._canvasTex(256, 256, (g, w, h) => {
-          // Authentic German school mid-gray terrazzo linoleum tiles (eliminates whiteout!)
           g.fillStyle = '#626c7a';
           g.fillRect(0, 0, w, h);
           const drawTile = (tx, ty, tw, th, base) => {
@@ -850,7 +848,6 @@ export class WorkdayInteriorScene {
     const mWall = this._mat({ map: wallTex, roughness: 0.88 });
     const mAccentWall = this._mat({ color: isWork ? '#bccadd' : '#cac2b2', roughness: 0.9 });
     const mFloor = this._mat({ map: floorTex, roughness: isWork ? 0.56 : 0.44 });
-    // Balanced ceiling (clean light gray, NEVER dark navy and NEVER blinding white!)
     const mCeil = this._mat({
       map: ceilTex,
       color: '#edf2f7',
@@ -867,7 +864,6 @@ export class WorkdayInteriorScene {
     floorMesh.receiveShadow = true;
     this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
 
-    // Recessed architectural LED troffers with dark trim
     [-3.6, 0, 3.6].forEach((lx) => {
       [-4.8, -1.0, 2.8].forEach((lz) => {
         this._put(new THREE.BoxGeometry(1.58, 0.045, 0.5), mDark, lx, ROOM_H - 0.02, lz);
@@ -880,30 +876,25 @@ export class WorkdayInteriorScene {
     const leftW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
     backW.receiveShadow = rightW.receiveShadow = leftW.receiveShadow = true;
 
-    // Anthracite baseboards & subtle upper wall trim
     this._put(new THREE.BoxGeometry(W, 0.12, 0.04), mDark, 0, 0.06, ROOM_MIN_Z + 0.02);
     this._put(new THREE.BoxGeometry(0.04, 0.12, D), mDark, ROOM_HALF_W - 0.02, 0.06, zC);
     this._put(new THREE.BoxGeometry(0.04, 0.12, D), mDark, -ROOM_HALF_W + 0.02, 0.06, zC);
 
-    // South (+Z) glass entrance facade
     this._put(new THREE.BoxGeometry(4.9, ROOM_H, 0.16), mWall, -4.05, ROOM_H / 2, ROOM_MAX_Z);
     this._put(new THREE.BoxGeometry(4.9, ROOM_H, 0.16), mWall, 4.05, ROOM_H / 2, ROOM_MAX_Z);
     this._put(new THREE.BoxGeometry(3.2, 0.58, 0.16), mWall, 0, ROOM_H - 0.29, ROOM_MAX_Z);
 
-    // Automatic Sliding Glass Exit Doors with brushed aluminum frames
     this._put(new THREE.BoxGeometry(0.12, 2.7, 0.22), mAlu, -1.6, 1.35, DOOR_Z);
     this._put(new THREE.BoxGeometry(0.12, 2.7, 0.22), mAlu, 1.6, 1.35, DOOR_Z);
     this._put(new THREE.BoxGeometry(3.32, 0.1, 0.22), mAlu, 0, 2.72, DOOR_Z);
     this._slideDoorL = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, -0.76, 1.3, DOOR_Z);
     this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, 0.76, 1.3, DOOR_Z);
 
-    // Dark entrance mat
     this._put(new THREE.BoxGeometry(2.8, 0.015, 1.15), mDark, 0, 0.008, 5.18);
 
     const exitTex = this._makeSignTex('AUSGANG · EXIT', 'Bus 42 → Lindenstraße', '#15803d', '#ffffff', '#86efac', 512, 112);
     this._put(new THREE.PlaneGeometry(1.45, 0.32), this._basicMat({ map: exitTex }), 0, 2.94, DOOR_Z - 0.09, Math.PI);
 
-    // Exterior sidewalk & trees seen through the sliding glass door
     const outWalk = this._mat({ color: '#64748b', roughness: 0.9 });
     this._put(new THREE.BoxGeometry(14, 0.1, 4.5), outWalk, 0, -0.05, DOOR_Z + 2.3);
     const outLeaf = this._mat({ color: '#2b6639', roughness: 0.84 });
@@ -913,7 +904,6 @@ export class WorkdayInteriorScene {
       this._put(new THREE.SphereGeometry(1.15, 10, 8), outLeaf, tx, 2.7, DOOR_Z + 3.9);
     });
 
-    // Architectural Left-Wall Windows with aluminum mullions, radiators & soft sun patch
     const winViewTex = this._makeWindowViewTex();
     const winViewMat = this._basicMat({ map: winViewTex });
     const sillMat = this._mat({ color: '#e2e8f0', roughness: 0.48 });
@@ -938,7 +928,6 @@ export class WorkdayInteriorScene {
       this._put(new THREE.PlaneGeometry(2.4, 2.1), sunPoolMat, -ROOM_HALF_W + 1.7, 0.008, wz, 0, -Math.PI / 2);
     });
 
-    // Architectural planter boxes by entrance
     const potMat = this._mat({ color: '#334155', roughness: 0.52 });
     const soilMat = this._mat({ color: '#452c1e', roughness: 0.95 });
     const leafA = this._mat({ color: '#16a34a', roughness: 0.68 });
@@ -1118,7 +1107,6 @@ export class WorkdayInteriorScene {
     this._addBoxCollider(-4.08, -1.62, 2.88, 3.82);
     this._buildNPC({ name: 'Sabine', x: -2.85, z: 2.58, ry: 0, shirtCol: '#0284c7', hairCol: '#78350f', glasses: true });
 
-    // Shelving & Printer along right wall
     this._buildBookshelf(6.18, -2.15, -Math.PI / 2);
     this._addBoxCollider(5.75, 6.5, -2.95, -1.35);
     this._put(new RoundedBoxGeometry(0.65, 0.78, 0.62, 2, 0.03), mCab, 6.02, 0.39, 0.78, 0, 0, this._world, true);
@@ -1135,7 +1123,9 @@ export class WorkdayInteriorScene {
     this._put(new THREE.PlaneGeometry(0.72, 0.2), this._basicMat({ map: azTag }), -4.05, 0.56, -0.14);
     this._addBoxCollider(-5.14, -2.96, -1.1, -0.1);
     this._stations.azubi = {
-      x: -4.05, z: 0.75, radius: 2.1,
+      x: -4.05, z: 0.75,
+      aimX: -3.9, aimY: 1.05, aimZ: -0.75,
+      maxDist: 3.4, hitRadius: 1.15,
       btnAr: '💻 فتح جهاز الأوسبيلدونغ (Azubi PC)',
       btnDe: '💻 Azubi-PC öffnen',
       btnEn: '💻 Open Azubi PC'
@@ -1149,7 +1139,9 @@ export class WorkdayInteriorScene {
     this._addBoxCollider(2.86, 5.04, -0.95, 0.08);
     this._buildNPC({ name: 'Frau Weber', x: 3.95, z: -1.18, ry: 0, shirtCol: '#9d174d', hairCol: '#5c4033', glasses: true });
     this._stations.weber = {
-      x: 3.95, z: 0.72, radius: 2.15,
+      x: 3.95, z: 0.72,
+      aimX: 3.95, aimY: 1.18, aimZ: -0.75,
+      maxDist: 3.5, hitRadius: 1.2,
       btnAr: '🔌 فحص وإصلاح شبكة Frau Weber',
       btnDe: '🔌 Netzwerk von Frau Weber prüfen',
       btnEn: '🔌 Fix Frau Weber’s Network'
@@ -1196,7 +1188,9 @@ export class WorkdayInteriorScene {
     this._addBoxCollider(-5.85, -2.55, -7.26, -6.18);
 
     this._stations.server = {
-      x: -4.15, z: -5.2, radius: 2.25,
+      x: -4.15, z: -5.2,
+      aimX: -4.15, aimY: 1.35, aimZ: -6.25,
+      maxDist: 3.6, hitRadius: 1.45,
       btnAr: '🗄️ فتح Terminal غرفة السيرفرات',
       btnDe: '🗄️ Server-Terminal öffnen',
       btnEn: '🗄️ Open Server Terminal'
@@ -1216,7 +1210,9 @@ export class WorkdayInteriorScene {
     this._addBoxCollider(3.18, 5.32, -6.26, -5.24);
     this._buildNPC({ name: 'Herr Schneider', x: 4.25, z: -6.58, ry: 0, shirtCol: '#1e293b', hairCol: '#64748b', glasses: true });
     this._stations.manager = {
-      x: 4.25, z: -4.35, radius: 2.15,
+      x: 4.25, z: -4.35,
+      aimX: 4.25, aimY: 1.35, aimZ: -6.15,
+      maxDist: 3.8, hitRadius: 1.25,
       btnAr: '👔 التحدث مع Herr Schneider',
       btnDe: '👔 Mit Herr Schneider sprechen',
       btnEn: '👔 Talk to Herr Schneider'
@@ -1241,7 +1237,9 @@ export class WorkdayInteriorScene {
     this._addBoxCollider(5.42, 6.5, 1.75, 3.75);
 
     this._bonusSpot = {
-      x: 4.7, z: 2.75, radius: 1.75,
+      x: 4.7, z: 2.75,
+      aimX: 5.88, aimY: 1.18, aimZ: 2.75,
+      maxDist: 3.1, hitRadius: 1.05,
       btnAr: '☕ قهوة مجانية (+طاقة +تركيز)',
       btnDe: '☕ Gratis Kaffee (+Energie)',
       btnEn: '☕ Free Office Espresso (+Energy)'
@@ -1285,7 +1283,9 @@ export class WorkdayInteriorScene {
     this._addBoxCollider(-1.1, 1.1, -5.94, -4.94);
     this._buildNPC({ name: 'Herr Becker', x: 1.18, z: -6.25, ry: -0.25, shirtCol: '#374151', hairCol: '#64748b', glasses: true });
     this._stations.teacher = {
-      x: 0, z: -4.15, radius: 2.15,
+      x: 0, z: -4.15,
+      aimX: 0.4, aimY: 1.35, aimZ: -5.85,
+      maxDist: 3.9, hitRadius: 1.45,
       btnAr: '👨‍🏫 تمرين السبورة مع الأستاذ',
       btnDe: '👨‍🏫 Aufgabe bei Herr Becker',
       btnEn: '👨‍🏫 Smartboard Task with Herr Becker'
@@ -1306,7 +1306,9 @@ export class WorkdayInteriorScene {
     this._buildNPC({ name: 'Youssef', x: 3.45, z: 0.44, ry: Math.PI, shirtCol: '#15803d', hairCol: '#1f2937', seated: true });
 
     this._stations.studentDesk = {
-      x: -3.45, z: 0.95, radius: 2.05,
+      x: -3.45, z: 0.95,
+      aimX: -3.45, aimY: 1.06, aimZ: -0.42,
+      maxDist: 3.4, hitRadius: 1.15,
       btnAr: '💻 فتح تمرين الكود على جهازك',
       btnDe: '💻 Übung am Schüler-PC lösen',
       btnEn: '💻 Solve Lab Task at Student PC'
@@ -1329,13 +1331,14 @@ export class WorkdayInteriorScene {
     this._addBoxCollider(-6.28, -5.18, -5.72, -4.48);
 
     this._stations.netLab = {
-      x: -4.35, z: -5.1, radius: 2.15,
+      x: -4.35, z: -5.1,
+      aimX: -5.35, aimY: 1.25, aimZ: -5.1,
+      maxDist: 3.5, hitRadius: 1.25,
       btnAr: '🌐 فتح لوحة معمل الشبكات',
       btnDe: '🌐 Netzwerk-Labor starten',
       btnEn: '🌐 Start Network Lab'
     };
 
-    // Right wall Lockers, Bookshelf & Timetable
     this._put(new RoundedBoxGeometry(0.54, 2.04, 2.6, 2, 0.03), mBlue, 6.08, 1.02, 3.15, 0, 0, this._world, true);
     this._shadows.add(6.0, 3.15, 0.95, 2.95, 0.55);
     this._addBoxCollider(5.72, 6.5, 1.8, 4.5);
@@ -1344,14 +1347,15 @@ export class WorkdayInteriorScene {
     const schedTex = this._makeSignTex('STUNDENPLAN', 'Mo: Netz • Di: C++ • Mi: Linux', '#1e3a8a', '#ffffff', '#facc15', 512, 112);
     this._put(new THREE.PlaneGeometry(1.55, 0.34), this._basicMat({ map: schedTex }), 6.38, 1.9, -1.1, -Math.PI / 2);
 
-    // Bonus Water Dispenser
     const mCoolCab = this._mat({ color: '#cbd5e1', roughness: 0.45 });
     this._put(new RoundedBoxGeometry(0.68, 1.32, 0.78, 2, 0.03), mCoolCab, -5.85, 0.66, 3.95, 0, 0, this._world, true);
     this._put(new THREE.CylinderGeometry(0.18, 0.18, 0.42, 12), this._mat({ color: '#7dd3fc', transparent: true, opacity: 0.72 }), -5.85, 1.54, 3.95);
     this._shadows.add(-5.85, 3.95, 1.05, 1.15, 0.5);
     this._addBoxCollider(-6.3, -5.4, 3.45, 4.45);
     this._bonusSpot = {
-      x: -4.65, z: 3.9, radius: 1.75,
+      x: -4.65, z: 3.9,
+      aimX: -5.85, aimY: 1.25, aimZ: 3.95,
+      maxDist: 3.1, hitRadius: 0.95,
       btnAr: '💧 استراحة ماء بارد (+طاقة +تركيز)',
       btnDe: '💧 Trinkpause (+Energie +Fokus)',
       btnEn: '💧 Quick Water Break (+Energy)'
@@ -1587,52 +1591,75 @@ export class WorkdayInteriorScene {
   _checkInteractables() {
     if (this._modalOpen || this._finishing) {
       this._setInteractBtn(null);
+      this._crosshairHud?.setTarget('');
       return;
     }
 
-    const p = this._playerPos;
+    const candidates = [];
     const entry = this._getCurrentTaskEntry();
     const day = Number(gameState.state.time?.day) || 1;
 
     if (entry) {
       const st = this._stations[entry.stationId];
-      if (st && Math.hypot(p.x - st.x, p.z - st.z) <= st.radius) {
+      if (st) {
         const meta = getStationTaskMeta(this.destination, entry.stationId, day);
-        this._setInteractBtn({
+        candidates.push({
           id: 'task',
           entry,
-          label: this._tr(meta.btnAr, st.btnDe, st.btnEn)
+          x: st.aimX ?? st.x,
+          y: st.aimY ?? 1.2,
+          z: st.aimZ ?? st.z,
+          maxDist: st.maxDist ?? 3.5,
+          hitRadius: st.hitRadius ?? 1.2,
+          minDot: 0.84,
+          priority: 0.15,
+          label: this._tr(meta.btnAr, st.btnDe, st.btnEn),
+          aimTitle: this._tr(meta.titleAr, meta.titleDe, meta.titleDe),
+          accent: '#38bdf8'
         });
-        return;
       }
-    } else if (Math.hypot(p.x, p.z - 5.1) <= 2.4) {
-      this._setInteractBtn({
+    } else {
+      candidates.push({
         id: 'exit',
         style: 'success',
-        label: this._tr('🚪 الخروج (Feierabend!)', '🚪 Gehen (Feierabend!)', '🚪 Exit (Feierabend!)')
+        x: 0,
+        y: 1.35,
+        z: DOOR_Z,
+        maxDist: 3.6,
+        hitRadius: 1.45,
+        minDot: 0.8,
+        label: this._tr('🚪 الخروج (Feierabend!)', '🚪 Gehen (Feierabend!)', '🚪 Exit (Feierabend!)'),
+        aimTitle: '🚪 AUSGANG · EXIT',
+        accent: '#4ade80'
       });
-      return;
     }
 
-    if (
-      !this._bonusUsed &&
-      this._bonusSpot &&
-      Math.hypot(p.x - this._bonusSpot.x, p.z - this._bonusSpot.z) <= this._bonusSpot.radius
-    ) {
-      this._setInteractBtn({
+    if (!this._bonusUsed && this._bonusSpot) {
+      candidates.push({
         id: 'bonus',
-        label: this._tr(this._bonusSpot.btnAr, this._bonusSpot.btnDe, this._bonusSpot.btnEn)
+        x: this._bonusSpot.aimX ?? this._bonusSpot.x,
+        y: this._bonusSpot.aimY ?? 1.18,
+        z: this._bonusSpot.aimZ ?? this._bonusSpot.z,
+        maxDist: this._bonusSpot.maxDist ?? 3.1,
+        hitRadius: this._bonusSpot.hitRadius ?? 1.0,
+        minDot: 0.86,
+        label: this._tr(this._bonusSpot.btnAr, this._bonusSpot.btnDe, this._bonusSpot.btnEn),
+        aimTitle: this.destination === 'work' ? '☕ Kaffee' : '💧 Wasserspender',
+        accent: '#fbbf24'
       });
-      return;
     }
 
-    this._setInteractBtn(null);
+    const hit = pickCrosshairTarget(this._camera, candidates);
+    this._setInteractBtn(hit);
+    this._crosshairHud?.setTarget(hit ? hit.aimTitle : '', hit?.accent || '#38bdf8');
   }
 
   _openTaskMiniGame(entry) {
     this._modalOpen = true;
     this._joyVec = { x: 0, y: 0 };
     this._setInteractBtn(null);
+    this._crosshairHud?.setTarget('');
+    this._crosshairHud?.setVisible(false);
     this._setHandsVisible(false);
 
     const modal = this.root.querySelector('#wi-modal');
@@ -1656,6 +1683,7 @@ export class WorkdayInteriorScene {
         if (ok) this._score++;
         modal.classList.remove('open');
         this._modalOpen = false;
+        this._crosshairHud?.setVisible(true);
         this._setHandsVisible(true);
         this._step++;
         this._updateObjectiveUI();
@@ -1700,6 +1728,7 @@ export class WorkdayInteriorScene {
     if (this._finishing) return;
     this._finishing = true;
     this._joyVec = { x: 0, y: 0 };
+    this._crosshairHud?.setVisible(false);
     this._sfx('door');
     const score = this._score;
     const cb = this.onComplete;
@@ -1864,6 +1893,8 @@ export class WorkdayInteriorScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._crosshairHud?.destroy();
+    this._crosshairHud = null;
     this._shadows?.dispose();
     this._hands?.dispose();
     if (this._scene) {
