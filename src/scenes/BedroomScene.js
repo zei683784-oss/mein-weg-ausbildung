@@ -10,6 +10,7 @@ import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.
 import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { openFridgeModal, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
+import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
 
 export class BedroomScene {
   constructor() {
@@ -516,9 +517,23 @@ export class BedroomScene {
       this._modalOpen = true;
       this._moveInput.x = 0;
       this._moveInput.y = 0;
-      this._dailyTasks.work = true;
-      this._renderRoutineWidget();
-      eventBus.emit('laptop:open');
+      audioAndPhone.playTone('typing');
+
+      openLaptopHubModal({
+        onTaskCompleted: () => {
+          this._dailyTasks.work = true;
+          this._renderRoutineWidget();
+        },
+        onOpenShop: () => {
+          this._modalOpen = false;
+          audioAndPhone.openModal('shop');
+        },
+        onClose: () => {
+          this._modalOpen = false;
+          this._renderRoutineWidget();
+          eventBus.emit('hud:refresh');
+        }
+      });
       return;
     }
 
@@ -712,6 +727,7 @@ export class BedroomScene {
   }
 
   destroy() {
+    closeLaptopHubModal();
     closeLifeEconomyModals();
     destroyStairwell();
     destroyDoorCommute();
