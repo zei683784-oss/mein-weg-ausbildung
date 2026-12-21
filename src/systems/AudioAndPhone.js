@@ -14,6 +14,107 @@ import {
   closeIHKModals
 } from './IHKExamModule.js';
 
+function injectGtaPhoneStyles() {
+  if (document.getElementById('azubi-gtaphone-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-gtaphone-styles';
+  s.textContent = `
+    .gtap-shell {
+      position: fixed;
+      left: 14px;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      z-index: 95;
+      width: min(332px, calc(100vw - 24px));
+      height: min(555px, calc(100dvh - 86px));
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(175deg, #0b1220 0%, #111c33 100%);
+      border: 3px solid #334155;
+      border-radius: 30px;
+      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.35);
+      overflow: hidden;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      pointer-events: auto !important;
+      transform: translateY(24px) scale(0.96);
+      opacity: 0;
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+    }
+    .gtap-shell.open {
+      transform: translateY(0) scale(1);
+      opacity: 1;
+    }
+    .gtap-shell * { box-sizing: border-box; }
+    .gtap-status {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 14px 5px;
+      background: #060b16;
+      font-size: 0.7rem;
+      font-weight: 800;
+      color: #cbd5e1;
+      direction: ltr;
+    }
+    .gtap-notch {
+      width: 56px;
+      height: 11px;
+      border-radius: 999px;
+      background: #020617;
+      border: 1px solid #1e293b;
+    }
+    .gtap-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 12px;
+      background: rgba(15, 23, 42, 0.92);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .gtap-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 10px 6px;
+    }
+    .gtap-dock {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      padding: 6px 8px 8px;
+      background: #060b16;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .gtap-tab {
+      position: relative;
+      border: none;
+      border-radius: 10px;
+      padding: 6px 2px;
+      font-size: 0.67rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      background: transparent;
+      color: #94a3b8;
+      touch-action: manipulation;
+    }
+    .gtap-tab.active {
+      background: rgba(2, 132, 199, 0.28);
+      color: #38bdf8;
+    }
+    .gtap-homebar {
+      width: 96px;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.45);
+      margin: 0 auto 6px;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
 class AudioAndPhoneSystem {
   constructor() {
     this._ctx = null;
@@ -25,8 +126,7 @@ class AudioAndPhoneSystem {
     this._unlockHandler = null;
     this._phoneBtn = null;
     this._badgeEl = null;
-    this._modal = null;
-    this._modalCard = null;
+    this._phoneShell = null;
     this._activeTab = 'career';
   }
 
@@ -180,7 +280,6 @@ class AudioAndPhoneSystem {
         this._noise(ctx, { dur: 0.09, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.55 * v, attack: 0.004 });
         this._noise(ctx, { dur: 0.05, freq: 1400, q: 1.2, gain: 0.12 * v, attack: 0.002 });
         break;
-
       case 'typing':
         for (let i = 0; i < 14; i++) {
           this._noise(ctx, {
@@ -193,30 +292,24 @@ class AudioAndPhoneSystem {
           });
         }
         break;
-
       case 'shower':
         this._noise(ctx, { dur: 1.4, type: 'bandpass', freq: 2200, q: 0.5, gain: 0.35 * v, attack: 0.15 });
         break;
-
       case 'flush':
         this._noise(ctx, { dur: 1.8, type: 'lowpass', freq: 1800, freqEnd: 300, q: 0.7, gain: 0.5 * v, attack: 0.2 });
         break;
-
       case 'fridge':
         this._noise(ctx, { dur: 0.12, type: 'lowpass', freq: 500, q: 0.8, gain: 0.6 * v, attack: 0.003 });
         this._noise(ctx, { when: 0.1, dur: 0.05, type: 'highpass', freq: 3000, q: 1, gain: 0.15 * v, attack: 0.002 });
         break;
-
       case 'door':
         this._noise(ctx, { dur: 0.18, type: 'lowpass', freq: 700, q: 0.8, gain: 0.7 * v, attack: 0.004 });
         this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
         break;
-
       case 'cash':
         this._tone(ctx, { when: 0, dur: 0.09, freq: 784, type: 'triangle', gain: 0.22 * v });
         this._tone(ctx, { when: 0.08, dur: 0.14, freq: 1046, type: 'triangle', gain: 0.22 * v });
         break;
-
       default:
         this._tone(ctx, { dur: 0.09, freq: 880, freqEnd: 760, type: 'sine', gain: 0.22 * v });
         break;
@@ -249,19 +342,16 @@ class AudioAndPhoneSystem {
       eventBus.on('laptop:open', () => this.playTone('typing')),
       eventBus.on('interaction:trigger', (t) => {
         if (!t) return;
-        const map = {
-          shower: 'shower',
-          sink: 'shower',
-          toilet: 'flush',
-          fridge: 'fridge',
-          door: 'door'
-        };
+        const map = { shower: 'shower', sink: 'shower', toilet: 'flush', fridge: 'fridge', door: 'door' };
         if (t.id === 'laptop') return;
         this.playTone(map[t.id] || 'click');
       }),
       eventBus.on('settings:changed', () => this.syncVolumes()),
       eventBus.on('phone:badge', () => this._updateBadge()),
-      eventBus.on('hud:refresh', () => this._updateBadge())
+      eventBus.on('hud:refresh', () => {
+        this._updateBadge();
+        if (this._phoneShell) this._renderPhone();
+      })
     );
 
     this._updateBadge();
@@ -278,7 +368,7 @@ class AudioAndPhoneSystem {
       z-index: 42;
       padding: 8px 12px;
       border-radius: 999px;
-      border: 1px solid rgba(56, 189, 248, 0.5);
+      border: 1px solid rgba(56, 189, 248, 0.55);
       background: rgba(15, 23, 42, 0.88);
       color: #f8fafc;
       font-weight: 700;
@@ -290,24 +380,17 @@ class AudioAndPhoneSystem {
       backdrop-filter: blur(8px);
     `;
     btn.innerHTML = `
-      <span>📱 الهاتف والميزانية</span>
+      <span>📱 الهاتف</span>
       <span id="azubi-phone-badge" style="
-        display: none;
-        min-width: 18px;
-        height: 18px;
-        padding: 0 5px;
-        border-radius: 999px;
-        background: #ef4444;
-        color: #fff;
-        font-size: 0.68rem;
-        font-weight: 800;
-        align-items: center;
-        justify-content: center;
+        display: none; min-width: 18px; height: 18px; padding: 0 5px;
+        border-radius: 999px; background: #ef4444; color: #fff;
+        font-size: 0.68rem; font-weight: 800; align-items: center; justify-content: center;
       ">0</span>
     `;
     btn.addEventListener('click', () => {
       this.playTone('click');
-      this.openModal();
+      if (this._phoneShell) this.closeModal();
+      else this.openModal();
     });
     document.body.appendChild(btn);
     this._phoneBtn = btn;
@@ -328,56 +411,31 @@ class AudioAndPhoneSystem {
     }
   }
 
-  /* ---------------- 4-Tab Smartphone UI ---------------- */
+  /* ---------------- GTA V Corner Floating Smartphone ---------------- */
 
   openModal(tab = null) {
     if (tab) this._activeTab = tab;
-    if (this._modal) {
-      this._renderModal();
+    if (this._phoneShell) {
+      this._renderPhone();
       return;
     }
 
-    const overlay = document.createElement('div');
-    overlay.style.cssText = `
-      position: fixed; inset: 0; z-index: 95;
-      background: rgba(2, 6, 23, 0.82);
-      backdrop-filter: blur(8px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 12px;
-      pointer-events: auto;
-    `;
-    overlay.addEventListener('pointerdown', (e) => e.stopPropagation());
-    overlay.addEventListener('pointermove', (e) => e.stopPropagation());
-    overlay.addEventListener('click', (e) => {
-      if (e.target === overlay) this.closeModal();
-    });
+    injectGtaPhoneStyles();
+    const shell = document.createElement('div');
+    shell.className = 'gtap-shell';
+    shell.id = 'azubi-gta-phone';
+    shell.dir = 'rtl';
+    shell.addEventListener('pointerdown', (e) => e.stopPropagation());
+    shell.addEventListener('pointermove', (e) => e.stopPropagation());
 
-    const card = document.createElement('div');
-    card.dir = 'rtl';
-    card.style.cssText = `
-      width: 100%;
-      max-width: 580px;
-      max-height: 88dvh;
-      display: flex;
-      flex-direction: column;
-      background: linear-gradient(160deg, #0f172a 0%, #16223a 100%);
-      border: 1px solid rgba(56, 189, 248, 0.36);
-      border-radius: 18px;
-      padding: 14px;
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
-    `;
-    overlay.appendChild(card);
-    document.body.appendChild(overlay);
-
-    this._modal = overlay;
-    this._modalCard = card;
-    this._renderModal();
+    document.body.appendChild(shell);
+    this._phoneShell = shell;
+    this._renderPhone();
+    requestAnimationFrame(() => shell.classList.add('open'));
   }
 
-  _renderModal() {
-    if (!this._modalCard) return;
+  _renderPhone() {
+    if (!this._phoneShell) return;
 
     const career = ausbildungSystem.ensure();
     const sched = ausbildungSystem.getTodaySchedule();
@@ -391,10 +449,10 @@ class AudioAndPhoneSystem {
     const ihkUnlocked = isOfficialIHKUnlocked();
 
     const tabs = [
-      { id: 'career', label: '🎓 المسار', dot: !reportDone || inCrisis || ihkUnlocked },
-      { id: 'budget', label: '💶 الميزانية', dot: bills.overdueBills > 0 },
-      { id: 'shop', label: '🛒 التطويرات', dot: false },
-      { id: 'messages', label: `📩 الرسائل${unreadMsgs ? ` (${unreadMsgs})` : ''}`, dot: unreadMsgs > 0 }
+      { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
+      { id: 'budget', icon: '💶', label: 'الميزانية', dot: bills.overdueBills > 0 },
+      { id: 'shop', icon: '🛒', label: 'التطويرات', dot: false },
+      { id: 'messages', icon: '📩', label: unreadMsgs ? `رسائل (${unreadMsgs})` : 'الرسائل', dot: unreadMsgs > 0 }
     ];
 
     let bodyHtml = '';
@@ -405,150 +463,96 @@ class AudioAndPhoneSystem {
       const canFreelanceNow = ausbildungSystem.hasUpgrade('thinkpad') || sched.isWeekend;
       const doneFreelanceToday = career.lastFreelanceDay === sched.day;
 
-      const crisisBannerHtml = inCrisis
+      const crisisHtml = inCrisis
         ? `
-          <div style="background:rgba(127,29,29,0.45); border:1.5px solid #ef4444; border-radius:12px; padding:11px; margin-bottom:10px;">
-            <div style="font-weight:900; color:#fecaca; font-size:0.88rem; margin-bottom:4px;">
-              🚨 إنذار نهائي (Abmahnung 3/3) — عقدك بخطر!
-            </div>
-            <div style="font-size:0.76rem; color:#fde2e2; margin-bottom:8px; line-height:1.4;">
-              Herr Schneider بانتظارك لجلسة إنقاذ عاجلة — أثبت كفاءتك لتصفير الإنذارات قبل فسخ العقد.
-            </div>
-            <button data-act="crisisRescue" style="
-              width:100%; padding:9px; border-radius:9px; border:none; cursor:pointer;
-              background:linear-gradient(135deg, #ef4444, #b91c1c); color:#fff;
-              font-weight:800; font-size:0.82rem;
-            ">⚡ دخول جلسة الإنقاذ الآن</button>
+          <div style="background:rgba(127,29,29,0.5); border:1.5px solid #ef4444; border-radius:11px; padding:9px; margin-bottom:8px;">
+            <div style="font-weight:900; color:#fecaca; font-size:0.8rem; margin-bottom:4px;">🚨 Abmahnung 3/3 — عقدك بخطر!</div>
+            <button data-act="crisisRescue" style="width:100%; padding:8px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.76rem;">
+              ⚡ دخول جلسة الإنقاذ الآن
+            </button>
           </div>
         `
         : '';
 
-      let ihkCardHtml = '';
+      let ihkHtml = '';
       if (career.ihkPassed) {
-        ihkCardHtml = `
-          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:12px; padding:10px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <div>
-              <div style="font-weight:800; color:#fde68a; font-size:0.85rem;">🏆 خريج IHK معتمد (Note ${career.ihkGrade || '1,7'})</div>
-              <div style="font-size:0.73rem; color:#bbf7d0;">راتب موظف كامل نشط: ${rank.monthlySalary} €/شهر</div>
+        ihkHtml = `
+          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:11px; padding:8px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.74rem;">
+              <strong style="color:#fde68a;">🏆 خريج IHK (${career.ihkGrade || '1,7'})</strong><br>
+              <span style="color:#bbf7d0;">راتب: ${rank.monthlySalary} €/شهر</span>
             </div>
-            <button data-act="viewCert" style="
-              padding:7px 11px; border-radius:9px; border:none; cursor:pointer;
-              background:#eab308; color:#1e293b; font-weight:800; font-size:0.76rem; white-space:nowrap;
-            ">📜 الشهادة</button>
+            <button data-act="viewCert" style="padding:6px 9px; border-radius:8px; border:none; cursor:pointer; background:#eab308; color:#1e293b; font-weight:800; font-size:0.72rem;">📜 الشهادة</button>
           </div>
         `;
       } else if (ihkUnlocked) {
-        ihkCardHtml = `
-          <div style="background:rgba(8,47,73,0.55); border:1.5px solid #38bdf8; border-radius:12px; padding:11px; margin-bottom:10px;">
-            <div style="font-weight:900; color:#fde68a; font-size:0.88rem; margin-bottom:4px;">
-              🎓 امتحان التخرّج الرسمي جاهز (IHK Abschlussprüfung)
-            </div>
-            <div style="font-size:0.75rem; color:#cbd5e1; margin-bottom:8px;">
-              تجاوزه لتحصل على شهادة الـ IHK وتقفز براتبك إلى 2400 € شهرياً + مكافأة 250 €!
-            </div>
-            <button data-act="ihkOfficial" style="
-              width:100%; padding:10px; border-radius:10px; border:none; cursor:pointer;
-              background:linear-gradient(135deg, #facc15, #eab308); color:#1e293b;
-              font-weight:900; font-size:0.84rem;
-            ">🏆 بدء امتحان التخرّج الرسمي الآن</button>
-          </div>
+        ihkHtml = `
+          <button data-act="ihkOfficial" style="width:100%; margin-bottom:8px; padding:9px; border-radius:10px; border:none; cursor:pointer; background:linear-gradient(135deg,#facc15,#eab308); color:#1e293b; font-weight:900; font-size:0.78rem;">
+            🏆 بدء امتحان IHK الرسمي (2400 €/شهر)
+          </button>
         `;
       } else {
         const mPct = Math.min(100, Math.round((rank.monthCount / IHK_REQ_MONTH) * 100));
         const xPct = Math.min(100, Math.round((rank.xp / IHK_REQ_XP) * 100));
-        ihkCardHtml = `
-          <div style="background:#162032; border:1px solid #334155; border-radius:12px; padding:10px; margin-bottom:10px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <strong style="font-size:0.82rem; color:#fde68a;">🎓 هدف التخرّج: امتحان IHK</strong>
-              <span style="font-size:0.7rem; color:#94a3b8;">الشهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
+        ihkHtml = `
+          <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:8px;">
+            <div style="display:flex; justify-content:space-between; font-size:0.72rem; margin-bottom:5px;">
+              <strong style="color:#fde68a;">🎓 هدف IHK</strong>
+              <span style="color:#94a3b8;">شهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
             </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
-              <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden;">
-                <div style="width:${mPct}%; height:100%; background:#38bdf8;"></div>
-              </div>
-              <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden;">
-                <div style="width:${xPct}%; height:100%; background:#4ade80;"></div>
-              </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
+              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${mPct}%; height:100%; background:#38bdf8;"></div></div>
+              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${xPct}%; height:100%; background:#4ade80;"></div></div>
             </div>
-            <button data-act="ihkPractice" style="
-              width:100%; padding:8px; border-radius:9px; border:1px solid rgba(250,204,21,0.4);
-              background:rgba(250,204,21,0.12); color:#fde68a;
-              font-weight:800; font-size:0.77rem; cursor:pointer;
-            ">🧪 تجربة امتحان IHK التجريبي (Probeprüfung · +20 XP)</button>
+            <button data-act="ihkPractice" style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(250,204,21,0.4); background:rgba(250,204,21,0.12); color:#fde68a; font-weight:800; font-size:0.72rem; cursor:pointer;">
+              🧪 امتحان IHK التجريبي (+20 XP)
+            </button>
           </div>
         `;
       }
 
       bodyHtml = `
-        ${crisisBannerHtml}
-
-        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.28); border-radius:12px; padding:11px; margin-bottom:10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-            <div>
-              <div style="font-size:0.74rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (الأسبوع ${weekNum})</div>
-              <div style="font-weight:800; font-size:0.95rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
-            </div>
-            <span style="background:rgba(56,189,248,0.16); color:#7dd3fc; border:1px solid rgba(56,189,248,0.35); border-radius:999px; padding:4px 10px; font-size:0.72rem; font-weight:800; white-space:nowrap;">
-              الشهر ${rank.monthCount}
-            </span>
-          </div>
+        ${crisisHtml}
+        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.26); border-radius:11px; padding:9px; margin-bottom:8px;">
+          <div style="font-size:0.69rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
+          <div style="font-weight:800; font-size:0.84rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
         </div>
 
-        <div style="background:#162032; border:1px solid #334155; border-radius:12px; padding:11px; margin-bottom:10px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-            <strong style="font-size:0.9rem;">${rank.titleAr}</strong>
-            <span style="color:#4ade80; font-weight:800; font-size:0.84rem;">الراتب: ${rank.monthlySalary} €/شهر</span>
+        <div style="background:#162032; border:1px solid #334155; border-radius:11px; padding:9px; margin-bottom:8px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-size:0.79rem;">
+            <strong>${rank.titleAr}</strong>
+            <span style="color:#4ade80; font-weight:800;">${rank.monthlySalary} €</span>
           </div>
-
-          <div style="font-size:0.76rem; color:#cbd5e1; display:flex; justify-content:space-between; margin-bottom:4px;">
-            <span>ثقة شركة TechNova IT</span>
-            <strong style="color:${trustColor};">${rank.trust}%</strong>
+          <div style="display:flex; justify-content:space-between; font-size:0.71rem; color:#cbd5e1; margin-bottom:3px;">
+            <span>ثقة TechNova IT</span><strong style="color:${trustColor};">${rank.trust}%</strong>
           </div>
-          <div style="height:8px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:10px;">
-            <div style="width:${rank.trust}%; height:100%; background:${trustColor}; transition:width 0.25s;"></div>
+          <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:8px;">
+            <div style="width:${rank.trust}%; height:100%; background:${trustColor};"></div>
           </div>
-
-          <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; text-align:center;">
-            <div style="background:#0f172a; border-radius:8px; padding:7px;">
-              <div style="color:#38bdf8; font-weight:800; font-size:0.88rem;">${rank.xp} XP</div>
-              <div style="color:#94a3b8; font-size:0.68rem;">خبرة IT</div>
+          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:5px; text-align:center;">
+            <div style="background:#0f172a; border-radius:7px; padding:5px;">
+              <div style="color:#38bdf8; font-weight:800; font-size:0.8rem;">${rank.xp}</div>
+              <div style="color:#94a3b8; font-size:0.63rem;">XP</div>
             </div>
-            <div style="background:#0f172a; border-radius:8px; padding:7px;">
-              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.88rem;">${rank.warnings} / 3</div>
-              <div style="color:#94a3b8; font-size:0.68rem;">إنذارات Abmahnung</div>
+            <div style="background:#0f172a; border-radius:7px; padding:5px;">
+              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.8rem;">${rank.warnings}/3</div>
+              <div style="color:#94a3b8; font-size:0.63rem;">إنذارات</div>
             </div>
-            <div style="background:#0f172a; border-radius:8px; padding:7px;">
-              <div style="color:#fbbf24; font-weight:800; font-size:0.88rem;">${career.totalShifts}</div>
-              <div style="color:#94a3b8; font-size:0.68rem;">أيام مكتملة</div>
+            <div style="background:#0f172a; border-radius:7px; padding:5px;">
+              <div style="color:#fbbf24; font-weight:800; font-size:0.8rem;">${career.totalShifts}</div>
+              <div style="color:#94a3b8; font-size:0.63rem;">أيام</div>
             </div>
           </div>
         </div>
 
-        ${ihkCardHtml}
+        ${ihkHtml}
 
-        <div style="display:flex; flex-direction:column; gap:8px;">
-          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="
-            width:100%; padding:10px 12px; border-radius:10px; border:none; cursor:${reportDone ? 'default' : 'pointer'};
-            background:${reportDone ? '#1e293b' : 'linear-gradient(135deg, #22c55e, #15803d)'};
-            color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.83rem;
-          ">
-            ${reportDone ? '✅ تم تسليم Berichtsheft لهذا الأسبوع' : '📝 كتابة وتسليم دفتر التقارير Berichtsheft (+6 ثقة · +18 XP)'}
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:8px; border-radius:9px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.75rem;">
+            ${reportDone ? '✅ تم تسليم Berichtsheft للأسبوع' : '📝 تسليم Berichtsheft (+6 ثقة · +18 XP)'}
           </button>
-
-          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="
-            width:100%; padding:10px 12px; border-radius:10px; border:1px solid rgba(56,189,248,0.35);
-            cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'};
-            background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'};
-            color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'};
-            font-weight:800; font-size:0.82rem;
-          ">
-            ${
-              doneFreelanceToday
-                ? '✓ أنجزت مشروع Freelance اليوم'
-                : canFreelanceNow
-                  ? `💻 مشروع برمجي جانبي سريع (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} € · 90 د)`
-                  : '🔒 مشاريع Freelance متاحة بالعطلة أو عبر لابتوب الشقة'
-            }
+          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:8px; border-radius:9px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.74rem;">
+            ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
           </button>
         </div>
       `;
@@ -561,113 +565,96 @@ class AudioAndPhoneSystem {
         .map((tx) => {
           const pos = tx.amount >= 0;
           return `
-            <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; background:#0f172a; border-radius:8px; font-size:0.78rem;">
-              <span><span style="color:#64748b;">[يوم ${tx.day}]</span> ${tx.title}</span>
-              <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr;">${pos ? '+' : ''}${tx.amount} €</strong>
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 7px; background:#0f172a; border-radius:7px; font-size:0.72rem; gap:6px;">
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><span style="color:#64748b;">[ي${tx.day}]</span> ${tx.title}</span>
+              <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr; white-space:nowrap;">${pos ? '+' : ''}${tx.amount} €</strong>
             </div>
           `;
         })
         .join('');
 
       bodyHtml = `
-        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(74,222,128,0.3); border-radius:12px; padding:12px; margin-bottom:10px;">
+        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(74,222,128,0.3); border-radius:11px; padding:10px; margin-bottom:8px;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <div>
-              <div style="font-size:0.75rem; color:#94a3b8;">الرصيد البنكي الحالي</div>
-              <div style="font-size:1.35rem; font-weight:900; color:#4ade80;">${moneyStr} €</div>
+              <div style="font-size:0.68rem; color:#94a3b8;">الرصيد الحالي</div>
+              <div style="font-size:1.22rem; font-weight:900; color:#4ade80;">${moneyStr} €</div>
             </div>
             <div style="text-align:left;">
-              <div style="font-size:0.72rem; color:#94a3b8;">الراتب والفواتير بعد</div>
-              <div style="font-size:0.95rem; font-weight:800; color:#fbbf24;">${bills.daysUntilPayday} يوم</div>
+              <div style="font-size:0.67rem; color:#94a3b8;">الراتب بعد</div>
+              <div style="font-size:0.86rem; font-weight:800; color:#fbbf24;">${bills.daysUntilPayday} يوم</div>
             </div>
           </div>
-
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; font-size:0.77rem;">
-            <div style="background:#162032; padding:6px 8px; border-radius:8px;">الراتب الشهري: <strong style="color:#4ade80;">+${bills.salary} €</strong></div>
-            <div style="background:#162032; padding:6px 8px; border-radius:8px;">إيجار WG-Miete: <strong style="color:#f87171;">-${bills.rent} €</strong></div>
-            <div style="background:#162032; padding:6px 8px; border-radius:8px;">Deutschlandticket: <strong style="color:#f87171;">-${bills.ticket} €</strong></div>
-            <div style="background:#162032; padding:6px 8px; border-radius:8px;">كهرباء وإنترنت: <strong style="color:#f87171;">-${bills.utilities} €</strong></div>
-          </div>
-          <div style="margin-top:8px; font-size:0.78rem; color:#cbd5e1; text-align:center;">
-            صافي التوفير الشهري المتوقع: <strong style="color:#38bdf8;">+${bills.net} €</strong>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-top:8px; font-size:0.71rem;">
+            <div style="background:#162032; padding:5px 6px; border-radius:7px;">الراتب: <strong style="color:#4ade80;">+${bills.salary}€</strong></div>
+            <div style="background:#162032; padding:5px 6px; border-radius:7px;">الإيجار: <strong style="color:#f87171;">-${bills.rent}€</strong></div>
+            <div style="background:#162032; padding:5px 6px; border-radius:7px;">التذكرة: <strong style="color:#f87171;">-${bills.ticket}€</strong></div>
+            <div style="background:#162032; padding:5px 6px; border-radius:7px;">فواتير: <strong style="color:#f87171;">-${bills.utilities}€</strong></div>
           </div>
         </div>
 
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:10px;">
-          <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.78rem;">
-            <div style="color:#94a3b8; font-size:0.7rem;">🧊 وجبات الثلاجة (EDEKA)</div>
-            <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'}; font-size:0.9rem;">${meals} وجبات</strong>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
+          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; font-size:0.72rem;">
+            <div style="color:#94a3b8; font-size:0.65rem;">🧊 وجبات الثلاجة</div>
+            <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} وجبات</strong>
           </div>
-          <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.78rem;">
-            <div style="color:#94a3b8; font-size:0.7rem;">♻️ قناني Pfand الفارغة</div>
-            <strong style="color:#fbbf24; font-size:0.9rem;">${pfandCount} 🍾 (${pfandVal} €)</strong>
+          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; font-size:0.72rem;">
+            <div style="color:#94a3b8; font-size:0.65rem;">♻️ قناني Pfand</div>
+            <strong style="color:#fbbf24;">${pfandCount} 🍾 (${pfandVal}€)</strong>
           </div>
         </div>
 
         ${
           bills.overdueBills > 0
-            ? `<button data-act="payOverdue" style="
-                width:100%; margin-bottom:10px; padding:10px; border-radius:10px; border:none; cursor:pointer;
-                background:#dc2626; color:#fff; font-weight:800; font-size:0.84rem;
-              ">⚠️ تسديد فواتير متأخرة الآن (-${bills.overdueBills} €)</button>`
+            ? `<button data-act="payOverdue" style="width:100%; margin-bottom:8px; padding:8px; border-radius:9px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.76rem;">⚠️ تسديد متأخرات (-${bills.overdueBills} €)</button>`
             : ''
         }
 
-        <div style="font-size:0.78rem; font-weight:700; color:#94a3b8; margin-bottom:6px;">آخر الحركات المالية</div>
-        <div style="display:flex; flex-direction:column; gap:5px;">
-          ${txHtml || '<div style="color:#64748b; font-size:0.8rem;">لا توجد حركات بعد</div>'}
-        </div>
+        <div style="font-size:0.71rem; font-weight:700; color:#94a3b8; margin-bottom:5px;">كشف الحساب</div>
+        <div style="display:flex; flex-direction:column; gap:4px;">${txHtml}</div>
       `;
     } else if (this._activeTab === 'shop') {
-      const itemsHtml = UPGRADES_CATALOG.map((u) => {
+      bodyHtml = UPGRADES_CATALOG.map((u) => {
         const owned = ausbildungSystem.hasUpgrade(u.id);
         const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
         const canAfford = money >= u.price;
         return `
-          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:11px; padding:10px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:10px; padding:8px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:7px;">
             <div>
-              <div style="font-weight:800; font-size:0.85rem;">${u.icon} ${u.nameAr}</div>
-              <div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">${u.descAr}</div>
+              <div style="font-weight:800; font-size:0.77rem;">${u.icon} ${u.nameAr}</div>
+              <div style="font-size:0.68rem; color:#94a3b8; margin-top:2px; line-height:1.35;">${u.descAr}</div>
             </div>
             <button data-buy="${u.id}" ${(owned || locked) ? 'disabled' : ''} style="
-              padding:7px 11px; border-radius:9px; border:none; white-space:nowrap;
-              cursor:${(owned || locked) ? 'default' : 'pointer'};
-              font-weight:800; font-size:0.78rem;
+              padding:6px 9px; border-radius:8px; border:none; white-space:nowrap;
+              cursor:${(owned || locked) ? 'default' : 'pointer'}; font-weight:800; font-size:0.72rem;
               background:${owned ? '#14532d' : locked ? '#334155' : canAfford ? '#0284c7' : '#475569'};
               color:${owned ? '#86efac' : '#fff'};
             ">
-              ${owned ? '✓ مملوك' : locked ? '🔒 مقفل' : `${u.price} €`}
+              ${owned ? '✓ مملوك' : locked ? '🔒' : `${u.price}€`}
             </button>
           </div>
         `;
       }).join('');
-
-      bodyHtml = `
-        <div style="font-size:0.78rem; color:#cbd5e1; margin-bottom:8px;">
-          استثمر راتبك بتطويرات تسرّع تقدّمك وتفتح عقود Freelance أقوى (رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong>):
-        </div>
-        <div style="display:flex; flex-direction:column; gap:8px;">${itemsHtml}</div>
-      `;
     } else {
-      const msgHtml = career.messages
+      bodyHtml = career.messages
         .map(
           (m) => `
-          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:11px; padding:10px; margin-bottom:8px;">
+          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:10px; padding:8px; margin-bottom:7px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span style="font-weight:800; color:#38bdf8; font-size:0.83rem;">${m.from}</span>
-              <span style="font-size:0.7rem; color:#64748b;">يوم ${m.day || 1}</span>
+              <span style="font-weight:800; color:#38bdf8; font-size:0.75rem;">${m.from}</span>
+              <span style="font-size:0.64rem; color:#64748b;">يوم ${m.day || 1}</span>
             </div>
-            <div style="font-size:0.82rem; margin:5px 0 8px; line-height:1.45;">${m.text}</div>
+            <div style="font-size:0.75rem; margin:4px 0 6px; line-height:1.4;">${m.text}</div>
             ${
               m.answered
-                ? `<div style="color:#4ade80; font-size:0.75rem; font-weight:700; background:rgba(20,83,45,0.25); padding:6px 8px; border-radius:8px;">${m.outcome || '✓ تم الرد'}</div>`
-                : `<div style="display:flex; gap:6px; flex-wrap:wrap;">
+                ? `<div style="color:#4ade80; font-size:0.7rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 7px; border-radius:7px;">${m.outcome || '✓ تم الرد'}</div>`
+                : `<div style="display:flex; flex-direction:column; gap:5px;">
                     ${(m.choices || [])
                       .map(
                         (c, idx) => `
                       <button data-mid="${m.id}" data-cidx="${idx}" style="
-                        padding:6px 10px; border-radius:8px; border:none; cursor:pointer;
-                        background:#0284c7; color:#fff; font-size:0.75rem; font-weight:700;
+                        width:100%; text-align:start; padding:6px 8px; border-radius:7px; border:none; cursor:pointer;
+                        background:#0284c7; color:#fff; font-size:0.71rem; font-weight:700;
                       ">${c.label}</button>
                     `
                       )
@@ -677,51 +664,47 @@ class AudioAndPhoneSystem {
           </div>
         `
         )
-        .join('');
-
-      bodyHtml = msgHtml || '<div style="color:#64748b; text-align:center; padding:20px;">لا توجد رسائل حالياً</div>';
+        .join('') || '<div style="color:#64748b; text-align:center; padding:18px; font-size:0.78rem;">لا توجد رسائل</div>';
     }
 
-    this._modalCard.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        <strong style="font-size:0.96rem;">📱 هاتف الأوسبيلدونغ (MeinWeg OS)</strong>
-        <button id="phone-close" style="background:#ef4444; color:#fff; border:none; border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+    this._phoneShell.innerHTML = `
+      <div class="gtap-status">
+        <span>${timeSystem.getFormattedTime()}</span>
+        <span class="gtap-notch"></span>
+        <span>5G DE 🔋92%</span>
       </div>
-
-      <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:5px; margin-bottom:10px;">
+      <div class="gtap-head">
+        <strong style="font-size:0.84rem; color:#38bdf8;">MeinWeg Phone · 💶 ${moneyStr} €</strong>
+        <button id="phone-close" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.45); border-radius:7px; padding:3px 9px; font-weight:800; font-size:0.75rem; cursor:pointer;">✕</button>
+      </div>
+      <div class="gtap-body">${bodyHtml}</div>
+      <div class="gtap-dock">
         ${tabs
           .map(
             (t) => `
-          <button data-tab="${t.id}" style="
-            position:relative; padding:7px 4px; border-radius:9px; border:none; cursor:pointer;
-            font-size:0.74rem; font-weight:800;
-            background:${this._activeTab === t.id ? '#0284c7' : '#1e293b'};
-            color:${this._activeTab === t.id ? '#fff' : '#cbd5e1'};
-          ">
-            ${t.label}
-            ${t.dot ? '<span style="position:absolute; top:3px; left:4px; width:7px; height:7px; border-radius:50%; background:#ef4444;"></span>' : ''}
+          <button data-tab="${t.id}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}">
+            <span style="font-size:1rem;">${t.icon}</span>
+            <span>${t.label}</span>
+            ${t.dot ? '<span style="position:absolute; top:3px; left:6px; width:7px; height:7px; border-radius:50%; background:#ef4444;"></span>' : ''}
           </button>
         `
           )
           .join('')}
       </div>
-
-      <div style="overflow-y:auto; padding-inline-end:2px;">
-        ${bodyHtml}
-      </div>
+      <div class="gtap-homebar"></div>
     `;
 
-    this._modalCard.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
+    this._phoneShell.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
 
-    this._modalCard.querySelectorAll('[data-tab]').forEach((btn) => {
+    this._phoneShell.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this._activeTab = btn.dataset.tab;
         this.playTone('click');
-        this._renderModal();
+        this._renderPhone();
       });
     });
 
-    this._modalCard.querySelector('[data-act="crisisRescue"]')?.addEventListener('click', () => {
+    this._phoneShell.querySelector('[data-act="crisisRescue"]')?.addEventListener('click', () => {
       this.playTone('click');
       this.closeModal();
       openCrisisRescueModal({
@@ -732,7 +715,7 @@ class AudioAndPhoneSystem {
       });
     });
 
-    this._modalCard.querySelector('[data-act="ihkOfficial"]')?.addEventListener('click', () => {
+    this._phoneShell.querySelector('[data-act="ihkOfficial"]')?.addEventListener('click', () => {
       this.playTone('click');
       this.closeModal();
       openIHKExamModal({
@@ -744,7 +727,7 @@ class AudioAndPhoneSystem {
       });
     });
 
-    this._modalCard.querySelector('[data-act="ihkPractice"]')?.addEventListener('click', () => {
+    this._phoneShell.querySelector('[data-act="ihkPractice"]')?.addEventListener('click', () => {
       this.playTone('click');
       this.closeModal();
       openIHKExamModal({
@@ -756,51 +739,50 @@ class AudioAndPhoneSystem {
       });
     });
 
-    this._modalCard.querySelector('[data-act="viewCert"]')?.addEventListener('click', () => {
+    this._phoneShell.querySelector('[data-act="viewCert"]')?.addEventListener('click', () => {
       this.playTone('click');
       this.closeModal();
-      openIHKCertificateModal({
-        onClose: () => this.openModal('career')
-      });
+      openIHKCertificateModal({ onClose: () => this.openModal('career') });
     });
 
-    this._modalCard.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
+    this._phoneShell.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.submitBerichtsheft();
       this.playTone(res.ok ? 'cash' : 'click');
       eventBus.emit('ui:toast', res.msg);
-      this._renderModal();
+      this._renderPhone();
     });
 
-    this._modalCard.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
+    this._phoneShell.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.doFreelanceGig();
       this.playTone(res.ok ? 'cash' : 'click');
       eventBus.emit('ui:toast', res.msg);
-      this._renderModal();
+      this._renderPhone();
     });
 
-    this._modalCard.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
+    this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.payOverdueBills();
       this.playTone(res.ok ? 'cash' : 'click');
       eventBus.emit('ui:toast', res.msg);
-      this._renderModal();
+      this._renderPhone();
     });
 
-    this._modalCard.querySelectorAll('[data-buy]').forEach((btn) => {
+    this._phoneShell.querySelectorAll('[data-buy]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const res = ausbildungSystem.buyUpgrade(btn.dataset.buy);
         this.playTone(res.ok ? 'cash' : 'click');
         eventBus.emit('ui:toast', res.msg);
-        this._renderModal();
+        eventBus.emit('upgrades:changed');
+        this._renderPhone();
       });
     });
 
-    this._modalCard.querySelectorAll('[data-mid]').forEach((btn) => {
+    this._phoneShell.querySelectorAll('[data-mid]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const ch = ausbildungSystem.answerMessage(btn.dataset.mid, Number(btn.dataset.cidx));
         if (!ch) return;
         this.playTone(ch.money ? 'cash' : 'click');
         if (!ch.resultText) eventBus.emit('ui:toast', '📩 تم إرسال الرد');
-        this._renderModal();
+        this._renderPhone();
       });
     });
 
@@ -808,10 +790,11 @@ class AudioAndPhoneSystem {
   }
 
   closeModal() {
-    if (this._modal) {
-      this._modal.remove();
-      this._modal = null;
-      this._modalCard = null;
+    if (this._phoneShell) {
+      const el = this._phoneShell;
+      this._phoneShell = null;
+      el.classList.remove('open');
+      setTimeout(() => el.remove(), 180);
     }
   }
 
