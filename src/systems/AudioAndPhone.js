@@ -3,6 +3,16 @@ import { eventBus } from '../core/EventBus.js';
 import { settingsSystem } from './SettingsSystem.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
+import { getFridgeMeals, getPfandCount } from './LifeEconomyModule.js';
+import {
+  IHK_REQ_MONTH,
+  IHK_REQ_XP,
+  isOfficialIHKUnlocked,
+  openIHKExamModal,
+  openCrisisRescueModal,
+  openIHKCertificateModal,
+  closeIHKModals
+} from './IHKExamModule.js';
 
 class AudioAndPhoneSystem {
   constructor() {
@@ -306,9 +316,12 @@ class AudioAndPhoneSystem {
 
   _updateBadge() {
     if (!this._badgeEl) return;
-    const count = ausbildungSystem.getUnreadCount();
+    const career = ausbildungSystem.ensure();
+    const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
+    const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
+    const count = ausbildungSystem.getUnreadCount() + crisisUrgent + ihkReady;
     if (count > 0) {
-      this._badgeEl.textContent = String(count);
+      this._badgeEl.textContent = crisisUrgent ? '!' : String(count);
       this._badgeEl.style.display = 'inline-flex';
     } else {
       this._badgeEl.style.display = 'none';
@@ -333,7 +346,6 @@ class AudioAndPhoneSystem {
       padding: 12px;
       pointer-events: auto;
     `;
-    // Prevent touch scrolling/taps from rotating the 3D camera behind the phone
     overlay.addEventListener('pointerdown', (e) => e.stopPropagation());
     overlay.addEventListener('pointermove', (e) => e.stopPropagation());
     overlay.addEventListener('click', (e) => {
@@ -375,9 +387,11 @@ class AudioAndPhoneSystem {
     const moneyStr = money.toFixed(2).replace('.00', '');
     const unreadMsgs = career.messages.filter((m) => !m.answered).length;
     const reportDone = ausbildungSystem.isBerichtsheftDoneThisWeek();
+    const inCrisis = (career.warnings || 0) >= 3;
+    const ihkUnlocked = isOfficialIHKUnlocked();
 
     const tabs = [
-      { id: 'career', label: '🎓 المسار', dot: !reportDone },
+      { id: 'career', label: '🎓 المسار', dot: !reportDone || inCrisis || ihkUnlocked },
       { id: 'budget', label: '💶 الميزانية', dot: bills.overdueBills > 0 },
       { id: 'shop', label: '🛒 التطويرات', dot: false },
       { id: 'messages', label: `📩 الرسائل${unreadMsgs ? ` (${unreadMsgs})` : ''}`, dot: unreadMsgs > 0 }
@@ -391,7 +405,83 @@ class AudioAndPhoneSystem {
       const canFreelanceNow = ausbildungSystem.hasUpgrade('thinkpad') || sched.isWeekend;
       const doneFreelanceToday = career.lastFreelanceDay === sched.day;
 
+      const crisisBannerHtml = inCrisis
+        ? `
+          <div style="background:rgba(127,29,29,0.45); border:1.5px solid #ef4444; border-radius:12px; padding:11px; margin-bottom:10px;">
+            <div style="font-weight:900; color:#fecaca; font-size:0.88rem; margin-bottom:4px;">
+              🚨 إنذار نهائي (Abmahnung 3/3) — عقدك بخطر!
+            </div>
+            <div style="font-size:0.76rem; color:#fde2e2; margin-bottom:8px; line-height:1.4;">
+              Herr Schneider بانتظارك لجلسة إنقاذ عاجلة — أثبت كفاءتك لتصفير الإنذارات قبل فسخ العقد.
+            </div>
+            <button data-act="crisisRescue" style="
+              width:100%; padding:9px; border-radius:9px; border:none; cursor:pointer;
+              background:linear-gradient(135deg, #ef4444, #b91c1c); color:#fff;
+              font-weight:800; font-size:0.82rem;
+            ">⚡ دخول جلسة الإنقاذ الآن</button>
+          </div>
+        `
+        : '';
+
+      let ihkCardHtml = '';
+      if (career.ihkPassed) {
+        ihkCardHtml = `
+          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:12px; padding:10px; margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <div>
+              <div style="font-weight:800; color:#fde68a; font-size:0.85rem;">🏆 خريج IHK معتمد (Note ${career.ihkGrade || '1,7'})</div>
+              <div style="font-size:0.73rem; color:#bbf7d0;">راتب موظف كامل نشط: ${rank.monthlySalary} €/شهر</div>
+            </div>
+            <button data-act="viewCert" style="
+              padding:7px 11px; border-radius:9px; border:none; cursor:pointer;
+              background:#eab308; color:#1e293b; font-weight:800; font-size:0.76rem; white-space:nowrap;
+            ">📜 الشهادة</button>
+          </div>
+        `;
+      } else if (ihkUnlocked) {
+        ihkCardHtml = `
+          <div style="background:rgba(8,47,73,0.55); border:1.5px solid #38bdf8; border-radius:12px; padding:11px; margin-bottom:10px;">
+            <div style="font-weight:900; color:#fde68a; font-size:0.88rem; margin-bottom:4px;">
+              🎓 امتحان التخرّج الرسمي جاهز (IHK Abschlussprüfung)
+            </div>
+            <div style="font-size:0.75rem; color:#cbd5e1; margin-bottom:8px;">
+              تجاوزه لتحصل على شهادة الـ IHK وتقفز براتبك إلى 2400 € شهرياً + مكافأة 250 €!
+            </div>
+            <button data-act="ihkOfficial" style="
+              width:100%; padding:10px; border-radius:10px; border:none; cursor:pointer;
+              background:linear-gradient(135deg, #facc15, #eab308); color:#1e293b;
+              font-weight:900; font-size:0.84rem;
+            ">🏆 بدء امتحان التخرّج الرسمي الآن</button>
+          </div>
+        `;
+      } else {
+        const mPct = Math.min(100, Math.round((rank.monthCount / IHK_REQ_MONTH) * 100));
+        const xPct = Math.min(100, Math.round((rank.xp / IHK_REQ_XP) * 100));
+        ihkCardHtml = `
+          <div style="background:#162032; border:1px solid #334155; border-radius:12px; padding:10px; margin-bottom:10px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <strong style="font-size:0.82rem; color:#fde68a;">🎓 هدف التخرّج: امتحان IHK</strong>
+              <span style="font-size:0.7rem; color:#94a3b8;">الشهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
+              <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden;">
+                <div style="width:${mPct}%; height:100%; background:#38bdf8;"></div>
+              </div>
+              <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden;">
+                <div style="width:${xPct}%; height:100%; background:#4ade80;"></div>
+              </div>
+            </div>
+            <button data-act="ihkPractice" style="
+              width:100%; padding:8px; border-radius:9px; border:1px solid rgba(250,204,21,0.4);
+              background:rgba(250,204,21,0.12); color:#fde68a;
+              font-weight:800; font-size:0.77rem; cursor:pointer;
+            ">🧪 تجربة امتحان IHK التجريبي (Probeprüfung · +20 XP)</button>
+          </div>
+        `;
+      }
+
       bodyHtml = `
+        ${crisisBannerHtml}
+
         <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.28); border-radius:12px; padding:11px; margin-bottom:10px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
             <div>
@@ -434,6 +524,8 @@ class AudioAndPhoneSystem {
           </div>
         </div>
 
+        ${ihkCardHtml}
+
         <div style="display:flex; flex-direction:column; gap:8px;">
           <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="
             width:100%; padding:10px 12px; border-radius:10px; border:none; cursor:${reportDone ? 'default' : 'pointer'};
@@ -454,13 +546,17 @@ class AudioAndPhoneSystem {
               doneFreelanceToday
                 ? '✓ أنجزت مشروع Freelance اليوم'
                 : canFreelanceNow
-                  ? `💻 مشروع برمجي جانبي Freelance (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} € · 90 د)`
-                  : '🔒 مشاريع Freelance متاحة بالعطلة أو بعد شراء ThinkPad'
+                  ? `💻 مشروع برمجي جانبي سريع (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} € · 90 د)`
+                  : '🔒 مشاريع Freelance متاحة بالعطلة أو عبر لابتوب الشقة'
             }
           </button>
         </div>
       `;
     } else if (this._activeTab === 'budget') {
+      const meals = getFridgeMeals();
+      const pfandCount = getPfandCount();
+      const pfandVal = (pfandCount * 0.25).toFixed(2).replace('.', ',');
+
       const txHtml = (career.transactions || [])
         .map((tx) => {
           const pos = tx.amount >= 0;
@@ -494,6 +590,17 @@ class AudioAndPhoneSystem {
           </div>
           <div style="margin-top:8px; font-size:0.78rem; color:#cbd5e1; text-align:center;">
             صافي التوفير الشهري المتوقع: <strong style="color:#38bdf8;">+${bills.net} €</strong>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:7px; margin-bottom:10px;">
+          <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.78rem;">
+            <div style="color:#94a3b8; font-size:0.7rem;">🧊 وجبات الثلاجة (EDEKA)</div>
+            <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'}; font-size:0.9rem;">${meals} وجبات</strong>
+          </div>
+          <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.78rem;">
+            <div style="color:#94a3b8; font-size:0.7rem;">♻️ قناني Pfand الفارغة</div>
+            <strong style="color:#fbbf24; font-size:0.9rem;">${pfandCount} 🍾 (${pfandVal} €)</strong>
           </div>
         </div>
 
@@ -537,7 +644,7 @@ class AudioAndPhoneSystem {
 
       bodyHtml = `
         <div style="font-size:0.78rem; color:#cbd5e1; margin-bottom:8px;">
-          استثمر راتبك بتطويرات تسرّع تقدّمك وتقرّبك لأهداف حياتك بألمانيا (رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong>):
+          استثمر راتبك بتطويرات تسرّع تقدّمك وتفتح عقود Freelance أقوى (رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong>):
         </div>
         <div style="display:flex; flex-direction:column; gap:8px;">${itemsHtml}</div>
       `;
@@ -553,7 +660,7 @@ class AudioAndPhoneSystem {
             <div style="font-size:0.82rem; margin:5px 0 8px; line-height:1.45;">${m.text}</div>
             ${
               m.answered
-                ? `<div style="color:#4ade80; font-size:0.76rem; font-weight:700;">✓ تم الرد</div>`
+                ? `<div style="color:#4ade80; font-size:0.75rem; font-weight:700; background:rgba(20,83,45,0.25); padding:6px 8px; border-radius:8px;">${m.outcome || '✓ تم الرد'}</div>`
                 : `<div style="display:flex; gap:6px; flex-wrap:wrap;">
                     ${(m.choices || [])
                       .map(
@@ -614,6 +721,49 @@ class AudioAndPhoneSystem {
       });
     });
 
+    this._modalCard.querySelector('[data-act="crisisRescue"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openCrisisRescueModal({
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._modalCard.querySelector('[data-act="ihkOfficial"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKExamModal({
+        mode: 'official',
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._modalCard.querySelector('[data-act="ihkPractice"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKExamModal({
+        mode: 'practice',
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._modalCard.querySelector('[data-act="viewCert"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKCertificateModal({
+        onClose: () => this.openModal('career')
+      });
+    });
+
     this._modalCard.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.submitBerichtsheft();
       this.playTone(res.ok ? 'cash' : 'click');
@@ -649,7 +799,7 @@ class AudioAndPhoneSystem {
         const ch = ausbildungSystem.answerMessage(btn.dataset.mid, Number(btn.dataset.cidx));
         if (!ch) return;
         this.playTone(ch.money ? 'cash' : 'click');
-        eventBus.emit('ui:toast', '📩 تم إرسال الرد');
+        if (!ch.resultText) eventBus.emit('ui:toast', '📩 تم إرسال الرد');
         this._renderModal();
       });
     });
@@ -666,6 +816,7 @@ class AudioAndPhoneSystem {
   }
 
   unmount() {
+    closeIHKModals();
     this._unsubs.forEach((u) => u && u());
     this._unsubs = [];
     if (this._unlockHandler) {
