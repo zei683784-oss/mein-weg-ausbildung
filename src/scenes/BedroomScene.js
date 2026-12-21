@@ -13,6 +13,21 @@ import { openFridgeModal, closeLifeEconomyModals } from '../systems/LifeEconomyM
 import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
 import { HeldItemRig, ApartmentPropsManager } from '../systems/HeldItemAndPropsModule.js';
 import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
+import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
+
+const ROOM_AIM_PROFILE = {
+  bed:      { y: 0.56, hitRadius: 1.05, minDot: 0.85, accent: '#a78bfa' },
+  laptop:   { y: 0.94, hitRadius: 0.72, minDot: 0.88, accent: '#38bdf8' },
+  fridge:   { y: 1.18, hitRadius: 0.78, minDot: 0.87, accent: '#4ade80' },
+  espresso: { y: 1.08, hitRadius: 0.64, minDot: 0.88, accent: '#facc15' },
+  shower:   { y: 1.35, hitRadius: 0.85, minDot: 0.85, accent: '#38bdf8' },
+  toilet:   { y: 0.58, hitRadius: 0.65, minDot: 0.86, accent: '#94a3b8' },
+  sink:     { y: 0.94, hitRadius: 0.65, minDot: 0.87, accent: '#38bdf8' },
+  window:   { y: 1.48, hitRadius: 0.95, minDot: 0.84, accent: '#7dd3fc' },
+  wardrobe: { y: 1.28, hitRadius: 0.88, minDot: 0.85, accent: '#f59e0b' },
+  trash:    { y: 0.45, hitRadius: 0.62, minDot: 0.86, accent: '#4ade80' },
+  door:     { y: 1.25, hitRadius: 0.88, minDot: 0.84, accent: '#4ade80' }
+};
 
 export class BedroomScene {
   constructor() {
@@ -57,6 +72,7 @@ export class BedroomScene {
     this._active = false;
     this._extrasMounted = false;
     this._routineBox = null;
+    this._crosshairHud = null;
 
     this._dailyTasks = {
       wake: true,
@@ -85,6 +101,12 @@ export class BedroomScene {
     this._bindEvents();
   }
 
+  _setCrosshairVisible(v) {
+    if (!this._crosshairHud) return;
+    if (!v) this._crosshairHud.setTarget('');
+    this._crosshairHud.setVisible(v);
+  }
+
   _activate() {
     this._active = true;
 
@@ -103,6 +125,10 @@ export class BedroomScene {
       this._dailyTasks = { ...this._dailyTasks, ...meta.dailyTasks };
     }
     meta.dailyTasks = this._dailyTasks;
+
+    this._crosshairHud?.destroy();
+    this._crosshairHud = createCrosshairHUD({ parent: document.body, zIndex: 48 });
+    this._setCrosshairVisible(true);
 
     this._props?.sync();
     this._visualUpgrade?.refreshMaterials?.();
@@ -359,6 +385,7 @@ export class BedroomScene {
     ) {
       this._doorTransition = true;
       this._modalOpen = true;
+      this._setCrosshairVisible(false);
       this._moveInput.x = 0;
       this._moveInput.y = 0;
       const handedYaw = this._camYaw - Math.PI;
@@ -386,36 +413,44 @@ export class BedroomScene {
     this.camera.rotation.order = 'YXZ';
     this.camera.rotation.y = this._camYaw;
     this.camera.rotation.x = this._camPitch;
+    this.camera.updateMatrixWorld();
   }
 
   _checkInteractions() {
-    const px = this._playerRoot.position.x;
-    const pz = this._playerRoot.position.z;
-    const fx = -Math.sin(this._camYaw);
-    const fz = -Math.cos(this._camYaw);
-
-    let best = null;
-    let bestScore = -Infinity;
-
-    for (const item of this._apartment.interactables) {
-      const dx = item.x - px;
-      const dz = item.z - pz;
-      const d = Math.hypot(dx, dz);
-      if (d > item.radius) continue;
-      const dot = d > 0.001 ? (dx * fx + dz * fz) / d : 1;
-      if (dot < 0.5) continue;
-      const score = dot * 2 - d / item.radius;
-      if (score > bestScore) {
-        bestScore = score;
-        let label = i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback;
-        if (item.id === 'door') {
-          label = this._apartment.frontDoorOpen
-            ? '🚪 إغلاق باب الشقة'
-            : '🚪 فتح باب الشقة (للدرج)';
-        }
-        best = { ...item, label };
+    if (this._modalOpen || this._sleeping) {
+      if (this._activeInteractId !== null) {
+        this._activeInteractId = null;
+        this._lastInteractLabel = '';
+        eventBus.emit('interaction:available', null);
       }
+      this._crosshairHud?.setTarget('');
+      return;
     }
+
+    const candidates = [];
+    for (const item of this._apartment.interactables) {
+      if (!item || item.id === 'radiator') continue;
+      const prof = ROOM_AIM_PROFILE[item.id] || { y: 1.05, hitRadius: 0.78, minDot: 0.86, accent: '#38bdf8' };
+
+      let label = i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback;
+      if (item.id === 'door') {
+        label = this._apartment.frontDoorOpen
+          ? '🚪 إغلاق باب الشقة'
+          : '🚪 فتح باب الشقة (للدرج)';
+      }
+
+      candidates.push({
+        ...item,
+        y: prof.y,
+        maxDist: Math.max(Number(item.radius) || 1.6, 2.2),
+        hitRadius: prof.hitRadius,
+        minDot: prof.minDot,
+        accent: prof.accent,
+        label
+      });
+    }
+
+    const best = pickCrosshairTarget(this.camera, candidates);
 
     const nextId = best ? best.id : null;
     const nextLabel = best ? best.label : '';
@@ -424,6 +459,8 @@ export class BedroomScene {
       this._lastInteractLabel = nextLabel;
       eventBus.emit('interaction:available', best);
     }
+
+    this._crosshairHud?.setTarget(best ? best.label : '', best?.accent || '#38bdf8');
   }
 
   _sleep() {
@@ -438,6 +475,7 @@ export class BedroomScene {
     }
 
     this._sleeping = true;
+    this._setCrosshairVisible(false);
     this._moveInput.x = 0;
     this._moveInput.y = 0;
 
@@ -471,12 +509,14 @@ export class BedroomScene {
       setTimeout(() => {
         fade.remove();
         this._sleeping = false;
+        this._setCrosshairVisible(true);
         eventBus.emit('ui:toast', '🛏️ نمت جيداً! الطاقة 100%');
       }, 900);
     }, 1000);
   }
 
   _openStairwell(startAt, onBackToApartmentCb, initialYaw = null, initialPitch = null) {
+    this._setCrosshairVisible(false);
     launchStairwell({
       startAt,
       initialYaw,
@@ -491,6 +531,7 @@ export class BedroomScene {
         setTimeout(() => this._apartment?.setFrontDoorOpen?.(false), 180);
         this._props?.sync();
         this._updateCamera();
+        this._setCrosshairVisible(true);
         eventBus.emit('hud:refresh');
         if (typeof onBackToApartmentCb === 'function') onBackToApartmentCb();
       },
@@ -518,6 +559,7 @@ export class BedroomScene {
             } else {
               this._modalOpen = false;
               this._doorTransition = false;
+              this._setCrosshairVisible(true);
             }
           }
         });
@@ -555,6 +597,7 @@ export class BedroomScene {
 
     if (targetId === 'laptop') {
       this._modalOpen = true;
+      this._setCrosshairVisible(false);
       this._moveInput.x = 0;
       this._moveInput.y = 0;
       audioAndPhone.playTone('typing');
@@ -566,10 +609,12 @@ export class BedroomScene {
         },
         onOpenShop: () => {
           this._modalOpen = false;
+          this._setCrosshairVisible(true);
           audioAndPhone.openModal('shop');
         },
         onClose: () => {
           this._modalOpen = false;
+          this._setCrosshairVisible(true);
           this._props?.sync();
           this._renderRoutineWidget();
           eventBus.emit('hud:refresh');
@@ -582,6 +627,7 @@ export class BedroomScene {
       if (!this._apartment.fridgeOpen) this._apartment.toggleFridge();
       this._props?.sync();
       this._modalOpen = true;
+      this._setCrosshairVisible(false);
       this._moveInput.x = 0;
       this._moveInput.y = 0;
 
@@ -601,6 +647,7 @@ export class BedroomScene {
         onClose: () => {
           if (this._apartment?.fridgeOpen) this._apartment.toggleFridge();
           this._modalOpen = false;
+          this._setCrosshairVisible(true);
           this._renderRoutineWidget();
           eventBus.emit('hud:refresh');
         }
@@ -707,6 +754,7 @@ export class BedroomScene {
 
     this._unsubLaptopClose = eventBus.on('laptop:close', () => {
       this._modalOpen = false;
+      this._setCrosshairVisible(true);
       this._renderRoutineWidget();
     });
 
@@ -786,6 +834,8 @@ export class BedroomScene {
 
   destroy() {
     clearTimeout(this._heldClearTimer);
+    this._crosshairHud?.destroy();
+    this._crosshairHud = null;
     closeLaptopHubModal();
     closeLifeEconomyModals();
     destroyStairwell();
