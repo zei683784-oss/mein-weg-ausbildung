@@ -4,6 +4,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { ausbildungSystem } from '../systems/AusbildungSystem.js';
 
 let activeStreet = null;
 let activeInterior = null;
@@ -240,13 +241,22 @@ function injectWorkdayStyles() {
       overflow: hidden; margin-bottom: 14px;
     }
     .wd-progress-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); }
-    .wd-summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 16px; }
+    .wd-summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 14px; }
     .wd-stat {
       background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(148, 163, 184, 0.2);
       border-radius: 12px; padding: 10px 8px; text-align: center;
     }
     .wd-stat-val { font-size: 1rem; font-weight: 900; color: #38bdf8; }
     .wd-stat-lbl { font-size: 0.7rem; color: #94a3b8; margin-top: 2px; }
+    .wd-note {
+      background: rgba(251, 191, 36, 0.14);
+      border: 1px solid rgba(251, 191, 36, 0.4);
+      color: #fde68a;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 0.78rem;
+      margin-bottom: 12px;
+    }
     .wd-actions { display: flex; gap: 10px; margin-top: 10px; }
     .wd-btn {
       flex: 1; border: none; border-radius: 12px; padding: 11px 14px;
@@ -289,14 +299,16 @@ export function launchDoorCommute({
   onClose = () => {}
 } = {}) {
   destroyDoorCommute();
+  ausbildungSystem.ensure();
 
-  const day = gameState.state.time?.day || 1;
+  const sched = ausbildungSystem.getTodaySchedule();
   const meta = (gameState.state.meta = gameState.state.meta || {});
-  const workedToday = meta.workedDay === day;
-  const destination = day % 2 === 1 ? 'work' : 'school';
+  const workedToday = meta.workedDay === sched.day;
+  const isFree = sched.isWeekend || workedToday;
+  const destination = sched.type === 'school' ? 'school' : 'work';
 
   activeStreet = new GermanStreetScene({
-    mode: workedToday ? 'freewalk' : 'morning',
+    mode: isFree ? 'freewalk' : 'morning',
     destination,
     spawnNearHome: true,
     fromDoor: true,
@@ -311,6 +323,10 @@ export function launchDoorCommute({
       openWorkdaySession(dest, onClose);
     }
   });
+
+  if (sched.isWeekend) {
+    eventBus.emit('ui:toast', `🌿 ${sched.dayNameAr} — عطلة نهاية الأسبوع! استمتع بجولتك بالشارع`);
+  }
 }
 
 function openWorkdaySession(destination, onClose) {
@@ -334,29 +350,23 @@ function renderFeierabendSummary(destination, score, onClose) {
   injectWorkdayStyles();
   const isWork = destination === 'work';
   const isRtl = getLang() === 'ar';
-  const day = gameState.state.time?.day || 1;
+  const sched = ausbildungSystem.getTodaySchedule();
 
   advanceTimeSafe(390);
 
-  const player = gameState.state.player;
-  const needs = player.needs;
-  const meta = (gameState.state.meta = gameState.state.meta || {});
-
-  const earnedXp = 20 + score * 15;
-  const dailyAllowance = isWork ? 28 + score * 6 : 12 + score * 4;
-  const stressDelta = score === 3 ? 6 : 15;
-
-  player.money = Math.round((player.money || 0) + dailyAllowance);
-  meta.ausbildungXp = (meta.ausbildungXp || 0) + earnedXp;
-  meta.workedDay = day;
-
-  needs.energy = Math.max(8, (needs.energy ?? 80) - 32);
-  needs.hunger = Math.max(10, (needs.hunger ?? 75) - 26);
-  needs.stress = Math.min(100, (needs.stress ?? 15) + stressDelta);
-  needs.focus = Math.max(15, (needs.focus ?? 70) - 18);
-  needs.mood = Math.min(100, Math.max(20, (needs.mood ?? 75) + (score >= 2 ? 8 : -5)));
+  const baseXp = 20 + score * 15;
+  const baseMoney = isWork ? 28 + score * 6 : 12 + score * 4;
+  const res = ausbildungSystem.recordShiftResult({
+    destination,
+    score,
+    baseMoney,
+    baseXp
+  });
 
   const grade = score === 3 ? '1,0 (Sehr gut!)' : score === 2 ? '2,0 (Gut)' : '3,5 (Ausreichend)';
+  const trustSign = res.trustDelta >= 0 ? '+' : '';
+  const trustCol = res.trustDelta >= 0 ? '#4ade80' : '#f87171';
+  const reportDueFriday = sched.isFriday && !ausbildungSystem.isBerichtsheftDoneThisWeek();
 
   const wrap = document.createElement('div');
   wrap.className = 'wd-backdrop';
@@ -371,7 +381,7 @@ function renderFeierabendSummary(destination, score, onClose) {
 
       <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:8px;">
         ${tr(
-          `أنجزت ${score} من 3 مهام بنجاح. الباص 42 وصّلك لمحطة حيّك بالمساء — انزل من الباص وارجع لبنايتك!`,
+          `أنجزت ${score} من 3 مهام بنجاح (${sched.dayNameAr}). الباص 42 وصّلك لمحطة حيّك بالمساء — انزل وارجع لبنايتك!`,
           `Du hast ${score}/3 Aufgaben gelöst. Bus 42 bringt dich nach Hause — steig aus!`,
           `You solved ${score}/3 tasks. Bus 42 dropped you off at home — step off the bus!`
         )}
@@ -379,18 +389,28 @@ function renderFeierabendSummary(destination, score, onClose) {
 
       <div class="wd-summary-grid">
         <div class="wd-stat">
-          <div class="wd-stat-val" style="color:#4ade80;">+${dailyAllowance} €</div>
-          <div class="wd-stat-lbl">${tr('بدل تدريب', 'Vergütung', 'Stipend')}</div>
+          <div class="wd-stat-val" style="color:#4ade80;">+${res.earnedMoney} €</div>
+          <div class="wd-stat-lbl">${tr('بدل يومي', 'Vergütung', 'Stipend')}</div>
         </div>
         <div class="wd-stat">
-          <div class="wd-stat-val">+${earnedXp} XP</div>
+          <div class="wd-stat-val">+${res.earnedXp} XP</div>
           <div class="wd-stat-lbl">${tr('خبرة IT', 'IT-XP', 'IT XP')}</div>
         </div>
         <div class="wd-stat">
-          <div class="wd-stat-val" style="color:#fbbf24;">${timeSystem.getFormattedTime()}</div>
-          <div class="wd-stat-lbl">${tr('الساعة الآن', 'Uhrzeit', 'Time Now')}</div>
+          <div class="wd-stat-val" style="color:${trustCol};">${trustSign}${res.trustDelta}%</div>
+          <div class="wd-stat-lbl">${tr('ثقة الشركة', 'Vertrauen', 'Company Trust')}</div>
         </div>
       </div>
+
+      ${
+        reportDueFriday
+          ? `<div class="wd-note">📝 ${tr(
+              'تذكير يوم الجمعة: لا تنسَ فتح الهاتف وتسليم دفتر التقارير (Berichtsheft) قبل النوم!',
+              'Freitag-Erinnerung: Berichtsheft vor dem Schlafen im Handy abgeben!',
+              'Friday reminder: Submit your weekly Berichtsheft on your phone before sleeping!'
+            )}</div>`
+          : ''
+      }
 
       <div class="wd-actions">
         <button type="button" class="wd-btn wd-btn-pri" id="wd-sunset-walk">
@@ -412,9 +432,9 @@ function renderFeierabendSummary(destination, score, onClose) {
       onReturnHome: () => {
         activeStreet = null;
         eventBus.emit('ui:toast', tr(
-          `🏠 وصلت شقتك بالسلامة (+${dailyAllowance} € · +${earnedXp} XP)`,
-          `🏠 Sicher zuhause! (+${dailyAllowance} €)`,
-          `🏠 Safe at home! (+${dailyAllowance} €)`
+          `🏠 وصلت شقتك بالسلامة (+${res.earnedMoney} € · +${res.earnedXp} XP)`,
+          `🏠 Sicher zuhause! (+${res.earnedMoney} €)`,
+          `🏠 Safe at home! (+${res.earnedMoney} €)`
         ));
         onClose({ worked: true, returnedHome: true });
       }
