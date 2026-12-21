@@ -1,6 +1,8 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { settingsSystem } from './SettingsSystem.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
 
 class AudioAndPhoneSystem {
   constructor() {
@@ -12,40 +14,10 @@ class AudioAndPhoneSystem {
     this._unsubs = [];
     this._unlockHandler = null;
     this._phoneBtn = null;
+    this._badgeEl = null;
     this._modal = null;
-
-    this._messages = [
-      {
-        id: 'm1',
-        from: 'Herr Weber (Firma)',
-        text: 'تذكير: سلّم تقرير Berichtsheft قبل نهاية الأسبوع.',
-        answered: false,
-        choices: [
-          { label: 'تم، رح سلّمه اليوم (+مزاج)', mood: 6, money: 0 },
-          { label: 'أطلب تمديد بسيط (-مزاج)', mood: -5, money: 0 }
-        ]
-      },
-      {
-        id: 'm2',
-        from: 'Mama',
-        text: 'كيف الأكل معك بألمانيا؟ لا تنسَ تشتري خضار وفواكه.',
-        answered: false,
-        choices: [
-          { label: 'تمام يا أمي، عم أطبخ (-12 €، +مزاج)', mood: 8, money: -12 },
-          { label: 'مشغول هلق بالبرمجة', mood: -2, money: 0 }
-        ]
-      },
-      {
-        id: 'm3',
-        from: 'Lukas (Azubi-Freund)',
-        text: 'بدنا نعمل مراجعة C++ أونلاين، تشارك؟',
-        answered: false,
-        choices: [
-          { label: 'يلا، مكافأة بسيطة (+15 €)', mood: 5, money: 15 },
-          { label: 'المرة الجاية', mood: 0, money: 0 }
-        ]
-      }
-    ];
+    this._modalCard = null;
+    this._activeTab = 'career';
   }
 
   /* ---------------- volumes ---------------- */
@@ -93,7 +65,6 @@ class AudioAndPhoneSystem {
     this._ambientGain.gain.value = 0;
     this._ambientGain.connect(ctx.destination);
 
-    // buffer ضجيج مشترك (ثانيتين)
     const len = Math.floor(ctx.sampleRate * 2);
     this._noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = this._noiseBuffer.getChannelData(0);
@@ -114,7 +85,6 @@ class AudioAndPhoneSystem {
     const ctx = this._ctx;
     if (!ctx) return;
 
-    // شارع بعيد: ضجيج مفلتر بشكل ناعم
     const street = ctx.createBufferSource();
     street.buffer = this._noiseBuffer;
     street.loop = true;
@@ -128,7 +98,6 @@ class AudioAndPhoneSystem {
     streetGain.connect(this._ambientGain);
     street.start();
 
-    // طنين الثلاجة (يُسمع على السماعات لأنه بتردد أعلى)
     const hum = ctx.createOscillator();
     hum.type = 'sawtooth';
     hum.frequency.value = 120;
@@ -233,7 +202,12 @@ class AudioAndPhoneSystem {
         this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
         break;
 
-      default: // click
+      case 'cash':
+        this._tone(ctx, { when: 0, dur: 0.09, freq: 784, type: 'triangle', gain: 0.22 * v });
+        this._tone(ctx, { when: 0.08, dur: 0.14, freq: 1046, type: 'triangle', gain: 0.22 * v });
+        break;
+
+      default:
         this._tone(ctx, { dur: 0.09, freq: 880, freqEnd: 760, type: 'sine', gain: 0.22 * v });
         break;
     }
@@ -243,9 +217,9 @@ class AudioAndPhoneSystem {
 
   mount() {
     this.unmount();
+    ausbildungSystem.ensure();
     this._mountButton();
 
-    // فتح الصوت بأول لمسة (شرط المتصفح/الـ WebView)
     this._unlockHandler = () => this._resume();
     ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
       window.addEventListener(ev, this._unlockHandler, { passive: true })
@@ -272,20 +246,21 @@ class AudioAndPhoneSystem {
           fridge: 'fridge',
           door: 'door'
         };
-        if (t.id === 'laptop') return; // laptop:open بيشغّل صوت الكتابة
+        if (t.id === 'laptop') return;
         this.playTone(map[t.id] || 'click');
       }),
-      eventBus.on('settings:changed', () => this.syncVolumes())
+      eventBus.on('settings:changed', () => this.syncVolumes()),
+      eventBus.on('phone:badge', () => this._updateBadge()),
+      eventBus.on('hud:refresh', () => this._updateBadge())
     );
 
-    // جهّز الصوت فوراً (إذا في تفاعل سابق بيشتغل مباشرة)
+    this._updateBadge();
     this._resume();
   }
 
   _mountButton() {
     const btn = document.createElement('button');
     btn.id = 'azubi-phone-btn';
-    btn.textContent = '📱 الهاتف والميزانية';
     btn.style.cssText = `
       position: fixed;
       top: 72px;
@@ -299,6 +274,26 @@ class AudioAndPhoneSystem {
       font-weight: 700;
       font-size: 0.78rem;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      backdrop-filter: blur(8px);
+    `;
+    btn.innerHTML = `
+      <span>📱 الهاتف والميزانية</span>
+      <span id="azubi-phone-badge" style="
+        display: none;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        background: #ef4444;
+        color: #fff;
+        font-size: 0.68rem;
+        font-weight: 800;
+        align-items: center;
+        justify-content: center;
+      ">0</span>
     `;
     btn.addEventListener('click', () => {
       this.playTone('click');
@@ -306,93 +301,367 @@ class AudioAndPhoneSystem {
     });
     document.body.appendChild(btn);
     this._phoneBtn = btn;
+    this._badgeEl = btn.querySelector('#azubi-phone-badge');
   }
 
-  openModal() {
-    if (this._modal) return;
-    const p = gameState.state.player;
-    const money = p.money ?? 850;
+  _updateBadge() {
+    if (!this._badgeEl) return;
+    const count = ausbildungSystem.getUnreadCount();
+    if (count > 0) {
+      this._badgeEl.textContent = String(count);
+      this._badgeEl.style.display = 'inline-flex';
+    } else {
+      this._badgeEl.style.display = 'none';
+    }
+  }
+
+  /* ---------------- 4-Tab Smartphone UI ---------------- */
+
+  openModal(tab = null) {
+    if (tab) this._activeTab = tab;
+    if (this._modal) {
+      this._renderModal();
+      return;
+    }
 
     const overlay = document.createElement('div');
     overlay.style.cssText = `
       position: fixed; inset: 0; z-index: 95;
-      background: rgba(2, 6, 23, 0.8);
-      display: flex; align-items: center; justify-content: center; padding: 14px;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
+      pointer-events: auto;
     `;
+    // Prevent touch scrolling/taps from rotating the 3D camera behind the phone
     overlay.addEventListener('pointerdown', (e) => e.stopPropagation());
+    overlay.addEventListener('pointermove', (e) => e.stopPropagation());
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) this.closeModal();
+    });
 
-    const msgHtml = this._messages
-      .map(
-        (m) => `
-        <div style="background:#1e293b; border:1px solid #334155; border-radius:10px; padding:10px; margin-bottom:8px;">
-          <div style="font-weight:700; color:#38bdf8; font-size:0.85rem;">${m.from}</div>
-          <div style="font-size:0.84rem; margin:4px 0 8px;">${m.text}</div>
-          ${
-            m.answered
-              ? `<div style="color:#4ade80; font-size:0.78rem;">✓ تم الرد</div>`
-              : `<div style="display:flex; gap:6px; flex-wrap:wrap;">
-                  ${m.choices
-                    .map(
-                      (c, idx) => `
-                    <button data-mid="${m.id}" data-cidx="${idx}" style="
-                      padding:5px 9px; border-radius:7px; border:none; cursor:pointer;
-                      background:#0284c7; color:#fff; font-size:0.76rem; font-weight:600;
-                    ">${c.label}</button>
-                  `
-                    )
-                    .join('')}
-                </div>`
-          }
-        </div>
-      `
-      )
-      .join('');
+    const card = document.createElement('div');
+    card.dir = 'rtl';
+    card.style.cssText = `
+      width: 100%;
+      max-width: 580px;
+      max-height: 88dvh;
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(160deg, #0f172a 0%, #16223a 100%);
+      border: 1px solid rgba(56, 189, 248, 0.36);
+      border-radius: 18px;
+      padding: 14px;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+    `;
+    overlay.appendChild(card);
+    document.body.appendChild(overlay);
 
-    overlay.innerHTML = `
-      <div style="width:100%; max-width:560px; max-height:85dvh; overflow-y:auto; background:#0f172a; border:1px solid #334155; border-radius:16px; padding:14px; color:#f8fafc;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-          <strong>📱 إشعارات الهاتف والملخص الشهري</strong>
-          <button id="phone-close" style="background:#ef4444; color:#fff; border:none; border-radius:8px; padding:4px 10px; cursor:pointer;">✕</button>
-        </div>
+    this._modal = overlay;
+    this._modalCard = card;
+    this._renderModal();
+  }
 
-        <div style="background:#162032; border-radius:10px; padding:10px; margin-bottom:12px; font-size:0.82rem;">
-          <div>الرصيد الحالي: <strong style="color:#4ade80;">${money} €</strong></div>
-          <div style="color:#94a3b8; margin-top:4px;">
-            Ausbildungsvergütung: +850 € | WG-Miete: -420 € | Einkauf: -120 € | Internet: -35 € | Deutschlandticket: -49 €
+  _renderModal() {
+    if (!this._modalCard) return;
+
+    const career = ausbildungSystem.ensure();
+    const sched = ausbildungSystem.getTodaySchedule();
+    const rank = ausbildungSystem.getRankInfo();
+    const bills = ausbildungSystem.getMonthlyBillSummary();
+    const money = Number(gameState.state.player?.money ?? 850);
+    const moneyStr = money.toFixed(2).replace('.00', '');
+    const unreadMsgs = career.messages.filter((m) => !m.answered).length;
+    const reportDone = ausbildungSystem.isBerichtsheftDoneThisWeek();
+
+    const tabs = [
+      { id: 'career', label: '🎓 المسار', dot: !reportDone },
+      { id: 'budget', label: '💶 الميزانية', dot: bills.overdueBills > 0 },
+      { id: 'shop', label: '🛒 التطويرات', dot: false },
+      { id: 'messages', label: `📩 الرسائل${unreadMsgs ? ` (${unreadMsgs})` : ''}`, dot: unreadMsgs > 0 }
+    ];
+
+    let bodyHtml = '';
+
+    if (this._activeTab === 'career') {
+      const trustColor = rank.trust >= 65 ? '#4ade80' : rank.trust >= 40 ? '#fbbf24' : '#f87171';
+      const weekNum = ausbildungSystem.getCurrentWeek();
+      const canFreelanceNow = ausbildungSystem.hasUpgrade('thinkpad') || sched.isWeekend;
+      const doneFreelanceToday = career.lastFreelanceDay === sched.day;
+
+      bodyHtml = `
+        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.28); border-radius:12px; padding:11px; margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <div>
+              <div style="font-size:0.74rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (الأسبوع ${weekNum})</div>
+              <div style="font-weight:800; font-size:0.95rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
+            </div>
+            <span style="background:rgba(56,189,248,0.16); color:#7dd3fc; border:1px solid rgba(56,189,248,0.35); border-radius:999px; padding:4px 10px; font-size:0.72rem; font-weight:800; white-space:nowrap;">
+              الشهر ${rank.monthCount}
+            </span>
           </div>
         </div>
 
-        ${msgHtml}
+        <div style="background:#162032; border:1px solid #334155; border-radius:12px; padding:11px; margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <strong style="font-size:0.9rem;">${rank.titleAr}</strong>
+            <span style="color:#4ade80; font-weight:800; font-size:0.84rem;">الراتب: ${rank.monthlySalary} €/شهر</span>
+          </div>
+
+          <div style="font-size:0.76rem; color:#cbd5e1; display:flex; justify-content:space-between; margin-bottom:4px;">
+            <span>ثقة شركة TechNova IT</span>
+            <strong style="color:${trustColor};">${rank.trust}%</strong>
+          </div>
+          <div style="height:8px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:10px;">
+            <div style="width:${rank.trust}%; height:100%; background:${trustColor}; transition:width 0.25s;"></div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; text-align:center;">
+            <div style="background:#0f172a; border-radius:8px; padding:7px;">
+              <div style="color:#38bdf8; font-weight:800; font-size:0.88rem;">${rank.xp} XP</div>
+              <div style="color:#94a3b8; font-size:0.68rem;">خبرة IT</div>
+            </div>
+            <div style="background:#0f172a; border-radius:8px; padding:7px;">
+              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.88rem;">${rank.warnings} / 3</div>
+              <div style="color:#94a3b8; font-size:0.68rem;">إنذارات Abmahnung</div>
+            </div>
+            <div style="background:#0f172a; border-radius:8px; padding:7px;">
+              <div style="color:#fbbf24; font-weight:800; font-size:0.88rem;">${career.totalShifts}</div>
+              <div style="color:#94a3b8; font-size:0.68rem;">أيام مكتملة</div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="
+            width:100%; padding:10px 12px; border-radius:10px; border:none; cursor:${reportDone ? 'default' : 'pointer'};
+            background:${reportDone ? '#1e293b' : 'linear-gradient(135deg, #22c55e, #15803d)'};
+            color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.83rem;
+          ">
+            ${reportDone ? '✅ تم تسليم Berichtsheft لهذا الأسبوع' : '📝 كتابة وتسليم دفتر التقارير Berichtsheft (+6 ثقة · +18 XP)'}
+          </button>
+
+          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="
+            width:100%; padding:10px 12px; border-radius:10px; border:1px solid rgba(56,189,248,0.35);
+            cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'};
+            background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'};
+            color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'};
+            font-weight:800; font-size:0.82rem;
+          ">
+            ${
+              doneFreelanceToday
+                ? '✓ أنجزت مشروع Freelance اليوم'
+                : canFreelanceNow
+                  ? `💻 مشروع برمجي جانبي Freelance (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} € · 90 د)`
+                  : '🔒 مشاريع Freelance متاحة بالعطلة أو بعد شراء ThinkPad'
+            }
+          </button>
+        </div>
+      `;
+    } else if (this._activeTab === 'budget') {
+      const txHtml = (career.transactions || [])
+        .map((tx) => {
+          const pos = tx.amount >= 0;
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:6px 8px; background:#0f172a; border-radius:8px; font-size:0.78rem;">
+              <span><span style="color:#64748b;">[يوم ${tx.day}]</span> ${tx.title}</span>
+              <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr;">${pos ? '+' : ''}${tx.amount} €</strong>
+            </div>
+          `;
+        })
+        .join('');
+
+      bodyHtml = `
+        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(74,222,128,0.3); border-radius:12px; padding:12px; margin-bottom:10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <div style="font-size:0.75rem; color:#94a3b8;">الرصيد البنكي الحالي</div>
+              <div style="font-size:1.35rem; font-weight:900; color:#4ade80;">${moneyStr} €</div>
+            </div>
+            <div style="text-align:left;">
+              <div style="font-size:0.72rem; color:#94a3b8;">الراتب والفواتير بعد</div>
+              <div style="font-size:0.95rem; font-weight:800; color:#fbbf24;">${bills.daysUntilPayday} يوم</div>
+            </div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:10px; font-size:0.77rem;">
+            <div style="background:#162032; padding:6px 8px; border-radius:8px;">الراتب الشهري: <strong style="color:#4ade80;">+${bills.salary} €</strong></div>
+            <div style="background:#162032; padding:6px 8px; border-radius:8px;">إيجار WG-Miete: <strong style="color:#f87171;">-${bills.rent} €</strong></div>
+            <div style="background:#162032; padding:6px 8px; border-radius:8px;">Deutschlandticket: <strong style="color:#f87171;">-${bills.ticket} €</strong></div>
+            <div style="background:#162032; padding:6px 8px; border-radius:8px;">كهرباء وإنترنت: <strong style="color:#f87171;">-${bills.utilities} €</strong></div>
+          </div>
+          <div style="margin-top:8px; font-size:0.78rem; color:#cbd5e1; text-align:center;">
+            صافي التوفير الشهري المتوقع: <strong style="color:#38bdf8;">+${bills.net} €</strong>
+          </div>
+        </div>
+
+        ${
+          bills.overdueBills > 0
+            ? `<button data-act="payOverdue" style="
+                width:100%; margin-bottom:10px; padding:10px; border-radius:10px; border:none; cursor:pointer;
+                background:#dc2626; color:#fff; font-weight:800; font-size:0.84rem;
+              ">⚠️ تسديد فواتير متأخرة الآن (-${bills.overdueBills} €)</button>`
+            : ''
+        }
+
+        <div style="font-size:0.78rem; font-weight:700; color:#94a3b8; margin-bottom:6px;">آخر الحركات المالية</div>
+        <div style="display:flex; flex-direction:column; gap:5px;">
+          ${txHtml || '<div style="color:#64748b; font-size:0.8rem;">لا توجد حركات بعد</div>'}
+        </div>
+      `;
+    } else if (this._activeTab === 'shop') {
+      const itemsHtml = UPGRADES_CATALOG.map((u) => {
+        const owned = ausbildungSystem.hasUpgrade(u.id);
+        const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
+        const canAfford = money >= u.price;
+        return `
+          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:11px; padding:10px; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+            <div>
+              <div style="font-weight:800; font-size:0.85rem;">${u.icon} ${u.nameAr}</div>
+              <div style="font-size:0.74rem; color:#94a3b8; margin-top:2px;">${u.descAr}</div>
+            </div>
+            <button data-buy="${u.id}" ${(owned || locked) ? 'disabled' : ''} style="
+              padding:7px 11px; border-radius:9px; border:none; white-space:nowrap;
+              cursor:${(owned || locked) ? 'default' : 'pointer'};
+              font-weight:800; font-size:0.78rem;
+              background:${owned ? '#14532d' : locked ? '#334155' : canAfford ? '#0284c7' : '#475569'};
+              color:${owned ? '#86efac' : '#fff'};
+            ">
+              ${owned ? '✓ مملوك' : locked ? '🔒 مقفل' : `${u.price} €`}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      bodyHtml = `
+        <div style="font-size:0.78rem; color:#cbd5e1; margin-bottom:8px;">
+          استثمر راتبك بتطويرات تسرّع تقدّمك وتقرّبك لأهداف حياتك بألمانيا (رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong>):
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px;">${itemsHtml}</div>
+      `;
+    } else {
+      const msgHtml = career.messages
+        .map(
+          (m) => `
+          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:11px; padding:10px; margin-bottom:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="font-weight:800; color:#38bdf8; font-size:0.83rem;">${m.from}</span>
+              <span style="font-size:0.7rem; color:#64748b;">يوم ${m.day || 1}</span>
+            </div>
+            <div style="font-size:0.82rem; margin:5px 0 8px; line-height:1.45;">${m.text}</div>
+            ${
+              m.answered
+                ? `<div style="color:#4ade80; font-size:0.76rem; font-weight:700;">✓ تم الرد</div>`
+                : `<div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    ${(m.choices || [])
+                      .map(
+                        (c, idx) => `
+                      <button data-mid="${m.id}" data-cidx="${idx}" style="
+                        padding:6px 10px; border-radius:8px; border:none; cursor:pointer;
+                        background:#0284c7; color:#fff; font-size:0.75rem; font-weight:700;
+                      ">${c.label}</button>
+                    `
+                      )
+                      .join('')}
+                  </div>`
+            }
+          </div>
+        `
+        )
+        .join('');
+
+      bodyHtml = msgHtml || '<div style="color:#64748b; text-align:center; padding:20px;">لا توجد رسائل حالياً</div>';
+    }
+
+    this._modalCard.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <strong style="font-size:0.96rem;">📱 هاتف الأوسبيلدونغ (MeinWeg OS)</strong>
+        <button id="phone-close" style="background:#ef4444; color:#fff; border:none; border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:5px; margin-bottom:10px;">
+        ${tabs
+          .map(
+            (t) => `
+          <button data-tab="${t.id}" style="
+            position:relative; padding:7px 4px; border-radius:9px; border:none; cursor:pointer;
+            font-size:0.74rem; font-weight:800;
+            background:${this._activeTab === t.id ? '#0284c7' : '#1e293b'};
+            color:${this._activeTab === t.id ? '#fff' : '#cbd5e1'};
+          ">
+            ${t.label}
+            ${t.dot ? '<span style="position:absolute; top:3px; left:4px; width:7px; height:7px; border-radius:50%; background:#ef4444;"></span>' : ''}
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+
+      <div style="overflow-y:auto; padding-inline-end:2px;">
+        ${bodyHtml}
       </div>
     `;
 
-    overlay.querySelector('#phone-close').addEventListener('click', () => this.closeModal());
-    overlay.querySelectorAll('[data-mid]').forEach((btn) => {
+    this._modalCard.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
+
+    this._modalCard.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const msg = this._messages.find((x) => x.id === btn.dataset.mid);
-        const choice = msg?.choices?.[Number(btn.dataset.cidx)];
-        if (!msg || !choice || msg.answered) return;
-        msg.answered = true;
-        p.money = (p.money ?? 850) + choice.money;
-        if (p.needs) {
-          p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 80) + choice.mood));
-        }
+        this._activeTab = btn.dataset.tab;
         this.playTone('click');
-        eventBus.emit('hud:refresh');
-        eventBus.emit('ui:toast', '📩 تم إرسال الرد');
-        this.closeModal();
-        this.openModal();
+        this._renderModal();
       });
     });
 
-    document.body.appendChild(overlay);
-    this._modal = overlay;
+    this._modalCard.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.submitBerichtsheft();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderModal();
+    });
+
+    this._modalCard.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.doFreelanceGig();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderModal();
+    });
+
+    this._modalCard.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.payOverdueBills();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderModal();
+    });
+
+    this._modalCard.querySelectorAll('[data-buy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = ausbildungSystem.buyUpgrade(btn.dataset.buy);
+        this.playTone(res.ok ? 'cash' : 'click');
+        eventBus.emit('ui:toast', res.msg);
+        this._renderModal();
+      });
+    });
+
+    this._modalCard.querySelectorAll('[data-mid]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ch = ausbildungSystem.answerMessage(btn.dataset.mid, Number(btn.dataset.cidx));
+        if (!ch) return;
+        this.playTone(ch.money ? 'cash' : 'click');
+        eventBus.emit('ui:toast', '📩 تم إرسال الرد');
+        this._renderModal();
+      });
+    });
+
+    this._updateBadge();
   }
 
   closeModal() {
     if (this._modal) {
       this._modal.remove();
       this._modal = null;
+      this._modalCard = null;
     }
   }
 
@@ -408,6 +677,7 @@ class AudioAndPhoneSystem {
     this.closeModal();
     this._phoneBtn?.remove();
     this._phoneBtn = null;
+    this._badgeEl = null;
     if (this._ambientGain && this._ctx) {
       this._ambientGain.gain.setTargetAtTime(0, this._ctx.currentTime, 0.05);
     }
