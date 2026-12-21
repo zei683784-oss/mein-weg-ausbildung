@@ -6,6 +6,9 @@ import { attachGermanWeather } from './GermanWeatherSystem.js';
 import { attachSimulatorCameraFeel } from './SimulatorCameraFeel.js';
 import { attachSimulatorCompass } from './SimulatorCompassHUD.js';
 import { attachLivingWorld } from './LivingWorldEnhancer.js';
+import { attachMeinWegHUD } from './MeinWegJourneySystem.js';
+import { attachRoomLifestyle } from './RoomLifestyleSystem.js';
+import { attachVehicleDrive } from './VehicleDriveSystem.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
@@ -17,7 +20,10 @@ import { attachLivingWorld } from './LivingWorldEnhancer.js';
  *  5. AAA Camera Feel (Strafe Banking, Dynamic FOV, Inspect Zoom, Clean HUD)
  *  6. Open-World Top Compass Ribbon with Live 3D Waypoints & Meter Distances
  *  7. Living World (Roaming EDEKA Shoppers, Office Colleague, Dust Motes, Birds)
- *  8. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
+ *  8. Mein Weg Journey Roadmap + German DATEV Payslip + Hands-on PC Repair Bench
+ *  9. 3D Room Lifestyle Studio Upgrade (RGB Desk, Glass PC Tower, Audio, Lamp)
+ * 10. 3D First-Person Cockpit Driving (E-Scooter + German Sedan & Blitzer)
+ * 11. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -40,6 +46,14 @@ function getModelsBaseUrl() {
       : './';
   const normalized = base.endsWith('/') ? base : `${base}/`;
   return `${normalized}models/`;
+}
+
+function safeAttach(fn) {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
 }
 
 /* ---------------- Soft Grounding Contact Shadow Helper ---------------- */
@@ -281,6 +295,9 @@ export function applyVisualUpgrade(
   let camFeel = null;
   let compass = null;
   let livingWorld = null;
+  let meinWeg = null;
+  let roomLifestyle = null;
+  let vehicleDrive = null;
   const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
 
   try {
@@ -304,32 +321,40 @@ export function applyVisualUpgrade(
     if (enhanceMaterials) {
       enhanceSceneMaterials(scene, microBumpTex, intensity);
     }
-
-    // Phase 1 & 2 Modular Simulator Upgrades (Zero edits to existing scene files!)
-    roomDepth = attachRoomDepthAndDetails(scene, { preset });
-    livingWorld = attachLivingWorld(scene, { preset });
-    postFX = attachCinematicPostFX(scene, renderer, { preset });
-    camFeel = attachSimulatorCameraFeel(scene, renderer, { preset });
-    compass = attachSimulatorCompass(scene, renderer, { preset });
-    if (preset === 'street') {
-      weather = attachGermanWeather(scene, renderer, { postFX });
-    }
   } catch {
-    // Graceful fallback if WebGL context does not support PMREM/PostFX
+    // Graceful fallback if WebGL context does not support PMREM
+  }
+
+  // Modular Simulator Add-ons (each isolated so a single error never blocks the rest)
+  roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
+  roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
+  livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
+  postFX = safeAttach(() => attachCinematicPostFX(scene, renderer, { preset }));
+  camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset }));
+  compass = safeAttach(() => attachSimulatorCompass(scene, renderer, { preset }));
+  meinWeg = safeAttach(() => attachMeinWegHUD(scene, renderer, { preset }));
+  if (preset === 'street') {
+    weather = safeAttach(() => attachGermanWeather(scene, renderer, { postFX }));
+    vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
 
   return {
     envMap: envTex,
     weather,
+    roomLifestyle,
     refreshMaterials() {
       if (enhanceMaterials) enhanceSceneMaterials(scene, microBumpTex, intensity);
+      roomLifestyle?.sync3D?.();
     },
     dispose() {
+      vehicleDrive?.dispose?.();
       weather?.dispose?.();
+      meinWeg?.dispose?.();
       compass?.dispose?.();
       camFeel?.dispose?.();
       postFX?.dispose?.();
       livingWorld?.dispose?.();
+      roomLifestyle?.dispose?.();
       roomDepth?.dispose?.();
       if (scene.environment === envTex) scene.environment = null;
       if (renderTarget) {
