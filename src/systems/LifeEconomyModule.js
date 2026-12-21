@@ -2,6 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
 
 let activeModalEl = null;
 let sharedAudioCtx = null;
@@ -242,7 +243,7 @@ function createModalHost(onBackdropClose) {
 }
 
 /* ============================================================================
- * Apartment Fridge Bottom-Sheet (Leaves open 3D fridge food visible behind it!)
+ * Apartment Fridge Bottom-Sheet
  * ============================================================================ */
 
 export function openFridgeModal({
@@ -315,7 +316,7 @@ export function openFridgeModal({
                 hasEspresso
                   ? brewedToday
                     ? 'شربت فنجانك اليومي — متاح مجدداً غداً!'
-                    : 'مجاناً يومياً · +24 طاقة · +15 تركيز (أو اضغط عالماكينة 3D بالمطبخ!)'
+                    : 'مجاناً يومياً · +24 طاقة · +15 تركيز (أو وجّه النقطة عالماكينة 3D!)'
                   : '🔒 اشترِ ماكينة الإسبريسو من الهاتف (140 €) لتظهر 3D بمطبخك!'
               }
             </div>
@@ -400,11 +401,7 @@ export function openFridgeModal({
 }
 
 /* ============================================================================
- * 3D Street Immersion Enhancer:
- *  - Walk-in 3D EDEKA Supermarket (zero 2D popup!)
- *  - Direct 3D in-hand Pfandautomat deposit (zero 2D popup!)
- *  - 3D Held Items in hand (Coffee, Döner, Bottle, EDEKA Bag)
- *  - PBR Environment Map reflections for Street & EDEKA
+ * 3D Street Immersion Enhancer (With Crosshair Gaze Targeting!)
  * ============================================================================ */
 
 const SHOP_TX_LABELS = {
@@ -432,7 +429,15 @@ export function enhanceStreetScene(street, deps = {}) {
       ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
       : null;
 
-  // 2. Attach 3D Held Item Rig directly to the street camera
+  // 2. Attach reactive Crosshair HUD to street root
+  const streetDot = street.root?.querySelector('.gs-crosshair') || null;
+  const crosshairHud = createCrosshairHUD({
+    parent: street.root || document.body,
+    existingDot: streetDot,
+    zIndex: 48
+  });
+
+  // 3. Attach 3D Held Item Rig directly to the street camera
   const heldRig = HeldItemRig && street._camera ? new HeldItemRig(street._camera) : null;
   let rigRaf = null;
   let rigLast = performance.now();
@@ -465,7 +470,6 @@ export function enhanceStreetScene(street, deps = {}) {
     }
   };
 
-  // Direct 3D Pfandautomat deposit right on the street sidewalk!
   const runStreet3DPfand = () => {
     if (pfandBusy) return;
     const count = getPfandCount();
@@ -521,48 +525,85 @@ export function enhanceStreetScene(street, deps = {}) {
   street._checkInteractables = function () {
     origCheck();
 
-    if (
-      this.phase !== 'street' ||
-      pfandBusy ||
-      this._homeDoorEntering ||
-      this._enteringDest ||
-      this._busState === 'arrivedDest' ||
-      this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z)
-    ) {
+    const inActiveStreet =
+      this.phase === 'street' &&
+      !pfandBusy &&
+      !this._homeDoorEntering &&
+      !this._enteringDest &&
+      this._busState !== 'arrivedDest' &&
+      !this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
+
+    if (!inActiveStreet) {
+      crosshairHud.setTarget('');
       return;
     }
 
-    const p = this._playerPos;
+    // 1. TRUE 3D CROSSHAIR AIM check for the street Pfandautomat at (-1.0, 1.15, 5.5)!
+    const aimedAtPfand =
+      this._camera &&
+      isAimedAtPoint(this._camera, {
+        x: -1.0,
+        y: 1.15,
+        z: 5.5,
+        maxDist: 3.2,
+        hitRadius: 0.92,
+        minDot: 0.89
+      });
 
-    // 1. Live 3D Pfandautomat directly in front of the machine at (-1.0, 4.85)
-    const distPfand = Math.hypot(p.x - (-1.0), p.z - 4.85);
-    if (distPfand <= 2.15 && (!this._currentInteract || this._currentInteract.id === 'npcGreet')) {
+    if (aimedAtPfand) {
       const cnt = getPfandCount();
+      const label = cnt > 0
+        ? this._tr(
+            `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
+            `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
+            `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
+          )
+        : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)');
+
       this._setInteractButton({
         id: 'pfandautomat',
         style: cnt > 0 ? 'success' : undefined,
-        label: cnt > 0
-          ? this._tr(
-              `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
-            )
-          : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)')
+        label
       });
+      crosshairHud.setTarget(cnt > 0 ? `♻️ Pfandautomat (+${fmtEuro(cnt * 0.25)} €)` : '♻️ Pfandautomat', '#4ade80');
       return;
     }
 
-    // 2. Walk-in 3D EDEKA Supermarket entrance prompt
-    if (this._currentInteract?.id === 'edeka') {
-      this._setInteractButton({
-        ...this._currentInteract,
-        style: 'success',
-        label: this._tr(
-          `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-          `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-          `🚪 Enter 3D EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
-        )
+    // 2. If street interactable carries coordinates, require looking toward it!
+    const cur = this._currentInteract;
+    if (cur && this._camera && Number.isFinite(Number(cur.x)) && Number.isFinite(Number(cur.z))) {
+      const aimed = isAimedAtPoint(this._camera, {
+        x: Number(cur.x),
+        y: Number.isFinite(Number(cur.y)) ? Number(cur.y) : 1.35,
+        z: Number(cur.z),
+        maxDist: 5.5,
+        hitRadius: 1.35,
+        minDot: 0.78
       });
+      if (!aimed) {
+        this._setInteractButton(null);
+        crosshairHud.setTarget('');
+        return;
+      }
+    }
+
+    // 3. Upgrade EDEKA prompt to Walk-in 3D Supermarket
+    if (this._currentInteract?.id === 'edeka') {
+      const lbl = this._tr(
+        `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
+        `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
+        `🚪 Enter 3D EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
+      );
+      this._setInteractButton({ ...this._currentInteract, style: 'success', label: lbl });
+      crosshairHud.setTarget('🛒 EDEKA Supermarkt', '#facc15');
+      return;
+    }
+
+    // 4. Reflect any other active street target on the reactive crosshair
+    if (this._currentInteract?.label) {
+      crosshairHud.setTarget(this._currentInteract.label, '#38bdf8');
+    } else {
+      crosshairHud.setTarget('');
     }
   };
 
@@ -579,6 +620,8 @@ export function enhanceStreetScene(street, deps = {}) {
       this._joyVec = { x: 0, y: 0 };
       this._setHandsVisible?.(false);
       this._setInteractButton(null);
+      crosshairHud.setTarget('');
+      crosshairHud.setVisible(false);
 
       activeShop = new EdekaShopScene({
         onExit: ({ bought = false } = {}) => {
@@ -587,6 +630,7 @@ export function enhanceStreetScene(street, deps = {}) {
           activeShop = null;
           if (!this._active) return;
           this.phase = 'street';
+          crosshairHud.setVisible(true);
           this._setHandsVisible?.(true);
           this._updateHudStats?.();
           if (bought) {
@@ -611,7 +655,6 @@ export function enhanceStreetScene(street, deps = {}) {
       ausbildungSystem.addTransaction(SHOP_TX_LABELS[target.id], diff);
       eventBus.emit('hud:refresh');
 
-      // Show purchased item directly in player's 3D hand!
       if (target.id === 'bakery' || target.id === 'cafe') {
         holdTemporaryItem('coffee', 'drink', 7000);
       } else if (target.id === 'doener') {
@@ -636,6 +679,7 @@ export function enhanceStreetScene(street, deps = {}) {
       activeShop.destroy();
       activeShop = null;
     }
+    crosshairHud.destroy();
     heldRig?.dispose();
     streetVisual?.dispose();
     closeLifeEconomyModals();
