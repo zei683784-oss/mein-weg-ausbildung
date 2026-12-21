@@ -3,9 +3,10 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
- * 1. Procedural PBR Environment Maps (IBL reflections for interior/office/shop/street)
- * 2. Lightweight micro-surface bump enhancement for flat procedural materials
- * 3. Drop-in GLB 3D Model Loader (public/models/<name>.glb) with auto-fit & safe fallback
+ * 1. Balanced PBR Environment Maps (IBL reflections without whiteout!)
+ * 2. Lightweight micro-surface bump enhancement
+ * 3. Grounding Contact Shadow helper (makes every desk/shelf/NPC feel solid!)
+ * 4. Drop-in GLB 3D Model Loader (public/models/<name>.glb)
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -30,6 +31,55 @@ function getModelsBaseUrl() {
   return `${normalized}models/`;
 }
 
+/* ---------------- Soft Grounding Contact Shadow Helper ---------------- */
+
+export function createContactShadowHelper(parent) {
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+
+  // Soft rectangular/oval vignette shadow (looks natural under desks, shelves, NPCs)
+  const rad = g.createRadialGradient(size / 2, size / 2, size * 0.14, size / 2, size / 2, size * 0.5);
+  rad.addColorStop(0.0, 'rgba(10, 15, 28, 0.72)');
+  rad.addColorStop(0.55, 'rgba(10, 15, 28, 0.34)');
+  rad.addColorStop(1.0, 'rgba(10, 15, 28, 0.0)');
+  g.fillStyle = rad;
+  g.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(c);
+  const geo = new THREE.PlaneGeometry(1, 1);
+  const mats = [];
+  const meshes = [];
+
+  return {
+    add(x, z, w, d, opacity = 0.55, y = 0.008) {
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        opacity,
+        depthWrite: false
+      });
+      mats.push(mat);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(x, y, z);
+      mesh.scale.set(w, d, 1);
+      mesh.renderOrder = 1;
+      parent.add(mesh);
+      meshes.push(mesh);
+      return mesh;
+    },
+    dispose() {
+      meshes.forEach((m) => m.parent?.remove(m));
+      mats.forEach((m) => m.dispose());
+      geo.dispose();
+      tex.dispose();
+    }
+  };
+}
+
 /* ---------------- Procedural Micro-Grain Bump Texture ---------------- */
 
 function createMicroBumpTexture() {
@@ -41,7 +91,6 @@ function createMicroBumpTexture() {
   const img = g.createImageData(size, size);
   const d = img.data;
 
-  // Deterministic subtle organic grain (fast, tileable, zero flicker)
   let seed = 1337;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
@@ -49,7 +98,7 @@ function createMicroBumpTexture() {
   };
 
   for (let i = 0; i < d.length; i += 4) {
-    const v = Math.floor(114 + rand() * 28);
+    const v = Math.floor(112 + rand() * 32);
     d[i] = v;
     d[i + 1] = v;
     d[i + 2] = v;
@@ -63,7 +112,7 @@ function createMicroBumpTexture() {
   return tex;
 }
 
-/* ---------------- Procedural PMREM Scene (When renderer is available) ---------------- */
+/* ---------------- Controlled PMREM Environment Scene (Rich Contrast!) ---------------- */
 
 function buildEnvironmentScene(preset) {
   const envScene = new THREE.Scene();
@@ -73,7 +122,7 @@ function buildEnvironmentScene(preset) {
   const addPanel = (geo, color, intensity, pos, rot = [0, 0, 0]) => {
     geos.push(geo);
     const mat = new THREE.MeshBasicMaterial({ color });
-    if (intensity > 1) mat.color.multiplyScalar(intensity);
+    if (intensity !== 1) mat.color.multiplyScalar(intensity);
     mats.push(mat);
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(pos[0], pos[1], pos[2]);
@@ -82,23 +131,20 @@ function buildEnvironmentScene(preset) {
   };
 
   if (preset === 'street') {
-    // Outdoor German daylight sky dome + warm sun highlight + street asphalt bounce
     const skyGeo = new THREE.SphereGeometry(28, 16, 12);
     geos.push(skyGeo);
-    const skyMat = new THREE.MeshBasicMaterial({ color: '#8cc5f8', side: THREE.BackSide });
+    const skyMat = new THREE.MeshBasicMaterial({ color: '#78b4eb', side: THREE.BackSide });
     mats.push(skyMat);
     envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
-    addPanel(new THREE.PlaneGeometry(45, 45), '#6b7280', 0.9, [0, -8, 0], [-Math.PI / 2, 0, 0]);
-    addPanel(new THREE.CircleGeometry(6.5, 16), '#fff7d6', 2.8, [-10, 14, -8], [0.7, 0.5, 0]);
-    addPanel(new THREE.PlaneGeometry(24, 9), '#e2e8f0', 1.15, [0, 2, -16], [0, 0, 0]);
-    addPanel(new THREE.PlaneGeometry(24, 9), '#cbd5e1', 1.0, [16, 2, 0], [0, -Math.PI / 2, 0]);
+    addPanel(new THREE.PlaneGeometry(45, 45), '#4b5563', 0.85, [0, -8, 0], [-Math.PI / 2, 0, 0]);
+    addPanel(new THREE.CircleGeometry(6, 16), '#fff4cf', 2.2, [-10, 14, -8], [0.7, 0.5, 0]);
+    addPanel(new THREE.PlaneGeometry(24, 9), '#cbd5e1', 0.9, [0, 2, -16], [0, 0, 0]);
   } else {
-    // Crisp interior architectural reflection box (softboxes + daylight window + warm oak floor)
+    // Rich contrast studio box (darker floor & mid-tone walls so metals/glass reflect clearly without washing out!)
     const isWarm = preset === 'interior';
-    const isShop = preset === 'shop';
-    const wallCol = isWarm ? '#d8cfc4' : isShop ? '#eef2f6' : '#dce6f2';
-    const floorCol = isWarm ? '#8b6844' : isShop ? '#cbd5e1' : '#9c7c58';
+    const wallCol = isWarm ? '#7c7368' : '#64748b';
+    const floorCol = isWarm ? '#4c3a28' : '#334155';
 
     const roomGeo = new THREE.BoxGeometry(20, 12, 20);
     geos.push(roomGeo);
@@ -106,15 +152,11 @@ function buildEnvironmentScene(preset) {
     mats.push(roomMat);
     envScene.add(new THREE.Mesh(roomGeo, roomMat));
 
-    // Floor bounce
-    addPanel(new THREE.PlaneGeometry(19, 19), floorCol, 0.85, [0, -5.8, 0], [-Math.PI / 2, 0, 0]);
-    // Overhead architectural LED softboxes
-    addPanel(new THREE.PlaneGeometry(7, 3.2), '#ffffff', 2.2, [-3.8, 5.8, -2], [Math.PI / 2, 0, 0]);
-    addPanel(new THREE.PlaneGeometry(7, 3.2), '#f0f9ff', 2.0, [3.8, 5.8, 2.5], [Math.PI / 2, 0, 0]);
-    // Bright daylight window reflection card
-    addPanel(new THREE.PlaneGeometry(8, 5.5), isWarm ? '#fff7ed' : '#e0f2fe', 2.5, [-9.8, 1.2, 0], [0, Math.PI / 2, 0]);
-    // Opposite cool fill card for clean metallic edge definition
-    addPanel(new THREE.PlaneGeometry(9, 4.5), '#bae6fd', 1.15, [9.8, 1.0, 0], [0, -Math.PI / 2, 0]);
+    addPanel(new THREE.PlaneGeometry(19, 19), floorCol, 0.9, [0, -5.8, 0], [-Math.PI / 2, 0, 0]);
+    addPanel(new THREE.PlaneGeometry(6.5, 2.4), '#ffffff', 1.75, [-3.8, 5.8, -2], [Math.PI / 2, 0, 0]);
+    addPanel(new THREE.PlaneGeometry(6.5, 2.4), '#e0f2fe', 1.65, [3.8, 5.8, 2.5], [Math.PI / 2, 0, 0]);
+    addPanel(new THREE.PlaneGeometry(7.5, 4.8), isWarm ? '#fff7ed' : '#dbeafe', 1.85, [-9.8, 1.2, 0], [0, Math.PI / 2, 0]);
+    addPanel(new THREE.PlaneGeometry(8, 3.6), '#93c5fd', 0.9, [9.8, 1.0, 0], [0, -Math.PI / 2, 0]);
   }
 
   return {
@@ -126,8 +168,6 @@ function buildEnvironmentScene(preset) {
   };
 }
 
-/* ---------------- Equirectangular Fallback (When renderer isn't passed) ---------------- */
-
 function createEquirectangularEnvTex(preset) {
   const c = document.createElement('canvas');
   c.width = 512;
@@ -136,27 +176,24 @@ function createEquirectangularEnvTex(preset) {
 
   const grad = g.createLinearGradient(0, 0, 0, 256);
   if (preset === 'street') {
-    grad.addColorStop(0.0, '#60a5fa');
-    grad.addColorStop(0.45, '#e0f2fe');
-    grad.addColorStop(0.55, '#cbd5e1');
-    grad.addColorStop(1.0, '#475569');
+    grad.addColorStop(0.0, '#4f94db');
+    grad.addColorStop(0.46, '#cfe6fb');
+    grad.addColorStop(0.55, '#64748b');
+    grad.addColorStop(1.0, '#334155');
   } else {
-    grad.addColorStop(0.0, '#ffffff');
-    grad.addColorStop(0.35, '#e2e8f0');
-    grad.addColorStop(0.55, '#d6cdc2');
-    grad.addColorStop(1.0, '#856648');
+    grad.addColorStop(0.0, '#cbd5e1');
+    grad.addColorStop(0.38, '#94a3b8');
+    grad.addColorStop(0.58, '#64748b');
+    grad.addColorStop(1.0, '#334155');
   }
   g.fillStyle = grad;
   g.fillRect(0, 0, 512, 256);
 
-  // Soft ceiling strips & daylight window highlight patches for glossy reflections
-  g.fillStyle = 'rgba(255, 255, 255, 0.92)';
-  g.fillRect(50, 18, 140, 32);
-  g.fillRect(310, 18, 140, 32);
-  g.fillStyle = 'rgba(255, 250, 235, 0.95)';
-  g.fillRect(92, 82, 110, 68);
-  g.fillStyle = 'rgba(186, 230, 253, 0.55)';
-  g.fillRect(355, 88, 95, 58);
+  g.fillStyle = 'rgba(255, 255, 255, 0.85)';
+  g.fillRect(50, 22, 130, 26);
+  g.fillRect(320, 22, 130, 26);
+  g.fillStyle = 'rgba(255, 248, 230, 0.88)';
+  g.fillRect(96, 86, 98, 60);
 
   const tex = new THREE.CanvasTexture(c);
   tex.mapping = THREE.EquirectangularReflectionMapping;
@@ -164,9 +201,9 @@ function createEquirectangularEnvTex(preset) {
   return tex;
 }
 
-/* ---------------- Scene PBR Material Enhancer ---------------- */
+/* ---------------- Balanced Scene PBR Material Enhancer ---------------- */
 
-export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.8) {
+export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.65) {
   if (!scene) return;
   const visited = new Set();
 
@@ -184,26 +221,25 @@ export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.8) {
       m.userData._pbrUpgraded = true;
 
       const metal = Number(m.metalness) || 0;
-      const rough = Number.isFinite(m.roughness) ? m.roughness : 0.7;
+      const rough = Number.isFinite(m.roughness) ? m.roughness : 0.72;
       const isGlass = Boolean(m.transparent && (m.opacity ?? 1) < 0.72);
       const isEmissiveBright = (Number(m.emissiveIntensity) || 0) > 0.75;
 
-      // Balanced per-material reflection strength (metals & glass gleam, plaster stays matte)
+      // Metals & glass get crisp reflections; matte walls/floors stay rich and never blow out!
       if (isGlass) {
-        m.envMapIntensity = 1.4 * envIntensity;
+        m.envMapIntensity = 1.35 * envIntensity;
         m.roughness = Math.min(rough, 0.14);
-      } else if (metal >= 0.45) {
-        m.envMapIntensity = 1.28 * envIntensity;
-      } else if (rough <= 0.48) {
-        m.envMapIntensity = 0.88 * envIntensity;
+      } else if (metal >= 0.4) {
+        m.envMapIntensity = 1.2 * envIntensity;
+      } else if (rough <= 0.42) {
+        m.envMapIntensity = 0.65 * envIntensity;
       } else {
-        m.envMapIntensity = 0.48 * envIntensity;
+        m.envMapIntensity = 0.24 * envIntensity;
       }
 
-      // Add subtle micro-grain bump to flat untextured surfaces for richer shading
       if (microBumpTex && !m.bumpMap && !m.normalMap && !isGlass && !isEmissiveBright && rough >= 0.35) {
         m.bumpMap = microBumpTex;
-        m.bumpScale = metal >= 0.4 ? 0.004 : 0.011;
+        m.bumpScale = metal >= 0.4 ? 0.005 : 0.012;
       }
 
       m.needsUpdate = true;
@@ -224,10 +260,10 @@ export function applyVisualUpgrade(
     typeof envIntensity === 'number'
       ? envIntensity
       : preset === 'street'
-        ? 0.92
+        ? 0.82
         : preset === 'shop'
-          ? 0.82
-          : 0.78;
+          ? 0.65
+          : 0.62;
 
   let renderTarget = null;
   let envTex = null;
@@ -242,10 +278,10 @@ export function applyVisualUpgrade(
       built.cleanup();
       pmrem.dispose();
 
-      // Ensure crisp filmic tone mapping on renderer
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      if (!renderer.toneMappingExposure || renderer.toneMappingExposure < 1.0) {
-        renderer.toneMappingExposure = preset === 'street' ? 1.08 : 1.12;
+      // Preserve explicit scene exposure; only clamp excessive exposure
+      if (!renderer.toneMappingExposure || renderer.toneMappingExposure > 1.06) {
+        renderer.toneMappingExposure = preset === 'street' ? 1.02 : 0.98;
       }
     } else {
       envTex = createEquirectangularEnvTex(preset);
@@ -265,23 +301,19 @@ export function applyVisualUpgrade(
       if (enhanceMaterials) enhanceSceneMaterials(scene, microBumpTex, intensity);
     },
     dispose() {
-      if (scene.environment === envTex) {
-        scene.environment = null;
-      }
+      if (scene.environment === envTex) scene.environment = null;
       if (renderTarget) {
         renderTarget.dispose();
         renderTarget = null;
       } else if (envTex) {
         envTex.dispose();
       }
-      if (microBumpTex) {
-        microBumpTex.dispose();
-      }
+      if (microBumpTex) microBumpTex.dispose();
     }
   };
 }
 
-/* ---------------- Optional Drop-In GLB 3D Asset Loader ---------------- */
+/* ---------------- Drop-In GLB 3D Asset Loader ---------------- */
 
 function normalizeAndFitModel(root, { targetHeight = null, targetWidth = null, envIntensity = 1.0 } = {}) {
   const box = new THREE.Box3().setFromObject(root);
@@ -291,17 +323,13 @@ function normalizeAndFitModel(root, { targetHeight = null, targetWidth = null, e
   box.getCenter(center);
 
   let scale = 1;
-  if (targetHeight && size.y > 0.0001) {
-    scale = targetHeight / size.y;
-  } else if (targetWidth && size.x > 0.0001) {
-    scale = targetWidth / size.x;
-  }
+  if (targetHeight && size.y > 0.0001) scale = targetHeight / size.y;
+  else if (targetWidth && size.x > 0.0001) scale = targetWidth / size.x;
 
   root.scale.multiplyScalar(scale);
   box.setFromObject(root);
   box.getCenter(center);
 
-  // Place bottom-center neatly at (0, 0, 0)
   root.position.x -= center.x;
   root.position.z -= center.z;
   root.position.y -= box.min.y;
@@ -322,10 +350,6 @@ function normalizeAndFitModel(root, { targetHeight = null, targetWidth = null, e
   return root;
 }
 
-/**
- * Attempts to load `public/models/<modelName>.glb`.
- * If present, swaps out `fallbackGroup` cleanly; if missing, keeps fallback silently!
- */
 export async function tryLoadGLBModel(
   modelName,
   {
@@ -346,7 +370,6 @@ export async function tryLoadGLBModel(
   try {
     let baseScene = glbCache.get(clean);
     if (!baseScene) {
-      // Lightweight HEAD/GET check to avoid noisy GLTFLoader parse errors on HTML 404 fallbacks
       const resp = await fetch(url);
       const ct = String(resp.headers.get('content-type') || '').toLowerCase();
       if (!resp.ok || ct.includes('text/html')) {
