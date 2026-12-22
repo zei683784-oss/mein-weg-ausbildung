@@ -2,18 +2,26 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
 import { openServerPatch3D, closeServerPatch3D } from './ServerPatch3DMode.js';
+import { openKitchenCook3D, closeKitchenCook3D } from './KitchenCook3DMode.js';
+import { openMailbox3D, closeMailbox3D, getUnreadMailCount } from './GermanMailbox3DMode.js';
 import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from './MeinWegJourneySystem.js';
-import { openMailboxModal, closeMailboxModal, getUnreadMailCount } from './GermanMailboxSystem.js';
-import { openKitchenCookModal, closeKitchenCookModal } from './KitchenCookBench.js';
 import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSystem.js';
 import { launchDirectVehicleDrive, ownsPersonalScooter, buyPersonalScooter } from './VehicleDriveSystem.js';
 
 /* ============================================================================
  * WorldStationsSystem.js
  * Pure Diegetic 3D Simulator Stations (ZERO floating buttons, ZERO toolbars!):
- *  - Apartment ('interior'): Briefkasten, Stove Cooking, Career Wall Board, Decor Tablet
- *  - TechNova IT ('office'): 3D PC Repair Bench & 3D Server Patch Panel Rack
- *  - German Street ('street'): Direct-mount 3D Parked E-Scooter & 3D German Sedan
+ *  - Apartment ('interior'):
+ *      1. 3D Briefkasten -> Launches True 3D Mailbox & Envelope Opening!
+ *      2. 3D Frying Pan -> Launches True 3D Ceranfeld Stove Cooking!
+ *      3. 3D Career Wall Board -> Mein Weg, Payslip & Daily Report
+ *      4. 3D Studio Tablet -> 3D Room Decor Upgrade
+ *  - TechNova IT ('office'):
+ *      1. 3D PC Repair Bench -> True 3D Hardware Repair!
+ *      2. 3D 19" Server Rack -> True 3D Cat6 Patch Panel & Firewall!
+ *  - German Street ('street'):
+ *      1. 3D Parked E-Scooter -> Direct 3D Ride!
+ *      2. 3D Parked German Sedan -> Direct 3D Cockpit Drive!
  * ============================================================================ */
 
 const _camPos = new THREE.Vector3();
@@ -159,6 +167,8 @@ function isBlockingOverlayVisible(hostParent, ownWrap) {
     if (
       el.classList?.contains('pc3d-root') ||
       el.classList?.contains('sp3d-root') ||
+      el.classList?.contains('kc3d-root') ||
+      el.classList?.contains('mb3d-root') ||
       el.classList?.contains('vd-drive-root')
     ) {
       return true;
@@ -377,7 +387,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
   if (preset === 'interior') {
     const { mailPos, mailRotY, stoveTop } = detectApartmentAnchors(scene);
 
-    /* 1. 3D German Briefkasten beside Apartment Door */
+    /* 1. 3D German Briefkasten beside Apartment Door -> Launches 3D Mailbox! */
     const mailGroup = new THREE.Group();
     mailGroup.position.copy(mailPos);
     mailGroup.rotation.y = mailRotY;
@@ -410,12 +420,12 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       pos: mailPos.clone(),
       range: 2.35,
       ringColor: '#facc15',
-      label: () => '📬 فتح صندوق البريد الألماني',
+      label: () => '📬 فتح صندوق البريد الألماني (3D)',
       badge: () => getUnreadMailCount(),
-      onInteract: () => openMailboxModal()
+      onInteract: () => openMailbox3D()
     });
 
-    /* 2. 3D Cast-Iron Frying Pan on Kitchen Stove */
+    /* 2. 3D Cast-Iron Frying Pan on Kitchen Stove -> Launches 3D Cooking! */
     const panGroup = new THREE.Group();
     panGroup.position.copy(stoveTop);
     root.add(panGroup);
@@ -430,8 +440,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       pos: stoveTop.clone(),
       range: 2.35,
       ringColor: '#fb923c',
-      label: () => '🍳 الطبخ عالغاز (WG Küche)',
-      onInteract: () => openKitchenCookModal()
+      label: () => '🍳 الطبخ عالغاز (تفاعل 3D)',
+      onInteract: () => openKitchenCook3D()
     });
 
     /* 3. 3D Mein Weg Career & Payslip Wall Board beside Desk */
@@ -507,7 +517,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     officeStationsGroup = new THREE.Group();
     root.add(officeStationsGroup);
 
-    /* 1. 3D PC Hardware Repair Bench inside TechNova IT -> Launches 3D Repair Mode! */
+    /* 1. 3D PC Hardware Repair Bench inside TechNova IT */
     const pcSpot = findClearFloorSpot(
       scene,
       [
@@ -557,7 +567,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       onInteract: () => openPCBench3D()
     });
 
-    /* 2. 3D 19" Server Rack & Patch Panel inside TechNova IT -> Launches 3D Patch Mode! */
+    /* 2. 3D 19" Server Rack & Patch Panel inside TechNova IT */
     const srvSpot = findClearFloorSpot(
       scene,
       [
@@ -836,9 +846,9 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       window.removeEventListener('keydown', onKeyDown);
       closePCBench3D();
       closeServerPatch3D();
+      closeKitchenCook3D();
+      closeMailbox3D();
       closeMeinWegModal();
-      closeMailboxModal();
-      closeKitchenCookModal();
       closeDaySummaryModal();
       promptWrap.remove();
       root.parent?.remove(root);
