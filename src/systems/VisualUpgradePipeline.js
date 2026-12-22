@@ -14,6 +14,9 @@ import { attachGermanSoundscape } from './GermanSoundscapeSystem.js';
 import { attachGermanNightAtmosphere } from './GermanNightAtmosphere.js';
 import { attachSimulatorEffects } from './SimulatorEffectsSystem.js';
 import { attachWorldStations } from './WorldStationsSystem.js';
+import { attachSimulatorCleanHUD } from './SimulatorCleanHUD.js';
+import { attachGrabAndPlace3D } from './GrabAndPlace3DSystem.js';
+import { attachSmartThermalOptimizer } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
@@ -24,7 +27,8 @@ import { attachWorldStations } from './WorldStationsSystem.js';
  *  - PBR Environment Maps + Contact Shadows + Corner AO + EDEKA Packaging
  *  - PostFX (Bloom + ACES + Vignette) + Auto Weather + Auto Dusk/Night Street
  *  - Procedural Soundscapes + Camera Feel + Clean Compass + Living World
- *  - Diegetic 3D Stations in their natural locations (WorldStationsSystem)
+ *  - Diegetic 3D Stations + 3D Grab, Carry & Place Props + Minimalist Radial HUD
+ *  - Smart Thermal Optimizer (No-Blur WebView + Shadow Throttling + Mobile GPU Hygiene)
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -340,11 +344,16 @@ export function applyVisualUpgrade(
     vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
 
-  // 3. Runs LAST: physical 3D interactive stations & clean HUD enforcement
+  // 3. Diegetic 3D Stations, Physical Grab/Carry/Place & Minimalist Radial HUD
   const worldStations = safeAttach(() => attachWorldStations(scene, renderer, { preset }));
+  const cleanHud = safeAttach(() => attachSimulatorCleanHUD(scene, renderer, { preset }));
+  const grabPlace = safeAttach(() => attachGrabAndPlace3D(scene, renderer, { preset }));
+
+  // 4. Runs LAST: zero-risk mobile thermal optimizer (keeps full FPS & image quality!)
+  const thermalOpt = safeAttach(() => attachSmartThermalOptimizer(scene, renderer, { preset }));
 
   const disposables = [
-    worldStations, vehicleDrive, nightAtmo, weather, simFx,
+    thermalOpt, grabPlace, cleanHud, worldStations, vehicleDrive, nightAtmo, weather, simFx,
     soundscape, compass, camFeel, postFX,
     livingWorld, roomLifestyle, roomDepth, germanArch, germanPbr
   ];
@@ -357,6 +366,7 @@ export function applyVisualUpgrade(
     refreshMaterials() {
       if (enhanceMaterials) enhanceSceneMaterials(scene, microBumpTex, intensity);
       roomLifestyle?.sync3D?.();
+      thermalOpt?.requestShadowRefresh?.();
     },
     dispose() {
       disposables.forEach((d) => {
