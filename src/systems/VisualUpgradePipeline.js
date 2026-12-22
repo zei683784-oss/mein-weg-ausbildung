@@ -6,27 +6,24 @@ import { attachGermanWeather } from './GermanWeatherSystem.js';
 import { attachSimulatorCameraFeel } from './SimulatorCameraFeel.js';
 import { attachSimulatorCompass } from './SimulatorCompassHUD.js';
 import { attachLivingWorld } from './LivingWorldEnhancer.js';
-import { attachMeinWegHUD } from './MeinWegJourneySystem.js';
 import { attachRoomLifestyle } from './RoomLifestyleSystem.js';
 import { attachVehicleDrive } from './VehicleDriveSystem.js';
 import { attachGermanSoundscape } from './GermanSoundscapeSystem.js';
 import { attachGermanNightAtmosphere } from './GermanNightAtmosphere.js';
-import { attachServerPatchHUD } from './ServerPatchBench.js';
-import { attachGermanMailboxHUD } from './GermanMailboxSystem.js';
-import { attachKitchenCookHUD } from './KitchenCookBench.js';
 import { attachSimulatorEffects } from './SimulatorEffectsSystem.js';
+import { attachWorldStations } from './WorldStationsSystem.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
- * Unified Modular Simulator Hub — upgrades ALL scenes automatically:
+ * Clean Diegetic 3D Simulator Hub — ZERO floating toolbars or button clutter:
  *  - PBR Environment Maps + Contact Shadows + Corner AO + EDEKA Packaging
- *  - PostFX (Bloom + ACES + Vignette) + Dynamic Weather + Dusk/Night Street
- *  - Procedural Soundscapes per Scene + Camera Feel + Open-World Compass
+ *  - PostFX (Bloom + ACES + Vignette) + Auto Weather + Auto Dusk/Night Street
+ *  - Procedural Soundscapes per Scene + Camera Feel + Clean Top Compass
  *  - Living World (Shoppers, Colleagues, Motes, Sky Birds)
- *  - Hands-on Benches: PC Hardware Repair, Server Patch Panel & Stove Cooking
- *  - German Life: Mein Weg Roadmap, DATEV Payslip, Briefkasten Mailbox
- *  - 3D Studio Room Decor + 3D Cockpit Driving (E-Scooter & German Sedan)
- *  - Floating Delta Popups (+€ / +XP), Promotion Banners & Daily Report
+ *  - Diegetic 3D Stations inside each logical location (WorldStationsSystem):
+ *      * Apartment: Briefkasten, Stove Cooking, Career Wall Board, Decor Tablet
+ *      * TechNova IT: 3D PC Repair Bench & 3D Server Patch Rack
+ *      * Street: Parked 3D E-Scooter & 3D German Sedan
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -319,7 +316,7 @@ export function applyVisualUpgrade(
     // Graceful fallback if WebGL context does not support PMREM
   }
 
-  // Modular Simulator Add-ons (each isolated safely)
+  // Core atmosphere & 3D systems (no floating HUD buttons mounted!)
   const roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
   const roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
   const livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
@@ -327,10 +324,6 @@ export function applyVisualUpgrade(
   const camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset }));
   const compass = safeAttach(() => attachSimulatorCompass(scene, renderer, { preset }));
   const soundscape = safeAttach(() => attachGermanSoundscape(scene, renderer, { preset }));
-  const meinWeg = safeAttach(() => attachMeinWegHUD(scene, renderer, { preset }));
-  const serverPatch = safeAttach(() => attachServerPatchHUD(scene, renderer, { preset }));
-  const mailbox = safeAttach(() => attachGermanMailboxHUD(scene, renderer, { preset }));
-  const kitchenCook = safeAttach(() => attachKitchenCookHUD(scene, renderer, { preset }));
   const simFx = safeAttach(() => attachSimulatorEffects(scene, renderer, { preset }));
 
   let weather = null;
@@ -342,9 +335,12 @@ export function applyVisualUpgrade(
     vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
 
+  // Runs LAST: places physical 3D interactive stations in their real locations & hides all loose buttons
+  const worldStations = safeAttach(() => attachWorldStations(scene, renderer, { preset }));
+
   const disposables = [
-    vehicleDrive, nightAtmo, weather, simFx, kitchenCook, mailbox,
-    serverPatch, meinWeg, soundscape, compass, camFeel, postFX,
+    worldStations, vehicleDrive, nightAtmo, weather, simFx,
+    soundscape, compass, camFeel, postFX,
     livingWorld, roomLifestyle, roomDepth
   ];
 
