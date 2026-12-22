@@ -5,6 +5,7 @@ on:
     branches: [ main, master ]
     paths-ignore:
       - 'PROJECT_SNAPSHOT.txt'
+      - 'snapshots/**'
   workflow_dispatch:
 
 permissions:
@@ -17,44 +18,68 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Generate PROJECT_SNAPSHOT.txt
+      - name: Generate split snapshots
         run: |
+          mkdir -p snapshots
+
+          dump_files() {
+            out="$1"
+            shift
+            : > "$out"
+            for f in "$@"; do
+              if [ -f "$f" ]; then
+                {
+                  echo "=========================================="
+                  echo "=== FILE: $f ==="
+                  echo "=========================================="
+                  cat "$f"
+                  echo ""
+                } >> "$out"
+              fi
+            done
+          }
+
           {
             echo "=== PROJECT STRUCTURE ==="
             find src -type f 2>/dev/null | sort
-            echo ""
-            if [ -f index.html ]; then
-              echo "=== FILE: index.html ==="
-              cat index.html
-              echo ""
-            fi
-            if [ -f package.json ]; then
-              echo "=== FILE: package.json ==="
-              cat package.json
-              echo ""
-            fi
-            while IFS= read -r file; do
-              echo "=========================================="
-              echo "=== FILE: $file ==="
-              echo "=========================================="
-              cat "$file"
-              echo ""
-            done < <(find src -type f \( -name "*.js" -o -name "*.css" -o -name "*.html" \) 2>/dev/null | sort)
-          } > PROJECT_SNAPSHOT.txt
+          } > snapshots/0_tree.txt
 
-      - name: Upload snapshot artifact
+          dump_files snapshots/1_core_ui_scenes.txt \
+            src/main.js \
+            src/Tuning.js \
+            src/player/FPSHandsModule.js \
+            src/scenes/BedroomScene.js \
+            src/ui/MainMenu.js \
+            src/ui/HUD.js \
+            src/ui/styles.css
+
+          dump_files snapshots/2_active_systems.txt \
+            src/systems/VisualUpgradePipeline.js \
+            src/systems/WorldStationsSystem.js \
+            src/systems/GrabAndPlace3DSystem.js \
+            src/systems/SimulatorCleanHUD.js \
+            src/systems/ImmersionRealismSystem.js \
+            src/systems/SimulatorCompassHUD.js
+
+          dump_files snapshots/3_scenes_world.txt \
+            src/apartment/ApartmentModule.js \
+            src/commute/GermanStreetScene.js \
+            src/commute/WorkdayInteriorScene.js \
+            src/commute/EdekaShopScene.js
+
+      - name: Upload snapshots artifact
         uses: actions/upload-artifact@v4
         with:
-          name: project-snapshot
-          path: PROJECT_SNAPSHOT.txt
+          name: project-snapshots
+          path: snapshots/
 
-      - name: Commit snapshot if changed
+      - name: Commit snapshots if changed
         continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          if [ -n "$(git status --porcelain PROJECT_SNAPSHOT.txt)" ]; then
-            git add PROJECT_SNAPSHOT.txt
-            git commit -m "chore: update PROJECT_SNAPSHOT.txt [skip ci]"
+          git add snapshots/
+          if [ -n "$(git status --porcelain snapshots/)" ]; then
+            git commit -m "chore: update split snapshots [skip ci]"
             git push
           fi
