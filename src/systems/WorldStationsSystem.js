@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { openPCBenchModal, closePCBenchModal } from './PCBenchMiniGame.js';
+import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
 import { openServerPatchModal, closeServerPatchModal } from './ServerPatchBench.js';
 import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from './MeinWegJourneySystem.js';
 import { openMailboxModal, closeMailboxModal, getUnreadMailCount } from './GermanMailboxSystem.js';
@@ -16,13 +16,11 @@ import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSys
  *      3. 3D Wall Career Board beside the desk -> Mein Weg, Payslip & Daily Report
  *      4. 3D Desk Studio Tablet -> 3D Room Decor Upgrade
  *  - TechNova IT ('office', auto-hidden inside Berufsschule):
- *      1. 3D PC Hardware Repair Bench (open glass tower + red DRAM LED)
+ *      1. 3D PC Hardware Repair Bench -> Launches True 3D Interactive PC Repair!
  *      2. 3D 19" Server & Patch Panel Rack (blinking switch LEDs & patch cables)
  *  - German Street ('street'):
  *      1. 3D Parked E-Scooter on the sidewalk curb -> Scooter Ride
  *      2. 3D Parked German Sedan on the curb -> Car / Autobahn Drive
- *  - Suppresses all scattered floating add-on buttons, fixes top compass overlap,
- *    and hides prompts/compass whenever the Main Menu or any modal is open.
  * ============================================================================ */
 
 const _camPos = new THREE.Vector3();
@@ -36,7 +34,6 @@ function injectStationStyles() {
   const s = document.createElement('style');
   s.id = 'azubi-worldstations-styles';
   s.textContent = `
-    /* Suppress ALL legacy floating add-on buttons cleanly (kept off-screen so programmatic .click() still works) */
     .cf-dock,
     .mw-dock,
     .spb-launch-btn,
@@ -57,7 +54,6 @@ function injectStationStyles() {
       pointer-events: none !important;
     }
 
-    /* Fix Compass Position in Street/Shop so it NEVER overlaps mission bar */
     .sim-compass.ws-compass-shift {
       top: calc(50px + env(safe-area-inset-top, 0px)) !important;
       height: 25px !important;
@@ -68,7 +64,6 @@ function injectStationStyles() {
       visibility: hidden !important;
     }
 
-    /* Single Diegetic Contextual Interaction Prompt (appears ONLY when looking at a 3D station!) */
     .ws-prompt-wrap {
       position: fixed;
       left: 50%;
@@ -92,7 +87,6 @@ function injectStationStyles() {
     .ws-prompt-btn {
       border: 1.5px solid rgba(56, 189, 248, 0.78);
       background: rgba(10, 17, 32, 0.90);
-      backdrop-filter: blur(8px);
       color: #f8fafc;
       padding: 9px 16px;
       border-radius: 13px;
@@ -134,10 +128,6 @@ function injectStationStyles() {
   document.head.appendChild(s);
 }
 
-/**
- * Checks whether the Start Menu or any in-game full/center modal (Frau Weber,
- * Phone, Laptop, Pause, or our own Benches) is currently open.
- */
 function isBlockingOverlayVisible(hostParent, ownWrap) {
   const vw = window.innerWidth || 360;
   const vh = window.innerHeight || 640;
@@ -173,6 +163,8 @@ function isBlockingOverlayVisible(hostParent, ownWrap) {
     ) {
       continue;
     }
+    // Note: .pc3d-root holds its own canvas, so treat it explicitly as a blocking full-screen view!
+    if (el.classList?.contains('pc3d-root') || el.classList?.contains('vd-drive-root')) return true;
     if (el.querySelector && el.querySelector('canvas')) continue;
 
     const cs = window.getComputedStyle(el);
@@ -191,9 +183,6 @@ function isBlockingOverlayVisible(hostParent, ownWrap) {
   return false;
 }
 
-/**
- * Finds the first candidate (x, z) spot that doesn't overlap existing furniture.
- */
 function findClearFloorSpot(scene, candidates, radius = 0.65) {
   const obstacles = [];
   scene.traverse((obj) => {
@@ -201,7 +190,6 @@ function findClearFloorSpot(scene, candidates, radius = 0.65) {
     obj.updateWorldMatrix(true, false);
     _box.setFromObject(obj);
     _box.getSize(_size);
-    // Ignore floor, ceiling, and huge perimeter walls
     if (_size.y < 0.25 || _box.min.y > 1.7) return;
     if (_size.x > 5.0 || _size.z > 5.0) return;
     obstacles.push(_box.clone());
@@ -220,10 +208,6 @@ function findClearFloorSpot(scene, candidates, radius = 0.65) {
   return candidates[0];
 }
 
-/**
- * Scans the Apartment scene for the actual Fridge/Stove and Front Door
- * so 3D stations snap accurately into real room locations.
- */
 function detectApartmentAnchors(scene) {
   let doorPos = null;
   let doorNormalZ = 1;
@@ -237,7 +221,6 @@ function detectApartmentAnchors(scene) {
     _box.getSize(_size);
     _box.getCenter(_center);
 
-    // 1. Detect tall white fridge in kitchen (height 1.5..2.2, width/depth 0.45..0.95)
     if (
       !fridgeBox &&
       _size.y >= 1.45 && _size.y <= 2.25 &&
@@ -251,7 +234,6 @@ function detectApartmentAnchors(scene) {
       }
     }
 
-    // 2. Detect dark flat stove burner or cooktop at counter height (0.76..1.05)
     if (
       !stoveTop &&
       _center.x < -0.4 &&
@@ -266,7 +248,6 @@ function detectApartmentAnchors(scene) {
       }
     }
 
-    // 3. Detect wooden front door (tall vertical thin panel near a perimeter wall)
     if (
       !doorPos &&
       _size.y >= 1.85 && _size.y <= 2.35 &&
@@ -282,7 +263,6 @@ function detectApartmentAnchors(scene) {
     }
   });
 
-  // Fallback stove right beside detected fridge or standard kitchen counter spot
   if (!stoveTop) {
     if (fridgeBox) {
       const sx = THREE.MathUtils.clamp(fridgeBox.min.x - 0.65, -3.0, -0.8);
@@ -293,7 +273,6 @@ function detectApartmentAnchors(scene) {
     }
   }
 
-  // Fallback Briefkasten right beside entry door or north hallway wall
   let mailPos = new THREE.Vector3(1.55, 1.32, -3.34);
   let mailRotY = 0;
   if (doorPos) {
@@ -348,8 +327,6 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
 
   const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
 
-  /* ---------------- Hide Street Weather/Night Inline Pills & Fix Compass ---------------- */
-
   const suppressLoosePills = () => {
     const scopes = [hostParent, document.body];
     for (const sc of scopes) {
@@ -371,15 +348,12 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
   };
   suppressLoosePills();
 
-  /* ---------------- Build 3D World Stations Per Scene ---------------- */
-
   const root = new THREE.Group();
   root.name = `azubi-world-stations-${preset}`;
   scene.add(root);
 
   const stations = [];
   const addStation = (st) => {
-    // Subtle diegetic ground/focus ring that lights up when player looks at the object
     const ringMat = bTrack({
       color: st.ringColor || '#38bdf8',
       transparent: true,
@@ -405,7 +379,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
   if (preset === 'interior') {
     const { mailPos, mailRotY, stoveTop } = detectApartmentAnchors(scene);
 
-    /* 1. 3D German Briefkasten (Mailbox) beside Apartment Door */
+    /* 1. 3D German Briefkasten beside Apartment Door */
     const mailGroup = new THREE.Group();
     mailGroup.position.copy(mailPos);
     mailGroup.rotation.y = mailRotY;
@@ -475,7 +449,6 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       g.strokeStyle = '#38bdf8';
       g.lineWidth = 8;
       g.strokeRect(8, 8, w - 16, h - 16);
-      // German tricolor header bar
       g.fillStyle = '#000000'; g.fillRect(22, 22, 92, 10);
       g.fillStyle = '#dc2626'; g.fillRect(114, 22, 92, 10);
       g.fillStyle = '#facc15'; g.fillRect(206, 22, 92, 10);
@@ -536,7 +509,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     officeStationsGroup = new THREE.Group();
     root.add(officeStationsGroup);
 
-    /* 1. 3D PC Hardware Repair Bench inside TechNova IT */
+    /* 1. 3D PC Hardware Repair Bench inside TechNova IT -> Launches 3D Repair Mode! */
     const pcSpot = findClearFloorSpot(
       scene,
       [
@@ -559,12 +532,10 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     const mErrLed = mTrack({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 2.0 });
     const mMonScr = mTrack({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.0 });
 
-    // Workbench table
     put(new RoundedBoxGeometry(1.32, 0.06, 0.72, 2, 0.012), mTop, 0, 0.80, 0, pcBench);
     [[-0.58, -0.28], [0.58, -0.28], [-0.58, 0.28], [0.58, 0.28]].forEach(([lx, lz]) => {
       put(new THREE.BoxGeometry(0.05, 0.78, 0.05), mSteel, lx, 0.39, lz, pcBench);
     });
-    // Open PC Tower + Blinking Red Fault LED + Diagnostic Monitor
     put(new RoundedBoxGeometry(0.24, 0.44, 0.42, 2, 0.01), mTower, -0.34, 1.05, 0, pcBench);
     put(new THREE.SphereGeometry(0.025, 10, 8), mErrLed, -0.21, 1.12, 0.08, pcBench);
     put(new RoundedBoxGeometry(0.46, 0.30, 0.03, 2, 0.006), mTower, 0.25, 1.08, -0.14, pcBench);
@@ -574,7 +545,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
       g.strokeStyle = '#4ade80'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
       g.fillStyle = '#4ade80'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center';
-      g.fillText('PC HARDWARE BENCH', w / 2, 41);
+      g.fillText('PC 3D REPAIR BENCH', w / 2, 41);
     });
     put(new THREE.PlaneGeometry(0.76, 0.19), bTrack({ map: pcSignTex }), 0, 1.46, -0.32, pcBench);
 
@@ -584,8 +555,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       range: 2.55,
       ringColor: '#4ade80',
       ringScale: 1.45,
-      label: () => '🔧 فتح طاولة صيانة الـ PC',
-      onInteract: () => openPCBenchModal()
+      label: () => '🔧 صيانة الـ PC (تفاعل 3D)',
+      onInteract: () => openPCBench3D()
     });
 
     /* 2. 3D 19" Server Rack & Patch Panel inside TechNova IT */
@@ -712,8 +683,6 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     });
   }
 
-  /* ---------------- Single Clean Contextual Prompt UI ---------------- */
-
   const promptWrap = document.createElement('div');
   promptWrap.className = 'ws-prompt-wrap';
   promptWrap.dataset.wsOwn = '1';
@@ -756,15 +725,12 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
   };
   window.addEventListener('keydown', onKeyDown);
 
-  /* ---------------- Live Proximity + Gaze Detection Loop ---------------- */
-
   let lastPromptKey = '';
 
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
 
-    // 1. Periodically check modals, Berufsschule vs TechNova, and compass visibility
     if (now - lastOverlayCheck >= 180) {
       lastOverlayCheck = now;
       suppressLoosePills();
@@ -773,14 +739,12 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       const compassEl = hostParent.querySelector('.sim-compass') || document.querySelector('.sim-compass');
       if (compassEl) compassEl.classList.toggle('ws-hidden', overlayBlocked);
 
-      // Hide IT workshop benches if we are inside Berufsschule instead of TechNova IT
       if (preset === 'office' && officeStationsGroup) {
         const hudText = (hostParent.querySelector('.wi-hud-top')?.textContent || '').trim();
         isBerufsschuleDetected = hudText.includes('المدرسة') || hudText.includes('Berufsschule');
         officeStationsGroup.visible = !isBerufsschuleDetected;
       }
 
-      // Pulse mailbox & career board status LEDs in the 3D apartment
       if (mailLedMat) {
         const unread = getUnreadMailCount();
         mailLedMat.emissiveIntensity = unread > 0 ? 1.4 + Math.sin(now * 0.008) * 0.6 : 0;
@@ -822,7 +786,6 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       const dot = dist > 0.01 ? (dx / dist) * fx + (dz / dist) * fz : 1;
       const looking = dist <= st.range && (dot >= 0.42 || dist <= 1.25);
 
-      // Subtle glow feedback on the 3D ground ring
       if (st.ring && st.ring.visible) {
         st.ringMat.opacity = looking ? 0.65 : 0.18 + Math.sin(now * 0.003 + i) * 0.05;
       }
@@ -875,7 +838,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
         rafId = null;
       }
       window.removeEventListener('keydown', onKeyDown);
-      closePCBenchModal();
+      closePCBench3D();
       closeServerPatchModal();
       closeMeinWegModal();
       closeMailboxModal();
