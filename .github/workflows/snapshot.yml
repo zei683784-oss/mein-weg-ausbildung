@@ -1,0 +1,60 @@
+name: Build Project Snapshot
+
+on:
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - 'PROJECT_SNAPSHOT.txt'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Generate PROJECT_SNAPSHOT.txt
+        run: |
+          {
+            echo "=== PROJECT STRUCTURE ==="
+            find src -type f 2>/dev/null | sort
+            echo ""
+            if [ -f index.html ]; then
+              echo "=== FILE: index.html ==="
+              cat index.html
+              echo ""
+            fi
+            if [ -f package.json ]; then
+              echo "=== FILE: package.json ==="
+              cat package.json
+              echo ""
+            fi
+            while IFS= read -r file; do
+              echo "=========================================="
+              echo "=== FILE: $file ==="
+              echo "=========================================="
+              cat "$file"
+              echo ""
+            done < <(find src -type f \( -name "*.js" -o -name "*.css" -o -name "*.html" \) 2>/dev/null | sort)
+          } > PROJECT_SNAPSHOT.txt
+
+      - name: Upload snapshot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: project-snapshot
+          path: PROJECT_SNAPSHOT.txt
+
+      - name: Commit snapshot if changed
+        continue-on-error: true
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain PROJECT_SNAPSHOT.txt)" ]; then
+            git add PROJECT_SNAPSHOT.txt
+            git commit -m "chore: update PROJECT_SNAPSHOT.txt [skip ci]"
+            git push
+          fi
