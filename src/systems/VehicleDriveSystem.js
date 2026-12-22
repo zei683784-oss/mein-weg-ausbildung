@@ -8,14 +8,12 @@ import { ausbildungSystem } from './AusbildungSystem.js';
 /* ============================================================================
  * VehicleDriveSystem.js
  * Full 3D First-Person Cockpit Driving Simulator for Germany!
- * Launches cleanly from Lindenstraße with ZERO edits to GermanStreetScene.js:
- *  - Mode 1: 🛴 E-Scooter (25 km/h electric ride — rent 2 € or own 180 €)
- *  - Mode 2: 🚗 German Luxury Sedan (130 km/h cockpit with rotating steering
+ * Supports direct 3D diegetic mounting from parked vehicles (NO 2D garage modal):
+ *  - Mode 1: E-Scooter (25 km/h electric ride — rent 2 € or own 180 €)
+ *  - Mode 2: German Luxury Sedan (130 km/h cockpit with rotating steering
  *    wheel, live km/h digital cluster, headlights & horn — owned via first_car
  *    OR instant Fahrschule Probefahrt test drive!)
- *  - Real German road loop: 50 km/h Stadtzone -> Blitzer speed camera (flashes
- *    red & fines -25 € if speeding!) -> 120 km/h Autobahn -> traffic weaving
- *    -> finish route for Euros + IT XP + Mood boost!
+ *  - Real German road loop: 50 km/h Stadtzone -> Blitzer speed camera -> 120 km/h Autobahn
  * ============================================================================ */
 
 let activeDriveOverlay = null;
@@ -25,6 +23,29 @@ function ensureVehicleMeta() {
   if (typeof meta.ownsScooter !== 'boolean') meta.ownsScooter = false;
   if (typeof meta.driveTripsDone !== 'number') meta.driveTripsDone = 0;
   return meta;
+}
+
+export function ownsPersonalScooter() {
+  return Boolean(ensureVehicleMeta().ownsScooter);
+}
+
+export function buyPersonalScooter() {
+  const meta = ensureVehicleMeta();
+  if (meta.ownsScooter) {
+    eventBus.emit('ui:toast', '🛴 أنت تمتلك الـ E-Scooter بالفعل!');
+    return true;
+  }
+  const p = gameState.state.player;
+  if ((p.money || 0) < 180) {
+    eventBus.emit('ui:toast', '💸 تحتاج 180 € لشراء E-Scooter شخصي');
+    return false;
+  }
+  p.money = Math.round(((p.money || 0) - 180) * 100) / 100;
+  meta.ownsScooter = true;
+  ausbildungSystem.addTransaction('🛴 شراء E-Scooter شخصي', -180);
+  eventBus.emit('hud:refresh');
+  eventBus.emit('ui:toast', '🎉 مبروك! صار عندك E-Scooter شخصي تركبه مجاناً!');
+  return true;
 }
 
 function injectDriveStyles() {
@@ -42,7 +63,6 @@ function injectDriveStyles() {
       border-radius: 11px;
       border: 1px solid rgba(250, 204, 21, 0.58);
       background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(8px);
       color: #fef08a;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       font-size: 0.74rem;
@@ -55,46 +75,12 @@ function injectDriveStyles() {
       touch-action: manipulation;
       box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
     }
-    body.azubi-clean-hud .vd-street-btn {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-    }
 
-    /* Garage Launcher Modal */
-    .vd-modal-bg {
-      position: fixed; inset: 0; z-index: 9740;
-      background: rgba(2, 6, 23, 0.86);
-      backdrop-filter: blur(10px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 12px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .vd-modal-bg * { box-sizing: border-box; }
-    .vd-garage {
-      width: min(540px, 96vw);
-      max-height: 90dvh; overflow-y: auto;
-      background: linear-gradient(155deg, #0b1120 0%, #15223d 100%);
-      border: 1.5px solid rgba(250, 204, 21, 0.48);
-      border-radius: 18px; padding: 15px 16px;
-      box-shadow: 0 26px 65px rgba(0, 0, 0, 0.8);
-    }
-    .vd-card {
-      background: rgba(15, 23, 42, 0.88);
-      border: 1px solid rgba(148, 163, 184, 0.25);
-      border-radius: 13px; padding: 11px 12px; margin-bottom: 9px;
-    }
-    .vd-card.gold { border-color: rgba(250, 204, 21, 0.55); background: rgba(66, 32, 6, 0.22); }
     .vd-btn {
       border: none; border-radius: 10px; padding: 8px 12px;
       font-weight: 800; font-size: 0.78rem; cursor: pointer;
       touch-action: manipulation;
     }
-    .vd-btn-pri { background: linear-gradient(135deg, #38bdf8, #0284c7); color: #020617; }
-    .vd-btn-gold { background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b; }
-    .vd-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
     .vd-btn-sec { background: #1e293b; border: 1px solid #475569; color: #e2e8f0; }
 
     /* Full 3D Driving Overlay */
@@ -129,7 +115,6 @@ function injectDriveStyles() {
     .vd-pill {
       background: rgba(15, 23, 42, 0.88);
       border: 1px solid rgba(148, 163, 184, 0.36);
-      backdrop-filter: blur(8px);
       padding: 6px 12px; border-radius: 12px;
       font-size: 0.76rem; font-weight: 800;
       display: inline-flex; align-items: center; gap: 8px;
@@ -154,7 +139,6 @@ function injectDriveStyles() {
       z-index: 6;
       background: rgba(6, 11, 22, 0.88);
       border: 1.5px solid rgba(56, 189, 248, 0.5);
-      backdrop-filter: blur(8px);
       border-radius: 16px; padding: 7px 16px;
       text-align: center; min-width: 152px;
       pointer-events: none;
@@ -165,7 +149,6 @@ function injectDriveStyles() {
     }
     .vd-spd-sub { font-size: 0.64rem; color: #94a3b8; font-weight: 800; margin-top: 2px; }
 
-    /* Touch Driving Controls (Steering Left/Right + Brake/Gas Pedals) */
     .vd-steer-pad {
       position: absolute;
       left: 16px;
@@ -181,21 +164,20 @@ function injectDriveStyles() {
     .vd-ctrl {
       width: 66px; height: 66px; border-radius: 18px;
       border: 2px solid rgba(255, 255, 255, 0.35);
-      background: rgba(15, 23, 42, 0.72);
+      background: rgba(15, 23, 42, 0.76);
       color: #f8fafc; font-size: 1.35rem; font-weight: 900;
       display: flex; align-items: center; justify-content: center;
       cursor: pointer; touch-action: none;
-      backdrop-filter: blur(6px);
     }
-    .vd-ctrl.pressed { transform: scale(0.93); background: rgba(2, 132, 199, 0.85); border-color: #7dd3fc; }
+    .vd-ctrl.pressed { transform: scale(0.93); background: rgba(2, 132, 199, 0.88); border-color: #7dd3fc; }
     .vd-ctrl.gas {
       height: 82px; width: 64px;
-      background: rgba(22, 163, 74, 0.62); border-color: rgba(74, 222, 128, 0.72);
+      background: rgba(22, 163, 74, 0.68); border-color: rgba(74, 222, 128, 0.72);
       font-size: 0.84rem; flex-direction: column;
     }
     .vd-ctrl.brake {
       height: 62px; width: 60px;
-      background: rgba(220, 38, 38, 0.56); border-color: rgba(248, 113, 113, 0.72);
+      background: rgba(220, 38, 38, 0.62); border-color: rgba(248, 113, 113, 0.72);
       font-size: 0.8rem; flex-direction: column;
     }
     .vd-toast {
@@ -221,7 +203,7 @@ function injectDriveStyles() {
 
 class GermanDriveSession {
   constructor({ vehicle = 'car', isTestDrive = false, onFinish = () => {} } = {}) {
-    this.vehicle = vehicle; // 'scooter' | 'car'
+    this.vehicle = vehicle;
     this.isTestDrive = isTestDrive;
     this.onFinish = onFinish;
 
@@ -233,23 +215,20 @@ class GermanDriveSession {
 
     this._isCar = vehicle === 'car';
     this._maxKmh = this._isCar ? 132 : 28;
-    this._routeLen = this._isCar ? 1150 : 420; // meters
+    this._routeLen = this._isCar ? 1150 : 420;
 
-    // Physics state
-    this._x = 1.9;        // right lane (+X = right, -X = left)
-    this._z = 0;          // progresses in -Z
-    this._speed = 0;      // m/s
-    this._steer = 0;      // -1..1
+    this._x = 1.9;
+    this._z = 0;
+    this._speed = 0;
+    this._steer = 0;
     this._distDone = 0;
     this._fines = 0;
     this._collisions = 0;
     this._blitzerTriggered = false;
     this._hitCooldown = 0;
 
-    // Input flags
     this._in = { left: false, right: false, gas: false, brake: false };
 
-    // Audio
     this._audioCtx = null;
     this._engOsc = null;
     this._engGain = null;
@@ -363,6 +342,7 @@ class GermanDriveSession {
   }
 
   _mount() {
+    injectDriveStyles();
     this.root = document.createElement('div');
     this.root.className = 'vd-drive-root';
     this.root.innerHTML = `
@@ -371,7 +351,7 @@ class GermanDriveSession {
 
       <div class="vd-hud-top" dir="rtl">
         <div class="vd-pill">
-          <span>${this._isCar ? '🚗 قيادة سيارتك' : '🛴 E-Scooter'}</span>
+          <span>${this._isCar ? (this.isTestDrive ? '🚗 قيادة تجريبية' : '🚗 سيارتك الخاصة') : '🛴 E-Scooter'}</span>
           <span>·</span>
           <span id="vd-dist" style="color:#4ade80;">0 / ${this._routeLen} m</span>
           <span class="vd-sign-limit" id="vd-limit">50</span>
@@ -445,7 +425,6 @@ class GermanDriveSession {
   }
 
   _buildRoadWorld() {
-    // Rich procedural German Asphalt with crisp white dashed lane markings
     const roadTex = this._canvasTex(256, 512, (g, w, h) => {
       g.fillStyle = '#2d343e';
       g.fillRect(0, 0, w, h);
@@ -453,11 +432,9 @@ class GermanDriveSession {
         g.fillStyle = i % 2 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.08)';
         g.fillRect((i * 53) % w, (i * 97) % h, 2, 4);
       }
-      // Crisp outer white lines
       g.fillStyle = '#f8fafc';
       g.fillRect(10, 0, 8, h);
       g.fillRect(w - 18, 0, 8, h);
-      // Center dashed divider
       g.fillStyle = '#e2e8f0';
       for (let y = 16; y < h; y += 96) {
         g.fillRect(w / 2 - 4, y, 8, 52);
@@ -473,7 +450,6 @@ class GermanDriveSession {
     road.position.set(0, 0, -roadLenTotal / 2 + 25);
     this._scene.add(road);
 
-    // Grass verges & sidewalks
     const grassMat = this._m({ color: '#3b6e3f', roughness: 0.92 });
     const walkMat = this._m({ color: '#94a3b8', roughness: 0.86 });
     [-1, 1].forEach((side) => {
@@ -485,7 +461,6 @@ class GermanDriveSession {
       this._scene.add(walk, grass);
     });
 
-    // Reusable street props (German buildings in city half, trees & blue signs on Autobahn half)
     const mTrunk = this._m({ color: '#5c4033', roughness: 0.9 });
     const mLeaf = this._m({ color: '#266335', roughness: 0.85 });
     const mPole = this._m({ color: '#475569', roughness: 0.4, metalness: 0.65 });
@@ -498,7 +473,6 @@ class GermanDriveSession {
     for (let z = -14; z > -this._routeLen - 40; z -= 18) {
       const inCity = -z < cityEnd;
       [-1, 1].forEach((side) => {
-        // Street lamp
         const px = side * 4.85;
         const pole = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.06, 0.08, 4.8, 6)), mPole);
         pole.position.set(px, 2.4, z);
@@ -524,7 +498,6 @@ class GermanDriveSession {
       });
     }
 
-    // German Overhead Autobahn Gantry Sign & Destination Finish Arch
     const makeOverheadSign = (zPos, title, sub, bg = '#1d4ed8') => {
       const tex = this._canvasTex(512, 128, (g, w, h) => {
         g.fillStyle = bg;
@@ -563,20 +536,17 @@ class GermanDriveSession {
     this._camera.add(this._cockpit);
 
     if (this._isCar) {
-      // Luxury German Sedan Interior (Leather Dash, Rotating Steering Wheel, Digital Cluster, Hood Star!)
       const mLeather = this._m({ color: '#111827', roughness: 0.55 });
       const mTrim = this._m({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 });
       const mAmbient = this._m({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.8 });
       const mHood = this._m({ color: '#1e293b', roughness: 0.22, metalness: 0.72 });
 
-      // Hood visible outside the windshield + subtle chrome hood crest
       const hood = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.55, 0.08, 1.3, 2, 0.03)), mHood);
       hood.position.set(0.18, -0.58, -1.62);
       const crest = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.038, 0.006, 6, 14)), mTrim);
       crest.position.set(0.18, -0.5, -2.18);
       this._cockpit.add(hood, crest);
 
-      // Dashboard + Ambient LED Luxury Strip + Windshield A-Pillars
       const dash = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.75, 0.26, 0.45, 2, 0.04)), mLeather);
       dash.position.set(0.22, -0.5, -0.68);
       const ledStrip = new THREE.Mesh(this._g(new THREE.BoxGeometry(1.68, 0.012, 0.014)), mAmbient);
@@ -589,7 +559,6 @@ class GermanDriveSession {
       pillarR.rotation.set(0.28, 0, 0.14);
       this._cockpit.add(dash, ledStrip, pillarL, pillarR);
 
-      // Rotating Steering Wheel Pivot
       const wheel = new THREE.Group();
       wheel.position.set(0, -0.31, -0.45);
       wheel.rotation.x = -0.25;
@@ -605,7 +574,6 @@ class GermanDriveSession {
       this._cockpit.add(wheel);
       this._wheelRig = wheel;
     } else {
-      // Modern German E-Scooter Handlebar Rig
       const mBar = this._m({ color: '#0f172a', roughness: 0.4, metalness: 0.5 });
       const mTeal = this._m({ color: '#0d9488', roughness: 0.35, metalness: 0.4 });
       const mDisp = this._m({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.4 });
@@ -670,7 +638,6 @@ class GermanDriveSession {
       });
     }
 
-    // German Speed Camera Tower (Blitzer!) at 35% of city route
     this._blitzerZ = -Math.floor(this._routeLen * 0.34);
     const bPole = new THREE.Mesh(
       this._g(new THREE.CylinderGeometry(0.18, 0.2, 2.6, 12)),
@@ -812,7 +779,6 @@ class GermanDriveSession {
     const kmh = Math.round(this._speed * 3.6);
     const inAutobahn = this._isCar && this._distDone >= this._routeLen * 0.45;
 
-    // Speed Camera (Blitzer) check in 50 km/h German city zone!
     if (this._isCar && !this._blitzerTriggered && this._z <= this._blitzerZ) {
       this._blitzerTriggered = true;
       if (kmh > 58) {
@@ -834,7 +800,6 @@ class GermanDriveSession {
       }
     }
 
-    // Update Traffic & Collision Check
     if (this._hitCooldown > 0) this._hitCooldown -= dt;
     for (const tr of this._traffic) {
       tr.mesh.position.z += (tr.oncoming ? tr.speed : -tr.speed) * dt;
@@ -852,7 +817,6 @@ class GermanDriveSession {
       }
     }
 
-    // Camera & Rotating Steering Wheel Physics
     const eyeY = this._isCar ? 1.24 : 1.56;
     const roadVib = Math.sin(this._z * 2.2) * 0.008 * Math.min(1, this._speed / 18);
     this._camera.position.set(this._x, eyeY + roadVib, this._z);
@@ -865,7 +829,6 @@ class GermanDriveSession {
       else this._wheelRig.rotation.y = -this._steer * 0.25;
     }
 
-    // Live Engine Sound Pitch
     if (this._audioCtx && this._engOsc && this._engGain) {
       const baseHz = this._isCar ? 52 + kmh * 1.45 : 165 + kmh * 6.5;
       this._engOsc.frequency.setTargetAtTime(baseHz, this._audioCtx.currentTime, 0.06);
@@ -873,7 +836,6 @@ class GermanDriveSession {
       this._engGain.gain.setTargetAtTime(vol, this._audioCtx.currentTime, 0.08);
     }
 
-    // Update HUD Readouts
     const spdEl = this.root.querySelector('#vd-spd');
     const distEl = this.root.querySelector('#vd-dist');
     const limEl = this.root.querySelector('#vd-limit');
@@ -921,158 +883,45 @@ class GermanDriveSession {
   }
 }
 
-/* ============================================================================
- * Street Garage Launcher & Parked E-Scooter / Car Hook (Zero Street Edits!)
- * ============================================================================ */
+/* ---------------- Direct 3D Mount API (Zero 2D Garage Modal!) ---------------- */
+
+export function launchDirectVehicleDrive(vehicle = 'car') {
+  injectDriveStyles();
+  const meta = ensureVehicleMeta();
+
+  if (vehicle === 'scooter') {
+    if (!meta.ownsScooter) {
+      const p = gameState.state.player;
+      if ((p.money || 0) < 2) {
+        eventBus.emit('ui:toast', '💸 تحتاج 2 € لاستئجار الـ E-Scooter');
+        return false;
+      }
+      p.money = Math.round(((p.money || 0) - 2) * 100) / 100;
+      ausbildungSystem.addTransaction('🛴 إيجار E-Scooter', -2);
+      eventBus.emit('hud:refresh');
+    }
+    if (activeDriveOverlay) activeDriveOverlay.destroy();
+    activeDriveOverlay = new GermanDriveSession({ vehicle: 'scooter', isTestDrive: false });
+    return true;
+  }
+
+  const ownsCar = ausbildungSystem.hasUpgrade('first_car');
+  if (activeDriveOverlay) activeDriveOverlay.destroy();
+  activeDriveOverlay = new GermanDriveSession({ vehicle: 'car', isTestDrive: !ownsCar });
+  return true;
+}
 
 export function attachVehicleDrive(scene, renderer = null, { preset = 'street' } = {}) {
   if (!scene || preset !== 'street') return { dispose() {} };
-
   injectDriveStyles();
   ensureVehicleMeta();
 
-  let garageEl = null;
-
-  const closeGarage = () => {
-    if (garageEl) {
-      garageEl.remove();
-      garageEl = null;
-    }
-  };
-
-  const launchDrive = (vehicle, isTestDrive) => {
-    closeGarage();
-    if (activeDriveOverlay) activeDriveOverlay.destroy();
-    activeDriveOverlay = new GermanDriveSession({
-      vehicle,
-      isTestDrive
-    });
-  };
-
-  const openGarageModal = () => {
-    closeGarage();
-    const bg = document.createElement('div');
-    bg.className = 'vd-modal-bg';
-    bg.addEventListener('pointerdown', (e) => e.stopPropagation());
-    bg.addEventListener('pointermove', (e) => e.stopPropagation());
-    bg.addEventListener('click', (e) => {
-      if (e.target === bg) closeGarage();
-    });
-
-    const box = document.createElement('div');
-    box.className = 'vd-garage';
-    box.dir = 'rtl';
-    bg.appendChild(box);
-    document.body.appendChild(bg);
-    garageEl = bg;
-
-    const render = () => {
-      const meta = ensureVehicleMeta();
-      const ownsCar = ausbildungSystem.hasUpgrade('first_car');
-      const ownsScooter = meta.ownsScooter;
-      const money = Number(gameState.state.player?.money || 0);
-      const moneyStr = money.toFixed(2).replace('.00', '');
-
-      box.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.24);">
-          <div>
-            <strong style="font-size:0.96rem; color:#fde047;">🚗 مرآب وقيادة ألمانيا (Lindenstraße)</strong>
-            <div style="font-size:0.71rem; color:#94a3b8;">رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong> · مشاوير مكتملة: ${meta.driveTripsDone}</div>
-          </div>
-          <button type="button" id="vd-g-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
-        </div>
-
-        <div class="vd-card">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-            <strong style="font-size:0.86rem;">🛴 E-Scooter كهربائي (25 km/h)</strong>
-            <span style="font-size:0.73rem; font-weight:800; color:${ownsScooter ? '#4ade80' : '#38bdf8'};">${ownsScooter ? '✓ مملوك' : 'شراء 180 € أو إيجار 2 €'}</span>
-          </div>
-          <div style="font-size:0.73rem; color:#94a3b8; margin-bottom:9px; line-height:1.4;">
-            مشوار سريع داخل الحي بيكسبك <strong>+18 € · +14 XP</strong> ومزاج عالي.
-          </div>
-          <div style="display:flex; gap:7px; flex-wrap:wrap;">
-            ${
-              ownsScooter
-                ? `<button type="button" class="vd-btn vd-btn-grn" id="vd-ride-sc" style="flex:1;">▶ انطلق بالسكوتر مجاناً</button>`
-                : `<button type="button" class="vd-btn vd-btn-pri" id="vd-rent-sc" style="flex:1;">🛴 إيجار سريع (2 €)</button>
-                   <button type="button" class="vd-btn vd-btn-sec" id="vd-buy-sc">شراء دائم (180 €)</button>`
-            }
-          </div>
-        </div>
-
-        <div class="vd-card gold">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-            <strong style="font-size:0.86rem; color:#fef08a;">🚗 سيارة سيدان ألمانية (Stadt + Autobahn 130 km/h)</strong>
-            <span style="font-size:0.73rem; font-weight:800; color:${ownsCar ? '#4ade80' : '#fbbf24'};">${ownsCar ? '✓ سيارتك الخاصة' : 'Fahrschule متاح'}</span>
-          </div>
-          <div style="font-size:0.73rem; color:#cbd5e1; margin-bottom:9px; line-height:1.45;">
-            كابينة قيادة 3D ودركسيون بيلف معك + رادار ألماني <strong>Blitzer</strong> + طريق أوتوبان مفتوح!<br>
-            ${ownsCar ? 'ربح المشوار السريع بسيارتك: <strong style="color:#4ade80;">+38 € · +26 XP</strong>' : 'اشترِ السيارة من متجر الهاتف لامتلاكها والربح منها، أو جرّبها الآن بدرس Fahrschule!'}
-          </div>
-          <button type="button" class="vd-btn vd-btn-gold" id="vd-drive-car" style="width:100%;">
-            ${ownsCar ? '🚗 تشغيل سيارتك والانطلاق للأوتوبان (+38 €)' : '🚦 قيادة تجريبية (Fahrschule Probefahrt · مجاناً)'}
-          </button>
-        </div>
-      `;
-
-      box.querySelector('#vd-g-close')?.addEventListener('click', closeGarage);
-
-      box.querySelector('#vd-ride-sc')?.addEventListener('click', () => launchDrive('scooter', false));
-      box.querySelector('#vd-rent-sc')?.addEventListener('click', () => {
-        const p = gameState.state.player;
-        if ((p.money || 0) < 2) {
-          eventBus.emit('ui:toast', '💸 تحتاج 2 € لاستئجار السكوتر');
-          return;
-        }
-        p.money = Math.round(((p.money || 0) - 2) * 100) / 100;
-        ausbildungSystem.addTransaction('🛴 إيجار E-Scooter', -2);
-        eventBus.emit('hud:refresh');
-        launchDrive('scooter', false);
-      });
-
-      box.querySelector('#vd-buy-sc')?.addEventListener('click', () => {
-        const p = gameState.state.player;
-        if ((p.money || 0) < 180) {
-          eventBus.emit('ui:toast', '💸 تحتاج 180 € لشراء E-Scooter');
-          return;
-        }
-        p.money = Math.round(((p.money || 0) - 180) * 100) / 100;
-        ensureVehicleMeta().ownsScooter = true;
-        ausbildungSystem.addTransaction('🛴 شراء E-Scooter شخصي', -180);
-        eventBus.emit('hud:refresh');
-        eventBus.emit('ui:toast', '🎉 مبروك! صار عندك E-Scooter شخصي!');
-        render();
-      });
-
-      box.querySelector('#vd-drive-car')?.addEventListener('click', () => {
-        launchDrive('car', !ownsCar);
-      });
-    };
-
-    render();
-  };
-
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const streetBtn = document.createElement('button');
-  streetBtn.type = 'button';
-  streetBtn.className = 'vd-street-btn';
-  streetBtn.dir = 'rtl';
-  streetBtn.textContent = '🚗 قيادة / 🛴 سكوتر';
-  streetBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  streetBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openGarageModal();
-  });
-  hostParent.appendChild(streetBtn);
-
   return {
     dispose() {
-      closeGarage();
       if (activeDriveOverlay) {
         activeDriveOverlay.destroy();
         activeDriveOverlay = null;
       }
-      streetBtn.remove();
     }
   };
 }
