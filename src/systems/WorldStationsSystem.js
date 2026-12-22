@@ -6,21 +6,14 @@ import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from 
 import { openMailboxModal, closeMailboxModal, getUnreadMailCount } from './GermanMailboxSystem.js';
 import { openKitchenCookModal, closeKitchenCookModal } from './KitchenCookBench.js';
 import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSystem.js';
+import { launchDirectVehicleDrive, ownsPersonalScooter, buyPersonalScooter } from './VehicleDriveSystem.js';
 
 /* ============================================================================
  * WorldStationsSystem.js
  * Pure Diegetic 3D Simulator Stations (ZERO floating buttons, ZERO toolbars!):
- *  - Apartment ('interior'):
- *      1. 3D German Wall Briefkasten beside the front door -> Mailbox
- *      2. 3D Frying Pan on the kitchen stove -> Stove Cooking Bench
- *      3. 3D Wall Career Board beside the desk -> Mein Weg, Payslip & Daily Report
- *      4. 3D Desk Studio Tablet -> 3D Room Decor Upgrade
- *  - TechNova IT ('office', auto-hidden inside Berufsschule):
- *      1. 3D PC Hardware Repair Bench -> Launches True 3D Interactive PC Repair!
- *      2. 3D 19" Server & Patch Panel Rack -> Launches True 3D Cat6 Cabling & Firewall!
- *  - German Street ('street'):
- *      1. 3D Parked E-Scooter on the sidewalk curb -> Scooter Ride
- *      2. 3D Parked German Sedan on the curb -> Car / Autobahn Drive
+ *  - Apartment ('interior'): Briefkasten, Stove Cooking, Career Wall Board, Decor Tablet
+ *  - TechNova IT ('office'): 3D PC Repair Bench & 3D Server Patch Panel Rack
+ *  - German Street ('street'): Direct-mount 3D Parked E-Scooter & 3D German Sedan
  * ============================================================================ */
 
 const _camPos = new THREE.Vector3();
@@ -609,12 +602,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       onInteract: () => openServerPatch3D()
     });
   } else if (preset === 'street') {
-    const triggerStreetGarage = () => {
-      const hiddenBtn = hostParent.querySelector('.vd-street-btn') || document.querySelector('.vd-street-btn');
-      hiddenBtn?.click();
-    };
-
-    /* 1. 3D Parked E-Scooter on Lindenstraße Sidewalk Curb */
+    /* 1. 3D Parked E-Scooter on Lindenstraße Sidewalk Curb -> Direct 3D Ride! */
     const scPos = new THREE.Vector3(2.35, 0, 4.95);
     const sc = new THREE.Group();
     sc.position.copy(scPos);
@@ -639,11 +627,13 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       range: 3.1,
       ringColor: '#2dd4bf',
       ringScale: 1.6,
-      label: () => '🛴 ركوب الـ E-Scooter',
-      onInteract: triggerStreetGarage
+      label: () => (ownsPersonalScooter() ? '🛴 ركوب الـ E-Scooter (مجاناً)' : '🛴 ركوب الـ E-Scooter (2 €)'),
+      onInteract: () => launchDirectVehicleDrive('scooter'),
+      secondaryLabel: () => (ownsPersonalScooter() ? '' : '🛒 شراء دائم (180 €)'),
+      onSecondary: () => buyPersonalScooter()
     });
 
-    /* 2. 3D Parked German Sedan on the Curb */
+    /* 2. 3D Parked German Sedan on the Curb -> Direct 3D Cockpit Drive! */
     const carPos = new THREE.Vector3(6.8, 0, 3.85);
     const car = new THREE.Group();
     car.position.copy(carPos);
@@ -683,8 +673,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       range: 3.7,
       ringColor: '#facc15',
       ringScale: 3.2,
-      label: () => '🚗 قيادة السيارة / الأوتوبان',
-      onInteract: triggerStreetGarage
+      label: () => '🚗 ركوب وقيادة السيارة (3D مباشر)',
+      onInteract: () => launchDirectVehicleDrive('car')
     });
   }
 
@@ -813,7 +803,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
 
     const badgeCount = typeof best.badge === 'function' ? best.badge() : 0;
     const labelText = typeof best.label === 'function' ? best.label() : best.label;
-    const key = `${best.id}|${badgeCount}|${labelText}`;
+    const secText = typeof best.secondaryLabel === 'function' ? best.secondaryLabel() : (best.secondaryLabel || '');
+    const key = `${best.id}|${badgeCount}|${labelText}|${secText}`;
 
     if (key !== lastPromptKey) {
       lastPromptKey = key;
@@ -821,8 +812,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
         ? `<span>${labelText}</span><span class="ws-prompt-badge">${badgeCount}</span>`
         : `<span>${labelText}</span>`;
 
-      if (best.secondaryLabel) {
-        secBtn.textContent = best.secondaryLabel;
+      if (secText) {
+        secBtn.textContent = secText;
         secBtn.style.display = 'inline-flex';
       } else {
         secBtn.style.display = 'none';
