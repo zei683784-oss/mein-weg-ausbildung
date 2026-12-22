@@ -16,6 +16,7 @@ import { attachSimulatorEffects } from './SimulatorEffectsSystem.js';
 import { attachWorldStations } from './WorldStationsSystem.js';
 import { attachSimulatorCleanHUD } from './SimulatorCleanHUD.js';
 import { attachGrabAndPlace3D } from './GrabAndPlace3DSystem.js';
+import { attachImmersionRealism } from './ImmersionRealismSystem.js';
 import { attachSmartThermalOptimizer } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
@@ -27,8 +28,9 @@ import { attachSmartThermalOptimizer } from './SmartThermalOptimizer.js';
  *  - PBR Environment Maps + Contact Shadows + Corner AO + EDEKA Packaging
  *  - PostFX (Bloom + ACES + Vignette) + Auto Weather + Auto Dusk/Night Street
  *  - Procedural Soundscapes + Camera Feel + Clean Compass + Living World
- *  - Diegetic 3D Stations + 3D Grab, Carry & Place Props + Minimalist Radial HUD
- *  - Smart Thermal Optimizer (No-Blur WebView + Shadow Throttling + Mobile GPU Hygiene)
+ *  - Diegetic 3D Stations + 3D Grab/Place + Minimalist Radial HUD
+ *  - Phase 1 Realism: Static Hand Hiding, Surface Footsteps & Street Anti-Clipping
+ *  - Smart Thermal Optimizer (No-Blur WebView + Shadow Throttling)
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -321,7 +323,7 @@ export function applyVisualUpgrade(
     // Graceful fallback if WebGL context does not support PMREM
   }
 
-  // 1. Authentic German PBR Materials & Architectural Detailing (run BEFORE weather!)
+  // 1. Authentic German PBR Materials & Architectural Detailing
   const germanPbr = safeAttach(() => attachGermanPBRMaterials(scene, { preset }));
   const germanArch = safeAttach(() => attachGermanArchitectureKit(scene, { preset }));
 
@@ -344,17 +346,18 @@ export function applyVisualUpgrade(
     vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
 
-  // 3. Diegetic 3D Stations, Physical Grab/Carry/Place & Minimalist Radial HUD
+  // 3. Diegetic 3D Stations, Physical Grab/Carry/Place, Minimalist HUD & Phase 1 Realism
   const worldStations = safeAttach(() => attachWorldStations(scene, renderer, { preset }));
   const cleanHud = safeAttach(() => attachSimulatorCleanHUD(scene, renderer, { preset }));
   const grabPlace = safeAttach(() => attachGrabAndPlace3D(scene, renderer, { preset }));
+  const immersion = safeAttach(() => attachImmersionRealism(scene, renderer, { preset, weather }));
 
-  // 4. Runs LAST: zero-risk mobile thermal optimizer (keeps full FPS & image quality!)
+  // 4. Runs LAST: mobile thermal optimizer
   const thermalOpt = safeAttach(() => attachSmartThermalOptimizer(scene, renderer, { preset }));
 
   const disposables = [
-    thermalOpt, grabPlace, cleanHud, worldStations, vehicleDrive, nightAtmo, weather, simFx,
-    soundscape, compass, camFeel, postFX,
+    thermalOpt, immersion, grabPlace, cleanHud, worldStations, vehicleDrive,
+    nightAtmo, weather, simFx, soundscape, compass, camFeel, postFX,
     livingWorld, roomLifestyle, roomDepth, germanArch, germanPbr
   ];
 
