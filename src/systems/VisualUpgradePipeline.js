@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { attachCinematicPostFX } from './CinematicPostFX.js';
 import { attachRoomDepthAndDetails } from './RoomDepthAOSystem.js';
+import { attachGermanPBRMaterials } from './GermanPBRMaterials.js';
+import { attachGermanArchitectureKit } from './GermanArchitectureKit.js';
 import { attachGermanWeather } from './GermanWeatherSystem.js';
 import { attachSimulatorCameraFeel } from './SimulatorCameraFeel.js';
 import { attachSimulatorCompass } from './SimulatorCompassHUD.js';
@@ -15,15 +17,14 @@ import { attachWorldStations } from './WorldStationsSystem.js';
 
 /* ============================================================================
  * VisualUpgradePipeline.js
- * Clean Diegetic 3D Simulator Hub — ZERO floating toolbars or button clutter:
+ * Authentic German 3D Simulator Hub — ZERO edits to legacy scene files:
+ *  - Procedural German PBR Materials (Color + Sobel Normal + Roughness Maps)
+ *  - Authentic German Architecture Kit (Gründerzeit cornices, geranium boxes,
+ *    Litfaßsäule, Deutsche Post, Haltestelle H, Rayleigh Sky, Altbau Stuck/Radiator)
  *  - PBR Environment Maps + Contact Shadows + Corner AO + EDEKA Packaging
  *  - PostFX (Bloom + ACES + Vignette) + Auto Weather + Auto Dusk/Night Street
- *  - Procedural Soundscapes per Scene + Camera Feel + Clean Top Compass
- *  - Living World (Shoppers, Colleagues, Motes, Sky Birds)
- *  - Diegetic 3D Stations inside each logical location (WorldStationsSystem):
- *      * Apartment: Briefkasten, Stove Cooking, Career Wall Board, Decor Tablet
- *      * TechNova IT: 3D PC Repair Bench & 3D Server Patch Rack
- *      * Street: Parked 3D E-Scooter & 3D German Sedan
+ *  - Procedural Soundscapes + Camera Feel + Clean Compass + Living World
+ *  - Diegetic 3D Stations in their natural locations (WorldStationsSystem)
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
@@ -316,7 +317,11 @@ export function applyVisualUpgrade(
     // Graceful fallback if WebGL context does not support PMREM
   }
 
-  // Core atmosphere & 3D systems (no floating HUD buttons mounted!)
+  // 1. Authentic German PBR Materials & Architectural Detailing (run BEFORE weather!)
+  const germanPbr = safeAttach(() => attachGermanPBRMaterials(scene, { preset }));
+  const germanArch = safeAttach(() => attachGermanArchitectureKit(scene, { preset }));
+
+  // 2. Core atmosphere & 3D systems
   const roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
   const roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
   const livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
@@ -335,13 +340,13 @@ export function applyVisualUpgrade(
     vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
 
-  // Runs LAST: places physical 3D interactive stations in their real locations & hides all loose buttons
+  // 3. Runs LAST: physical 3D interactive stations & clean HUD enforcement
   const worldStations = safeAttach(() => attachWorldStations(scene, renderer, { preset }));
 
   const disposables = [
     worldStations, vehicleDrive, nightAtmo, weather, simFx,
     soundscape, compass, camFeel, postFX,
-    livingWorld, roomLifestyle, roomDepth
+    livingWorld, roomLifestyle, roomDepth, germanArch, germanPbr
   ];
 
   return {
