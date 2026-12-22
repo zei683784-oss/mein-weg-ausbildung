@@ -18,54 +18,87 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Generate split snapshots
+      - name: Generate auto-split snapshots (max 65KB per part)
         run: |
-          mkdir -p snapshots
+          python3 - << 'EOF'
+          import os, shutil
 
-          dump_files() {
-            out="$1"
-            shift
-            : > "$out"
-            for f in "$@"; do
-              if [ -f "$f" ]; then
-                {
-                  echo "=========================================="
-                  echo "=== FILE: $f ==="
-                  echo "=========================================="
-                  cat "$f"
-                  echo ""
-                } >> "$out"
-              fi
-            done
-          }
+          OUT_DIR = "snapshots"
+          MAX_BYTES = 65000
 
-          {
-            echo "=== PROJECT STRUCTURE ==="
-            find src -type f 2>/dev/null | sort
-          } > snapshots/0_tree.txt
+          if os.path.exists(OUT_DIR):
+              shutil.rmtree(OUT_DIR)
+          os.makedirs(OUT_DIR, exist_ok=True)
 
-          dump_files snapshots/1_core_ui_scenes.txt \
-            src/main.js \
-            src/Tuning.js \
-            src/player/FPSHandsModule.js \
-            src/scenes/BedroomScene.js \
-            src/ui/MainMenu.js \
-            src/ui/HUD.js \
-            src/ui/styles.css
+          files = []
+          for root_f in ("index.html", "package.json"):
+              if os.path.isfile(root_f):
+                  files.append(root_f)
 
-          dump_files snapshots/2_active_systems.txt \
-            src/systems/VisualUpgradePipeline.js \
-            src/systems/WorldStationsSystem.js \
-            src/systems/GrabAndPlace3DSystem.js \
-            src/systems/SimulatorCleanHUD.js \
-            src/systems/ImmersionRealismSystem.js \
-            src/systems/SimulatorCompassHUD.js
+          src_files = []
+          for dirpath, _, filenames in os.walk("src"):
+              for fn in filenames:
+                  if fn.endswith((".js", ".css", ".html")):
+                      src_files.append(os.path.join(dirpath, fn))
+          src_files.sort()
+          files.extend(src_files)
 
-          dump_files snapshots/3_scenes_world.txt \
-            src/apartment/ApartmentModule.js \
-            src/commute/GermanStreetScene.js \
-            src/commute/WorkdayInteriorScene.js \
-            src/commute/EdekaShopScene.js
+          parts = []
+          cur_blocks = []
+          cur_files = []
+          cur_bytes = 0
+
+          for fpath in files:
+              try:
+                  with open(fpath, "r", encoding="utf-8", errors="replace") as f:
+                      content = f.read()
+              except Exception:
+                  continue
+
+              lines = [ln.rstrip() for ln in content.splitlines()]
+              cleaned = "\n".join(lines).strip()
+              block = (
+                  "==========================================\n"
+                  f"=== FILE: {fpath} ===\n"
+                  "==========================================\n"
+                  f"{cleaned}\n\n"
+              )
+              b_len = len(block.encode("utf-8"))
+
+              if cur_blocks and (cur_bytes + b_len > MAX_BYTES):
+                  parts.append((cur_files, "".join(cur_blocks)))
+                  cur_blocks = []
+                  cur_files = []
+                  cur_bytes = 0
+
+              cur_blocks.append(block)
+              cur_files.append(fpath)
+              cur_bytes += b_len
+
+          if cur_blocks:
+              parts.append((cur_files, "".join(cur_blocks)))
+
+          index_lines = ["=== PROJECT STRUCTURE ==="]
+          for fpath in src_files:
+              index_lines.append(fpath)
+          index_lines.append("")
+          index_lines.append("=== SNAPSHOT PARTS MAP ===")
+
+          for i, (flist, text) in enumerate(parts, start=1):
+              pname = f"part_{i}.txt"
+              ppath = os.path.join(OUT_DIR, pname)
+              with open(ppath, "w", encoding="utf-8") as out:
+                  out.write(text)
+              kb = round(len(text.encode("utf-8")) / 1024, 1)
+              index_lines.append(f"\n[{pname}] ({kb} KB):")
+              for fn in flist:
+                  index_lines.append(f"  - {fn}")
+
+          with open(os.path.join(OUT_DIR, "0_INDEX.txt"), "w", encoding="utf-8") as out:
+              out.write("\n".join(index_lines) + "\n")
+
+          print(f"Generated {len(parts)} parts in {OUT_DIR}/")
+          EOF
 
       - name: Upload snapshots artifact
         uses: actions/upload-artifact@v4
@@ -78,8 +111,9 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add snapshots/
+          git add -A snapshots/
           if [ -n "$(git status --porcelain snapshots/)" ]; then
-            git commit -m "chore: update split snapshots [skip ci]"
+            git commit -m "chore: update auto-split snapshots [skip ci]"
             git push
           fi
+          
