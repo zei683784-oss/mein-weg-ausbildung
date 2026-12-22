@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
-import { openServerPatchModal, closeServerPatchModal } from './ServerPatchBench.js';
+import { openServerPatch3D, closeServerPatch3D } from './ServerPatch3DMode.js';
 import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from './MeinWegJourneySystem.js';
 import { openMailboxModal, closeMailboxModal, getUnreadMailCount } from './GermanMailboxSystem.js';
 import { openKitchenCookModal, closeKitchenCookModal } from './KitchenCookBench.js';
@@ -17,7 +17,7 @@ import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSys
  *      4. 3D Desk Studio Tablet -> 3D Room Decor Upgrade
  *  - TechNova IT ('office', auto-hidden inside Berufsschule):
  *      1. 3D PC Hardware Repair Bench -> Launches True 3D Interactive PC Repair!
- *      2. 3D 19" Server & Patch Panel Rack (blinking switch LEDs & patch cables)
+ *      2. 3D 19" Server & Patch Panel Rack -> Launches True 3D Cat6 Cabling & Firewall!
  *  - German Street ('street'):
  *      1. 3D Parked E-Scooter on the sidewalk curb -> Scooter Ride
  *      2. 3D Parked German Sedan on the curb -> Car / Autobahn Drive
@@ -163,8 +163,13 @@ function isBlockingOverlayVisible(hostParent, ownWrap) {
     ) {
       continue;
     }
-    // Note: .pc3d-root holds its own canvas, so treat it explicitly as a blocking full-screen view!
-    if (el.classList?.contains('pc3d-root') || el.classList?.contains('vd-drive-root')) return true;
+    if (
+      el.classList?.contains('pc3d-root') ||
+      el.classList?.contains('sp3d-root') ||
+      el.classList?.contains('vd-drive-root')
+    ) {
+      return true;
+    }
     if (el.querySelector && el.querySelector('canvas')) continue;
 
     const cs = window.getComputedStyle(el);
@@ -559,7 +564,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       onInteract: () => openPCBench3D()
     });
 
-    /* 2. 3D 19" Server Rack & Patch Panel inside TechNova IT */
+    /* 2. 3D 19" Server Rack & Patch Panel inside TechNova IT -> Launches 3D Patch Mode! */
     const srvSpot = findClearFloorSpot(
       scene,
       [
@@ -590,7 +595,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
       g.strokeStyle = '#38bdf8'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
       g.fillStyle = '#38bdf8'; g.font = 'bold 23px sans-serif'; g.textAlign = 'center';
-      g.fillText('SERVER · PATCH PANEL', w / 2, 41);
+      g.fillText('SERVER 3D · PATCH', w / 2, 41);
     });
     put(new THREE.PlaneGeometry(0.68, 0.17), bTrack({ map: srvSignTex }), 0, 1.78, 0.34, rack);
 
@@ -600,8 +605,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       range: 2.55,
       ringColor: '#38bdf8',
       ringScale: 1.45,
-      label: () => '🌐 توصيل السيرفر والـ Patch Panel',
-      onInteract: () => openServerPatchModal()
+      label: () => '🌐 توصيل السيرفر والـ Patch Panel (3D)',
+      onInteract: () => openServerPatch3D()
     });
   } else if (preset === 'street') {
     const triggerStreetGarage = () => {
@@ -839,7 +844,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       }
       window.removeEventListener('keydown', onKeyDown);
       closePCBench3D();
-      closeServerPatchModal();
+      closeServerPatch3D();
       closeMeinWegModal();
       closeMailboxModal();
       closeKitchenCookModal();
