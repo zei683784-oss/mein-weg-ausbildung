@@ -1,0 +1,1011 @@
+==========================================
+=== FILE: src/systems/SimulatorCompassHUD.js ===
+==========================================
+import * as THREE from 'three';
+
+/* ============================================================================
+ * SimulatorCompassHUD.js
+ * AAA Open-World Top Compass Ribbon (N/NE/E/SE/S/SW/W/NW) with live 3D
+ * landmark markers & real-time distances in meters (m).
+ *  - EDEKA ('shop'): Kasse 1, Pfand, Produce, Backshop, Drinks, Exit
+ *  - TechNova / Berufsschule ('office'): auto-locks onto active task beacon!
+ *  - German Street ('street'): cardinal tape + Pfandautomat + glowing beacons
+ * Zero edits to scene files — pure 3D camera & scene-graph tracking.
+ * ============================================================================ */
+
+const CARDINALS = [
+  { deg: 0,   lbl: 'N',  major: true },
+  { deg: 45,  lbl: 'NE', major: false },
+  { deg: 90,  lbl: 'E',  major: true },
+  { deg: 135, lbl: 'SE', major: false },
+  { deg: 180, lbl: 'S',  major: true },
+  { deg: 225, lbl: 'SW', major: false },
+  { deg: 270, lbl: 'W',  major: true },
+  { deg: 315, lbl: 'NW', major: false }
+];
+
+const EDEKA_WAYPOINTS = [
+  { id: 'kasse',    icon: '💳', label: 'Kasse',   x: 3.45,  z: 2.55,  color: '#4ade80', clamp: false },
+  { id: 'pfand',    icon: '♻️', label: 'Pfand',   x: -5.78, z: 3.15,  color: '#38bdf8', clamp: false },
+  { id: 'produce',  icon: '🥘', label: 'طبخ',     x: -2.2,  z: -1.1,  color: '#facc15', clamp: false },
+  { id: 'backshop', icon: '🥪', label: 'مخبز',    x: 0.0,   z: -6.1,  color: '#fb923c', clamp: false },
+  { id: 'drinks',   icon: '🥤', label: 'مشروبات', x: 2.1,   z: -1.1,  color: '#60a5fa', clamp: false },
+  { id: 'exit',     icon: '🚪', label: 'خروج',    x: 0.0,   z: 5.75,  color: '#86efac', clamp: false }
+];
+
+const STREET_STATIC_WAYPOINTS = [
+  { id: 'pfand', icon: '♻️', label: 'Pfand', x: -1.0, z: 5.5, color: '#4ade80', clamp: false }
+];
+
+const HALF_FOV_RAD = (76 * Math.PI) / 180;
+const _camPos = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+const _tmpPos = new THREE.Vector3();
+
+function injectCompassStyles() {
+  if (document.getElementById('azubi-compass-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-compass-styles';
+  s.textContent = `
+    .sim-compass {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9;
+      height: 32px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.84) 0%, rgba(15, 23, 42, 0.62) 100%);
+      border: 1px solid rgba(148, 163, 184, 0.34);
+      backdrop-filter: blur(10px);
+      overflow: hidden;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+    }
+    .sim-compass-mask {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
+      mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
+    }
+    .sim-compass-center {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 4px solid transparent;
+      border-right: 4px solid transparent;
+      border-top: 5px solid #38bdf8;
+      z-index: 4;
+    }
+    .sim-c-card {
+      position: absolute;
+      top: 5px;
+      transform: translateX(-50%);
+      font-size: 0.65rem;
+      font-weight: 800;
+      color: rgba(148, 163, 184, 0.78);
+      letter-spacing: 0.5px;
+      white-space: nowrap;
+      will-change: left;
+    }
+    .sim-c-card.major {
+      color: #e2e8f0;
+      font-size: 0.72rem;
+    }
+    .sim-c-card.north {
+      color: #f87171;
+    }
+    .sim-c-wp {
+      position: absolute;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid var(--wp-col, #38bdf8);
+      color: #f8fafc;
+      font-size: 0.65rem;
+      font-weight: 800;
+      white-space: nowrap;
+      z-index: 3;
+      will-change: left;
+    }
+    .sim-c-wp.primary {
+      box-shadow: 0 0 10px var(--wp-col, #38bdf8);
+    }
+    .sim-c-dist {
+      color: var(--wp-col, #7dd3fc);
+      font-size: 0.61rem;
+      direction: ltr;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+function wrapAngleRad(a) {
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+export function attachSimulatorCompass(scene, renderer = null, { preset = 'street' } = {}) {
+  // Keep bedroom uncluttered; compass shines in Street, EDEKA & Work/School
+  if (!scene || preset === 'interior') return { dispose() {} };
+
+  injectCompassStyles();
+
+  let disposed = false;
+  let camera = null;
+  let rafId = null;
+  let beaconMesh = null;
+  let lastScanAt = 0;
+
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+  const bar = document.createElement('div');
+  bar.className = 'sim-compass';
+
+  if (preset === 'office') {
+    // Sits neatly right below WorkdayInteriorScene's objective bar with zero overlap
+    bar.style.top = 'calc(48px + env(safe-area-inset-top, 0px))';
+    bar.style.width = 'min(238px, 42vw)';
+    bar.style.height = '28px';
+  } else {
+    bar.style.top = 'calc(10px + env(safe-area-inset-top, 0px))';
+    bar.style.width = 'min(266px, 40vw)';
+  }
+
+  const mask = document.createElement('div');
+  mask.className = 'sim-compass-mask';
+  const caret = document.createElement('div');
+  caret.className = 'sim-compass-center';
+  bar.append(caret, mask);
+  hostParent.appendChild(bar);
+
+  // Pre-create cardinal direction nodes (zero DOM thrashing per frame)
+  const cardNodes = CARDINALS.map((c) => {
+    const el = document.createElement('span');
+    el.className = `sim-c-card${c.major ? ' major' : ''}${c.deg === 0 ? ' north' : ''}`;
+    el.textContent = c.lbl;
+    mask.appendChild(el);
+    return { rad: (c.deg * Math.PI) / 180, el };
+  });
+
+  // Dynamic waypoint element pool
+  const wpPool = new Map();
+  const getWpNode = (id) => {
+    let node = wpPool.get(id);
+    if (!node) {
+      const el = document.createElement('div');
+      el.className = 'sim-c-wp';
+      const iconSpan = document.createElement('span');
+      const distSpan = document.createElement('span');
+      distSpan.className = 'sim-c-dist';
+      el.append(iconSpan, distSpan);
+      mask.appendChild(el);
+      node = { el, iconSpan, distSpan };
+      wpPool.set(id, node);
+    }
+    return node;
+  };
+
+  const scanDynamicTargets = (now) => {
+    if (now - lastScanAt < 500) return;
+    lastScanAt = now;
+
+    if (!camera) {
+      scene.traverse((o) => {
+        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
+      });
+    }
+
+    // Auto-locate glowing RingGeometry target beacon (active task / checkout / destination)
+    if (!beaconMesh || !beaconMesh.parent) {
+      beaconMesh = null;
+      scene.traverse((o) => {
+        if (beaconMesh || !o.isMesh || !o.geometry) return;
+        if (o.geometry.type === 'RingGeometry') {
+          beaconMesh = o;
+        }
+      });
+    }
+  };
+
+  const collectWaypoints = () => {
+    const list = [];
+
+    if (preset === 'shop') {
+      for (const wp of EDEKA_WAYPOINTS) {
+        const isCheckoutActive =
+          wp.id === 'kasse' &&
+          beaconMesh &&
+          beaconMesh.parent &&
+          beaconMesh.parent.visible;
+        list.push({
+          ...wp,
+          clamp: isCheckoutActive,
+          primary: isCheckoutActive
+        });
+      }
+      return list;
+    }
+
+    if (preset === 'office') {
+      if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
+        beaconMesh.getWorldPosition(_tmpPos);
+        const col = beaconMesh.material?.color;
+        const isExitGreen = Boolean(col && col.g > 0.65 && col.b < 0.55);
+        list.push({
+          id: 'active_beacon',
+          icon: isExitGreen ? '🚪' : '🎯',
+          label: isExitGreen ? 'خروج' : 'المهمة',
+          x: _tmpPos.x,
+          z: _tmpPos.z,
+          color: isExitGreen ? '#4ade80' : '#38bdf8',
+          clamp: true,
+          primary: true
+        });
+      }
+      return list;
+    }
+
+    // Street mode
+    for (const wp of STREET_STATIC_WAYPOINTS) list.push(wp);
+    if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
+      beaconMesh.getWorldPosition(_tmpPos);
+      list.push({
+        id: 'street_beacon',
+        icon: '📍',
+        label: 'الهدف',
+        x: _tmpPos.x,
+        z: _tmpPos.z,
+        color: '#38bdf8',
+        clamp: true,
+        primary: true
+      });
+    }
+    return list;
+  };
+
+  const tick = (now) => {
+    if (disposed) return;
+    rafId = requestAnimationFrame(tick);
+
+    scanDynamicTargets(now);
+    if (!camera) return;
+
+    camera.getWorldPosition(_camPos);
+    camera.getWorldDirection(_camDir);
+    const camYaw = Math.atan2(_camDir.x, -_camDir.z);
+
+    // 1. Update scrolling cardinal letters
+    for (let i = 0; i < cardNodes.length; i++) {
+      const c = cardNodes[i];
+      const delta = wrapAngleRad(c.rad - camYaw);
+      if (Math.abs(delta) > HALF_FOV_RAD * 1.15) {
+        c.el.style.display = 'none';
+      } else {
+        const pct = 50 + (delta / HALF_FOV_RAD) * 50;
+        c.el.style.display = '';
+        c.el.style.left = `${pct.toFixed(2)}%`;
+      }
+    }
+
+    // 2. Update 3D waypoints with live meter distances
+    const wps = collectWaypoints();
+    const activeIds = new Set();
+
+    for (let i = 0; i < wps.length; i++) {
+      const wp = wps[i];
+      activeIds.add(wp.id);
+      const node = getWpNode(wp.id);
+
+      const dx = wp.x - _camPos.x;
+      const dz = wp.z - _camPos.z;
+      const dist = Math.hypot(dx, dz);
+
+      // Hide non-primary markers once player is standing right on top of them
+      if (!wp.primary && dist < 1.1) {
+        node.el.style.display = 'none';
+        continue;
+      }
+
+      const targetYaw = Math.atan2(dx, -dz);
+      const delta = wrapAngleRad(targetYaw - camYaw);
+      const outOfView = Math.abs(delta) > HALF_FOV_RAD;
+
+      if (outOfView && !wp.clamp) {
+        node.el.style.display = 'none';
+        continue;
+      }
+
+      const clampedDelta = Math.max(-HALF_FOV_RAD * 0.9, Math.min(HALF_FOV_RAD * 0.9, delta));
+      const pct = 50 + (clampedDelta / HALF_FOV_RAD) * 50;
+      const arrow = outOfView ? (delta > 0 ? '›' : '‹') : '';
+
+      node.el.style.display = 'inline-flex';
+      node.el.style.left = `${pct.toFixed(2)}%`;
+      node.el.style.setProperty('--wp-col', wp.color || '#38bdf8');
+      node.el.classList.toggle('primary', Boolean(wp.primary));
+      node.iconSpan.textContent = arrow ? `${arrow}${wp.icon}` : wp.icon;
+      node.distSpan.textContent = `${Math.max(1, Math.round(dist))}m`;
+    }
+
+    // Hide stale pooled nodes
+    for (const [id, node] of wpPool.entries()) {
+      if (!activeIds.has(id)) node.el.style.display = 'none';
+    }
+  };
+
+  scanDynamicTargets(performance.now());
+  rafId = requestAnimationFrame(tick);
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      bar.remove();
+      wpPool.clear();
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/SimulatorEffectsSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+
+/* ============================================================================
+ * SimulatorEffectsSystem.js
+ * Tactile Simulator Feedback & Progression Polish (Zero edits to scenes):
+ *  1. Floating Delta Popups (+75 €, -13 €, +35 XP, +5% ثقة) whenever player
+ *     stats change across ANY system in the game!
+ *  2. Cinematic Promotion / Rank-Up Banner when reaching a new Ausbildung rank
+ *  3. German End-of-Day Report ("Tagesbericht") on new day or on-demand tap
+ * ============================================================================ */
+
+let activeSummaryEl = null;
+
+function injectFxStyles() {
+  if (document.getElementById('azubi-simfx-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-simfx-styles';
+  s.textContent = `
+    .sfx-layer {
+      position: fixed; inset: 0; z-index: 9850;
+      pointer-events: none; overflow: hidden;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    }
+    .sfx-float {
+      position: absolute;
+      left: 50%;
+      top: 44%;
+      transform: translate(-50%, 0);
+      font-size: 1.05rem;
+      font-weight: 900;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid currentColor;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
+      white-space: nowrap;
+      animation: sfxFloatUp 1.35s cubic-bezier(0.2, 0.85, 0.25, 1) forwards;
+    }
+    @keyframes sfxFloatUp {
+      0%   { opacity: 0; transform: translate(-50%, 14px) scale(0.84); }
+      18%  { opacity: 1; transform: translate(-50%, -6px) scale(1.06); }
+      78%  { opacity: 1; transform: translate(-50%, -44px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -68px) scale(0.95); }
+    }
+
+    .sfx-promo {
+      position: fixed;
+      top: 22%; left: 50%; transform: translateX(-50%);
+      z-index: 9860;
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 58, 138, 0.96));
+      border: 2px solid #facc15;
+      border-radius: 18px;
+      padding: 14px 24px;
+      text-align: center;
+      color: #f8fafc;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.78), 0 0 28px rgba(250, 204, 21, 0.45);
+      pointer-events: none;
+      animation: sfxPromoIn 0.35s ease;
+    }
+    @keyframes sfxPromoIn {
+      from { opacity: 0; transform: translate(-50%, -14px) scale(0.9); }
+      to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+
+    .sfx-day-btn {
+      position: fixed;
+      left: 116px;
+      top: 198px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(74, 222, 128, 0.52);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #dcfce7;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
+    }
+    body.azubi-clean-hud .sfx-day-btn {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
+    }
+
+    .sfx-sum-bg {
+      position: fixed; inset: 0; z-index: 9745;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
+      pointer-events: auto !important;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .sfx-sum-card {
+      width: min(440px, 95vw);
+      background: linear-gradient(155deg, #0b1220 0%, #17253f 100%);
+      border: 1.5px solid rgba(74, 222, 128, 0.5);
+      border-radius: 18px;
+      padding: 15px 16px;
+      box-shadow: 0 26px 64px rgba(0, 0, 0, 0.82);
+    }
+    .sfx-kpi-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+      margin: 10px 0 12px;
+    }
+    .sfx-kpi {
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 11px; padding: 9px; text-align: center;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+export function closeDaySummaryModal() {
+  if (activeSummaryEl) {
+    activeSummaryEl.remove();
+    activeSummaryEl = null;
+  }
+}
+
+export function openDaySummaryModal({ titleAr = '📊 ملخص يومك في ألمانيا (Tagesbericht)' } = {}) {
+  closeDaySummaryModal();
+  injectFxStyles();
+
+  const career = ausbildungSystem.ensure();
+  const rank = ausbildungSystem.getRankInfo();
+  const today = Number(gameState.state.time?.day) || 1;
+  const txs = (career.transactions || []).filter((t) => t.day === today);
+  const earned = Math.round(txs.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0) * 100) / 100;
+  const spent = Math.round(Math.abs(txs.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0)) * 100) / 100;
+  const net = Math.round((earned - spent) * 100) / 100;
+  const money = Number(gameState.state.player?.money || 0).toFixed(2).replace('.00', '');
+  const meta = gameState.state.meta || {};
+
+  const bg = document.createElement('div');
+  bg.className = 'sfx-sum-bg';
+  bg.addEventListener('pointerdown', (e) => e.stopPropagation());
+  bg.addEventListener('click', (e) => {
+    if (e.target === bg) closeDaySummaryModal();
+  });
+
+  const card = document.createElement('div');
+  card.className = 'sfx-sum-card';
+  card.dir = 'rtl';
+  card.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
+      <div>
+        <strong style="font-size:0.92rem; color:#4ade80;">${titleAr}</strong>
+        <div style="font-size:0.69rem; color:#94a3b8;">${timeSystem.getFormattedDate()} · ${rank.titleAr}</div>
+      </div>
+      <button type="button" id="sfx-sum-x" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+    </div>
+
+    <div class="sfx-kpi-grid">
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#4ade80; direction:ltr;">+${earned} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">أرباح اليوم</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#f87171; direction:ltr;">-${spent} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">مصاريف اليوم</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#38bdf8;">${rank.xp} XP</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">الخبرة (ثقة: ${rank.trust}%)</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#fde047; direction:ltr;">${money} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">الرصيد الحالي (صافي اليوم: ${net >= 0 ? '+' : ''}${net}€)</div>
+      </div>
+    </div>
+
+    <div style="background:rgba(15,23,42,0.8); border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.73rem; color:#cbd5e1; margin-bottom:11px; line-height:1.5;">
+      🔧 صيانات PC منجزة: <strong>${Number(meta.pcRepairsDone) || 0}</strong> ·
+      🌐 عقود شبكات: <strong>${Number(meta.netContractsDone) || 0}</strong> ·
+      🚗 مشاوير قيادة: <strong>${Number(meta.driveTripsDone) || 0}</strong>
+    </div>
+
+    <button type="button" id="sfx-sum-ok" style="width:100%; border:none; border-radius:11px; padding:10px; font-weight:900; font-size:0.82rem; cursor:pointer; background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">
+      🚀 متابعة رحلة الأوسبيلدونغ
+    </button>
+  `;
+
+  card.querySelector('#sfx-sum-x')?.addEventListener('click', closeDaySummaryModal);
+  card.querySelector('#sfx-sum-ok')?.addEventListener('click', closeDaySummaryModal);
+
+  bg.appendChild(card);
+  document.body.appendChild(bg);
+  activeSummaryEl = bg;
+}
+
+export function attachSimulatorEffects(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene) return { dispose() {} };
+  injectFxStyles();
+
+  const layer = document.createElement('div');
+  layer.className = 'sfx-layer';
+  document.body.appendChild(layer);
+
+  let prevMoney = Number(gameState.state.player?.money ?? 0);
+  let prevXp = Number(gameState.state.career?.xp ?? 0);
+  let prevTrust = Number(gameState.state.career?.trust ?? 50);
+  let prevRankTitle = ausbildungSystem.getRankInfo().titleAr;
+
+  const spawnFloat = (text, color, offsetY = 0) => {
+    const el = document.createElement('div');
+    el.className = 'sfx-float';
+    el.style.color = color;
+    el.style.top = `calc(44% + ${offsetY}px)`;
+    el.textContent = text;
+    layer.appendChild(el);
+    setTimeout(() => el.remove(), 1400);
+  };
+
+  const showPromoBanner = (newTitle) => {
+    const b = document.createElement('div');
+    b.className = 'sfx-promo';
+    b.dir = 'rtl';
+    b.innerHTML = `
+      <div style="font-size:0.76rem; color:#fde047; font-weight:800;">🎉 ترقية جديدة في مسارك المهني!</div>
+      <div style="font-size:1.1rem; font-weight:900; margin-top:4px;">${newTitle}</div>
+    `;
+    document.body.appendChild(b);
+    setTimeout(() => b.remove(), 3400);
+  };
+
+  const onRefresh = () => {
+    const curMoney = Number(gameState.state.player?.money ?? prevMoney);
+    const curXp = Number(gameState.state.career?.xp ?? prevXp);
+    const curTrust = Number(gameState.state.career?.trust ?? prevTrust);
+
+    const dMoney = Math.round((curMoney - prevMoney) * 100) / 100;
+    const dXp = Math.round(curXp - prevXp);
+    const dTrust = Math.round(curTrust - prevTrust);
+
+    let stack = 0;
+    if (Math.abs(dMoney) >= 0.2) {
+      spawnFloat(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, dMoney > 0 ? '#4ade80' : '#f87171', stack);
+      stack += 32;
+    }
+    if (dXp > 0) {
+      spawnFloat(`+${dXp} XP`, '#38bdf8', stack);
+      stack += 32;
+    }
+    if (dTrust !== 0) {
+      spawnFloat(dTrust > 0 ? `+${dTrust}% ثقة` : `${dTrust}% ثقة`, dTrust > 0 ? '#fbbf24' : '#f87171', stack);
+    }
+
+    prevMoney = curMoney;
+    prevXp = curXp;
+    prevTrust = curTrust;
+
+    const curTitle = ausbildungSystem.getRankInfo().titleAr;
+    if (curTitle && curTitle !== prevRankTitle) {
+      prevRankTitle = curTitle;
+      showPromoBanner(curTitle);
+    }
+  };
+
+  const unsubHud = eventBus.on('hud:refresh', onRefresh);
+  const unsubNewDay = eventBus.on('time:newDay', () => {
+    if (preset === 'interior') {
+      setTimeout(() => openDaySummaryModal({ titleAr: '☀️ صباح يوم جديد — ملخص تقدّمك' }), 1400);
+    }
+  });
+
+  let dayBtn = null;
+  if (preset === 'interior') {
+    const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+    dayBtn = document.createElement('button');
+    dayBtn.type = 'button';
+    dayBtn.className = 'sfx-day-btn';
+    dayBtn.dir = 'rtl';
+    dayBtn.textContent = '📊 ملخص اليوم';
+    dayBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    dayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDaySummaryModal();
+    });
+    hostParent.appendChild(dayBtn);
+  }
+
+  return {
+    dispose() {
+      unsubHud?.();
+      unsubNewDay?.();
+      closeDaySummaryModal();
+      dayBtn?.remove();
+      layer.remove();
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/SmartThermalOptimizer.js ===
+==========================================
+import * as THREE from 'three';
+import { eventBus } from '../core/EventBus.js';
+
+/* ============================================================================
+ * SmartThermalOptimizer.js
+ * Zero-risk mobile thermal reducer (keeps full FPS, resolution & PostFX intact):
+ *  1. Disables expensive WebView GPU backdrop-filter blur readbacks over WebGL
+ *  2. Throttles redundant 120Hz shadow-map passes safely via Three.js native
+ *     shadowMap.autoUpdate/needsUpdate (ZERO monkey-patching of renderer.render!)
+ *  3. Freezes background shadow redraws automatically while full-screen benches,
+ *     modals, or the 3D driving overlay are open (and when app is backgrounded)
+ *  4. Trims invisible shadow casters (tiny <22cm props, transparent glass/beams)
+ *     and caps excessive texture anisotropy for Mali/Dimensity mobile GPUs
+ *  5. Restores every modified flag cleanly on dispose()
+ * ============================================================================ */
+
+const _box = new THREE.Box3();
+const _size = new THREE.Vector3();
+
+const FULLSCREEN_MODAL_SELECTORS = [
+  '.pcb-backdrop',
+  '.spb-backdrop',
+  '.mw-backdrop',
+  '.mb-backdrop',
+  '.kc-backdrop',
+  '.rd-backdrop',
+  '.vd-drive-root',
+  '.vd-modal-bg',
+  '.sfx-sum-bg'
+];
+
+function injectNoBlurStyle() {
+  if (document.getElementById('azubi-thermal-noblur')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-thermal-noblur';
+  s.textContent = `
+    /* Removes costly Android WebView GPU blur readbacks over live 3D canvas
+       without changing button positions, visibility, or layout. */
+    *, *::before, *::after {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+function isKnownModalCoveringScene() {
+  for (let i = 0; i < FULLSCREEN_MODAL_SELECTORS.length; i++) {
+    if (document.querySelector(FULLSCREEN_MODAL_SELECTORS[i])) return true;
+  }
+  return false;
+}
+
+export function attachSmartThermalOptimizer(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene) return { dispose() {} };
+
+  injectNoBlurStyle();
+
+  let disposed = false;
+  const savedShadowCasters = [];
+  const savedTexAniso = [];
+
+  /* ---- 1. Safe Micro-Mesh Shadow Culling & Texture Anisotropy Cap ---- */
+
+  const optimizeSceneOnce = () => {
+    if (disposed) return;
+    const seenTex = new Set();
+
+    scene.traverse((obj) => {
+      if (!obj || !obj.isMesh || !obj.geometry) return;
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+      // Cap high anisotropy on mobile GPUs (huge thermal relief, virtually identical visuals)
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m) continue;
+        const texSlots = [m.map, m.normalMap, m.roughnessMap, m.bumpMap];
+        for (let t = 0; t < texSlots.length; t++) {
+          const tex = texSlots[t];
+          if (!tex || seenTex.has(tex)) continue;
+          seenTex.add(tex);
+          const cap = t === 0 ? 2 : 1; // Keep crisp 2x on color maps, 1x on normal/roughness
+          if (typeof tex.anisotropy === 'number' && tex.anisotropy > cap) {
+            savedTexAniso.push({ tex, prev: tex.anisotropy });
+            tex.anisotropy = cap;
+            tex.needsUpdate = true;
+          }
+        }
+      }
+
+      // Trim shadow casting ONLY on meshes whose shadow is invisible or invalid
+      if (!obj.castShadow) return;
+      const firstMat = mats[0];
+      const isNonShadowMat = Boolean(
+        firstMat &&
+          (firstMat.isMeshBasicMaterial ||
+            firstMat.isShaderMaterial ||
+            (firstMat.transparent && (firstMat.opacity ?? 1) < 0.75))
+      );
+
+      let isTinyProp = false;
+      if (!isNonShadowMat) {
+        try {
+          obj.updateWorldMatrix(true, false);
+          _box.setFromObject(obj);
+          _box.getSize(_size);
+          const maxDim = Math.max(_size.x, _size.y, _size.z);
+          if (Number.isFinite(maxDim) && maxDim > 0 && maxDim < 0.22) {
+            isTinyProp = true;
+          }
+        } catch {
+          // Ignore exotic geometries
+        }
+      }
+
+      if (isNonShadowMat || isTinyProp) {
+        savedShadowCasters.push({ obj, prev: true });
+        obj.castShadow = false;
+      }
+    });
+  };
+
+  // Run once immediately and once after delayed add-ons settle
+  optimizeSceneOnce();
+  const settleTimer = setTimeout(optimizeSceneOnce, 450);
+
+  /* ---- 2. Safe Native Shadow Map Refresh Throttling (No Render Hook!) ---- */
+
+  const hasShadows = Boolean(renderer && renderer.shadowMap && renderer.shadowMap.enabled);
+  const origAutoUpdate = hasShadows ? renderer.shadowMap.autoUpdate : true;
+  let shadowTimer = null;
+
+  const requestShadowRefresh = () => {
+    if (disposed || !hasShadows || document.hidden) return;
+    if (isKnownModalCoveringScene()) return;
+    renderer.shadowMap.needsUpdate = true;
+  };
+
+  if (hasShadows) {
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
+
+    // Refresh shadow map smoothly without recalculating it 120 times/sec:
+    // Apartment ~6.5Hz, EDEKA/Office ~12Hz, Street ~15Hz (87-94% fewer shadow passes!)
+    const intervalMs =
+      preset === 'interior' ? 150 :
+      preset === 'street' ? 65 :
+      85;
+
+    shadowTimer = setInterval(requestShadowRefresh, intervalMs);
+  }
+
+  // Trigger instant shadow refresh whenever player interacts, equips decor, or returns to app
+  const unsubHud = eventBus.on('hud:refresh', requestShadowRefresh);
+  const unsubReticle = eventBus.on('reticle:mode', requestShadowRefresh);
+  const onVisChange = () => {
+    if (!document.hidden) requestShadowRefresh();
+  };
+  document.addEventListener('visibilitychange', onVisChange);
+
+  return {
+    requestShadowRefresh,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(settleTimer);
+      if (shadowTimer) {
+        clearInterval(shadowTimer);
+        shadowTimer = null;
+      }
+      unsubHud?.();
+      unsubReticle?.();
+      document.removeEventListener('visibilitychange', onVisChange);
+
+      if (hasShadows && renderer && renderer.shadowMap) {
+        renderer.shadowMap.autoUpdate = origAutoUpdate;
+        renderer.shadowMap.needsUpdate = true;
+      }
+
+      for (let i = 0; i < savedShadowCasters.length; i++) {
+        const s = savedShadowCasters[i];
+        if (s.obj) s.obj.castShadow = s.prev;
+      }
+      savedShadowCasters.length = 0;
+
+      for (let i = 0; i < savedTexAniso.length; i++) {
+        const t = savedTexAniso[i];
+        if (t.tex) {
+          t.tex.anisotropy = t.prev;
+          t.tex.needsUpdate = true;
+        }
+      }
+      savedTexAniso.length = 0;
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/TimeSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+
+const BEAT_MS = 100;
+
+class TimeSystem {
+  constructor() {
+    this._timer = null;
+    this._tickMs = 1000;
+    this._acc = 0;
+    this._last = performance.now();
+    this.start();
+  }
+
+  start() {
+    if (this._timer) return;
+    this._last = performance.now();
+    this._timer = setInterval(() => this._beat(), BEAT_MS);
+  }
+
+  stop() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
+  // الوقت بيمشي أثناء أي مشهد لعب: الشقة، الدرج، الشارع، الباص، أو الشركة/المدرسة
+  _gameplayActive() {
+    return Boolean(
+      document.getElementById('hud-interact-btn') ||
+      document.querySelector('.gs-root') ||
+      document.querySelector('.st-root') ||
+      document.querySelector('.wi-root')
+    );
+  }
+
+  _beat() {
+    const now = performance.now();
+    const dt = Math.min((now - this._last) / 1000, 1);
+    this._last = now;
+
+    if (!this._gameplayActive()) return;
+    if (gameState.state.meta?.paused) return;
+
+    const speed = Number(gameState.state.meta?.timeSpeed) || 1;
+    this._acc += dt * speed;
+    const mins = Math.floor(this._acc);
+    if (mins >= 1) {
+      this._acc -= mins;
+      this.advanceMinutes(mins);
+    }
+  }
+
+  _normalize(t) {
+    if (!t) return null;
+    const hasHour = Number.isFinite(Number(t.hour)) && t.hour !== null && t.hour !== undefined;
+    const hasMin = Number.isFinite(Number(t.minute)) && t.minute !== null && t.minute !== undefined;
+    if (!hasHour || !hasMin) {
+      const total = Number.isFinite(Number(t.minutes)) ? Number(t.minutes) : 480;
+      const w = ((Math.floor(total) % 1440) + 1440) % 1440;
+      t.hour = Math.floor(w / 60);
+      t.minute = w % 60;
+    }
+    return t;
+  }
+
+  advanceMinutes(mins) {
+    const t = this._normalize(gameState.state.time);
+    if (!t) return;
+
+    const add = Number.isFinite(mins) ? Math.floor(mins) : 0;
+    const total = (Number(t.hour) || 0) * 60 + (Number(t.minute) || 0) + add;
+
+    const prevDay = Number(t.day) || 1;
+    const dayRoll = Math.floor(total / 1440);
+    const wrapped = ((total % 1440) + 1440) % 1440;
+
+    t.day = prevDay + dayRoll;
+    t.hour = Math.floor(wrapped / 60);
+    t.minute = wrapped % 60;
+    t.minutes = wrapped;
+
+    eventBus.emit('time:tick', { day: t.day, hour: t.hour, minute: t.minute });
+    if (dayRoll > 0) {
+      eventBus.emit('time:newDay', { prevDay, day: t.day, dayRoll });
+    }
+  }
+
+  advanceHours(hours) {
+    const h = Number(hours);
+    if (!Number.isFinite(h) || h <= 0) return;
+    this.advanceMinutes(Math.round(h * 60));
+  }
+
+  getNormalizedDayTime() {
+    this.start();
+    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
+    const h = Number(t.hour) || 0;
+    const m = Number(t.minute) || 0;
+    return ((((h * 60 + m) % 1440) + 1440) % 1440) / 1440;
+  }
+
+  getFormattedTime() {
+    this.start();
+    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
+    const hh = String(Math.max(0, Math.min(23, Math.floor(Number(t.hour) || 0)))).padStart(2, '0');
+    const mm = String(Math.max(0, Math.min(59, Math.floor(Number(t.minute) || 0)))).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  _currentDate(dayOverride = null) {
+    const t = gameState.state.time || {};
+    const y = Number(t.year) || 2026;
+    const mo = Number(t.month) || 9;
+    const d = Number.isFinite(dayOverride) ? dayOverride : (Number(t.day) || 1);
+    return new Date(Date.UTC(y, mo - 1, d));
+  }
+
+  getFormattedDate(dayOverride = null) {
+    const cur = this._currentDate(dayOverride);
+    const dd = String(cur.getUTCDate()).padStart(2, '0');
+    const mo = String(cur.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = cur.getUTCFullYear();
+    return `${dd}.${mo}.${yyyy}`;
+  }
+
+  // 0 = الأحد ... 6 = السبت
+  getDayOfWeek(dayOverride = null) {
+    return this._currentDate(dayOverride).getUTCDay();
+  }
+}
+
+export const timeSystem = new TimeSystem();
+

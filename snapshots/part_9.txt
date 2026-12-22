@@ -181,35 +181,6 @@ const app = new App();
 app.init();
 
 ==========================================
-=== FILE: src/Tuning.js ===
-==========================================
-// إعدادات مركزية لكل الميزات الجديدة
-export const TUNING = {
-  hands: {
-    visible: true,
-    rightPos: { x: 0.26, y: -0.21, z: -0.38 },
-    leftPos:  { x: -0.26, y: -0.21, z: -0.38 },
-    rightRot: { x: -0.30, y: -0.15, z: 0.0 },
-    leftRot:  { x: -0.30, y: 0.15, z: 0.0 },
-    bobAmp: 0.014,
-    bobSpeed: 9.5,
-    scale: 1.0,
-    skinColor: '#e5b899',
-    skinRoughness: 0.62,
-    sleeveColor: '#1f2937',
-    sleeveCuff: '#0f172a',
-    shadow: false,
-  },
-  inventory: {
-    panelWidth: '270px',
-    startingItems: ['phone', 'keys', 'wallet', 'ticket'],
-  },
-  heldItems: {
-    anchorOffset: { x: 0, y: -0.02, z: -0.16 },
-  },
-};
-
-==========================================
 === FILE: src/player/FPSHandsModule.js ===
 ==========================================
 import * as THREE from 'three';
@@ -519,6 +490,413 @@ export class FPSHandsModule {
     this.cuffMat?.dispose();
   }
 }
+
+==========================================
+=== FILE: src/player/HeldItems.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+
+function stdMat(color, opts = {}) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness: opts.roughness ?? 0.6,
+    metalness: opts.metalness ?? 0.05,
+  });
+}
+
+export function createCup() {
+  const g = new THREE.Group();
+  const cup = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.026, 0.085, 16),
+    stdMat('#f8fafc', { roughness: 0.35 })
+  );
+  cup.position.y = 0.042;
+  const lid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.034, 0.034, 0.012, 16),
+    stdMat('#1f2937', { roughness: 0.4 })
+  );
+  lid.position.y = 0.09;
+  const sleeve = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.03, 0.03, 0.032, 16),
+    stdMat('#92400e', { roughness: 0.85 })
+  );
+  sleeve.position.y = 0.042;
+  g.add(cup, lid, sleeve);
+  return g;
+}
+
+export function createPhone() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new RoundedBoxGeometry(0.068, 0.14, 0.008, 2, 0.004),
+    stdMat('#0f172a', { roughness: 0.3, metalness: 0.5 })
+  );
+  body.rotation.x = -0.55;
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.06, 0.13),
+    new THREE.MeshBasicMaterial({ color: '#38bdf8' })
+  );
+  screen.position.set(0, 0, 0.005);
+  body.add(screen);
+  g.add(body);
+  return g;
+}
+
+export function createKeys() {
+  const g = new THREE.Group();
+  const mat = stdMat('#cbd5e1', { metalness: 0.85, roughness: 0.35 });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0028, 8, 14), mat);
+  ring.position.y = 0.008;
+  g.add(ring);
+  for (let i = 0; i < 3; i++) {
+    const key = new THREE.Mesh(new RoundedBoxGeometry(0.007, 0.055, 0.002, 2, 0.0005), mat);
+    key.position.set(-0.006 + i * 0.006, -0.02, 0);
+    key.rotation.z = 0.25 - i * 0.25;
+    g.add(key);
+  }
+  return g;
+}
+
+export function createWallet() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new RoundedBoxGeometry(0.09, 0.06, 0.02, 2, 0.006),
+    stdMat('#78350f', { roughness: 0.85 })
+  );
+  g.add(body);
+  return g;
+}
+
+export function createTicket() {
+  const g = new THREE.Group();
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 160;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 256, 160);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('DEUTSCHLAND', 18, 42);
+  ctx.fillText('TICKET', 18, 68);
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 14px monospace';
+  ctx.fillText('AZUBI · 2026', 18, 100);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, 130, 256, 30);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const card = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.085, 0.053),
+    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
+  );
+  card.rotation.x = -0.55;
+  g.add(card);
+  return g;
+}
+
+export function createBottle() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.026, 0.026, 0.15, 16),
+    stdMat('#38bdf8', { roughness: 0.25, metalness: 0.2 })
+  );
+  body.position.y = 0.075;
+  const cap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.013, 0.013, 0.018, 12),
+    stdMat('#0f172a', { roughness: 0.4 })
+  );
+  cap.position.y = 0.16;
+  g.add(body, cap);
+  return g;
+}
+
+export function createBag() {
+  const g = new THREE.Group();
+  const bag = new THREE.Mesh(
+    new RoundedBoxGeometry(0.13, 0.17, 0.06, 2, 0.014),
+    stdMat('#e5e7eb', { roughness: 0.88 })
+  );
+  bag.position.y = 0.085;
+  g.add(bag);
+  [-0.045, 0.045].forEach((x) => {
+    const h = new THREE.Mesh(
+      new THREE.TorusGeometry(0.032, 0.003, 6, 12, Math.PI),
+      stdMat('#e5e7eb', { roughness: 0.9 })
+    );
+    h.position.set(x, 0.175, 0);
+    g.add(h);
+  });
+  return g;
+}
+
+export function createBerichtsheft() {
+  const g = new THREE.Group();
+  const book = new THREE.Mesh(
+    new RoundedBoxGeometry(0.09, 0.13, 0.018, 2, 0.004),
+    stdMat('#b91c1c', { roughness: 0.7 })
+  );
+  book.rotation.x = -0.55;
+  const label = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.06, 0.02),
+    new THREE.MeshBasicMaterial({ color: '#f8fafc' })
+  );
+  label.position.set(0, 0.03, 0.01);
+  book.add(label);
+  g.add(book);
+  return g;
+}
+
+export const HELD_ITEMS = {
+  cup: createCup,
+  phone: createPhone,
+  keys: createKeys,
+  wallet: createWallet,
+  ticket: createTicket,
+  bottle: createBottle,
+  bag: createBag,
+  bericht: createBerichtsheft,
+};
+
+export function createHeldItem(id) {
+  const factory = HELD_ITEMS[id];
+  if (!factory) return null;
+  const mesh = factory();
+  mesh.userData.heldId = id;
+  return mesh;
+}
+
+==========================================
+=== FILE: src/player/InventoryModule.js ===
+==========================================
+import { eventBus } from '../core/EventBus.js';
+import { gameState } from '../core/GameState.js';
+import { TUNING } from '../Tuning.js';
+
+export const INVENTORY_ITEMS = {
+  phone:   { id: 'phone',   name: 'هاتف',              nameDe: 'Handy',             icon: '📱' },
+  wallet:  { id: 'wallet',  name: 'محفظة',             nameDe: 'Geldbörse',         icon: '👛' },
+  keys:    { id: 'keys',    name: 'مفاتيح',             nameDe: 'Schlüssel',         icon: '🔑' },
+  ticket:  { id: 'ticket',  name: 'تذكرة Deutschland', nameDe: 'Deutschlandticket', icon: '🎫' },
+  bericht: { id: 'bericht', name: 'دفتر Berichtsheft', nameDe: 'Berichtsheft',      icon: '📓' },
+  cup:     { id: 'cup',     name: 'كاسة قهوة',         nameDe: 'Kaffeebecher',      icon: '☕' },
+  bottle:  { id: 'bottle',  name: 'قنينة ماء',         nameDe: 'Wasserflasche',     icon: '💧' },
+  bag:     { id: 'bag',     name: 'كيس تسوق',          nameDe: 'Einkaufstüte',      icon: '🛍️' },
+};
+
+class InventoryModule {
+  constructor() {
+    this._mounted = false;
+    this._panelOpen = false;
+  }
+
+  _getList() {
+    if (!gameState.state.player.inventory) {
+      gameState.state.player.inventory = [];
+    }
+    return gameState.state.player.inventory;
+  }
+
+  add(id, qty = 1) {
+    const meta = INVENTORY_ITEMS[id] || { id, name: id, nameDe: id, icon: '📦' };
+    const list = this._getList();
+    const existing = list.find((it) => it.id === id);
+    if (existing) existing.qty += qty;
+    else list.push({ ...meta, qty });
+    this._refreshUI();
+    return true;
+  }
+
+  remove(id, qty = 1) {
+    const list = this._getList();
+    const idx = list.findIndex((it) => it.id === id);
+    if (idx === -1) return false;
+    list[idx].qty -= qty;
+    if (list[idx].qty <= 0) list.splice(idx, 1);
+    this._refreshUI();
+    return true;
+  }
+
+  has(id) { return this._getList().some((it) => it.id === id); }
+  get(id) { return this._getList().find((it) => it.id === id) || null; }
+  list()  { return [...this._getList()]; }
+
+  clear() {
+    gameState.state.player.inventory = [];
+    this._refreshUI();
+  }
+
+  ensureMounted() {
+    if (this._mounted) return;
+    this._mounted = true;
+    this._injectStyles();
+    this._createDOM();
+
+    // Seed starting items if inventory is empty
+    if (this._getList().length === 0) {
+      (TUNING.inventory.startingItems || []).forEach((id) => this.add(id));
+    }
+    this._refreshUI();
+  }
+
+  _injectStyles() {
+    if (document.getElementById('fps-inventory-styles')) return;
+    const s = document.createElement('style');
+    s.id = 'fps-inventory-styles';
+    s.textContent = `
+      #fps-inv-btn {
+        position: fixed;
+        bottom: 24px; right: 20px;
+        width: 46px; height: 46px;
+        border-radius: 50%;
+        background: rgba(15, 23, 42, 0.88);
+        border: 1.5px solid rgba(148, 163, 184, 0.45);
+        color: #f8fafc;
+        font-size: 1.2rem;
+        display: flex; align-items: center; justify-content: center;
+        cursor: pointer;
+        z-index: 9000;
+        pointer-events: auto;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+        transition: transform 0.15s ease;
+        user-select: none;
+        font-family: system-ui, sans-serif;
+      }
+      #fps-inv-btn:active { transform: scale(0.92); }
+      #fps-inv-btn .count {
+        position: absolute; top: -4px; right: -4px;
+        min-width: 18px; height: 18px;
+        padding: 0 4px;
+        border-radius: 999px;
+        background: #38bdf8; color: #020617;
+        font-size: 0.68rem; font-weight: 900;
+        display: flex; align-items: center; justify-content: center;
+        border: 1.5px solid #0f172a;
+      }
+      #fps-inv-panel {
+        position: fixed;
+        bottom: 82px; right: 20px;
+        width: ${TUNING.inventory.panelWidth || '270px'};
+        max-height: 55vh; overflow-y: auto;
+        background: linear-gradient(155deg, rgba(15, 23, 42, 0.96), rgba(2, 6, 23, 0.96));
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        border-radius: 16px;
+        padding: 12px;
+        color: #f8fafc;
+        z-index: 9000;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+        backdrop-filter: blur(10px);
+        display: none;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        direction: rtl;
+      }
+      #fps-inv-panel.open { display: block; }
+      #fps-inv-panel .inv-title {
+        font-size: 0.84rem; font-weight: 800;
+        margin-bottom: 10px; color: #7dd3fc;
+        display: flex; align-items: center; justify-content: space-between;
+      }
+      #fps-inv-panel .inv-close {
+        background: none; border: none; color: #94a3b8;
+        font-size: 1rem; cursor: pointer; padding: 0 4px;
+      }
+      #fps-inv-panel .inv-grid {
+        display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+      }
+      #fps-inv-panel .inv-item {
+        background: rgba(30, 41, 59, 0.7);
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        border-radius: 10px;
+        padding: 8px 10px;
+        display: flex; align-items: center; gap: 8px;
+        font-size: 0.8rem; cursor: pointer;
+        transition: background 0.15s ease;
+      }
+      #fps-inv-panel .inv-item:hover {
+        background: rgba(56, 189, 248, 0.18);
+        border-color: rgba(56, 189, 248, 0.45);
+      }
+      #fps-inv-panel .inv-item.selected {
+        background: rgba(56, 189, 248, 0.28);
+        border-color: #38bdf8;
+      }
+      #fps-inv-panel .inv-item .icon { font-size: 1.15rem; }
+      #fps-inv-panel .inv-item .lbl { flex: 1; font-weight: 700; }
+      #fps-inv-panel .inv-item .qty { color: #7dd3fc; font-weight: 800; font-size: 0.72rem; }
+      #fps-inv-panel .inv-empty {
+        font-size: 0.78rem; color: #94a3b8; text-align: center; padding: 10px 0;
+      }
+    `;
+    document.head.appendChild(s);
+  }
+
+  _createDOM() {
+    if (document.getElementById('fps-inv-btn')) return;
+
+    const btn = document.createElement('button');
+    btn.id = 'fps-inv-btn';
+    btn.type = 'button';
+    btn.title = 'الحقيبة';
+    btn.innerHTML = `<span>🎒</span><span class="count" id="fps-inv-count">0</span>`;
+    document.body.appendChild(btn);
+
+    const panel = document.createElement('div');
+    panel.id = 'fps-inv-panel';
+    panel.innerHTML = `
+      <div class="inv-title">
+        <span>🎒 الحقيبة</span>
+        <button class="inv-close" id="fps-inv-close">✕</button>
+      </div>
+      <div class="inv-grid" id="fps-inv-grid"></div>
+    `;
+    document.body.appendChild(panel);
+
+    btn.addEventListener('click', () => {
+      this._panelOpen = !this._panelOpen;
+      panel.classList.toggle('open', this._panelOpen);
+      if (this._panelOpen) this._refreshUI();
+    });
+    panel.querySelector('#fps-inv-close').addEventListener('click', () => {
+      this._panelOpen = false;
+      panel.classList.remove('open');
+    });
+  }
+
+  _refreshUI() {
+    const btnCount = document.getElementById('fps-inv-count');
+    const grid = document.getElementById('fps-inv-grid');
+    const list = this._getList();
+    const total = list.reduce((s, it) => s + (it.qty || 0), 0);
+
+    if (btnCount) {
+      btnCount.textContent = String(total);
+      btnCount.style.display = total > 0 ? 'flex' : 'none';
+    }
+    if (!grid) return;
+    if (list.length === 0) {
+      grid.innerHTML = `<div class="inv-empty">الحقيبة فارغة</div>`;
+      return;
+    }
+    grid.innerHTML = list.map((it) => `
+      <div class="inv-item" data-id="${it.id}">
+        <span class="icon">${it.icon || '📦'}</span>
+        <span class="lbl">${it.name || it.id}</span>
+        <span class="qty">×${it.qty}</span>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('.inv-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.dataset.id;
+        eventBus.emit('inventory:itemClicked', { id });
+        grid.querySelectorAll('.inv-item').forEach((e) => e.classList.remove('selected'));
+        el.classList.add('selected');
+      });
+    });
+  }
+}
+
+export const inventory = new InventoryModule();
 
 ==========================================
 === FILE: src/scenes/BedroomScene.js ===
@@ -1392,819 +1770,5 @@ export class BedroomScene {
   dispose() {
     this.destroy();
   }
-}
-
-==========================================
-=== FILE: src/ui/MainMenu.js ===
-==========================================
-import { i18n } from '../systems/I18nSystem.js';
-import { saveSystem } from '../systems/SaveSystem.js';
-import { eventBus } from '../core/EventBus.js';
-
-export class MainMenu {
-  constructor(container) {
-    this.container = container;
-    this._mode = 'main'; // 'main' | 'load'
-    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
-  }
-
-  async render() {
-    if (this._mode === 'load') {
-      await this._renderLoadMenu();
-      return;
-    }
-
-    const hasSave = await saveSystem.hasAnySave();
-    const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
-
-    this.container.innerHTML = `
-      <div class="screen overlay-bg">
-        <div class="card">
-          <h1 class="title">${i18n.t('app.title')}</h1>
-          <p class="subtitle">${i18n.t('app.subtitle')}</p>
-          <div class="btn-stack">
-            ${
-              hasSave
-                ? `<button class="btn btn-primary" id="btn-continue">${i18n.t('menu.continue')}</button>`
-                : ''
-            }
-            <button class="btn ${hasSave ? '' : 'btn-primary'}" id="btn-new">${i18n.t('menu.newGame')}</button>
-            <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
-            <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
-          </div>
-          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
-        </div>
-      </div>
-    `;
-
-    const continueBtn = this.container.querySelector('#btn-continue');
-    if (continueBtn) {
-      continueBtn.addEventListener('click', async () => {
-        let slotNum =
-          typeof latestSlot === 'object' && latestSlot !== null
-            ? latestSlot.slot
-            : latestSlot;
-
-        if (slotNum === null || slotNum === undefined) {
-          const slots = await saveSystem.listSlots();
-          const firstValid = slots.find((s) => !s.empty);
-          slotNum = firstValid ? firstValid.slot : 1;
-        }
-
-        await this._loadAndStart(slotNum);
-      });
-    }
-
-    this.container.querySelector('#btn-new').addEventListener('click', () => {
-      eventBus.emit('ui:navigate', { screen: 'creation' });
-    });
-
-    this.container.querySelector('#btn-load').addEventListener('click', () => {
-      this._mode = 'load';
-      this.render();
-    });
-
-    this.container.querySelector('#btn-settings').addEventListener('click', () => {
-      eventBus.emit('ui:navigate', { screen: 'settings', returnTo: 'menu' });
-    });
-  }
-
-  _showError(message) {
-    const el = this.container.querySelector('#menu-error');
-    if (!el) return;
-    el.style.display = 'block';
-    el.textContent = String(message);
-  }
-
-  async _loadAndStart(slot) {
-    try {
-      const ok = await saveSystem.load(slot);
-      if (ok === false) {
-        this._showError(
-          `Load failed (slot ${slot}). Save is empty or incompatible. Start a new game and save again.`
-        );
-        return;
-      }
-      eventBus.emit('ui:navigate', { screen: 'gameplay' });
-    } catch (err) {
-      console.error('[MainMenu] load/navigate error:', err);
-      this._showError(`Error: ${err && err.message ? err.message : err}`);
-    }
-  }
-
-  async _renderLoadMenu() {
-    const slots = await saveSystem.listSlots();
-
-    const slotsHtml = slots
-      .map((s) => {
-        if (s.empty) {
-          return `
-            <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
-              <div>
-                <strong>${i18n.t('menu.slot', { slot: s.slot })}</strong>
-                <div style="font-size: 0.82rem; color: var(--text-muted);">${i18n.t('menu.emptySlot')}</div>
-              </div>
-            </div>
-          `;
-        }
-        return `
-          <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
-            <div>
-              <strong>${s.playerName}</strong>
-              <div style="font-size: 0.8rem; color: var(--text-muted);">
-                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
-              </div>
-            </div>
-            <div class="row">
-              <button class="btn btn-primary btn-sm" data-load="${s.slot}">${i18n.t('menu.continue')}</button>
-              <button class="btn btn-danger btn-sm" data-del="${s.slot}">${i18n.t('menu.delete')}</button>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-
-    this.container.innerHTML = `
-      <div class="screen overlay-bg">
-        <div class="card">
-          <h2 class="title">${i18n.t('menu.loadGame')}</h2>
-          <div style="margin: 14px 0 18px;">${slotsHtml}</div>
-          <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
-          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
-        </div>
-      </div>
-    `;
-
-    this.container.querySelectorAll('[data-load]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const slot = Number(btn.getAttribute('data-load'));
-        await this._loadAndStart(slot);
-      });
-    });
-
-    this.container.querySelectorAll('[data-del]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const slot = Number(btn.getAttribute('data-del'));
-        await saveSystem.delete(slot);
-        this.render();
-      });
-    });
-
-    this.container.querySelector('#btn-back').addEventListener('click', () => {
-      this._mode = 'main';
-      this.render();
-    });
-  }
-
-  destroy() {
-    if (this._unsubLang) this._unsubLang();
-    this.container.innerHTML = '';
-  }
-}
-
-==========================================
-=== FILE: src/ui/HUD.js ===
-==========================================
-import { i18n } from '../systems/I18nSystem.js';
-import { gameState } from '../core/GameState.js';
-import { timeSystem } from '../systems/TimeSystem.js';
-import { saveSystem } from '../systems/SaveSystem.js';
-import { eventBus } from '../core/EventBus.js';
-import { LaptopUI } from './LaptopUI.js';
-
-export class HUD {
-  constructor(container) {
-    this.container = container;
-    this._toastTimer = null;
-    this._keys = { w: false, a: false, s: false, d: false };
-    this._joyActive = false;
-    this._joyPointerId = null;
-    this._currentTarget = null;
-    this._laptop = new LaptopUI();
-
-    this._unsubTime = eventBus.on('time:tick', () => this._updateClock());
-    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
-    this._unsubInteract = eventBus.on('interaction:available', (target) => {
-      this._updateInteractButton(target);
-    });
-    this._unsubToast = eventBus.on('ui:toast', (msg) => this._showToast(msg));
-    this._unsubLaptopOpen = eventBus.on('laptop:open', () => this._laptop.open());
-    this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
-
-    this._onKeyDown = (e) => this._handleKey(e, true);
-    this._onKeyUp = (e) => this._handleKey(e, false);
-    window.addEventListener('keydown', this._onKeyDown);
-    window.addEventListener('keyup', this._onKeyUp);
-  }
-
-  render() {
-    const p = gameState.state.player;
-    const needs = p.needs || {
-      hunger: 80,
-      energy: 90,
-      hygiene: 85,
-      stress: 15,
-      focus: 75
-    };
-
-    const needKeys = ['hunger', 'energy', 'hygiene', 'stress', 'focus'];
-    const needsHtml = needKeys
-      .map((k) => {
-        const val = Math.max(0, Math.min(100, Math.round(needs[k] ?? 50)));
-        return `
-          <div class="need-item">
-            <span dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
-            <div class="need-bar">
-              <div class="need-fill" data-need="${k}" style="width: ${val}%;"></div>
-            </div>
-          </div>
-        `;
-      })
-      .join('');
-
-    const playerName = String(p.name || 'Azubi');
-    const roomLabel = String(i18n.t('hud.locationBedroom'));
-    const formattedDate = String(timeSystem.getFormattedDate());
-    const formattedTime = String(timeSystem.getFormattedTime());
-
-    this.container.innerHTML = `
-      <div class="hud-top">
-        <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
-          <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
-          <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
-            <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
-            <span> • </span>
-            <span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>
-          </div>
-        </div>
-
-        <div class="row" style="pointer-events: auto;">
-          <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
-            ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
-          </div>
-          <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
-          <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
-        </div>
-      </div>
-
-      <div id="fp-crosshair" style="
-        position: fixed;
-        top: 50%;
-        left: 50%;
-        width: 6px;
-        height: 6px;
-        border-radius: 50%;
-        background: rgba(255, 255, 255, 0.75);
-        box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
-        transform: translate(-50%, -50%);
-        pointer-events: none;
-        z-index: 30;
-        transition: transform 0.15s ease, background 0.15s ease;
-      "></div>
-
-      <div id="joy-base" style="
-        position: fixed;
-        bottom: 84px;
-        left: 26px;
-        width: 112px;
-        height: 112px;
-        border-radius: 50%;
-        background: rgba(15, 23, 42, 0.35);
-        border: 2px solid rgba(255, 255, 255, 0.25);
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
-        touch-action: none;
-        pointer-events: auto;
-        z-index: 40;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        user-select: none;
-      ">
-        <div id="joy-knob" style="
-          width: 46px;
-          height: 46px;
-          border-radius: 50%;
-          background: rgba(255, 255, 255, 0.88);
-          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-          transform: translate3d(0px, 0px, 0px);
-          transition: transform 0.08s ease-out;
-          pointer-events: none;
-        "></div>
-      </div>
-
-      <button id="hud-interact-btn" dir="rtl" style="
-        position: fixed;
-        bottom: 96px;
-        right: 28px;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 13px 20px;
-        border-radius: 999px;
-        border: 1.5px solid rgba(56, 189, 248, 0.65);
-        background: linear-gradient(135deg, rgba(15, 23, 42, 0.88), rgba(30, 41, 59, 0.92));
-        color: #f8fafc;
-        font-weight: 700;
-        font-size: 0.95rem;
-        letter-spacing: 0.2px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px rgba(56, 189, 248, 0.25);
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
-        pointer-events: none;
-        opacity: 0;
-        transform: translateY(14px) scale(0.92);
-        transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-        z-index: 45;
-        cursor: pointer;
-        unicode-bidi: plaintext;
-      ">
-        <span id="hud-interact-icon" style="font-size: 1.2rem; line-height: 1;">✨</span>
-        <span id="hud-interact-label" style="unicode-bidi: plaintext;">${String(i18n.t('hud.interact'))}</span>
-      </button>
-
-      <div class="hud-bottom">
-        <div class="needs-grid">${needsHtml}</div>
-      </div>
-    `;
-
-    this.container.querySelector('#hud-save').addEventListener('click', async () => {
-      const slot = gameState.state.meta?.saveSlot || 1;
-      await saveSystem.save(slot);
-      this._showToast(i18n.t('hud.saved'));
-    });
-
-    this.container.querySelector('#hud-menu').addEventListener('click', () => {
-      eventBus.emit('input:move', { x: 0, y: 0 });
-      eventBus.emit('ui:navigate', { screen: 'menu' });
-    });
-
-    this.container.querySelector('#hud-interact-btn').addEventListener('click', () => {
-      if (this._currentTarget) {
-        eventBus.emit('interaction:trigger', this._currentTarget);
-      }
-    });
-
-    this._initJoystick();
-    this._updateInteractButton(this._currentTarget);
-  }
-
-  _updateInteractButton(target) {
-    this._currentTarget = target || null;
-    const btn = this.container.querySelector('#hud-interact-btn');
-    const iconEl = this.container.querySelector('#hud-interact-icon');
-    const labelEl = this.container.querySelector('#hud-interact-label');
-    const dot = this.container.querySelector('#fp-crosshair');
-    if (!btn) return;
-
-    if (target) {
-      iconEl.textContent = target.icon || '✨';
-      labelEl.textContent = String(target.label || i18n.t('hud.interact'));
-      btn.style.opacity = '1';
-      btn.style.transform = 'translateY(0) scale(1)';
-      btn.style.pointerEvents = 'auto';
-      if (dot) {
-        dot.style.transform = 'translate(-50%, -50%) scale(1.7)';
-        dot.style.background = '#38bdf8';
-      }
-    } else {
-      btn.style.opacity = '0';
-      btn.style.transform = 'translateY(14px) scale(0.92)';
-      btn.style.pointerEvents = 'none';
-      if (dot) {
-        dot.style.transform = 'translate(-50%, -50%) scale(1)';
-        dot.style.background = 'rgba(255, 255, 255, 0.75)';
-      }
-    }
-  }
-
-  _initJoystick() {
-    const base = this.container.querySelector('#joy-base');
-    const knob = this.container.querySelector('#joy-knob');
-    if (!base || !knob) return;
-
-    const maxRadius = 36;
-    const deadzone = 0.08;
-
-    const updateStick = (clientX, clientY) => {
-      const rect = base.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-
-      let dx = clientX - cx;
-      let dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
-
-      if (dist > maxRadius) {
-        dx = (dx / dist) * maxRadius;
-        dy = (dy / dist) * maxRadius;
-      }
-
-      knob.style.transition = 'none';
-      knob.style.transform = `translate3d(${dx}px, ${dy}px, 0px)`;
-
-      let nx = dx / maxRadius;
-      let ny = dy / maxRadius;
-      if (Math.hypot(nx, ny) < deadzone) {
-        nx = 0;
-        ny = 0;
-      }
-
-      eventBus.emit('input:move', { x: nx, y: ny });
-    };
-
-    const resetStick = () => {
-      this._joyActive = false;
-      this._joyPointerId = null;
-      knob.style.transition = 'transform 0.14s ease-out';
-      knob.style.transform = 'translate3d(0px, 0px, 0px)';
-      eventBus.emit('input:move', { x: 0, y: 0 });
-    };
-
-    base.addEventListener('pointerdown', (e) => {
-      if (this._joyActive) return;
-      this._joyActive = true;
-      this._joyPointerId = e.pointerId;
-      base.setPointerCapture(e.pointerId);
-      updateStick(e.clientX, e.clientY);
-    });
-
-    base.addEventListener('pointermove', (e) => {
-      if (!this._joyActive || e.pointerId !== this._joyPointerId) return;
-      updateStick(e.clientX, e.clientY);
-    });
-
-    base.addEventListener('pointerup', (e) => {
-      if (e.pointerId !== this._joyPointerId) return;
-      resetStick();
-    });
-
-    base.addEventListener('pointercancel', (e) => {
-      if (e.pointerId !== this._joyPointerId) return;
-      resetStick();
-    });
-  }
-
-  _handleKey(e, isDown) {
-    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
-    const k = e.key.toLowerCase();
-    if (k === 'e' && isDown && this._currentTarget) {
-      eventBus.emit('interaction:trigger', this._currentTarget);
-      return;
-    }
-    if (k === 'w' || k === 'arrowup') this._keys.w = isDown;
-    else if (k === 's' || k === 'arrowdown') this._keys.s = isDown;
-    else if (k === 'a' || k === 'arrowleft') this._keys.a = isDown;
-    else if (k === 'd' || k === 'arrowright') this._keys.d = isDown;
-    else return;
-
-    if (this._joyActive) return;
-
-    let x = (this._keys.d ? 1 : 0) - (this._keys.a ? 1 : 0);
-    let y = (this._keys.s ? 1 : 0) - (this._keys.w ? 1 : 0);
-    const len = Math.hypot(x, y);
-    if (len > 1) {
-      x /= len;
-      y /= len;
-    }
-    eventBus.emit('input:move', { x, y });
-  }
-
-  _updateNeeds() {
-    const needs = gameState.state.player.needs;
-    if (!needs) return;
-    this.container.querySelectorAll('.need-fill').forEach((el) => {
-      const v = Math.max(0, Math.min(100, Math.round(needs[el.dataset.need] ?? 50)));
-      el.style.width = v + '%';
-    });
-  }
-
-  _updateClock() {
-    this._updateNeeds();
-    const el = this.container.querySelector('#hud-clock');
-    if (el) {
-      const formattedDate = String(timeSystem.getFormattedDate());
-      const formattedTime = String(timeSystem.getFormattedTime());
-      el.innerHTML = `<span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
-    }
-  }
-
-  _showToast(message) {
-    const existing = document.querySelector('.toast');
-    if (existing) existing.remove();
-
-    const toast = document.createElement('div');
-    toast.className = 'toast';
-    toast.setAttribute('dir', 'rtl');
-    toast.style.unicodeBidi = 'plaintext';
-    toast.textContent = String(message);
-    document.body.appendChild(toast);
-
-    clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => toast.remove(), 2200);
-  }
-
-  destroy() {
-    if (this._unsubTime) this._unsubTime();
-    if (this._unsubLang) this._unsubLang();
-    if (this._unsubInteract) this._unsubInteract();
-    if (this._unsubToast) this._unsubToast();
-    if (this._unsubLaptopOpen) this._unsubLaptopOpen();
-    if (this._unsubRefresh) this._unsubRefresh();
-    this._laptop.close();
-    window.removeEventListener('keydown', this._onKeyDown);
-    window.removeEventListener('keyup', this._onKeyUp);
-    eventBus.emit('input:move', { x: 0, y: 0 });
-    clearTimeout(this._toastTimer);
-    this.container.innerHTML = '';
-  }
-}
-
-==========================================
-=== FILE: src/ui/styles.css ===
-==========================================
-:root {
-  --bg-dark: #0b1220;
-  --panel-bg: rgba(15, 23, 42, 0.86);
-  --panel-border: rgba(148, 163, 184, 0.22);
-  --primary: #38bdf8;
-  --primary-hover: #0ea5e9;
-  --danger: #ef4444;
-  --success: #22c55e;
-  --text-main: #f8fafc;
-  --text-muted: #94a3b8;
-  --radius: 14px;
-}
-
-* {
-  box-sizing: border-box;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-}
-
-html,
-body {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--bg-dark);
-  color: var(--text-main);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-}
-
-#game-canvas {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  touch-action: none;
-}
-
-#ui-root {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 10;
-}
-
-.screen {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  pointer-events: auto;
-}
-
-.overlay-bg {
-  background: radial-gradient(circle at top, rgba(30, 58, 138, 0.45), rgba(11, 18, 32, 0.92));
-  backdrop-filter: blur(6px);
-}
-
-.card {
-  width: 100%;
-  max-width: 420px;
-  max-height: 88vh;
-  overflow-y: auto;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: var(--radius);
-  padding: 22px;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
-}
-
-.title {
-  margin: 0 0 6px;
-  font-size: 1.55rem;
-  font-weight: 800;
-  text-align: center;
-  color: var(--text-main);
-}
-
-.subtitle {
-  margin: 0 0 22px;
-  font-size: 0.92rem;
-  text-align: center;
-  color: var(--text-muted);
-}
-
-.btn-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.btn {
-  width: 100%;
-  padding: 13px 16px;
-  border: 1px solid var(--panel-border);
-  border-radius: 10px;
-  background: rgba(30, 41, 59, 0.9);
-  color: var(--text-main);
-  font-size: 1rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.1s ease, background 0.15s ease;
-}
-
-.btn:active {
-  transform: scale(0.98);
-}
-
-.btn-primary {
-  background: var(--primary);
-  color: #082f49;
-  border-color: transparent;
-}
-
-.btn-danger {
-  background: rgba(239, 68, 68, 0.18);
-  color: #fca5a5;
-  border-color: rgba(239, 68, 68, 0.4);
-}
-
-.btn-sm {
-  width: auto;
-  padding: 8px 12px;
-  font-size: 0.85rem;
-}
-
-.field {
-  margin-bottom: 14px;
-}
-
-.field label {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 0.88rem;
-  color: var(--text-muted);
-}
-
-.input,
-.select {
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--panel-border);
-  background: rgba(15, 23, 42, 0.95);
-  color: var(--text-main);
-  font-size: 0.95rem;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.swatch-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.swatch {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  cursor: pointer;
-}
-
-.swatch.active {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 2px var(--primary);
-}
-
-/* Character Creation split layout */
-.creation-screen {
-  justify-content: flex-end;
-  background: linear-gradient(to top, rgba(11, 18, 32, 0.96) 35%, transparent 65%);
-}
-
-.creation-card {
-  max-height: 56vh;
-}
-
-/* HUD */
-.hud-top {
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 10px;
-  pointer-events: none;
-}
-
-.hud-pill {
-  pointer-events: auto;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  padding: 8px 12px;
-  font-size: 0.85rem;
-  backdrop-filter: blur(6px);
-}
-
-.hud-bottom {
-  position: absolute;
-  bottom: 14px;
-  left: 12px;
-  right: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.needs-grid {
-  pointer-events: auto;
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  padding: 8px;
-}
-
-.need-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.72rem;
-  text-align: center;
-  color: var(--text-muted);
-}
-
-.need-bar {
-  width: 100%;
-  height: 6px;
-  border-radius: 99px;
-  background: rgba(148, 163, 184, 0.2);
-  overflow: hidden;
-}
-
-.need-fill {
-  height: 100%;
-  background: var(--primary);
-  border-radius: 99px;
-  transition: width 0.25s ease;
-}
-
-.toast {
-  position: fixed;
-  top: 70px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--success);
-  color: #052e16;
-  padding: 8px 16px;
-  border-radius: 999px;
-  font-weight: 700;
-  font-size: 0.88rem;
-  z-index: 50;
-}
-
-.fps-badge {
-  position: fixed;
-  top: 4px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 0.72rem;
-  color: #38bdf8;
-  background: rgba(0, 0, 0, 0.55);
-  padding: 2px 8px;
-  border-radius: 6px;
-  z-index: 60;
 }
 

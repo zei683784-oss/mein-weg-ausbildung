@@ -1,0 +1,1446 @@
+==========================================
+=== FILE: src/systems/LivingWorldEnhancer.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+
+/* ============================================================================
+ * LivingWorldEnhancer.js
+ * Brings every 3D scene to life with ZERO edits to existing scene files:
+ *  - EDEKA ('shop'): Roaming German shoppers carrying yellow baskets,
+ *    pausing to inspect shelves, animated walking limbs & moving shadows
+ *  - TechNova / Berufsschule ('office'): Roaming colleague carrying a tablet
+ *    along the collision-free central walkway + delicate light dust motes
+ *  - Apartment ('interior'): Warm sunlit drifting dust motes in the room
+ *  - Street ('street'): Circling animated sky birds + slow drifting clouds
+ * ============================================================================ */
+
+function makeSoftShadowTex() {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext('2d');
+  const r = g.createRadialGradient(32, 32, 4, 32, 32, 30);
+  r.addColorStop(0, 'rgba(10, 15, 28, 0.62)');
+  r.addColorStop(0.6, 'rgba(10, 15, 28, 0.24)');
+  r.addColorStop(1, 'rgba(10, 15, 28, 0.0)');
+  g.fillStyle = r;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+function makeGlowMoteTex() {
+  const c = document.createElement('canvas');
+  c.width = 32;
+  c.height = 32;
+  const g = c.getContext('2d');
+  const r = g.createRadialGradient(16, 16, 1, 16, 16, 15);
+  r.addColorStop(0, 'rgba(255, 252, 235, 0.95)');
+  r.addColorStop(0.5, 'rgba(255, 248, 220, 0.42)');
+  r.addColorStop(1, 'rgba(255, 248, 220, 0.0)');
+  g.fillStyle = r;
+  g.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(c);
+}
+
+function createRoamingNPC(
+  { jacketCol, pantsCol, hairCol, skinCol = '#ebc3a1', prop = 'basket' },
+  pool
+) {
+  const mat = (opts) => {
+    const m = new THREE.MeshStandardMaterial(opts);
+    pool.mats.push(m);
+    return m;
+  };
+  const geo = (g) => {
+    pool.geos.push(g);
+    return g;
+  };
+
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+
+  const mSkin = mat({ color: skinCol, roughness: 0.72 });
+  const mJacket = mat({ color: jacketCol, roughness: 0.76 });
+  const mPants = mat({ color: pantsCol, roughness: 0.84 });
+  const mHair = mat({ color: hairCol, roughness: 0.82 });
+  const mShoe = mat({ color: '#111827', roughness: 0.58 });
+  const mEye = mat({ color: '#0f172a', roughness: 0.35 });
+
+  // Grounded moving shadow disc
+  const shMat = new THREE.MeshBasicMaterial({
+    map: pool.shadowTex,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false
+  });
+  pool.mats.push(shMat);
+  const sh = new THREE.Mesh(geo(new THREE.PlaneGeometry(0.76, 0.76)), shMat);
+  sh.rotation.x = -Math.PI / 2;
+  sh.position.y = 0.012;
+  sh.renderOrder = 2;
+  root.add(sh);
+
+  // Legs with hip pivots for natural walking stride
+  const makeLeg = (x) => {
+    const piv = new THREE.Group();
+    piv.position.set(x, 0.78, 0);
+    const leg = new THREE.Mesh(geo(new RoundedBoxGeometry(0.135, 0.72, 0.145, 2, 0.04)), mPants);
+    leg.position.y = -0.36;
+    leg.castShadow = true;
+    const shoe = new THREE.Mesh(geo(new RoundedBoxGeometry(0.14, 0.075, 0.23, 2, 0.02)), mShoe);
+    shoe.position.set(0, -0.74, 0.04);
+    piv.add(leg, shoe);
+    body.add(piv);
+    return piv;
+  };
+  const legL = makeLeg(-0.095);
+  const legR = makeLeg(0.095);
+
+  // Torso
+  const torso = new THREE.Mesh(geo(new RoundedBoxGeometry(0.38, 0.56, 0.21, 2, 0.07)), mJacket);
+  torso.position.y = 1.09;
+  torso.castShadow = true;
+  body.add(torso);
+
+  // Neck + Head pivot
+  const neck = new THREE.Mesh(geo(new THREE.CylinderGeometry(0.05, 0.056, 0.09, 10)), mSkin);
+  neck.position.y = 1.4;
+  body.add(neck);
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 1.53, 0);
+  const skull = new THREE.Mesh(geo(new THREE.SphereGeometry(0.138, 14, 12)), mSkin);
+  skull.castShadow = true;
+  const hair = new THREE.Mesh(
+    geo(new THREE.SphereGeometry(0.145, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58)),
+    mHair
+  );
+  hair.position.set(0, 0.02, -0.014);
+  headPivot.add(skull, hair);
+  [-0.046, 0.046].forEach((ex) => {
+    const eye = new THREE.Mesh(geo(new THREE.SphereGeometry(0.014, 8, 6)), mEye);
+    eye.position.set(ex, 0.012, 0.128);
+    headPivot.add(eye);
+  });
+  body.add(headPivot);
+
+  // Arms with shoulder pivots
+  const makeArm = (x) => {
+    const piv = new THREE.Group();
+    piv.position.set(x, 1.32, 0);
+    const arm = new THREE.Mesh(geo(new RoundedBoxGeometry(0.1, 0.46, 0.11, 2, 0.04)), mJacket);
+    arm.position.y = -0.22;
+    arm.castShadow = true;
+    const hand = new THREE.Mesh(geo(new THREE.SphereGeometry(0.045, 8, 6)), mSkin);
+    hand.position.y = -0.46;
+    piv.add(arm, hand);
+    body.add(piv);
+    return piv;
+  };
+  const armL = makeArm(-0.245);
+  const armR = makeArm(0.245);
+
+  // Hand-held realistic prop
+  if (prop === 'basket') {
+    const mYel = mat({ color: '#facc15', roughness: 0.48 });
+    const mBlue = mat({ color: '#1d4ed8', roughness: 0.5 });
+    const mVeg = mat({ color: '#16a34a', roughness: 0.72 });
+    const basket = new THREE.Group();
+    basket.position.set(0, -0.56, 0.06);
+    const tub = new THREE.Mesh(geo(new RoundedBoxGeometry(0.22, 0.18, 0.32, 2, 0.02)), mYel);
+    const handle = new THREE.Mesh(geo(new THREE.BoxGeometry(0.24, 0.025, 0.03)), mBlue);
+    handle.position.y = 0.11;
+    const item = new THREE.Mesh(geo(new THREE.BoxGeometry(0.12, 0.14, 0.14)), mVeg);
+    item.position.set(0, 0.05, -0.04);
+    basket.add(tub, handle, item);
+    armR.add(basket);
+  } else if (prop === 'tablet') {
+    const mSlate = mat({ color: '#1e293b', roughness: 0.35, metalness: 0.45 });
+    const mScr = mat({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.75 });
+    const tab = new THREE.Group();
+    tab.position.set(0, -0.44, 0.12);
+    tab.rotation.x = -0.7;
+    tab.add(new THREE.Mesh(geo(new RoundedBoxGeometry(0.22, 0.018, 0.28, 2, 0.005)), mSlate));
+    const scr = new THREE.Mesh(geo(new THREE.PlaneGeometry(0.18, 0.23)), mScr);
+    scr.rotation.x = -Math.PI / 2;
+    scr.position.y = 0.011;
+    tab.add(scr);
+    armR.add(tab);
+  }
+
+  return { root, body, legL, legR, armL, armR, headPivot, hasProp: prop };
+}
+
+/* ---------------- Floating Sunbeam / Ambient Dust Motes ---------------- */
+
+function createAmbientMotes(scene, bounds, count, colorHex, opacity, pool) {
+  const positions = new Float32Array(count * 3);
+  const phases = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    positions[i * 3 + 0] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
+    positions[i * 3 + 1] = bounds.minY + Math.random() * (bounds.maxY - bounds.minY);
+    positions[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
+    phases[i] = Math.random() * Math.PI * 2;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  pool.geos.push(geo);
+
+  const tex = makeGlowMoteTex();
+  pool.texs.push(tex);
+  const mat = new THREE.PointsMaterial({
+    map: tex,
+    color: colorHex,
+    size: 0.055,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  });
+  pool.mats.push(mat);
+
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  scene.add(points);
+
+  return {
+    points,
+    update(dt, t) {
+      const attr = geo.attributes.position;
+      const arr = attr.array;
+      for (let i = 0; i < count; i++) {
+        const idx = i * 3;
+        const ph = phases[i];
+        arr[idx + 0] += Math.sin(t * 0.45 + ph) * 0.045 * dt;
+        arr[idx + 1] += Math.cos(t * 0.38 + ph * 1.3) * 0.03 * dt;
+        arr[idx + 2] += Math.sin(t * 0.32 + ph * 0.7) * 0.045 * dt;
+      }
+      attr.needsUpdate = true;
+    }
+  };
+}
+
+/* ---------------- Street Sky Birds & Drifting Clouds ---------------- */
+
+function createStreetSkyLife(scene, pool) {
+  const group = new THREE.Group();
+  scene.add(group);
+
+  // 1. Soft low-poly drifting German daytime clouds
+  const cloudMat = new THREE.MeshBasicMaterial({
+    color: '#ffffff',
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false
+  });
+  pool.mats.push(cloudMat);
+  const puffGeo = new THREE.SphereGeometry(1, 10, 8);
+  pool.geos.push(puffGeo);
+
+  const clouds = [];
+  for (let i = 0; i < 6; i++) {
+    const cg = new THREE.Group();
+    const cx = -34 + i * 13.5;
+    const cy = 23 + (i % 3) * 2.8;
+    const cz = -22 + (i % 2) * 32;
+    cg.position.set(cx, cy, cz);
+
+    const offsets = [
+      [-1.8, 0, 0, 2.2, 0.9, 1.5],
+      [0, 0.4, 0.2, 2.9, 1.25, 1.9],
+      [2.0, -0.05, -0.1, 2.1, 0.85, 1.4]
+    ];
+    for (const [ox, oy, oz, sx, sy, sz] of offsets) {
+      const m = new THREE.Mesh(puffGeo, cloudMat);
+      m.position.set(ox, oy, oz);
+      m.scale.set(sx, sy, sz);
+      cg.add(m);
+    }
+    group.add(cg);
+    clouds.push({ mesh: cg, speed: 0.45 + (i % 3) * 0.16 });
+  }
+
+  // 2. Circling animated birds high above Lindenstraße
+  const birdMat = new THREE.MeshBasicMaterial({ color: '#1e293b', side: THREE.DoubleSide });
+  pool.mats.push(birdMat);
+  const wingGeo = new THREE.PlaneGeometry(0.42, 0.14);
+  wingGeo.translate(0.21, 0, 0);
+  pool.geos.push(wingGeo);
+
+  const birds = [];
+  for (let i = 0; i < 5; i++) {
+    const bg = new THREE.Group();
+    const wR = new THREE.Mesh(wingGeo, birdMat);
+    wR.rotation.x = -Math.PI / 2;
+    const wL = new THREE.Mesh(wingGeo, birdMat);
+    wL.rotation.x = -Math.PI / 2;
+    wL.scale.x = -1;
+    bg.add(wL, wR);
+    group.add(bg);
+
+    birds.push({
+      mesh: bg,
+      wL,
+      wR,
+      angle: i * 1.25,
+      radius: 13 + (i % 3) * 4.5,
+      height: 14.5 + (i % 3) * 1.8,
+      speed: 0.26 + (i % 2) * 0.08,
+      flapPhase: i * 1.4
+    });
+  }
+
+  return {
+    group,
+    update(dt, t) {
+      for (const c of clouds) {
+        c.mesh.position.x += c.speed * dt;
+        if (c.mesh.position.x > 42) c.mesh.position.x = -42;
+      }
+      for (const b of birds) {
+        b.angle += b.speed * dt;
+        const nx = Math.cos(b.angle) * b.radius;
+        const nz = Math.sin(b.angle) * b.radius * 0.72 + 2;
+        const heading = Math.atan2(-Math.sin(b.angle) * b.radius, Math.cos(b.angle) * b.radius * 0.72);
+        b.mesh.position.set(nx, b.height + Math.sin(t * 1.3 + b.flapPhase) * 0.35, nz);
+        b.mesh.rotation.y = heading;
+
+        const flap = Math.sin(t * 7.5 + b.flapPhase) * 0.58;
+        b.wR.rotation.z = flap;
+        b.wL.rotation.z = -flap;
+      }
+    }
+  };
+}
+
+/* ---------------- Main Entrypoint ---------------- */
+
+export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
+  if (!scene) return { dispose() {} };
+
+  let disposed = false;
+  let rafId = null;
+  let lastNow = performance.now();
+  let elapsed = 0;
+
+  const pool = {
+    geos: [],
+    mats: [],
+    texs: [],
+    shadowTex: makeSoftShadowTex()
+  };
+  pool.texs.push(pool.shadowTex);
+
+  const rootGroup = new THREE.Group();
+  rootGroup.name = `azubi-living-world-${preset}`;
+  scene.add(rootGroup);
+
+  const walkers = [];
+  let motes = null;
+  let skyLife = null;
+
+  const addWalker = (appearance, waypoints, speed = 1.05) => {
+    const npc = createRoamingNPC(appearance, pool);
+    const start = waypoints[0];
+    npc.root.position.set(start.x, 0, start.z);
+    rootGroup.add(npc.root);
+    walkers.push({
+      npc,
+      waypoints,
+      wpIdx: 1 % waypoints.length,
+      speed,
+      waitTimer: Math.random() * 1.8,
+      stride: Math.random() * Math.PI * 2,
+      curYaw: 0
+    });
+  };
+
+  if (preset === 'shop') {
+    // 2 Collision-free German EDEKA Shoppers patrolling aisles & inspecting shelves!
+    addWalker(
+      { jacketCol: '#0f766e', pantsCol: '#1e293b', hairCol: '#5c3a21', prop: 'basket' },
+      [
+        { x: -0.1, z: 1.5, pause: 1.2, lookYaw: -1.5 },
+        { x: -0.1, z: -3.7, pause: 3.4, lookYaw: 0.0 },    // inspects Backshop
+        { x: -4.15, z: -3.7, pause: 2.2, lookYaw: -1.57 },
+        { x: -4.15, z: -1.5, pause: 3.6, lookYaw: -1.57 }, // inspects Chilled Wall
+        { x: -4.15, z: 1.45, pause: 2.6, lookYaw: 1.4 }    // inspects Produce
+      ],
+      1.02
+    );
+
+    addWalker(
+      { jacketCol: '#9a3412', pantsCol: '#334155', hairCol: '#1f2937', prop: 'basket' },
+      [
+        { x: 4.05, z: -3.85, pause: 2.4, lookYaw: 1.57 },
+        { x: 4.05, z: -2.2, pause: 3.8, lookYaw: 1.57 },   // inspects Kaffee & Schoko
+        { x: 4.05, z: -0.15, pause: 2.8, lookYaw: -1.57 }, // inspects Drinks Aisle
+        { x: 0.35, z: 0.95, pause: 2.2, lookYaw: -1.57 },
+        { x: 0.35, z: -3.85, pause: 3.2, lookYaw: 0.0 }    // inspects Backshop
+      ],
+      0.96
+    );
+  } else if (preset === 'office') {
+    // Collision-free central aisle colleague (works cleanly in BOTH TechNova IT & Berufsschule!)
+    addWalker(
+      { jacketCol: '#334155', pantsCol: '#0f172a', hairCol: '#451a03', prop: 'tablet' },
+      [
+        { x: 0.25, z: 2.85, pause: 3.2, lookYaw: Math.PI },
+        { x: 0.25, z: -0.4, pause: 2.8, lookYaw: 1.57 },
+        { x: 0.25, z: -2.45, pause: 3.6, lookYaw: 0.0 },
+        { x: -0.75, z: -2.45, pause: 2.4, lookYaw: -1.57 },
+        { x: -0.75, z: 1.55, pause: 3.0, lookYaw: 1.57 }
+      ],
+      0.95
+    );
+    motes = createAmbientMotes(
+      rootGroup,
+      { minX: -5.5, maxX: 5.5, minY: 0.5, maxY: 2.8, minZ: -6.0, maxZ: 4.8 },
+      36,
+      '#e0f2fe',
+      0.26,
+      pool
+    );
+  } else if (preset === 'interior') {
+    // Cozy warm sunlit dust motes floating in the apartment
+    motes = createAmbientMotes(
+      rootGroup,
+      { minX: -2.8, maxX: 2.8, minY: 0.45, maxY: 2.45, minZ: -2.8, maxZ: 2.8 },
+      44,
+      '#fff4cc',
+      0.42,
+      pool
+    );
+  } else if (preset === 'street') {
+    skyLife = createStreetSkyLife(rootGroup, pool);
+  }
+
+  const updateWalkers = (dt, t) => {
+    for (let i = 0; i < walkers.length; i++) {
+      const w = walkers[i];
+      const n = w.npc;
+
+      if (w.waitTimer > 0) {
+        w.waitTimer -= dt;
+        const prevWp = w.waypoints[(w.wpIdx - 1 + w.waypoints.length) % w.waypoints.length];
+        if (typeof prevWp.lookYaw === 'number') {
+          const dAng = Math.atan2(Math.sin(prevWp.lookYaw - w.curYaw), Math.cos(prevWp.lookYaw - w.curYaw));
+          w.curYaw += dAng * Math.min(1, dt * 3.5);
+          n.root.rotation.y = w.curYaw;
+        }
+        // Smooth return to standing pose + gentle curious head look
+        const relax = Math.min(1, dt * 7);
+        n.legL.rotation.x *= 1 - relax;
+        n.legR.rotation.x *= 1 - relax;
+        n.armL.rotation.x *= 1 - relax;
+        n.armR.rotation.x += ((n.hasProp === 'tablet' ? -0.55 : 0) - n.armR.rotation.x) * relax;
+        n.body.position.y *= 1 - relax;
+        n.headPivot.rotation.y = Math.sin(t * 1.1 + i * 2.0) * 0.28;
+        continue;
+      }
+
+      const target = w.waypoints[w.wpIdx];
+      const dx = target.x - n.root.position.x;
+      const dz = target.z - n.root.position.z;
+      const dist = Math.hypot(dx, dz);
+
+      if (dist < 0.14) {
+        w.waitTimer = target.pause || 2.5;
+        w.wpIdx = (w.wpIdx + 1) % w.waypoints.length;
+        continue;
+      }
+
+      const step = Math.min(dist, w.speed * dt);
+      n.root.position.x += (dx / dist) * step;
+      n.root.position.z += (dz / dist) * step;
+
+      const targetYaw = Math.atan2(dx, dz);
+      const dAng = Math.atan2(Math.sin(targetYaw - w.curYaw), Math.cos(targetYaw - w.curYaw));
+      w.curYaw += dAng * Math.min(1, dt * 6.5);
+      n.root.rotation.y = w.curYaw;
+
+      // Walking limb swing & stride bounce
+      w.stride += dt * w.speed * 5.6;
+      const swing = Math.sin(w.stride);
+      n.legL.rotation.x = swing * 0.44;
+      n.legR.rotation.x = -swing * 0.44;
+      n.armL.rotation.x = -swing * 0.34;
+      n.armR.rotation.x = n.hasProp === 'tablet' ? -0.55 + swing * 0.06 : swing * 0.22;
+      n.body.position.y = Math.abs(Math.cos(w.stride)) * 0.026;
+      n.headPivot.rotation.y *= Math.max(0, 1 - dt * 5);
+    }
+  };
+
+  const tick = (now) => {
+    if (disposed) return;
+    rafId = requestAnimationFrame(tick);
+    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
+    lastNow = now;
+    elapsed += dt;
+
+    if (walkers.length) updateWalkers(dt, elapsed);
+    if (motes) motes.update(dt, elapsed);
+    if (skyLife) skyLife.update(dt, elapsed);
+  };
+
+  rafId = requestAnimationFrame(tick);
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      rootGroup.parent?.remove(rootGroup);
+      pool.geos.forEach((g) => g?.dispose?.());
+      pool.mats.forEach((m) => m?.dispose?.());
+      pool.texs.forEach((t) => t?.dispose?.());
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/MeinWegJourneySystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+import { openPCBenchModal, closePCBenchModal } from './PCBenchMiniGame.js';
+
+/* ============================================================================
+ * MeinWegJourneySystem.js
+ * The heart & motivation engine of your German IT Ausbildung simulator:
+ *  1. "رحلتي بألمانيا (Mein Weg)" — 8 authentic German career milestones with
+ *     claimable Euro & XP rewards (Anmeldung -> Probezeit -> Lehrjahre -> IHK)
+ *  2. Authentic German "Gehaltsabrechnung" (DATEV-style Payslip) showing
+ *     Brutto, Lohnsteuer, Renten-/Kranken-/Pflegeversicherung & Netto pay
+ *     across your real progression from 1. Lehrjahr to Fachinformatiker!
+ *  3. One-tap workshop shortcut to launch the hands-on PC Repair Bench.
+ * Zero edits to existing scene files!
+ * ============================================================================ */
+
+let activeJourneyEl = null;
+
+const MILESTONES = [
+  {
+    id: 'anmeldung',
+    icon: '🏛️',
+    titleAr: 'Anmeldung وبداية عقد الأوسبيلدونغ',
+    descAr: 'سجّلت سكنك بألمانيا واستلمت شقتك وبطاقة TechNova IT.',
+    rewardEuro: 35,
+    rewardXp: 15,
+    check: () => true
+  },
+  {
+    id: 'first_shift',
+    icon: '🚌',
+    titleAr: 'أول يوم دوام رسمي (الشركة / المدرسة)',
+    descAr: 'ركبت الباص 42 وأنهيت أول يوم دوام فعلي بنجاح.',
+    rewardEuro: 45,
+    rewardXp: 25,
+    check: ({ career }) => (career.totalShifts || 0) >= 1
+  },
+  {
+    id: 'first_pc_repair',
+    icon: '🔧',
+    titleAr: 'أول صيانة هاردوير PC بإيدك',
+    descAr: 'فكّيت كيس كمبيوتر وشخّصت العطل وبدّلت القطعة وشغّلته بنجاح.',
+    rewardEuro: 65,
+    rewardXp: 35,
+    check: ({ meta }) => (Number(meta.pcRepairsDone) || 0) >= 1
+  },
+  {
+    id: 'first_bericht',
+    icon: '📝',
+    titleAr: 'أول Berichtsheft موقّع من المدير',
+    descAr: 'التزمت بدفتر تقارير الأوسبيلدونغ الأسبوعي ووقّعه Herr Schneider.',
+    rewardEuro: 40,
+    rewardXp: 25,
+    check: ({ career }) => (career.lastBerichtsheftWeek || 0) > 0
+  },
+  {
+    id: 'first_upgrade',
+    icon: '⚙️',
+    titleAr: 'أول استثمار بعتادك أو لغتك',
+    descAr: 'اشتريت أول تطوير (إسبريسو، شاشة تانية، ThinkPad، أو كورس B2).',
+    rewardEuro: 55,
+    rewardXp: 30,
+    check: ({ career }) => Array.isArray(career.upgrades) && career.upgrades.length >= 1
+  },
+  {
+    id: 'probezeit_pass',
+    icon: '🛡️',
+    titleAr: 'اجتياز فترة التجربة (Probezeit bestanden!)',
+    descAr: 'أثبتّ نفسك بالشركة ووصلت للشهر 2 أو خبرة 120 XP بثقة عالية.',
+    rewardEuro: 90,
+    rewardXp: 45,
+    check: ({ career }) => (career.monthCount || 1) >= 2 || (career.xp || 0) >= 120
+  },
+  {
+    id: 'year2_promo',
+    icon: '📈',
+    titleAr: 'الترقية للسنة الثانية (2. Lehrjahr)',
+    descAr: 'وصلت للشهر 4 أو خبرة 260 XP وارتفع راتبك الشهري تلقائياً.',
+    rewardEuro: 140,
+    rewardXp: 60,
+    check: ({ career }) => (career.monthCount || 1) >= 4 || (career.xp || 0) >= 260
+  },
+  {
+    id: 'ihk_grad',
+    icon: '🏆',
+    titleAr: 'التخرّج الرسمي — شهادة IHK وعقد Festvertrag',
+    descAr: 'نجحت بامتحان IHK وصرت Fachinformatiker معتمد براتب موظف كامل!',
+    rewardEuro: 300,
+    rewardXp: 120,
+    check: ({ career }) => Boolean(career.ihkPassed)
+  }
+];
+
+function getClaimedSet() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (!Array.isArray(meta.claimedMilestones)) meta.claimedMilestones = [];
+  return new Set(meta.claimedMilestones);
+}
+
+export function getUnclaimedMilestoneCount() {
+  const career = ausbildungSystem.ensure();
+  const meta = gameState.state.meta || {};
+  const claimed = getClaimedSet();
+  return MILESTONES.filter((m) => !claimed.has(m.id) && m.check({ career, meta })).length;
+}
+
+/**
+ * Computes realistic German DATEV-style payslip breakdown (Steuerklasse I, illustrative).
+ */
+function buildGermanPayslip(career, rank) {
+  let stageLabel = '1. Ausbildungsjahr (Azubi)';
+  let brutto = 1080;
+
+  if (career.ihkPassed) {
+    stageLabel = 'Fachinformatiker (Festvertrag · Einstieg)';
+    brutto = 2980;
+  } else if (rank.monthCount >= 7 || rank.xp >= 400) {
+    stageLabel = '3. Ausbildungsjahr (Azubi · IHK-Vorbereitung)';
+    brutto = 1320;
+  } else if (rank.monthCount >= 4 || rank.xp >= 250) {
+    stageLabel = '2. Ausbildungsjahr (Azubi)';
+    brutto = 1190;
+  }
+
+  // Approximate German social security employee shares (illustrative ~20%) + Lohnsteuer (StKl I)
+  const lohnsteuer = brutto > 1350 ? Math.round((brutto - 1250) * 0.145) : 0;
+  const renten = Math.round(brutto * 0.093);
+  const kranken = Math.round(brutto * 0.081);
+  const pflege = Math.round(brutto * 0.023);
+  const arbeitslosen = Math.round(brutto * 0.013);
+  const totalDeduct = lohnsteuer + renten + kranken + pflege + arbeitslosen;
+  const netto = Math.max(0, brutto - totalDeduct);
+
+  return {
+    stageLabel,
+    brutto,
+    lohnsteuer,
+    renten,
+    kranken,
+    pflege,
+    arbeitslosen,
+    totalDeduct,
+    netto
+  };
+}
+
+function injectMeinWegStyles() {
+  if (document.getElementById('azubi-meinweg-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-meinweg-styles';
+  s.textContent = `
+    .mw-dock {
+      position: fixed;
+      z-index: 44;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .mw-pill {
+      position: relative;
+      height: 36px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      background: rgba(15, 23, 42, 0.8);
+      backdrop-filter: blur(8px);
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.74rem;
+      font-weight: 800;
+      display: inline-flex; align-items: center; gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      white-space: nowrap;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+    .mw-pill.bench {
+      border-color: rgba(74, 222, 128, 0.55);
+      color: #dcfce7;
+    }
+    .mw-pill-badge {
+      position: absolute; top: -5px; right: -5px;
+      min-width: 17px; height: 17px; padding: 0 4px;
+      border-radius: 999px; background: #ef4444; color: #fff;
+      font-size: 0.64rem; font-weight: 900;
+      display: none; align-items: center; justify-content: center;
+    }
+
+    body.azubi-clean-hud .mw-dock {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
+    }
+
+    .mw-backdrop {
+      position: fixed; inset: 0; z-index: 9700;
+      background: rgba(2, 6, 23, 0.85);
+      backdrop-filter: blur(10px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 10px;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .mw-backdrop * { box-sizing: border-box; }
+    .mw-shell {
+      width: min(640px, 97vw);
+      max-height: 91dvh;
+      display: flex; flex-direction: column;
+      background: linear-gradient(155deg, #0b1220 0%, #14223d 100%);
+      border: 1.5px solid rgba(56, 189, 248, 0.45);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.8);
+    }
+    .mw-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 9px 14px;
+      background: #060b16;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .mw-tabs {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px;
+      padding: 8px 12px;
+      background: rgba(15, 23, 42, 0.72);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .mw-tab {
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: #162032; color: #cbd5e1;
+      border-radius: 9px; padding: 7px 6px;
+      font-size: 0.78rem; font-weight: 800; cursor: pointer;
+    }
+    .mw-tab.active {
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      border-color: #38bdf8; color: #fff;
+    }
+    .mw-body { padding: 11px 13px 14px; overflow-y: auto; flex: 1; }
+    .mw-ms {
+      display: flex; justify-content: space-between; align-items: center; gap: 9px;
+      padding: 9px 11px; border-radius: 12px; margin-bottom: 7px;
+      background: rgba(15, 23, 42, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .mw-ms.ready {
+      border-color: #4ade80;
+      background: rgba(20, 83, 45, 0.28);
+    }
+    .mw-ms.claimed { opacity: 0.65; border-color: rgba(74, 222, 128, 0.3); }
+    .mw-claim-btn {
+      border: none; border-radius: 9px; padding: 7px 11px;
+      font-weight: 900; font-size: 0.74rem; white-space: nowrap;
+      cursor: pointer; touch-action: manipulation;
+      background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22;
+    }
+
+    /* Authentic German Paper Payslip Card */
+    .mw-slip {
+      background: linear-gradient(180deg, #fffdf9 0%, #f1f5f9 100%);
+      color: #0f172a;
+      border: 2px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 13px 14px;
+      font-size: 0.76rem;
+      margin-bottom: 10px;
+    }
+    .mw-slip-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 0; border-bottom: 1px dashed #cbd5e1;
+    }
+    .mw-slip-row.total {
+      border-bottom: none; border-top: 2px solid #0f172a;
+      margin-top: 6px; padding-top: 7px;
+      font-size: 0.92rem; font-weight: 900; color: #15803d;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+export function closeMeinWegModal() {
+  if (activeJourneyEl) {
+    activeJourneyEl.remove();
+    activeJourneyEl = null;
+  }
+}
+
+export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () => {} } = {}) {
+  closeMeinWegModal();
+  injectMeinWegStyles();
+  ausbildungSystem.ensure();
+
+  let tab = initialTab;
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'mw-backdrop';
+  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeMeinWegModal();
+  });
+
+  const shell = document.createElement('div');
+  shell.className = 'mw-shell';
+  shell.dir = 'rtl';
+  backdrop.appendChild(shell);
+  document.body.appendChild(backdrop);
+  activeJourneyEl = backdrop;
+
+  const render = () => {
+    const career = ausbildungSystem.ensure();
+    const meta = gameState.state.meta || {};
+    const rank = ausbildungSystem.getRankInfo();
+    const claimed = getClaimedSet();
+    const doneCount = MILESTONES.filter((m) => m.check({ career, meta })).length;
+    const pct = Math.round((doneCount / MILESTONES.length) * 100);
+
+    let contentHtml = '';
+    if (tab === 'journey') {
+      const listHtml = MILESTONES.map((m) => {
+        const unlocked = m.check({ career, meta });
+        const isClaimed = claimed.has(m.id);
+        const cls = isClaimed ? 'claimed' : unlocked ? 'ready' : '';
+        return `
+          <div class="mw-ms ${cls}">
+            <div style="display:flex; align-items:center; gap:9px;">
+              <span style="font-size:1.25rem;">${m.icon}</span>
+              <div>
+                <div style="font-size:0.81rem; font-weight:800; color:#f8fafc;">${m.titleAr}</div>
+                <div style="font-size:0.7rem; color:#94a3b8; margin-top:2px;">${m.descAr}</div>
+              </div>
+            </div>
+            ${
+              isClaimed
+                ? `<span style="color:#4ade80; font-size:0.72rem; font-weight:800; white-space:nowrap;">✓ مُنجَز</span>`
+                : unlocked
+                  ? `<button type="button" class="mw-claim-btn" data-claim="${m.id}">استلام +${m.rewardEuro}€</button>`
+                  : `<span style="color:#64748b; font-size:0.7rem; font-weight:700; white-space:nowrap;">🔒 +${m.rewardEuro}€</span>`
+            }
+          </div>
+        `;
+      }).join('');
+
+      contentHtml = `
+        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(56,189,248,0.35); border-radius:12px; padding:10px 12px; margin-bottom:9px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.78rem;">
+            <strong style="color:#38bdf8;">🇩🇪 تقدّمك في رحلة الأوسبيلدونغ (${doneCount}/${MILESTONES.length})</strong>
+            <strong style="color:#4ade80;">${pct}%</strong>
+          </div>
+          <div style="height:8px; background:#0f172a; border-radius:999px; overflow:hidden;">
+            <div style="width:${pct}%; height:100%; background:linear-gradient(90deg, #38bdf8, #4ade80);"></div>
+          </div>
+        </div>
+        ${listHtml}
+      `;
+    } else {
+      const slip = buildGermanPayslip(career, rank);
+      const pName = gameState.state.player?.name || 'Azubi IT';
+      const ladder = [
+        { lbl: '1. Lehrjahr', val: '1.080 €', active: slip.brutto === 1080 },
+        { lbl: '2. Lehrjahr', val: '1.190 €', active: slip.brutto === 1190 },
+        { lbl: '3. Lehrjahr', val: '1.320 €', active: slip.brutto === 1320 },
+        { lbl: 'Fachinformatiker (IHK)', val: '2.980 €', active: slip.brutto >= 2900 }
+      ];
+
+      contentHtml = `
+        <div class="mw-slip" dir="ltr">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #1e3a8a; padding-bottom:6px; margin-bottom:7px;">
+            <div>
+              <div style="font-weight:900; color:#1e3a8a; font-size:0.86rem;">ENTGELTABRECHNUNG (GEHALTSZETTEL)</div>
+              <div style="font-size:0.68rem; color:#475569;">Arbeitgeber: TechNova IT GmbH · Steuerklasse I · Krankenkasse: TK</div>
+            </div>
+            <div style="text-align:right; font-size:0.68rem; color:#334155;">
+              <strong>${pName}</strong><br>${timeSystem.getFormattedDate()}
+            </div>
+          </div>
+
+          <div class="mw-slip-row">
+            <span><strong>${slip.stageLabel}</strong> (Gesamt-Brutto)</span>
+            <strong>${slip.brutto.toLocaleString('de-DE')},00 €</strong>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Lohnsteuer (ضريبة الدخل — فئة 1)</span>
+            <span>-${slip.lohnsteuer},00 €</span>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Rentenversicherung (التقاعد ~9,3%)</span>
+            <span>-${slip.renten},00 €</span>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Krankenversicherung TK (التأمين الصحي ~8,1%)</span>
+            <span>-${slip.kranken},00 €</span>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Pflege- & Arbeitslosenversicherung (~3,6%)</span>
+            <span>-${slip.pflege + slip.arbeitslosen},00 €</span>
+          </div>
+          <div class="mw-slip-row total">
+            <span>Auszahlungsbetrag (صافي الراتب Netto)</span>
+            <span>${slip.netto.toLocaleString('de-DE')},00 €</span>
+          </div>
+        </div>
+
+        <div style="font-size:0.74rem; font-weight:800; color:#cbd5e1; margin-bottom:6px;">
+          🚀 مسار تطوّر راتبك الإجمالي (Brutto) بألمانيا (تقدير تعليمي):
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center;">
+          ${ladder
+            .map(
+              (l) => `
+            <div style="
+              background:${l.active ? 'rgba(2,132,199,0.34)' : '#162032'};
+              border:1px solid ${l.active ? '#38bdf8' : '#334155'};
+              border-radius:9px; padding:7px 4px;
+            ">
+              <div style="font-size:0.78rem; font-weight:900; color:${l.active ? '#4ade80' : '#f8fafc'}; direction:ltr;">${l.val}</div>
+              <div style="font-size:0.62rem; color:#94a3b8; margin-top:2px;">${l.lbl}</div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
+    shell.innerHTML = `
+      <div class="mw-head">
+        <strong style="font-size:0.9rem; color:#38bdf8;">🇩🇪 رحلتي بالأوسبيلدونغ (Mein Weg)</strong>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" id="mw-open-bench" style="
+            background:rgba(22,163,74,0.28); color:#86efac;
+            border:1px solid rgba(74,222,128,0.55); border-radius:8px;
+            padding:4px 9px; font-size:0.74rem; font-weight:800; cursor:pointer;
+          ">🔧 طاولة صيانة PC</button>
+          <button type="button" id="mw-close" style="
+            background:rgba(239,68,68,0.24); color:#fecaca;
+            border:1px solid rgba(239,68,68,0.48); border-radius:8px;
+            padding:4px 10px; font-weight:800; cursor:pointer;
+          ">✕</button>
+        </div>
+      </div>
+
+      <div class="mw-tabs">
+        <button type="button" class="mw-tab ${tab === 'journey' ? 'active' : ''}" data-mwtab="journey">🗺️ محطات الرحلة (${doneCount}/${MILESTONES.length})</button>
+        <button type="button" class="mw-tab ${tab === 'payslip' ? 'active' : ''}" data-mwtab="payslip">🧾 كشف الراتب الألماني (Gehalt)</button>
+      </div>
+
+      <div class="mw-body">${contentHtml}</div>
+    `;
+
+    shell.querySelector('#mw-close')?.addEventListener('click', closeMeinWegModal);
+    shell.querySelector('#mw-open-bench')?.addEventListener('click', () => {
+      closeMeinWegModal();
+      openPCBenchModal({
+        onComplete: () => onBadgeChange()
+      });
+    });
+
+    shell.querySelectorAll('[data-mwtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        tab = btn.dataset.mwtab;
+        render();
+      });
+    });
+
+    shell.querySelectorAll('[data-claim]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ms = MILESTONES.find((x) => x.id === btn.dataset.claim);
+        if (!ms) return;
+        const c = ausbildungSystem.ensure();
+        const m = (gameState.state.meta = gameState.state.meta || {});
+        if (!Array.isArray(m.claimedMilestones)) m.claimedMilestones = [];
+        if (m.claimedMilestones.includes(ms.id)) return;
+
+        m.claimedMilestones.push(ms.id);
+        const p = gameState.state.player;
+        p.money = Math.round(((p.money || 0) + ms.rewardEuro) * 100) / 100;
+        c.xp += ms.rewardXp;
+        m.ausbildungXp = c.xp;
+        ausbildungSystem.addTransaction(`🏅 إنجاز Mein Weg: ${ms.titleAr}`, ms.rewardEuro);
+
+        eventBus.emit('hud:refresh');
+        eventBus.emit('phone:badge');
+        eventBus.emit('ui:toast', `🏅 مكافأة إنجاز: +${ms.rewardEuro} € · +${ms.rewardXp} XP!`);
+        onBadgeChange();
+        render();
+      });
+    });
+  };
+
+  render();
+}
+
+/* ---------------- Compact Scene HUD Mount (Apartment & TechNova Office) ---------------- */
+
+export function attachMeinWegHUD(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || (preset !== 'interior' && preset !== 'office')) {
+    return { dispose() {} };
+  }
+
+  injectMeinWegStyles();
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+
+  const dock = document.createElement('div');
+  dock.className = 'mw-dock';
+  dock.dir = 'rtl';
+
+  if (preset === 'interior') {
+    // Sits cleanly next to CameraFeel's 🔍/👁️ dock on top-left
+    dock.style.left = '98px';
+    dock.style.top = '116px';
+  } else {
+    // Sits cleanly beside CameraFeel's bottom-left buttons in TechNova / School
+    dock.style.left = '230px';
+    dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
+  }
+
+  const journeyBtn = document.createElement('button');
+  journeyBtn.type = 'button';
+  journeyBtn.className = 'mw-pill';
+  journeyBtn.innerHTML = '<span>🇩🇪 رحلتي</span><span class="mw-pill-badge" id="mw-badge">0</span>';
+
+  const benchBtn = document.createElement('button');
+  benchBtn.type = 'button';
+  benchBtn.className = 'mw-pill bench';
+  benchBtn.textContent = '🔧 صيانة PC';
+
+  dock.append(journeyBtn, benchBtn);
+  hostParent.appendChild(dock);
+
+  const badgeEl = journeyBtn.querySelector('#mw-badge');
+  const syncBadge = () => {
+    if (!badgeEl) return;
+    const n = getUnclaimedMilestoneCount();
+    if (n > 0) {
+      badgeEl.textContent = String(n);
+      badgeEl.style.display = 'inline-flex';
+    } else {
+      badgeEl.style.display = 'none';
+    }
+  };
+
+  const stopProp = (e) => e.stopPropagation();
+  journeyBtn.addEventListener('pointerdown', stopProp);
+  benchBtn.addEventListener('pointerdown', stopProp);
+
+  journeyBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMeinWegModal({ onBadgeChange: syncBadge });
+  });
+
+  benchBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openPCBenchModal({ onComplete: syncBadge });
+  });
+
+  const unsub = eventBus.on('hud:refresh', syncBadge);
+  syncBadge();
+
+  return {
+    dispose() {
+      unsub?.();
+      closeMeinWegModal();
+      closePCBenchModal();
+      dock.remove();
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/MuellTrennungModule.js ===
+==========================================
+import { eventBus } from '../core/EventBus.js';
+import { gameState } from '../core/GameState.js';
+
+const BINS = {
+  restmuell:  { id: 'restmuell',  nameDe: 'Restmüll',    nameAr: 'بقايا',      color: '#1f2937', icon: '⚫' },
+  gelbersack: { id: 'gelbersack', nameDe: 'Gelber Sack', nameAr: 'أكياس صفراء', color: '#eab308', icon: '🟡' },
+  papier:     { id: 'papier',     nameDe: 'Altpapier',   nameAr: 'ورق',        color: '#1e40af', icon: '🔵' },
+  biomuell:   { id: 'biomuell',   nameDe: 'Biomüll',     nameAr: 'عضوي',       color: '#16a34a', icon: '🟢' }
+};
+
+const ITEMS = [
+  { id: 'zeitung',    emoji: '📰', nameDe: 'Zeitung',        nameAr: 'جريدة',        bin: 'papier' },
+  { id: 'banane',     emoji: '🍌', nameDe: 'Bananenschale',  nameAr: 'قشر موز',      bin: 'biomuell' },
+  { id: 'joghurt',    emoji: '🥛', nameDe: 'Joghurtbecher',  nameAr: 'كوب لبن',      bin: 'gelbersack' },
+  { id: 'taschentuch',emoji: '🤧', nameDe: 'Taschentuch',    nameAr: 'منديل',        bin: 'restmuell' },
+  { id: 'karton',     emoji: '📦', nameDe: 'Karton',         nameAr: 'كرتون',        bin: 'papier' },
+  { id: 'dose',       emoji: '🥫', nameDe: 'Konservendose',  nameAr: 'علبة معدن',    bin: 'gelbersack' },
+  { id: 'apfel',      emoji: '🍎', nameDe: 'Apfelkern',      nameAr: 'قشر تفاح',     bin: 'biomuell' },
+  { id: 'zigarette',  emoji: '🚬', nameDe: 'Zigarettenkippe',nameAr: 'عقب سيجارة',   bin: 'restmuell' },
+  { id: 'flasche',    emoji: '🍾', nameDe: 'Plastikflasche', nameAr: 'قنينة بلاستيك',bin: 'gelbersack' },
+  { id: 'brief',      emoji: '✉️', nameDe: 'Briefumschlag',  nameAr: 'ظرف',          bin: 'papier' },
+  { id: 'teebeutel',  emoji: '🍵', nameDe: 'Teebeutel',      nameAr: 'كيس شاي',      bin: 'biomuell' },
+  { id: 'alufolie',   emoji: '🥡', nameDe: 'Alufolie',       nameAr: 'رقائق ألمنيوم',bin: 'gelbersack' },
+  { id: 'milchtuete', emoji: '🥛', nameDe: 'Milchtüte',      nameAr: 'علبة حليب',    bin: 'gelbersack' },
+  { id: 'pizza',      emoji: '🍕', nameDe: 'Pizzakarton',    nameAr: 'علبة بيتزا',   bin: 'papier' },
+  { id: 'windel',     emoji: '🧷', nameDe: 'Windel',         nameAr: 'حفاضة',        bin: 'restmuell' },
+  { id: 'kern',       emoji: '🍑', nameDe: 'Pfirsichkern',   nameAr: 'نواة دراق',    bin: 'biomuell' }
+];
+
+class MuellTrennungModule {
+  constructor() {
+    this._initialized = false;
+    this._boundTrigger = null;
+    this._isOpen = false;
+    this._overlayEl = null;
+    this._items = [];
+    this._selectedIdx = null;
+    this._sortedCount = 0;
+    this._wrongCount = 0;
+    this._pendingXp = 0;
+    this._feedbackTimer = null;
+  }
+
+  init() {
+    if (this._initialized) return;
+    this._initialized = true;
+
+    this._boundTrigger = eventBus.on('interaction:trigger', (target) => {
+      if (!target || target.id !== 'trash') return;
+      setTimeout(() => this.open(), 80);
+    });
+
+    eventBus.on('ui:navigate', () => this.close());
+  }
+
+  _isDoneToday() {
+    const day = gameState.state.time?.day || 1;
+    const meta = gameState.state.meta || {};
+    return meta.muellTrennungDay === day;
+  }
+
+  _markDoneToday() {
+    const day = gameState.state.time?.day || 1;
+    gameState.state.meta = gameState.state.meta || {};
+    gameState.state.meta.muellTrennungDay = day;
+  }
+
+  _addXp(amount) {
+    gameState.state.meta = gameState.state.meta || {};
+    gameState.state.meta.ausbildungXp = (gameState.state.meta.ausbildungXp || 0) + amount;
+  }
+
+  _pickRandomItems(count) {
+    const shuffled = [...ITEMS].sort(() => Math.random() - 0.5);
+    return shuffled.slice(0, count);
+  }
+
+  open() {
+    if (this._isOpen) return;
+    if (this._isDoneToday()) {
+      eventBus.emit('ui:toast', '🗑️ فرزت النفايات اليوم بالفعل (Mülltrennung ✓)');
+      return;
+    }
+
+    this._isOpen = true;
+    this._items = this._pickRandomItems(5);
+    this._selectedIdx = null;
+    this._sortedCount = 0;
+    this._wrongCount = 0;
+    this._pendingXp = 0;
+
+    eventBus.emit('input:move', { x: 0, y: 0 });
+
+    this._injectStyles();
+    this._renderOverlay();
+  }
+
+  close() {
+    if (!this._isOpen) return;
+    this._isOpen = false;
+    this._overlayEl?.remove();
+    this._overlayEl = null;
+    this._items = [];
+    this._selectedIdx = null;
+    this._pendingXp = 0;
+    this._sortedCount = 0;
+    this._wrongCount = 0;
+    eventBus.emit('hud:refresh');
+  }
+
+  _injectStyles() {
+    if (document.getElementById('mt-styles')) return;
+    const s = document.createElement('style');
+    s.id = 'mt-styles';
+    s.textContent = `
+      .mt-overlay {
+        position: fixed; inset: 0; z-index: 9800;
+        background: radial-gradient(circle at 50% 30%, rgba(15, 23, 42, 0.94), rgba(2, 6, 23, 0.98));
+        backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+        display: flex; align-items: center; justify-content: center;
+        padding: 14px; pointer-events: auto !important;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        color: #f8fafc; user-select: none; -webkit-user-select: none;
+      }
+      .mt-overlay * { box-sizing: border-box; }
+      .mt-card {
+        width: min(520px, 96vw); max-height: 92vh; overflow-y: auto;
+        background: linear-gradient(160deg, #0f172a, #1e293b);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        border-radius: 20px; padding: 16px 16px 18px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+        direction: rtl;
+      }
+      .mt-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+      .mt-title { margin: 0; font-size: 1.1rem; font-weight: 800; color: #f8fafc; }
+      .mt-counter {
+        font-size: 0.72rem; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.4);
+        color: #7dd3fc; white-space: nowrap;
+      }
+      .mt-close {
+        background: none; border: 1px solid rgba(148, 163, 184, 0.4);
+        color: #cbd5e1; width: 28px; height: 28px; border-radius: 8px;
+        font-size: 0.9rem; cursor: pointer; padding: 0;
+        display: flex; align-items: center; justify-content: center;
+        pointer-events: auto !important;
+      }
+      .mt-close:hover { background: rgba(148, 163, 184, 0.2); }
+      .mt-subtitle { font-size: 0.74rem; color: #94a3b8; margin-bottom: 12px; line-height: 1.4; }
+      .mt-items {
+        display: flex; flex-wrap: wrap; gap: 6px; justify-content: center;
+        margin-bottom: 14px; padding: 10px 8px;
+        background: rgba(2, 6, 23, 0.4); border-radius: 12px;
+        border: 1px solid rgba(148, 163, 184, 0.15); min-height: 74px;
+      }
+      .mt-item {
+        display: flex; flex-direction: column; align-items: center; gap: 3px;
+        padding: 7px 8px; min-width: 66px;
+        background: rgba(30, 41, 59, 0.85);
+        border: 1.5px solid rgba(148, 163, 184, 0.3);
+        border-radius: 10px; color: #f8fafc; cursor: pointer;
+        font-family: inherit;
+        transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+        pointer-events: auto !important;
+      }
+      .mt-item:hover:not(:disabled) { border-color: #38bdf8; transform: translateY(-1px); }
+      .mt-item.selected {
+        background: rgba(56, 189, 248, 0.25); border-color: #38bdf8;
+        box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+        transform: translateY(-1px);
+      }
+      .mt-item.sorted {
+        opacity: 0.25; cursor: default; pointer-events: none !important;
+        border-color: rgba(34, 197, 94, 0.3);
+      }
+      .mt-emoji { font-size: 1.5rem; line-height: 1; }
+      .mt-name { font-size: 0.64rem; font-weight: 700; color: #cbd5e1; white-space: nowrap; }
+      .mt-bins { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px; }
+      .mt-bin {
+        display: flex; flex-direction: column; align-items: center; gap: 3px;
+        padding: 9px 3px; background: rgba(30, 41, 59, 0.72);
+        border: 2px solid var(--bin-color); border-radius: 10px;
+        color: #f8fafc; cursor: pointer; font-family: inherit;
+        transition: transform 0.14s ease, background 0.14s ease;
+        pointer-events: auto !important;
+      }
+      .mt-bin:hover { background: rgba(56, 189, 248, 0.14); transform: translateY(-2px); }
+      .mt-bin:active { transform: translateY(0) scale(0.95); }
+      .mt-bin-icon { font-size: 1.15rem; line-height: 1; }
+      .mt-bin-name {
+        font-size: 0.6rem; font-weight: 800; color: #cbd5e1;
+        text-align: center; line-height: 1.15;
+      }
+      .mt-feedback {
+        text-align: center; font-size: 0.82rem; font-weight: 800;
+        padding: 8px 12px; border-radius: 10px; opacity: 0;
+        transition: opacity 0.2s ease; min-height: 36px;
+        display: flex; align-items: center; justify-content: center;
+      }
+      .mt-feedback.show { opacity: 1; }
+      .mt-feedback-ok   { background: rgba(22,163,74,0.25); color:#4ade80; border:1px solid rgba(34,197,94,0.5); }
+      .mt-feedback-bad  { background: rgba(220,38,38,0.25); color:#fca5a5; border:1px solid rgba(239,68,68,0.5); }
+      .mt-feedback-warn { background: rgba(234,179,8,0.25); color:#fde047; border:1px solid rgba(250,204,21,0.5); }
+      .mt-feedback-done { background: rgba(56,189,248,0.28); color:#7dd3fc; border:1px solid rgba(56,189,248,0.6); }
+    `;
+    document.head.appendChild(s);
+  }
+
+  _renderOverlay() {
+    const overlay = document.createElement('div');
+    overlay.className = 'mt-overlay';
+    overlay.innerHTML = `
+      <div class="mt-card">
+        <div class="mt-header">
+          <h3 class="mt-title">🗑️ Mülltrennung</h3>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="mt-counter" id="mt-counter">0 / ${this._items.length}</span>
+            <button class="mt-close" id="mt-close" type="button">✕</button>
+          </div>
+        </div>
+        <div class="mt-subtitle">اختر شيئاً ثم اضغط على الحاوية الصحيحة (Ordne den Müll richtig zu)</div>
+
+        <div class="mt-items" id="mt-items">
+          ${this._items.map((it, idx) => `
+            <button class="mt-item" data-idx="${idx}" type="button">
+              <span class="mt-emoji">${it.emoji}</span>
+              <span class="mt-name">${it.nameAr}</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="mt-bins" id="mt-bins">
+          ${Object.values(BINS).map((bin) => `
+            <button class="mt-bin" data-bin="${bin.id}" type="button" style="--bin-color:${bin.color};">
+              <div class="mt-bin-icon">${bin.icon}</div>
+              <div class="mt-bin-name">${bin.nameDe}</div>
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="mt-feedback" id="mt-feedback"></div>
+      </div>
+    `;
+
+    overlay.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    document.body.appendChild(overlay);
+    this._overlayEl = overlay;
+
+    overlay.querySelector('#mt-close').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+    });
+
+    overlay.querySelectorAll('.mt-item').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._selectItem(parseInt(btn.dataset.idx, 10));
+      });
+    });
+
+    overlay.querySelectorAll('.mt-bin').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._handleBinClick(btn.dataset.bin);
+      });
+    });
+  }
+
+  _selectItem(idx) {
+    if (idx < 0 || idx >= this._items.length) return;
+    if (!this._items[idx]) return;
+    this._selectedIdx = idx;
+
+    this._overlayEl.querySelectorAll('.mt-item').forEach((el, i) => {
+      el.classList.toggle('selected', i === idx);
+    });
+  }
+
+  _handleBinClick(binId) {
+    if (this._selectedIdx === null) {
+      this._showFeedback('اختر عنصراً أولاً!', 'warn');
+      return;
+    }
+
+    const idx = this._selectedIdx;
+    const item = this._items[idx];
+    if (!item) return;
+
+    const bin = BINS[binId];
+    const correct = item.bin === binId;
+
+    if (correct) {
+      this._sortedCount++;
+      this._pendingXp += 5;
+      this._showFeedback(`✓ Richtig! ${item.nameAr} → ${bin.nameDe}`, 'ok');
+
+      const itemEl = this._overlayEl.querySelector(`.mt-item[data-idx="${idx}"]`);
+      if (itemEl) {
+        itemEl.classList.add('sorted');
+        itemEl.classList.remove('selected');
+        itemEl.disabled = true;
+      }
+      this._items[idx] = null;
+      this._selectedIdx = null;
+      this._updateCounter();
+
+      if (this._sortedCount >= this._items.length) {
+        setTimeout(() => this._finishGame(), 400);
+      }
+    } else {
+      this._wrongCount++;
+      const needs = gameState.state.player?.needs;
+      if (needs) needs.stress = Math.min(100, (needs.stress ?? 15) + 3);
+
+      const correctBin = BINS[item.bin];
+      this._showFeedback(`✗ Falsch! ${item.nameAr} gehört in: ${correctBin.nameDe}`, 'bad');
+    }
+  }
+
+  _showFeedback(msg, type) {
+    const el = this._overlayEl?.querySelector('#mt-feedback');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = `mt-feedback mt-feedback-${type} show`;
+    clearTimeout(this._feedbackTimer);
+    this._feedbackTimer = setTimeout(() => {
+      el.classList.remove('show');
+    }, 2200);
+  }
+
+  _updateCounter() {
+    const el = this._overlayEl?.querySelector('#mt-counter');
+    if (el) el.textContent = `${this._sortedCount} / ${this._items.length}`;
+  }
+
+  _finishGame() {
+    if (!this._overlayEl) return;
+
+    const bonusXp = 15;
+    const totalXp = this._pendingXp + bonusXp;
+    this._addXp(totalXp);
+
+    const needs = gameState.state.player?.needs;
+    if (needs) {
+      needs.mood = Math.min(100, (needs.mood ?? 80) + 15);
+      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 10);
+    }
+
+    this._markDoneToday();
+
+    const perfect = this._wrongCount === 0;
+    const perfectTxt = perfect ? 'Perfekt! 🌟' : `${this._wrongCount} Fehler`;
+    this._showFeedback(`🎉 Fertig! +${totalXp} XP · ${perfectTxt}`, 'done');
+
+    setTimeout(() => this.close(), 2400);
+  }
+}
+
+export const muellTrennung = new MuellTrennungModule();
+
