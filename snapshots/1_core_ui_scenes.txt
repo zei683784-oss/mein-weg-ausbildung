@@ -1,0 +1,2210 @@
+==========================================
+=== FILE: src/main.js ===
+==========================================
+import * as THREE from 'three';
+import './ui/styles.css';
+
+import { eventBus } from './core/EventBus.js';
+import { settingsSystem } from './systems/SettingsSystem.js';
+import { i18n } from './systems/I18nSystem.js';
+import { BedroomScene } from './scenes/BedroomScene.js';
+import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
+import { MainMenu } from './ui/MainMenu.js';
+import { SettingsScreen } from './ui/SettingsScreen.js';
+import { CharacterCreation } from './ui/CharacterCreation.js';
+import { HUD } from './ui/HUD.js';
+import { feedback } from './ui/Feedback.js';
+import { polish } from './ui/Polish.js';
+import { autoSave } from './ui/AutoSave.js';
+import { muellTrennung } from './systems/MuellTrennungModule.js';
+import { pfandModule } from './systems/PfandModule.js';
+import { germanLifeModule } from './systems/GermanLifeModule.js';
+
+class App {
+  constructor() {
+    this.canvas = document.getElementById('game-canvas');
+    this.uiRoot = document.getElementById('ui-root');
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+
+    this.activeScene = null;
+    this.activeUI = null;
+    this._lastTime = performance.now();
+
+    this._fpsEl = null;
+    this._fpsFrames = 0;
+    this._fpsLastUpdate = performance.now();
+  }
+
+  async init() {
+    const loaded = await settingsSystem.load();
+    const s = settingsSystem.settings || loaded || { language: 'de', graphicsQuality: 'medium', showFps: false };
+    i18n.setLanguage(s.language || 'de');
+    this._applyGraphicsSettings(s);
+
+    window.addEventListener('resize', () => this._onResize());
+
+    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s));
+
+    eventBus.on('ui:navigate', ({ screen, returnTo }) => {
+      this.navigate(screen, { returnTo });
+    });
+
+    eventBus.on('creation:appearanceChanged', (appearance) => {
+      if (this.activeScene && typeof this.activeScene.updateAppearance === 'function') {
+        this.activeScene.updateAppearance(appearance);
+      }
+    });
+
+    feedback.start();
+    polish.start();
+    autoSave.start();
+    muellTrennung.init();
+    pfandModule.init();
+    germanLifeModule.init();
+
+    this.navigate('menu');
+    this._loop();
+  }
+
+  _applyGraphicsSettings(settings) {
+    const quality = settings.graphicsQuality || 'medium';
+    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(window.devicePixelRatio, 2) : 1.5;
+    this.renderer.setPixelRatio(maxDpr);
+    this.renderer.shadowMap.enabled = quality !== 'low';
+
+    if (settings.showFps) {
+      if (!this._fpsEl) {
+        this._fpsEl = document.createElement('div');
+        this._fpsEl.className = 'fps-badge';
+        this._fpsEl.textContent = 'FPS: --';
+        document.body.appendChild(this._fpsEl);
+      }
+    } else if (this._fpsEl) {
+      this._fpsEl.remove();
+      this._fpsEl = null;
+    }
+  }
+
+  _clearActive() {
+    if (this.activeUI) {
+      this.activeUI.destroy();
+      this.activeUI = null;
+    }
+    if (this.activeScene) {
+      this.activeScene.dispose();
+      this.activeScene = null;
+    }
+  }
+
+  navigate(screen, options = {}) {
+    const aliases = { game: 'gameplay', play: 'gameplay', continue: 'gameplay', newgame: 'creation' };
+    screen = aliases[screen] || screen;
+
+    if (!['menu', 'settings', 'creation', 'gameplay'].includes(screen)) {
+      console.error('[App] Unknown screen:', screen);
+      screen = 'menu';
+    }
+
+    this._clearActive();
+
+    if (screen === 'menu') {
+      this.activeScene = new BedroomScene();
+      this.activeUI = new MainMenu(this.uiRoot);
+      this.activeUI.render();
+    } else if (screen === 'settings') {
+      this.activeScene = new BedroomScene();
+      this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
+      this.activeUI.render();
+    } else if (screen === 'creation') {
+      this.activeUI = new CharacterCreation(this.uiRoot);
+      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
+      this.activeUI.render();
+    } else if (screen === 'gameplay') {
+      this.activeScene = new BedroomScene();
+      this.activeUI = new HUD(this.uiRoot);
+      this.activeUI.render();
+    }
+  }
+
+  _onResize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.renderer.setSize(w, h);
+    if (this.activeScene) {
+      this.activeScene.onResize(w, h);
+    }
+  }
+
+  _isOverlayWebGLActive() {
+    return Boolean(
+      document.getElementById('cc-studio-root') ||
+      document.querySelector('.gs-root, .st-root')
+    );
+  }
+
+  _loop() {
+    requestAnimationFrame(() => this._loop());
+
+    const now = performance.now();
+    const dt = Math.min((now - this._lastTime) / 1000, 0.1);
+    this._lastTime = now;
+
+    // Pause background apartment WebGL rendering whenever Street, Stairwell, or Character Studio is active
+    if (this.activeScene && !this._isOverlayWebGLActive()) {
+      this.activeScene.update(dt);
+      polish.update(this.activeScene, dt);
+      this.renderer.render(this.activeScene.scene, this.activeScene.camera);
+    }
+
+    if (this._fpsEl) {
+      this._fpsFrames++;
+      if (now - this._fpsLastUpdate >= 500) {
+        const fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastUpdate));
+        this._fpsEl.textContent = `FPS: ${fps}`;
+        this._fpsFrames = 0;
+        this._fpsLastUpdate = now;
+      }
+    }
+  }
+}
+
+const app = new App();
+app.init();
+
+==========================================
+=== FILE: src/Tuning.js ===
+==========================================
+// إعدادات مركزية لكل الميزات الجديدة
+export const TUNING = {
+  hands: {
+    visible: true,
+    rightPos: { x: 0.26, y: -0.21, z: -0.38 },
+    leftPos:  { x: -0.26, y: -0.21, z: -0.38 },
+    rightRot: { x: -0.30, y: -0.15, z: 0.0 },
+    leftRot:  { x: -0.30, y: 0.15, z: 0.0 },
+    bobAmp: 0.014,
+    bobSpeed: 9.5,
+    scale: 1.0,
+    skinColor: '#e5b899',
+    skinRoughness: 0.62,
+    sleeveColor: '#1f2937',
+    sleeveCuff: '#0f172a',
+    shadow: false,
+  },
+  inventory: {
+    panelWidth: '270px',
+    startingItems: ['phone', 'keys', 'wallet', 'ticket'],
+  },
+  heldItems: {
+    anchorOffset: { x: 0, y: -0.02, z: -0.16 },
+  },
+};
+
+==========================================
+=== FILE: src/player/FPSHandsModule.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { TUNING } from '../Tuning.js';
+import { inventory } from './InventoryModule.js';
+import { createHeldItem } from './HeldItems.js';
+import { eventBus } from '../core/EventBus.js';
+import { audioModule } from '../world/AudioModule.js';
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+function orientAlong(mesh, dir) {
+  const d = dir.clone().normalize();
+  mesh.quaternion.setFromUnitVectors(UP, d);
+}
+
+function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
+  const g = new THREE.Group();
+  const s = isRight ? 1 : -1;
+
+  const forearmDir = new THREE.Vector3(s * 0.08, -0.05, 1);
+  const forearm = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.050, 0.036, 0.24, 16),
+    sleeveMat
+  );
+  orientAlong(forearm, forearmDir);
+  forearm.position.set(s * 0.014, -0.014, 0.065);
+  g.add(forearm);
+
+  const cuff = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.039, 0.041, 0.035, 16),
+    cuffMat
+  );
+  orientAlong(cuff, forearmDir);
+  cuff.position.set(s * 0.006, -0.006, -0.045);
+  g.add(cuff);
+
+  const wrist = new THREE.Mesh(
+    new THREE.SphereGeometry(0.040, 16, 12),
+    skinMat
+  );
+  wrist.scale.set(1.0, 0.58, 1.25);
+  wrist.position.set(0, -0.002, -0.105);
+  g.add(wrist);
+
+  const palm = new THREE.Mesh(
+    new RoundedBoxGeometry(0.078, 0.028, 0.078, 4, 0.012),
+    skinMat
+  );
+  palm.position.set(0, -0.006, -0.158);
+  palm.rotation.x = -0.08;
+  g.add(palm);
+
+  const fingerX = [-0.028, -0.0095, 0.0095, 0.028].map((x) => x * s);
+  const fingerLen = [0.052, 0.058, 0.054, 0.043];
+  const fingerCurl = [0.22, 0.25, 0.28, 0.32];
+
+  for (let i = 0; i < 4; i++) {
+    const r = 0.0088;
+    const len = fingerLen[i];
+    const dir = new THREE.Vector3(0, -fingerCurl[i], -1);
+    const finger = new THREE.Mesh(
+      new THREE.CapsuleGeometry(r, len, 4, 8),
+      skinMat
+    );
+    orientAlong(finger, dir);
+
+    const base = new THREE.Vector3(fingerX[i], -0.010, -0.188);
+    finger.position
+      .copy(base)
+      .addScaledVector(dir.normalize(), len / 2 + r * 0.8);
+    g.add(finger);
+  }
+
+  const thumbR = 0.0102;
+  const thumbLen = 0.036;
+  const thumbDir = new THREE.Vector3(-s * 0.62, -0.16, -0.77);
+  const thumb = new THREE.Mesh(
+    new THREE.CapsuleGeometry(thumbR, thumbLen, 4, 8),
+    skinMat
+  );
+  orientAlong(thumb, thumbDir);
+  const thumbBase = new THREE.Vector3(-s * 0.036, -0.008, -0.118);
+  thumb.position
+    .copy(thumbBase)
+    .addScaledVector(thumbDir.normalize(), thumbLen / 2 + thumbR * 0.8);
+  g.add(thumb);
+
+  const anchor = new THREE.Group();
+  const off = TUNING.heldItems?.anchorOffset || { x: 0, y: -0.005, z: -0.17 };
+  anchor.position.set(off.x, off.y, off.z);
+  g.add(anchor);
+  g.userData.holdAnchor = anchor;
+
+  return g;
+}
+
+export class FPSHandsModule {
+  constructor(camera, scene, options = {}) {
+    this.camera = camera;
+    this.scene = scene;
+    this._disposed = false;
+    this._bobTime = 0;
+    this._sway = 0;
+    this._heldRight = null;
+    this._heldLeft = null;
+
+    this._lastFootstepFloor = 0;
+    this._wasMoving = false;
+
+    this._opts = {
+      ...TUNING.hands,
+      ...options,
+      rightPos: { x: 0.25, y: -0.24, z: -0.44 },
+      leftPos: { x: -0.25, y: -0.24, z: -0.44 },
+      rightRot: { x: -0.10, y: -0.15, z: -0.06 },
+      leftRot: { x: -0.10, y: 0.15, z: 0.06 },
+      scale: 1.0
+    };
+
+    if (camera.parent !== scene) {
+      scene.add(camera);
+    }
+
+    this.root = new THREE.Group();
+    this.root.name = 'fps-hands-root';
+    camera.add(this.root);
+
+    this._fillLight = new THREE.PointLight('#fff2e0', 0.55, 1.4, 2);
+    this._fillLight.position.set(0, 0.12, -0.2);
+    this.root.add(this._fillLight);
+
+    inventory.ensureMounted();
+    audioModule.init();
+
+    this.skinMat = new THREE.MeshStandardMaterial({
+      color: this._opts.skinColor || '#dfb295',
+      roughness: this._opts.skinRoughness ?? 0.65,
+      metalness: 0.0
+    });
+    this.sleeveMat = new THREE.MeshStandardMaterial({
+      color: this._opts.sleeveColor || '#1e293b',
+      roughness: 0.88
+    });
+    this.cuffMat = new THREE.MeshStandardMaterial({
+      color: this._opts.sleeveCuff || '#0f172a',
+      roughness: 0.85
+    });
+
+    this.rightHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, true);
+    this.rightHand.scale.setScalar(this._opts.scale);
+    this.rightHand.position.set(
+      this._opts.rightPos.x,
+      this._opts.rightPos.y,
+      this._opts.rightPos.z
+    );
+    this.rightHand.rotation.set(
+      this._opts.rightRot.x,
+      this._opts.rightRot.y,
+      this._opts.rightRot.z
+    );
+
+    this.leftHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, false);
+    this.leftHand.scale.setScalar(this._opts.scale);
+    this.leftHand.position.set(
+      this._opts.leftPos.x,
+      this._opts.leftPos.y,
+      this._opts.leftPos.z
+    );
+    this.leftHand.rotation.set(
+      this._opts.leftRot.x,
+      this._opts.leftRot.y,
+      this._opts.leftRot.z
+    );
+
+    this.root.add(this.rightHand, this.leftHand);
+    this.root.visible = this._opts.visible !== false;
+
+    this._rBasePos = this.rightHand.position.clone();
+    this._lBasePos = this.leftHand.position.clone();
+    this._rBaseRotZ = this.rightHand.rotation.z;
+    this._lBaseRotZ = this.leftHand.rotation.z;
+
+    this._unsubInv = eventBus.on('inventory:itemClicked', ({ id }) => {
+      if (this._heldRight && this._heldRight.userData.heldId === id) {
+        this.setHeld('right', null);
+        audioModule.sfx('drop');
+      } else {
+        const mesh = createHeldItem(id);
+        if (mesh) {
+          this.setHeld('right', mesh);
+          audioModule.sfx('pickup');
+        }
+      }
+    });
+  }
+
+  _triggerFootstep() {
+    let scene = 'none';
+    if (document.querySelector('.gs-root')) scene = 'street';
+    else if (document.querySelector('.st-root')) scene = 'stairwell';
+    else if (document.querySelector('#hud-interact-btn')) scene = 'apartment';
+
+    if (scene === 'street') {
+      audioModule.footstep('asphalt');
+    } else if (scene === 'apartment') {
+      audioModule.footstep('wood');
+    }
+  }
+
+  setHeld(hand, mesh) {
+    const h = hand === 'left' ? this.leftHand : this.rightHand;
+    const anchor = h.userData.holdAnchor;
+    if (!anchor) return;
+
+    const prev = hand === 'left' ? this._heldLeft : this._heldRight;
+    if (prev && prev.parent === anchor) anchor.remove(prev);
+    if (prev) {
+      prev.traverse((x) => {
+        if (x.geometry) x.geometry.dispose();
+        if (x.material && !Array.isArray(x.material)) x.material.dispose();
+      });
+    }
+
+    if (mesh) anchor.add(mesh);
+    if (hand === 'left') this._heldLeft = mesh;
+    else this._heldRight = mesh;
+  }
+
+  clearHeld(hand) {
+    this.setHeld(hand, null);
+  }
+
+  update(dt, state = {}) {
+    if (this._disposed) return;
+
+    const o = this._opts;
+    const moving = !!state.moving;
+    const speed = state.speed || 0;
+
+    let bt = state.bobTime;
+    if (typeof bt !== 'number') {
+      bt = this._bobTime + dt * (moving ? o.bobSpeed || 9.5 : 0);
+      this._bobTime = bt;
+    }
+
+    const bobFactor = moving ? Math.min(1, speed / 1.5) : 0;
+    const y = Math.sin(bt) * (o.bobAmp || 0.014) * bobFactor;
+    const z = Math.abs(Math.cos(bt)) * 0.009 * bobFactor;
+
+    let swayTarget = 0;
+    if (typeof state.yawDelta === 'number') {
+      swayTarget = THREE.MathUtils.clamp(-state.yawDelta * 0.9, -0.05, 0.05);
+    }
+    this._sway += (swayTarget - this._sway) * Math.min(1, dt * 8);
+
+    this.rightHand.position.set(
+      this._rBasePos.x + this._sway * 0.018,
+      this._rBasePos.y + y,
+      this._rBasePos.z + z
+    );
+    this.leftHand.position.set(
+      this._lBasePos.x + this._sway * 0.018,
+      this._lBasePos.y - y,
+      this._lBasePos.z + z
+    );
+
+    this.rightHand.rotation.z = this._rBaseRotZ + this._sway * 0.12;
+    this.leftHand.rotation.z = this._lBaseRotZ + this._sway * 0.12;
+
+    if (typeof bt === 'number') {
+      const floor = Math.floor(bt / Math.PI);
+      if (moving) {
+        if (!this._wasMoving) {
+          this._triggerFootstep();
+          this._lastFootstepFloor = floor;
+        } else if (floor !== this._lastFootstepFloor) {
+          this._triggerFootstep();
+          this._lastFootstepFloor = floor;
+        }
+      } else {
+        this._lastFootstepFloor = floor;
+      }
+    }
+    this._wasMoving = moving;
+  }
+
+  dispose() {
+    this._disposed = true;
+    if (this._unsubInv) {
+      this._unsubInv();
+      this._unsubInv = null;
+    }
+    if (this.root && this.root.parent) this.root.parent.remove(this.root);
+
+    const disposeTree = (obj) => {
+      obj.traverse((x) => {
+        if (x.geometry) x.geometry.dispose();
+      });
+    };
+    if (this.rightHand) disposeTree(this.rightHand);
+    if (this.leftHand) disposeTree(this.leftHand);
+
+    this.skinMat?.dispose();
+    this.sleeveMat?.dispose();
+    this.cuffMat?.dispose();
+  }
+}
+
+==========================================
+=== FILE: src/scenes/BedroomScene.js ===
+==========================================
+import * as THREE from 'three';
+import { LightingRig } from './LightingRig.js';
+import { ApartmentModule } from '../apartment/ApartmentModule.js';
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { i18n } from '../systems/I18nSystem.js';
+import { eventBus } from '../core/EventBus.js';
+import { audioAndPhone } from '../systems/AudioAndPhone.js';
+import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.js';
+import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
+import { FPSHandsModule } from '../player/FPSHandsModule.js';
+import { openFridgeModal, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
+import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
+import { HeldItemRig, ApartmentPropsManager } from '../systems/HeldItemAndPropsModule.js';
+import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
+import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
+
+const ROOM_AIM_PROFILE = {
+  bed:      { y: 0.56, hitRadius: 1.05, minDot: 0.85, accent: '#a78bfa' },
+  laptop:   { y: 0.94, hitRadius: 0.72, minDot: 0.88, accent: '#38bdf8' },
+  fridge:   { y: 1.18, hitRadius: 0.78, minDot: 0.87, accent: '#4ade80' },
+  espresso: { y: 1.08, hitRadius: 0.64, minDot: 0.88, accent: '#facc15' },
+  shower:   { y: 1.35, hitRadius: 0.85, minDot: 0.85, accent: '#38bdf8' },
+  toilet:   { y: 0.58, hitRadius: 0.65, minDot: 0.86, accent: '#94a3b8' },
+  sink:     { y: 0.94, hitRadius: 0.65, minDot: 0.87, accent: '#38bdf8' },
+  window:   { y: 1.48, hitRadius: 0.95, minDot: 0.84, accent: '#7dd3fc' },
+  wardrobe: { y: 1.28, hitRadius: 0.88, minDot: 0.85, accent: '#f59e0b' },
+  trash:    { y: 0.45, hitRadius: 0.62, minDot: 0.86, accent: '#4ade80' },
+  door:     { y: 1.25, hitRadius: 0.88, minDot: 0.84, accent: '#4ade80' }
+};
+
+export class BedroomScene {
+  constructor() {
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#cfd8e3');
+
+    this.camera = new THREE.PerspectiveCamera(
+      65,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      60
+    );
+
+    this._playerRoot = new THREE.Group();
+    this._playerRoot.position.set(0.0, 0, 1.15);
+    this._playerRoot.visible = true;
+    this.scene.add(this._playerRoot);
+
+    this._moveInput = { x: 0, y: 0 };
+    this._velocity = new THREE.Vector2(0, 0);
+    this._baseMoveSpeed = 2.2;
+    this._playerRadius = 0.32;
+
+    this._eyeHeight = 1.56;
+    this._camYaw = -0.25;
+    this._camPitch = -0.12;
+    this._bobTime = 0;
+    this._isDragging = false;
+    this._dragPointerId = null;
+    this._lastPointer = { x: 0, y: 0 };
+
+    this._activeInteractId = null;
+    this._lastInteractLabel = '';
+    this._modalOpen = false;
+    this._doorTransition = false;
+    this._roomTemp = 20;
+    this._needsDecayAccum = 0;
+    this._lowEnergyWarned = false;
+    this._sleeping = false;
+    this._heldClearTimer = null;
+
+    this._active = false;
+    this._extrasMounted = false;
+    this._routineBox = null;
+    this._crosshairHud = null;
+
+    this._dailyTasks = {
+      wake: true,
+      shower: false,
+      breakfast: false,
+      work: false,
+      dinner: false,
+      sleep: false
+    };
+
+    this._textures = [];
+    this._lighting = new LightingRig(this.scene);
+
+    this._setupLighting();
+    this._apartment = new ApartmentModule(this.scene, this._textures);
+    this._props = new ApartmentPropsManager(this.scene, this._apartment);
+    this._visualUpgrade = applyVisualUpgrade(this.scene, null, { preset: 'interior' });
+    this._hands = new FPSHandsModule(this.camera, this.scene);
+    this._heldItem = new HeldItemRig(this.camera);
+
+    this._ensureNeedsState();
+    this._updateCamera();
+    this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+    this._updateAtmosphere();
+
+    this._bindEvents();
+  }
+
+  _setCrosshairVisible(v) {
+    if (!this._crosshairHud) return;
+    if (!v) this._crosshairHud.setTarget('');
+    this._crosshairHud.setVisible(v);
+  }
+
+  _activate() {
+    this._active = true;
+
+    const p = gameState.state.player;
+    const pos = p.pos;
+    if (pos && typeof pos.x === 'number' && typeof pos.z === 'number') {
+      if (pos.z < 3.4 && this._apartment.canMoveTo(pos.x, pos.z, this._playerRadius)) {
+        this._playerRoot.position.set(pos.x, 0, pos.z);
+      }
+      if (typeof pos.yaw === 'number') this._camYaw = pos.yaw;
+      if (typeof pos.pitch === 'number') this._camPitch = pos.pitch;
+    }
+
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    if (meta.dailyTasks && typeof meta.dailyTasks === 'object') {
+      this._dailyTasks = { ...this._dailyTasks, ...meta.dailyTasks };
+    }
+    meta.dailyTasks = this._dailyTasks;
+
+    this._crosshairHud?.destroy();
+    this._crosshairHud = createCrosshairHUD({ parent: document.body, zIndex: 48 });
+    this._setCrosshairVisible(true);
+
+    this._props?.sync();
+    this._visualUpgrade?.refreshMaterials?.();
+    this._mountRoutineWidget();
+    audioAndPhone.mount();
+    this._extrasMounted = true;
+    this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+    this._updateAtmosphere();
+  }
+
+  _savePosition() {
+    const p = gameState.state.player;
+    if (!p) return;
+    p.pos = {
+      x: this._playerRoot.position.x,
+      z: Math.min(3.15, this._playerRoot.position.z),
+      yaw: this._camYaw,
+      pitch: this._camPitch
+    };
+    if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
+  }
+
+  _ensureNeedsState() {
+    const p = gameState.state.player;
+    if (!p.needs) {
+      p.needs = {
+        hunger: 80,
+        energy: 90,
+        hygiene: 85,
+        stress: 15,
+        focus: 75,
+        mood: 80,
+        bladder: 85
+      };
+    } else {
+      p.needs.mood = p.needs.mood ?? 80;
+      p.needs.bladder = p.needs.bladder ?? 85;
+    }
+    if (typeof p.money !== 'number') {
+      p.money = 850;
+    }
+  }
+
+  _setupLighting() {
+    this._sunLight = new THREE.DirectionalLight('#fff2d6', 1.35);
+    this._sunLight.position.set(1.2, 3.4, -5.2);
+    this._sunLight.target.position.set(0, 0.2, 0.8);
+    this._sunLight.castShadow = true;
+    this._sunLight.shadow.mapSize.set(1024, 1024);
+    this._sunLight.shadow.bias = -0.0008;
+    this.scene.add(this._sunLight);
+    this.scene.add(this._sunLight.target);
+
+    const fillLight = new THREE.HemisphereLight('#fffaf0', '#b89f82', 0.65);
+    this.scene.add(fillLight);
+  }
+
+  _holdTempCoffee() {
+    if (!this._heldItem) return;
+    clearTimeout(this._heldClearTimer);
+    this._heldItem.setItem('coffee');
+    this._heldItem.playAction('drink', 0.78);
+    this._heldClearTimer = setTimeout(() => {
+      if (this._heldItem?.getItem() === 'coffee') this._heldItem.clear();
+    }, 6500);
+  }
+
+  _mountRoutineWidget() {
+    document.getElementById('azubi-routine-box')?.remove();
+    const box = document.createElement('div');
+    box.id = 'azubi-routine-box';
+    box.style.cssText = `
+      position: fixed;
+      top: 72px;
+      right: 14px;
+      z-index: 38;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 12px;
+      padding: 8px 10px;
+      color: #f8fafc;
+      font-size: 0.75rem;
+      backdrop-filter: blur(8px);
+      pointer-events: auto;
+      min-width: 155px;
+    `;
+    document.body.appendChild(box);
+    this._routineBox = box;
+    this._renderRoutineWidget();
+  }
+
+  _renderRoutineWidget() {
+    if (!this._routineBox) return;
+    const speed = gameState.state.meta?.timeSpeed || 1;
+    const items = [
+      ['wake', '☀️ الاستيقاظ'],
+      ['shower', '🚿 الاستحمام'],
+      ['breakfast', '🍳 الفطور'],
+      ['work', '💻 مهمة/تقرير'],
+      ['dinner', '🍝 العشاء'],
+      ['sleep', '🛏️ النوم']
+    ];
+
+    this._routineBox.innerHTML = `
+      <div style="display:flex; gap:4px; margin-bottom:6px; justify-content:space-between;">
+        ${[1, 2, 5].map((s) => `
+          <button data-speed="${s}" style="
+            flex:1; padding:3px 0; border-radius:6px; border:none; cursor:pointer;
+            font-weight:700; font-size:0.72rem;
+            background:${speed === s ? '#0284c7' : '#1e293b'}; color:#fff;
+          ">${s}x</button>
+        `).join('')}
+      </div>
+      <div style="display:flex; flex-direction:column; gap:2px;">
+        ${items.map(([k, lbl]) => `
+          <div style="opacity:${this._dailyTasks[k] ? '0.55' : '1'}; text-decoration:${this._dailyTasks[k] ? 'line-through' : 'none'};">
+            ${this._dailyTasks[k] ? '✅' : '⬜'} ${lbl}
+          </div>
+        `).join('')}
+      </div>
+    `;
+
+    this._routineBox.querySelectorAll('[data-speed]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextSpeed = Number(btn.dataset.speed);
+        gameState.state.meta = gameState.state.meta || {};
+        gameState.state.meta.timeSpeed = nextSpeed;
+        timeSystem._tickMs = Math.max(200, Math.round(1000 / nextSpeed));
+        if (timeSystem._timer) {
+          timeSystem.stop();
+          timeSystem.start();
+        }
+        this._renderRoutineWidget();
+        eventBus.emit('ui:toast', `⏱️ سرعة الوقت ${nextSpeed}x`);
+      });
+    });
+  }
+
+  _updateAtmosphere() {
+    const t = timeSystem.getNormalizedDayTime();
+    const hour = t * 24;
+    const lampActive = this._apartment?.lampOn ?? true;
+
+    if (hour >= 6 && hour < 10) {
+      this._sunLight.color.set('#fde68a');
+      this._sunLight.intensity = 1.25;
+    } else if (hour >= 10 && hour < 17) {
+      this._sunLight.color.set('#fffbeb');
+      this._sunLight.intensity = 1.6;
+    } else if (hour >= 17 && hour < 20.5) {
+      this._sunLight.color.set('#fb923c');
+      this._sunLight.intensity = 0.85;
+    } else {
+      this._sunLight.color.set('#3b82f6');
+      this._sunLight.intensity = lampActive ? 0.25 : 0.08;
+    }
+  }
+
+  _updateNeedsLive(dt) {
+    const needs = gameState.state.player?.needs;
+    if (!needs) return;
+
+    this._needsDecayAccum += dt * (gameState.state.meta?.timeSpeed || 1);
+    if (this._needsDecayAccum < 12) return;
+    this._needsDecayAccum = 0;
+
+    needs.hunger = Math.max(0, (needs.hunger ?? 80) - 0.8);
+    needs.energy = Math.max(0, (needs.energy ?? 90) - 0.7);
+    needs.hygiene = Math.max(0, (needs.hygiene ?? 85) - 0.5);
+    needs.bladder = Math.max(0, (needs.bladder ?? 85) - 0.6);
+
+    if (this._apartment?.windowOpen) {
+      this._roomTemp = Math.max(12, this._roomTemp - 0.6);
+      needs.stress = Math.min(100, (needs.stress ?? 15) + 0.4);
+    } else {
+      this._roomTemp = Math.min(20, this._roomTemp + 0.4);
+    }
+
+    if ((needs.hunger ?? 80) < 20 || (needs.hygiene ?? 85) < 20) {
+      needs.mood = Math.max(0, (needs.mood ?? 80) - 1);
+    }
+
+    if (needs.energy < 20) {
+      if (!this._lowEnergyWarned) {
+        this._lowEnergyWarned = true;
+        eventBus.emit('ui:toast', '😴 طاقتك منخفضة جداً! المشي أبطأ والرؤية مشوشة');
+      }
+    } else if (needs.energy >= 30) {
+      this._lowEnergyWarned = false;
+    }
+
+    if (needs.stress > 80) {
+      needs.focus = Math.max(0, (needs.focus ?? 75) - 1.5);
+    }
+  }
+
+  _crossfadeSwap(fn) {
+    const veil = document.createElement('div');
+    veil.style.cssText = `
+      position: fixed; inset: 0; z-index: 9999;
+      background: #0b0e13; opacity: 0; pointer-events: none;
+      transition: opacity 0.14s ease;
+    `;
+    document.body.appendChild(veil);
+    requestAnimationFrame(() => { veil.style.opacity = '0.65'; });
+    setTimeout(() => {
+      fn();
+      veil.style.opacity = '0';
+      setTimeout(() => veil.remove(), 180);
+    }, 140);
+  }
+
+  _updateMovement(dt) {
+    const needs = gameState.state.player?.needs;
+    const lowEnergyFactor = (needs?.energy ?? 90) < 20 ? 0.58 : 1;
+    const speed = this._baseMoveSpeed * lowEnergyFactor;
+
+    const smooth = 1 - Math.exp(-12 * dt);
+    this._velocity.x = THREE.MathUtils.lerp(this._velocity.x, this._moveInput.x, smooth);
+    this._velocity.y = THREE.MathUtils.lerp(this._velocity.y, this._moveInput.y, smooth);
+
+    const speedMag = Math.hypot(this._velocity.x, this._velocity.y);
+    if (speedMag > 0.04) {
+      const sinY = Math.sin(this._camYaw);
+      const cosY = Math.cos(this._camYaw);
+
+      const forwardX = -sinY;
+      const forwardZ = -cosY;
+      const rightX = cosY;
+      const rightZ = -sinY;
+
+      const moveX = (rightX * this._velocity.x + forwardX * -this._velocity.y) * speed * dt;
+      const moveZ = (rightZ * this._velocity.x + forwardZ * -this._velocity.y) * speed * dt;
+
+      const nextX = this._playerRoot.position.x + moveX;
+      const nextZ = this._playerRoot.position.z + moveZ;
+
+      if (this._apartment.canMoveTo(nextX, this._playerRoot.position.z, this._playerRadius)) {
+        this._playerRoot.position.x = nextX;
+      }
+      if (this._apartment.canMoveTo(this._playerRoot.position.x, nextZ, this._playerRadius)) {
+        this._playerRoot.position.z = nextZ;
+      }
+
+      this._bobTime += dt * 9.5 * Math.min(speedMag, 1);
+    } else {
+      this._bobTime = 0;
+    }
+
+    if (
+      this._apartment?.frontDoorOpen &&
+      !this._doorTransition &&
+      this._playerRoot.position.z > 4.05
+    ) {
+      this._doorTransition = true;
+      this._modalOpen = true;
+      this._setCrosshairVisible(false);
+      this._moveInput.x = 0;
+      this._moveInput.y = 0;
+      const handedYaw = this._camYaw - Math.PI;
+      const handedPitch = this._camPitch;
+      this._crossfadeSwap(() => {
+        this._openStairwell('top', null, handedYaw, handedPitch);
+      });
+    }
+  }
+
+  _updateCamera() {
+    const cx = THREE.MathUtils.clamp(this._playerRoot.position.x, -3.1, 3.1);
+    const maxZ = this._apartment?.frontDoorOpen ? 4.85 : 3.25;
+    const cz = THREE.MathUtils.clamp(this._playerRoot.position.z, -3.0, maxZ);
+    const bobOffset = this._bobTime > 0 ? Math.sin(this._bobTime) * 0.032 : 0;
+
+    const needs = gameState.state.player?.needs;
+    const blurPx = this._active && (needs?.energy ?? 90) < 20 ? 1.8 : 0;
+    const canvasEl = document.querySelector('#app canvas');
+    if (canvasEl) {
+      canvasEl.style.filter = blurPx ? `blur(${blurPx}px)` : 'none';
+    }
+
+    this.camera.position.set(cx, this._eyeHeight + bobOffset, cz);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = this._camYaw;
+    this.camera.rotation.x = this._camPitch;
+    this.camera.updateMatrixWorld();
+  }
+
+  _checkInteractions() {
+    if (this._modalOpen || this._sleeping) {
+      if (this._activeInteractId !== null) {
+        this._activeInteractId = null;
+        this._lastInteractLabel = '';
+        eventBus.emit('interaction:available', null);
+      }
+      this._crosshairHud?.setTarget('');
+      return;
+    }
+
+    const candidates = [];
+    for (const item of this._apartment.interactables) {
+      if (!item || item.id === 'radiator') continue;
+      const prof = ROOM_AIM_PROFILE[item.id] || { y: 1.05, hitRadius: 0.78, minDot: 0.86, accent: '#38bdf8' };
+
+      let label = i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback;
+      if (item.id === 'door') {
+        label = this._apartment.frontDoorOpen
+          ? '🚪 إغلاق باب الشقة'
+          : '🚪 فتح باب الشقة (للدرج)';
+      }
+
+      candidates.push({
+        ...item,
+        y: prof.y,
+        maxDist: Math.max(Number(item.radius) || 1.6, 2.2),
+        hitRadius: prof.hitRadius,
+        minDot: prof.minDot,
+        accent: prof.accent,
+        label
+      });
+    }
+
+    const best = pickCrosshairTarget(this.camera, candidates);
+
+    const nextId = best ? best.id : null;
+    const nextLabel = best ? best.label : '';
+    if (nextId !== this._activeInteractId || nextLabel !== this._lastInteractLabel) {
+      this._activeInteractId = nextId;
+      this._lastInteractLabel = nextLabel;
+      eventBus.emit('interaction:available', best);
+    }
+
+    this._crosshairHud?.setTarget(best ? best.label : '', best?.accent || '#38bdf8');
+  }
+
+  _sleep() {
+    if (this._sleeping) return;
+    const needs = gameState.state.player.needs;
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const isDaytime = hour >= 7 && hour < 21;
+
+    if ((needs.energy ?? 90) > 85 && isDaytime) {
+      eventBus.emit('ui:toast', '😌 لست متعباً الآن');
+      return;
+    }
+
+    this._sleeping = true;
+    this._setCrosshairVisible(false);
+    this._moveInput.x = 0;
+    this._moveInput.y = 0;
+
+    const fade = document.createElement('div');
+    fade.style.cssText = `
+      position: fixed; inset: 0; background: #000; opacity: 0;
+      z-index: 90; pointer-events: none; transition: opacity 0.9s ease;
+    `;
+    document.body.appendChild(fade);
+    requestAnimationFrame(() => { fade.style.opacity = '1'; });
+
+    setTimeout(() => {
+      if (typeof timeSystem.advanceHours === 'function') {
+        timeSystem.advanceHours(8);
+      }
+
+      needs.energy = 100;
+      needs.stress = Math.max(0, (needs.stress ?? 15) - 20);
+      needs.hunger = Math.max(0, (needs.hunger ?? 80) - 15);
+      needs.bladder = Math.max(0, (needs.bladder ?? 85) - 20);
+      needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+
+      this._dailyTasks.sleep = true;
+      this._lowEnergyWarned = false;
+      this._renderRoutineWidget();
+      this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+      this._updateAtmosphere();
+      eventBus.emit('hud:refresh');
+
+      fade.style.opacity = '0';
+      setTimeout(() => {
+        fade.remove();
+        this._sleeping = false;
+        this._setCrosshairVisible(true);
+        eventBus.emit('ui:toast', '🛏️ نمت جيداً! الطاقة 100%');
+      }, 900);
+    }, 1000);
+  }
+
+  _openStairwell(startAt, onBackToApartmentCb, initialYaw = null, initialPitch = null) {
+    this._setCrosshairVisible(false);
+    launchStairwell({
+      startAt,
+      initialYaw,
+      initialPitch,
+      onBackToApartment: (ret = {}) => {
+        this._modalOpen = false;
+        this._doorTransition = false;
+        this._playerRoot.position.set(-0.15, 0, 3.02);
+        this._camYaw = typeof ret.yaw === 'number' ? ret.yaw : 0;
+        this._camPitch = typeof ret.pitch === 'number' ? ret.pitch : -0.05;
+        this._apartment?.setFrontDoorOpen?.(true, true);
+        setTimeout(() => this._apartment?.setFrontDoorOpen?.(false), 180);
+        this._props?.sync();
+        this._updateCamera();
+        this._setCrosshairVisible(true);
+        eventBus.emit('hud:refresh');
+        if (typeof onBackToApartmentCb === 'function') onBackToApartmentCb();
+      },
+      onReachStreet: (exitInfo = {}) => {
+        this._apartment?.setFrontDoorOpen?.(false, true);
+        launchDoorCommute({
+          initialYaw: exitInfo.yaw,
+          initialPitch: exitInfo.pitch,
+          onClose: (result = {}) => {
+            if (result.worked) {
+              this._dailyTasks.work = true;
+            }
+            this._props?.sync();
+            this._renderRoutineWidget();
+            this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+            this._updateAtmosphere();
+            eventBus.emit('hud:refresh');
+            if (typeof timeSystem.triggerAutoSave === 'function') {
+              timeSystem.triggerAutoSave();
+            }
+
+            if (result.returnedHome) {
+              this._modalOpen = true;
+              this._openStairwell('bottom');
+            } else {
+              this._modalOpen = false;
+              this._doorTransition = false;
+              this._setCrosshairVisible(true);
+            }
+          }
+        });
+      }
+    });
+  }
+
+  _handleRoomAction(targetId) {
+    const player = gameState.state.player;
+    const needs = player.needs;
+
+    if (targetId === 'bed') {
+      this._sleep();
+      return;
+    }
+
+    if (targetId === 'espresso') {
+      const today = Number(gameState.state.time?.day) || 1;
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      if (meta.lastEspressoDay === today) {
+        this._holdTempCoffee();
+        eventBus.emit('ui:toast', '☕ شربت إسبريسو اليوم — الفنجان القادم غداً صباحاً!');
+        return;
+      }
+      meta.lastEspressoDay = today;
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 24);
+      needs.focus = Math.min(100, (needs.focus ?? 70) + 15);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
+      this._holdTempCoffee();
+      audioAndPhone.playTone('cash');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '☕ حضرت إسبريسو طازج من ماكينتك! (+24 طاقة · +15 تركيز)');
+      return;
+    }
+
+    if (targetId === 'laptop') {
+      this._modalOpen = true;
+      this._setCrosshairVisible(false);
+      this._moveInput.x = 0;
+      this._moveInput.y = 0;
+      audioAndPhone.playTone('typing');
+
+      openLaptopHubModal({
+        onTaskCompleted: () => {
+          this._dailyTasks.work = true;
+          this._renderRoutineWidget();
+        },
+        onOpenShop: () => {
+          this._modalOpen = false;
+          this._setCrosshairVisible(true);
+          audioAndPhone.openModal('shop');
+        },
+        onClose: () => {
+          this._modalOpen = false;
+          this._setCrosshairVisible(true);
+          this._props?.sync();
+          this._renderRoutineWidget();
+          eventBus.emit('hud:refresh');
+        }
+      });
+      return;
+    }
+
+    if (targetId === 'fridge') {
+      if (!this._apartment.fridgeOpen) this._apartment.toggleFridge();
+      this._props?.sync();
+      this._modalOpen = true;
+      this._setCrosshairVisible(false);
+      this._moveInput.x = 0;
+      this._moveInput.y = 0;
+
+      openFridgeModal({
+        onMealEaten: () => {
+          this._props?.sync();
+          if (timeSystem.getNormalizedDayTime() * 24 < 12) {
+            this._dailyTasks.breakfast = true;
+          } else {
+            this._dailyTasks.dinner = true;
+          }
+          this._renderRoutineWidget();
+        },
+        onEspressoBrewed: () => {
+          this._holdTempCoffee();
+        },
+        onClose: () => {
+          if (this._apartment?.fridgeOpen) this._apartment.toggleFridge();
+          this._modalOpen = false;
+          this._setCrosshairVisible(true);
+          this._renderRoutineWidget();
+          eventBus.emit('hud:refresh');
+        }
+      });
+      return;
+    }
+
+    if (targetId === 'shower') {
+      needs.hygiene = 100;
+      needs.stress = Math.max(0, (needs.stress ?? 15) - 10);
+      this._dailyTasks.shower = true;
+      this._renderRoutineWidget();
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '🚿 استحمام منعش! النظافة 100%');
+      return;
+    }
+
+    if (targetId === 'toilet') {
+      needs.bladder = 100;
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '🚽 تم');
+      return;
+    }
+
+    if (targetId === 'sink') {
+      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 12);
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '🪥 تم تفريش الأسنان');
+      return;
+    }
+
+    if (targetId === 'window') {
+      const open = this._apartment.toggleWindow();
+      eventBus.emit('ui:toast', open ? '🪟 فتحت النافذة (هواء نقي)' : '🪟 أغلقت النافذة');
+      return;
+    }
+
+    if (targetId === 'wardrobe') {
+      this._apartment.toggleLamp();
+      needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+      this._updateAtmosphere();
+      eventBus.emit('ui:toast', '👔 غيّرت ملابسك وضبطت الإضاءة');
+      return;
+    }
+
+    if (targetId === 'trash') {
+      needs.mood = Math.min(100, (needs.mood ?? 80) + 8);
+      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 5);
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '♻️ أخرجت النفايات (Mülltrennung)');
+      return;
+    }
+
+    if (targetId === 'door') {
+      if (this._doorTransition) return;
+      const isOpen = this._apartment.toggleFrontDoor();
+      if (isOpen) {
+        eventBus.emit('ui:toast', '🚪 الباب مفتوح — امشِ للخارج نحو الدرج');
+      } else {
+        eventBus.emit('ui:toast', '🚪 أغلقت باب الشقة');
+      }
+    }
+  }
+
+  _bindEvents() {
+    this._unsubTime = eventBus.on('time:tick', () => {
+      this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
+      this._updateAtmosphere();
+    });
+
+    this._unsubNewDay = eventBus.on('time:newDay', () => {
+      this._dailyTasks = {
+        wake: true,
+        shower: false,
+        breakfast: false,
+        work: false,
+        dinner: false,
+        sleep: false
+      };
+      if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
+      this._renderRoutineWidget();
+    });
+
+    this._unsubUpgrades = eventBus.on('upgrades:changed', () => {
+      this._props?.sync();
+      this._visualUpgrade?.refreshMaterials?.();
+    });
+
+    this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
+      this._props?.sync();
+    });
+
+    this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
+      if (this._modalOpen || this._sleeping) return;
+      this._moveInput.x = x || 0;
+      this._moveInput.y = y || 0;
+    });
+
+    this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
+      if (!this._active || !target || this._modalOpen || this._sleeping) return;
+      if (target.id === 'radiator') return;
+      this._handleRoomAction(target.id);
+    });
+
+    this._unsubLaptopClose = eventBus.on('laptop:close', () => {
+      this._modalOpen = false;
+      this._setCrosshairVisible(true);
+      this._renderRoutineWidget();
+    });
+
+    this._onPointerDown = (e) => {
+      if (this._modalOpen) return;
+      if (e.target.closest('button, #joy-base, .hud-pill, #azubi-routine-box, #azubi-gta-phone')) return;
+      if (this._isDragging) return;
+      this._isDragging = true;
+      this._dragPointerId = e.pointerId;
+      this._lastPointer = { x: e.clientX, y: e.clientY };
+    };
+
+    this._onPointerMove = (e) => {
+      if (this._modalOpen) return;
+      if (!this._isDragging || e.pointerId !== this._dragPointerId) return;
+      const dx = e.clientX - this._lastPointer.x;
+      const dy = e.clientY - this._lastPointer.y;
+      this._lastPointer = { x: e.clientX, y: e.clientY };
+
+      this._camYaw -= dx * 0.0055;
+      this._camPitch = THREE.MathUtils.clamp(this._camPitch - dy * 0.0045, -1.05, 1.05);
+    };
+
+    this._onPointerUp = (e) => {
+      if (e.pointerId !== this._dragPointerId) return;
+      this._isDragging = false;
+      this._dragPointerId = null;
+    };
+
+    window.addEventListener('pointerdown', this._onPointerDown);
+    window.addEventListener('pointermove', this._onPointerMove);
+    window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onPointerUp);
+  }
+
+  update(dt = 0.016) {
+    const safeDt = Math.min(dt, 0.05);
+    this._apartment?.update?.(safeDt);
+    this._props?.update?.(safeDt);
+
+    if (!this._active && document.getElementById('hud-interact-btn')) {
+      this._activate();
+    }
+
+    if (this._modalOpen) return;
+
+    if (!this._active) {
+      this._updateCamera();
+      return;
+    }
+
+    this._updateMovement(safeDt);
+    this._updateCamera();
+
+    const spd = Math.hypot(this._velocity.x, this._velocity.y);
+    const moving = spd > 0.05;
+    this._hands?.update(safeDt, {
+      moving,
+      speed: spd * this._baseMoveSpeed,
+      bobTime: this._bobTime
+    });
+    this._heldItem?.update(safeDt, { moving, bobTime: this._bobTime });
+
+    this._checkInteractions();
+    this._updateNeedsLive(safeDt);
+    this._savePosition();
+  }
+
+  resize(width, height) {
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  onResize(width, height) {
+    this.resize(width, height);
+  }
+
+  destroy() {
+    clearTimeout(this._heldClearTimer);
+    this._crosshairHud?.destroy();
+    this._crosshairHud = null;
+    closeLaptopHubModal();
+    closeLifeEconomyModals();
+    destroyStairwell();
+    destroyDoorCommute();
+    this._heldItem?.dispose();
+    this._hands?.dispose();
+    this._props?.dispose();
+    this._visualUpgrade?.dispose();
+    if (this._active) this._savePosition();
+    if (this._extrasMounted) audioAndPhone.unmount();
+    if (this._unsubTime) this._unsubTime();
+    if (this._unsubNewDay) this._unsubNewDay();
+    if (this._unsubUpgrades) this._unsubUpgrades();
+    if (this._unsubHudRefresh) this._unsubHudRefresh();
+    if (this._unsubMove) this._unsubMove();
+    if (this._unsubTrigger) this._unsubTrigger();
+    if (this._unsubLaptopClose) this._unsubLaptopClose();
+    window.removeEventListener('pointerdown', this._onPointerDown);
+    window.removeEventListener('pointermove', this._onPointerMove);
+    window.removeEventListener('pointerup', this._onPointerUp);
+    window.removeEventListener('pointercancel', this._onPointerUp);
+    const canvasEl = document.querySelector('#app canvas');
+    if (canvasEl) canvasEl.style.filter = 'none';
+    this._routineBox?.remove();
+    this._apartment?.dispose();
+    this._textures.forEach((t) => t.dispose());
+  }
+
+  dispose() {
+    this.destroy();
+  }
+}
+
+==========================================
+=== FILE: src/ui/MainMenu.js ===
+==========================================
+import { i18n } from '../systems/I18nSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export class MainMenu {
+  constructor(container) {
+    this.container = container;
+    this._mode = 'main'; // 'main' | 'load'
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+  }
+
+  async render() {
+    if (this._mode === 'load') {
+      await this._renderLoadMenu();
+      return;
+    }
+
+    const hasSave = await saveSystem.hasAnySave();
+    const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h1 class="title">${i18n.t('app.title')}</h1>
+          <p class="subtitle">${i18n.t('app.subtitle')}</p>
+          <div class="btn-stack">
+            ${
+              hasSave
+                ? `<button class="btn btn-primary" id="btn-continue">${i18n.t('menu.continue')}</button>`
+                : ''
+            }
+            <button class="btn ${hasSave ? '' : 'btn-primary'}" id="btn-new">${i18n.t('menu.newGame')}</button>
+            <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
+            <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
+          </div>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    const continueBtn = this.container.querySelector('#btn-continue');
+    if (continueBtn) {
+      continueBtn.addEventListener('click', async () => {
+        let slotNum =
+          typeof latestSlot === 'object' && latestSlot !== null
+            ? latestSlot.slot
+            : latestSlot;
+
+        if (slotNum === null || slotNum === undefined) {
+          const slots = await saveSystem.listSlots();
+          const firstValid = slots.find((s) => !s.empty);
+          slotNum = firstValid ? firstValid.slot : 1;
+        }
+
+        await this._loadAndStart(slotNum);
+      });
+    }
+
+    this.container.querySelector('#btn-new').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'creation' });
+    });
+
+    this.container.querySelector('#btn-load').addEventListener('click', () => {
+      this._mode = 'load';
+      this.render();
+    });
+
+    this.container.querySelector('#btn-settings').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'settings', returnTo: 'menu' });
+    });
+  }
+
+  _showError(message) {
+    const el = this.container.querySelector('#menu-error');
+    if (!el) return;
+    el.style.display = 'block';
+    el.textContent = String(message);
+  }
+
+  async _loadAndStart(slot) {
+    try {
+      const ok = await saveSystem.load(slot);
+      if (ok === false) {
+        this._showError(
+          `Load failed (slot ${slot}). Save is empty or incompatible. Start a new game and save again.`
+        );
+        return;
+      }
+      eventBus.emit('ui:navigate', { screen: 'gameplay' });
+    } catch (err) {
+      console.error('[MainMenu] load/navigate error:', err);
+      this._showError(`Error: ${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async _renderLoadMenu() {
+    const slots = await saveSystem.listSlots();
+
+    const slotsHtml = slots
+      .map((s) => {
+        if (s.empty) {
+          return `
+            <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+              <div>
+                <strong>${i18n.t('menu.slot', { slot: s.slot })}</strong>
+                <div style="font-size: 0.82rem; color: var(--text-muted);">${i18n.t('menu.emptySlot')}</div>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+            <div>
+              <strong>${s.playerName}</strong>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">
+                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" data-load="${s.slot}">${i18n.t('menu.continue')}</button>
+              <button class="btn btn-danger btn-sm" data-del="${s.slot}">${i18n.t('menu.delete')}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('menu.loadGame')}</h2>
+          <div style="margin: 14px 0 18px;">${slotsHtml}</div>
+          <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    this.container.querySelectorAll('[data-load]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-load'));
+        await this._loadAndStart(slot);
+      });
+    });
+
+    this.container.querySelectorAll('[data-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-del'));
+        await saveSystem.delete(slot);
+        this.render();
+      });
+    });
+
+    this.container.querySelector('#btn-back').addEventListener('click', () => {
+      this._mode = 'main';
+      this.render();
+    });
+  }
+
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
+  }
+}
+
+==========================================
+=== FILE: src/ui/HUD.js ===
+==========================================
+import { i18n } from '../systems/I18nSystem.js';
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
+import { LaptopUI } from './LaptopUI.js';
+
+export class HUD {
+  constructor(container) {
+    this.container = container;
+    this._toastTimer = null;
+    this._keys = { w: false, a: false, s: false, d: false };
+    this._joyActive = false;
+    this._joyPointerId = null;
+    this._currentTarget = null;
+    this._laptop = new LaptopUI();
+
+    this._unsubTime = eventBus.on('time:tick', () => this._updateClock());
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+    this._unsubInteract = eventBus.on('interaction:available', (target) => {
+      this._updateInteractButton(target);
+    });
+    this._unsubToast = eventBus.on('ui:toast', (msg) => this._showToast(msg));
+    this._unsubLaptopOpen = eventBus.on('laptop:open', () => this._laptop.open());
+    this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
+
+    this._onKeyDown = (e) => this._handleKey(e, true);
+    this._onKeyUp = (e) => this._handleKey(e, false);
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+  }
+
+  render() {
+    const p = gameState.state.player;
+    const needs = p.needs || {
+      hunger: 80,
+      energy: 90,
+      hygiene: 85,
+      stress: 15,
+      focus: 75
+    };
+
+    const needKeys = ['hunger', 'energy', 'hygiene', 'stress', 'focus'];
+    const needsHtml = needKeys
+      .map((k) => {
+        const val = Math.max(0, Math.min(100, Math.round(needs[k] ?? 50)));
+        return `
+          <div class="need-item">
+            <span dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
+            <div class="need-bar">
+              <div class="need-fill" data-need="${k}" style="width: ${val}%;"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const playerName = String(p.name || 'Azubi');
+    const roomLabel = String(i18n.t('hud.locationBedroom'));
+    const formattedDate = String(timeSystem.getFormattedDate());
+    const formattedTime = String(timeSystem.getFormattedTime());
+
+    this.container.innerHTML = `
+      <div class="hud-top">
+        <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
+          <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
+          <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
+            <span> • </span>
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>
+          </div>
+        </div>
+
+        <div class="row" style="pointer-events: auto;">
+          <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
+            ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
+          </div>
+          <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
+          <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
+        </div>
+      </div>
+
+      <div id="fp-crosshair" style="
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.75);
+        box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        z-index: 30;
+        transition: transform 0.15s ease, background 0.15s ease;
+      "></div>
+
+      <div id="joy-base" style="
+        position: fixed;
+        bottom: 84px;
+        left: 26px;
+        width: 112px;
+        height: 112px;
+        border-radius: 50%;
+        background: rgba(15, 23, 42, 0.35);
+        border: 2px solid rgba(255, 255, 255, 0.25);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        touch-action: none;
+        pointer-events: auto;
+        z-index: 40;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+      ">
+        <div id="joy-knob" style="
+          width: 46px;
+          height: 46px;
+          border-radius: 50%;
+          background: rgba(255, 255, 255, 0.88);
+          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+          transform: translate3d(0px, 0px, 0px);
+          transition: transform 0.08s ease-out;
+          pointer-events: none;
+        "></div>
+      </div>
+
+      <button id="hud-interact-btn" dir="rtl" style="
+        position: fixed;
+        bottom: 96px;
+        right: 28px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 13px 20px;
+        border-radius: 999px;
+        border: 1.5px solid rgba(56, 189, 248, 0.65);
+        background: linear-gradient(135deg, rgba(15, 23, 42, 0.88), rgba(30, 41, 59, 0.92));
+        color: #f8fafc;
+        font-weight: 700;
+        font-size: 0.95rem;
+        letter-spacing: 0.2px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px rgba(56, 189, 248, 0.25);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        pointer-events: none;
+        opacity: 0;
+        transform: translateY(14px) scale(0.92);
+        transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+        z-index: 45;
+        cursor: pointer;
+        unicode-bidi: plaintext;
+      ">
+        <span id="hud-interact-icon" style="font-size: 1.2rem; line-height: 1;">✨</span>
+        <span id="hud-interact-label" style="unicode-bidi: plaintext;">${String(i18n.t('hud.interact'))}</span>
+      </button>
+
+      <div class="hud-bottom">
+        <div class="needs-grid">${needsHtml}</div>
+      </div>
+    `;
+
+    this.container.querySelector('#hud-save').addEventListener('click', async () => {
+      const slot = gameState.state.meta?.saveSlot || 1;
+      await saveSystem.save(slot);
+      this._showToast(i18n.t('hud.saved'));
+    });
+
+    this.container.querySelector('#hud-menu').addEventListener('click', () => {
+      eventBus.emit('input:move', { x: 0, y: 0 });
+      eventBus.emit('ui:navigate', { screen: 'menu' });
+    });
+
+    this.container.querySelector('#hud-interact-btn').addEventListener('click', () => {
+      if (this._currentTarget) {
+        eventBus.emit('interaction:trigger', this._currentTarget);
+      }
+    });
+
+    this._initJoystick();
+    this._updateInteractButton(this._currentTarget);
+  }
+
+  _updateInteractButton(target) {
+    this._currentTarget = target || null;
+    const btn = this.container.querySelector('#hud-interact-btn');
+    const iconEl = this.container.querySelector('#hud-interact-icon');
+    const labelEl = this.container.querySelector('#hud-interact-label');
+    const dot = this.container.querySelector('#fp-crosshair');
+    if (!btn) return;
+
+    if (target) {
+      iconEl.textContent = target.icon || '✨';
+      labelEl.textContent = String(target.label || i18n.t('hud.interact'));
+      btn.style.opacity = '1';
+      btn.style.transform = 'translateY(0) scale(1)';
+      btn.style.pointerEvents = 'auto';
+      if (dot) {
+        dot.style.transform = 'translate(-50%, -50%) scale(1.7)';
+        dot.style.background = '#38bdf8';
+      }
+    } else {
+      btn.style.opacity = '0';
+      btn.style.transform = 'translateY(14px) scale(0.92)';
+      btn.style.pointerEvents = 'none';
+      if (dot) {
+        dot.style.transform = 'translate(-50%, -50%) scale(1)';
+        dot.style.background = 'rgba(255, 255, 255, 0.75)';
+      }
+    }
+  }
+
+  _initJoystick() {
+    const base = this.container.querySelector('#joy-base');
+    const knob = this.container.querySelector('#joy-knob');
+    if (!base || !knob) return;
+
+    const maxRadius = 36;
+    const deadzone = 0.08;
+
+    const updateStick = (clientX, clientY) => {
+      const rect = base.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > maxRadius) {
+        dx = (dx / dist) * maxRadius;
+        dy = (dy / dist) * maxRadius;
+      }
+
+      knob.style.transition = 'none';
+      knob.style.transform = `translate3d(${dx}px, ${dy}px, 0px)`;
+
+      let nx = dx / maxRadius;
+      let ny = dy / maxRadius;
+      if (Math.hypot(nx, ny) < deadzone) {
+        nx = 0;
+        ny = 0;
+      }
+
+      eventBus.emit('input:move', { x: nx, y: ny });
+    };
+
+    const resetStick = () => {
+      this._joyActive = false;
+      this._joyPointerId = null;
+      knob.style.transition = 'transform 0.14s ease-out';
+      knob.style.transform = 'translate3d(0px, 0px, 0px)';
+      eventBus.emit('input:move', { x: 0, y: 0 });
+    };
+
+    base.addEventListener('pointerdown', (e) => {
+      if (this._joyActive) return;
+      this._joyActive = true;
+      this._joyPointerId = e.pointerId;
+      base.setPointerCapture(e.pointerId);
+      updateStick(e.clientX, e.clientY);
+    });
+
+    base.addEventListener('pointermove', (e) => {
+      if (!this._joyActive || e.pointerId !== this._joyPointerId) return;
+      updateStick(e.clientX, e.clientY);
+    });
+
+    base.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this._joyPointerId) return;
+      resetStick();
+    });
+
+    base.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this._joyPointerId) return;
+      resetStick();
+    });
+  }
+
+  _handleKey(e, isDown) {
+    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'e' && isDown && this._currentTarget) {
+      eventBus.emit('interaction:trigger', this._currentTarget);
+      return;
+    }
+    if (k === 'w' || k === 'arrowup') this._keys.w = isDown;
+    else if (k === 's' || k === 'arrowdown') this._keys.s = isDown;
+    else if (k === 'a' || k === 'arrowleft') this._keys.a = isDown;
+    else if (k === 'd' || k === 'arrowright') this._keys.d = isDown;
+    else return;
+
+    if (this._joyActive) return;
+
+    let x = (this._keys.d ? 1 : 0) - (this._keys.a ? 1 : 0);
+    let y = (this._keys.s ? 1 : 0) - (this._keys.w ? 1 : 0);
+    const len = Math.hypot(x, y);
+    if (len > 1) {
+      x /= len;
+      y /= len;
+    }
+    eventBus.emit('input:move', { x, y });
+  }
+
+  _updateNeeds() {
+    const needs = gameState.state.player.needs;
+    if (!needs) return;
+    this.container.querySelectorAll('.need-fill').forEach((el) => {
+      const v = Math.max(0, Math.min(100, Math.round(needs[el.dataset.need] ?? 50)));
+      el.style.width = v + '%';
+    });
+  }
+
+  _updateClock() {
+    this._updateNeeds();
+    const el = this.container.querySelector('#hud-clock');
+    if (el) {
+      const formattedDate = String(timeSystem.getFormattedDate());
+      const formattedTime = String(timeSystem.getFormattedTime());
+      el.innerHTML = `<span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
+    }
+  }
+
+  _showToast(message) {
+    const existing = document.querySelector('.toast');
+    if (existing) existing.remove();
+
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.setAttribute('dir', 'rtl');
+    toast.style.unicodeBidi = 'plaintext';
+    toast.textContent = String(message);
+    document.body.appendChild(toast);
+
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => toast.remove(), 2200);
+  }
+
+  destroy() {
+    if (this._unsubTime) this._unsubTime();
+    if (this._unsubLang) this._unsubLang();
+    if (this._unsubInteract) this._unsubInteract();
+    if (this._unsubToast) this._unsubToast();
+    if (this._unsubLaptopOpen) this._unsubLaptopOpen();
+    if (this._unsubRefresh) this._unsubRefresh();
+    this._laptop.close();
+    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keyup', this._onKeyUp);
+    eventBus.emit('input:move', { x: 0, y: 0 });
+    clearTimeout(this._toastTimer);
+    this.container.innerHTML = '';
+  }
+}
+
+==========================================
+=== FILE: src/ui/styles.css ===
+==========================================
+:root {
+  --bg-dark: #0b1220;
+  --panel-bg: rgba(15, 23, 42, 0.86);
+  --panel-border: rgba(148, 163, 184, 0.22);
+  --primary: #38bdf8;
+  --primary-hover: #0ea5e9;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --radius: 14px;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-dark);
+  color: var(--text-main);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+#game-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+#ui-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: auto;
+}
+
+.overlay-bg {
+  background: radial-gradient(circle at top, rgba(30, 58, 138, 0.45), rgba(11, 18, 32, 0.92));
+  backdrop-filter: blur(6px);
+}
+
+.card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  padding: 22px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+
+.title {
+  margin: 0 0 6px;
+  font-size: 1.55rem;
+  font-weight: 800;
+  text-align: center;
+  color: var(--text-main);
+}
+
+.subtitle {
+  margin: 0 0 22px;
+  font-size: 0.92rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.btn {
+  width: 100%;
+  padding: 13px 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.9);
+  color: var(--text-main);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.btn-sm {
+  width: auto;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+}
+
+.field {
+  margin-bottom: 14px;
+}
+
+.field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.input,
+.select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.95);
+  color: var(--text-main);
+  font-size: 0.95rem;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--primary);
+}
+
+/* Character Creation split layout */
+.creation-screen {
+  justify-content: flex-end;
+  background: linear-gradient(to top, rgba(11, 18, 32, 0.96) 35%, transparent 65%);
+}
+
+.creation-card {
+  max-height: 56vh;
+}
+
+/* HUD */
+.hud-top {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.hud-pill {
+  pointer-events: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  backdrop-filter: blur(6px);
+}
+
+.hud-bottom {
+  position: absolute;
+  bottom: 14px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.needs-grid {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px;
+}
+
+.need-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.need-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.need-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.toast {
+  position: fixed;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--success);
+  color: #052e16;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  z-index: 50;
+}
+
+.fps-badge {
+  position: fixed;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.72rem;
+  color: #38bdf8;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 2px 8px;
+  border-radius: 6px;
+  z-index: 60;
+}
+
