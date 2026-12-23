@@ -145,22 +145,22 @@ src/world/WeatherModule.js
   - src/systems/CrosshairAimSystem.js
   - src/systems/DailyEventsSystem.js
 
-[part_12.txt] (32.2 KB):
+[part_12.txt] (55.9 KB):
   - src/systems/GermanArchitectureKit.js
   - src/systems/GermanLifeModule.js
-
-[part_13.txt] (62.3 KB):
   - src/systems/GermanMailbox3DMode.js
-  - src/systems/GermanMailboxSystem.js
 
-[part_14.txt] (56.1 KB):
+[part_13.txt] (53.9 KB):
+  - src/systems/GermanMailboxSystem.js
   - src/systems/GermanNightAtmosphere.js
   - src/systems/GermanPBRMaterials.js
+
+[part_14.txt] (52.0 KB):
   - src/systems/GermanSoundscapeSystem.js
   - src/systems/GermanWeatherSystem.js
-
-[part_15.txt] (52.8 KB):
   - src/systems/GrabAndPlace3DSystem.js
+
+[part_15.txt] (24.6 KB):
   - src/systems/HeldItemAndPropsModule.js
   - src/systems/I18nSystem.js
 
