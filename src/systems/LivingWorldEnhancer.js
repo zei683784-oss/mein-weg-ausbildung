@@ -304,24 +304,8 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
       ],
       0.95
     );
-    motes = createAmbientMotes(
-      rootGroup,
-      { minX: -5.5, maxX: 5.5, minY: 0.5, maxY: 2.8, minZ: -6.0, maxZ: 4.8 },
-      36,
-      '#e0f2fe',
-      0.26,
-      pool
-    );
   } else if (preset === 'interior') {
-    // Cozy warm sunlit dust motes floating in the apartment
-    motes = createAmbientMotes(
-      rootGroup,
-      { minX: -2.8, maxX: 2.8, minY: 0.45, maxY: 2.45, minZ: -2.8, maxZ: 2.8 },
-      44,
-      '#fff4cc',
-      0.42,
-      pool
-    );
+    // Floating additive dust dots intentionally disabled for clean mobile indoor lighting
   } else if (preset === 'street') {
     skyLife = createStreetSkyLife(rootGroup, pool);
   }

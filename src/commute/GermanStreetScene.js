@@ -792,15 +792,16 @@ export class GermanStreetScene {
     const isSunset = dp === 'sunset';
     const isMorning = dp === 'morning';
     const hemi = new THREE.HemisphereLight(
-      isNight ? '#2e3c5c' : isSunset ? '#f5c09e' : isMorning ? '#cfe1f5' : '#deecfc',
-      isNight ? '#14161d' : isSunset ? '#4f403b' : '#5e5a50',
-      isNight ? 0.42 : isSunset ? 0.74 : 0.96
+      isNight ? '#3d4f73' : isSunset ? '#ffd0ad' : isMorning ? '#fff6e8' : '#f4f8ff',
+      isNight ? '#262b38' : isSunset ? '#8f7768' : '#c8b8a4',
+      isNight ? 0.65 : isSunset ? 0.95 : 1.08
     );
-    this._scene.add(hemi);
+    const streetAmb = new THREE.AmbientLight('#ffffff', isNight ? 0.28 : 0.4);
+    this._scene.add(hemi, streetAmb);
 
     const sun = new THREE.DirectionalLight(
-      isNight ? '#93b0e0' : isSunset ? '#ff9e4a' : isMorning ? '#ffe8bd' : '#fffaf0',
-      isNight ? 0.42 : isSunset ? 0.98 : 1.32
+      isNight ? '#9cb7e6' : isSunset ? '#ffb06b' : isMorning ? '#ffe8bd' : '#fffaf0',
+      isNight ? 0.45 : isSunset ? 1.02 : 1.25
     );
     sun.position.set(16, 22, 12);
     this._scene.add(sun);
@@ -920,7 +921,7 @@ export class GermanStreetScene {
 
     const doorFrame = new THREE.Mesh(
       new THREE.BoxGeometry(1.5, 2.55, 0.22),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
+      new THREE.MeshStandardMaterial({ color: '#5c402c', roughness: 0.68, metalness: 0.04 })
     );
     doorFrame.position.set(0, 1.275, 0);
 
@@ -928,7 +929,7 @@ export class GermanStreetScene {
     this._homeDoorPivot.position.set(-0.575, 1.25, 0);
     const homeGlass = new THREE.Mesh(
       new THREE.BoxGeometry(1.15, 2.25, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.2, metalness: 0.3 })
+      new THREE.MeshStandardMaterial({ color: '#8a5d3b', roughness: 0.58, metalness: 0.05 })
     );
     homeGlass.position.set(0.575, 0, 0);
     const homeHandle = new THREE.Mesh(

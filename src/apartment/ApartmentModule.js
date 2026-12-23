@@ -242,7 +242,7 @@ export class ApartmentModule {
       tile: S({ map: tileTex, roughness: 0.28, metalness: 0.05 }),
       wallTile: S({ map: tileTex, roughness: 0.3 }),
       wall: S({ map: plaster, roughness: 0.92 }),
-      ceiling: S({ color: '#ddd7cc', roughness: 0.95 }),
+      ceiling: S({ color: '#eae6df', roughness: 0.9, side: THREE.DoubleSide }),
       trim: S({ color: '#e6e3dc', roughness: 0.55 }),
       oak: S({ map: oakTex, roughness: 0.62 }),
       oakDark: S({ color: '#8a6238', roughness: 0.7 }),

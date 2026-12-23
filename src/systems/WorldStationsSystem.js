@@ -366,6 +366,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       minDot: 0.78,
       ringColor: '#4ade80',
       ringScale: 1.35,
+      hideRing: true,
       label: () => '🔧 صيانة الـ PC',
       onInteract: () => openPCBench3D()
     });
@@ -402,6 +403,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       minDot: 0.78,
       ringColor: '#38bdf8',
       ringScale: 1.35,
+      hideRing: true,
       label: () => '🌐 توصيل السيرفر والـ Patch Panel',
       onInteract: () => openServerPatch3D()
     });

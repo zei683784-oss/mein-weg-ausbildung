@@ -292,22 +292,30 @@ export class BedroomScene {
     const lampActive = this._apartment?.lampOn ?? true;
 
     if (hour >= 6 && hour < 10) {
-      this._sunLight.color.set('#fde2ad');
-      this._sunLight.intensity = 0.85;
+      this._sunLight.color.set('#ffe6bd');
+      this._sunLight.intensity = 0.95;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 1.05;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.4;
     } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#fff3dc');
-      this._sunLight.intensity = 0.98;
+      this._sunLight.color.set('#fff6e4');
+      this._sunLight.intensity = 1.05;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 1.12;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.42;
     } else if (hour >= 17 && hour < 20.5) {
-      this._sunLight.color.set('#fb9f58');
-      this._sunLight.intensity = 0.72;
+      this._sunLight.color.set('#ffbb7c');
+      this._sunLight.intensity = 0.8;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 0.98;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.4;
     } else {
-      this._sunLight.color.set('#5a8bd6');
-      this._sunLight.intensity = lampActive ? 0.22 : 0.08;
+      this._sunLight.color.set('#7fa8dc');
+      this._sunLight.intensity = lampActive ? 0.36 : 0.24;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = lampActive ? 0.95 : 0.7;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = lampActive ? 0.4 : 0.34;
     }
     if (this._lighting?.lampLight) {
       this._lighting.lampLight.intensity = lampActive
-        ? (hour >= 6 && hour < 19 ? 0.24 : 0.72)
-        : 0.08;
+        ? (hour >= 6 && hour < 19 ? 0.48 : 0.82)
+        : 0.22;
     }
   }
 
@@ -428,7 +436,7 @@ export class BedroomScene {
 
     const needs = gameState.state.player?.needs;
     const blurPx = this._active && (needs?.energy ?? 90) < 20 ? 1.8 : 0;
-    const canvasEl = document.querySelector('#app canvas');
+    const canvasEl = this._getCanvasEl();
     if (canvasEl) {
       canvasEl.style.filter = blurPx ? `blur(${blurPx}px)` : 'none';
     }
@@ -719,6 +727,10 @@ export class BedroomScene {
     }
   }
 
+  _getCanvasEl() {
+    return this._renderer?.domElement || document.getElementById('game-canvas');
+  }
+
   _setFridgeHudSuppressed(suppressed) {
     const joy = document.getElementById('joy-base');
     const dot = document.getElementById('fp-crosshair');
@@ -741,7 +753,59 @@ export class BedroomScene {
     }
     this._fridgeCloseBtn = null;
     this._fridgeActionBtn = null;
+    this._fridgeChipsEl = null;
     this._fridgeHintEl = null;
+  }
+
+  _renderFridgeItemChips(selectedItem) {
+    if (!this._fridgeChipsEl) return;
+    const items = this._fridgeCtrl?.getVisibleItems?.() || [];
+    if (items.length === 0) {
+      this._fridgeChipsEl.innerHTML = '';
+      this._fridgeChipsEl.style.display = 'none';
+      return;
+    }
+    const shortLabels = {
+      pasta_box: '🍝 باستا',
+      egg_carton: '🥚 بيض',
+      milk_carton: '🥛 حليب',
+      chicken_box: '🍗 دجاج',
+      apfelschorle: '🧃 عصير',
+      yogurt_cup: '🥄 زبادي',
+      gouda_cheese: '🧀 جبنة'
+    };
+    this._fridgeChipsEl.style.display = 'flex';
+    this._fridgeChipsEl.innerHTML = items.map((it) => {
+      const active = selectedItem && selectedItem.id === it.id;
+      const lbl = shortLabels[it.id] || it.titleAr || it.id;
+      return `<button type="button" data-fridge-chip="${it.id}" style="
+        pointer-events: auto;
+        border: 1.5px solid ${active ? '#38bdf8' : 'rgba(148,163,184,0.45)'};
+        background: ${active ? 'rgba(2,132,199,0.92)' : 'rgba(15,23,42,0.86)'};
+        color: #f8fafc;
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 0.76rem;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+        flex: 0 0 auto;
+        touch-action: manipulation;
+        box-shadow: ${active ? '0 0 12px rgba(56,189,248,0.55)' : '0 4px 12px rgba(0,0,0,0.3)'};
+      ">${lbl}</button>`;
+    }).join('');
+
+    this._fridgeChipsEl.querySelectorAll('[data-fridge-chip]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.fridgeChip;
+        const found = items.find((it) => it.id === key);
+        if (!found) return;
+        audioAndPhone.playTone('click');
+        this._fridgeCtrl?.selectItem?.(found);
+        this._updateFridgeUIState(getFridgeMeals(), found);
+      });
+    });
   }
 
   _mountFridgeUI(meals) {
@@ -779,13 +843,14 @@ export class BedroomScene {
       <div id="fridge-bottom-bar" style="
         position: fixed;
         left: 50%;
-        bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(86px + env(safe-area-inset-bottom, 0px));
         transform: translateX(-50%);
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 8px;
-        max-width: 92vw;
+        max-width: 96vw;
+        pointer-events: none;
       ">
         <button type="button" id="fridge-action-btn" style="
           display: none;
@@ -802,6 +867,16 @@ export class BedroomScene {
           touch-action: manipulation;
           white-space: nowrap;
         "></button>
+        <div id="fridge-item-chips" style="
+          display: none;
+          flex-wrap: nowrap;
+          gap: 6px;
+          max-width: 94vw;
+          overflow-x: auto;
+          padding: 2px 4px;
+          pointer-events: auto;
+          -webkit-overflow-scrolling: touch;
+        "></div>
         <div id="fridge-hint-pill" style="
           background: rgba(15, 23, 42, 0.84);
           border: 1px solid rgba(148, 163, 184, 0.35);
@@ -812,6 +887,7 @@ export class BedroomScene {
           font-weight: 700;
           white-space: nowrap;
           backdrop-filter: blur(6px);
+          pointer-events: none;
         "></div>
       </div>
     `;
@@ -819,6 +895,7 @@ export class BedroomScene {
     this._fridgeUI = wrap;
     this._fridgeCloseBtn = wrap.querySelector('#fridge-close-btn');
     this._fridgeActionBtn = wrap.querySelector('#fridge-action-btn');
+    this._fridgeChipsEl = wrap.querySelector('#fridge-item-chips');
     this._fridgeHintEl = wrap.querySelector('#fridge-hint-pill');
 
     this._fridgeCloseBtn.addEventListener('click', (e) => {
@@ -843,6 +920,7 @@ export class BedroomScene {
         this._fridgeActionBtn.style.display = 'none';
       }
     }
+    this._renderFridgeItemChips(selectedItem);
     if (this._fridgeHintEl) {
       if (selectedItem) {
         this._fridgeHintEl.textContent =
@@ -871,6 +949,8 @@ export class BedroomScene {
     this._velocity.set(0, 0);
     this._isDragging = false;
     this._dragPointerId = null;
+    this._fridgeTapStart = null;
+    this._lastFridgeTapAt = 0;
     this._activeInteractId = null;
     this._lastInteractLabel = '';
     eventBus.emit('interaction:available', null);
@@ -970,14 +1050,21 @@ export class BedroomScene {
 
   _handleFridgeTap(e) {
     if (this._fridgeMode !== 'opening' && this._fridgeMode !== 'inspecting') return;
-    if (e.target.closest('button, #azubi-gta-phone, #azubi-routine-box, #fridge-inspect-ui')) return;
-    const canvasEl = document.querySelector('#app canvas');
+    if (e.target?.closest?.('button, #azubi-gta-phone, #azubi-routine-box, #fridge-item-chips, #fridge-close-btn, #fridge-action-btn')) return;
+    const now = performance.now();
+    if (this._lastFridgeTapAt && now - this._lastFridgeTapAt < 220) return;
+    const canvasEl = this._getCanvasEl();
     if (!canvasEl || !this._fridgeCtrl) return;
 
     const rect = canvasEl.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    this._fridgeNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this._fridgeNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    const clientX = e.clientX ?? e.changedTouches?.[0]?.clientX;
+    const clientY = e.clientY ?? e.changedTouches?.[0]?.clientY;
+    if (typeof clientX !== 'number' || typeof clientY !== 'number') return;
+
+    this._lastFridgeTapAt = now;
+    this._fridgeNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._fridgeNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     const hit = this._fridgeCtrl.pick(this._fridgeRaycaster, this._fridgeNdc, this.camera);
     if (!hit) return;
@@ -1062,9 +1149,10 @@ export class BedroomScene {
 
     this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
       this._props?.sync();
-      this._fridgeCtrl?.sync?.();
+      const meals = this._fridgeCtrl?.sync?.();
       if (this._fridgeMode !== 'closed') {
         this._setFridgeHudSuppressed(true);
+        this._updateFridgeUIState(typeof meals === 'number' ? meals : getFridgeMeals(), this._fridgeCtrl?.getSelectedItem?.() || null);
       }
     });
 
@@ -1088,7 +1176,7 @@ export class BedroomScene {
 
     this._onPointerDown = (e) => {
       if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
-        this._handleFridgeTap(e);
+        this._fridgeTapStart = { x: e.clientX, y: e.clientY };
         return;
       }
       if (this._modalOpen) return;
@@ -1111,15 +1199,30 @@ export class BedroomScene {
     };
 
     this._onPointerUp = (e) => {
+      if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
+        const st = this._fridgeTapStart;
+        this._fridgeTapStart = null;
+        if (!st || Math.hypot(e.clientX - st.x, e.clientY - st.y) < 28) {
+          this._handleFridgeTap(e);
+        }
+        return;
+      }
       if (e.pointerId !== this._dragPointerId) return;
       this._isDragging = false;
       this._dragPointerId = null;
+    };
+
+    this._onCanvasClick = (e) => {
+      if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
+        this._handleFridgeTap(e);
+      }
     };
 
     window.addEventListener('pointerdown', this._onPointerDown);
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerUp);
+    window.addEventListener('click', this._onCanvasClick);
   }
 
   update(dt = 0.016) {
@@ -1200,7 +1303,8 @@ export class BedroomScene {
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerUp);
-    const canvasEl = document.querySelector('#app canvas');
+    window.removeEventListener('click', this._onCanvasClick);
+    const canvasEl = this._getCanvasEl();
     if (canvasEl) canvasEl.style.filter = 'none';
     this._routineBox?.remove();
     this._apartment?.dispose();
