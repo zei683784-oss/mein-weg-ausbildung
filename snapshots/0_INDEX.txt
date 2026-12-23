@@ -155,7 +155,7 @@ src/world/WeatherModule.js
   - src/systems/GermanNightAtmosphere.js
   - src/systems/GermanPBRMaterials.js
 
-[part_14.txt] (52.0 KB):
+[part_14.txt] (51.7 KB):
   - src/systems/GermanSoundscapeSystem.js
   - src/systems/GermanWeatherSystem.js
   - src/systems/GrabAndPlace3DSystem.js

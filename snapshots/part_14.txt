@@ -744,7 +744,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { isUIBlocking } from '../core/SceneRegistry.js';
+import { isUIBlocking, getActionStack } from '../core/SceneRegistry.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 import { addFridgeMeals } from './LifeEconomyModule.js';
@@ -806,24 +806,14 @@ function injectGrabStyles() {
   s.id = 'azubi-grab3d-styles';
   s.textContent = `
     .gp-prompt-bar {
-      position: fixed;
-      left: 50%;
-      bottom: calc(66px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%) translateY(10px);
-      z-index: 26;
-      display: inline-flex;
+      display: none;
       align-items: center;
       gap: 7px;
-      opacity: 0;
-      visibility: hidden;
       pointer-events: none;
-      transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
     }
     .gp-prompt-bar.show {
-      opacity: 1;
-      visibility: visible;
-      transform: translateX(-50%) translateY(0);
+      display: inline-flex;
     }
     .gp-btn {
       border: 1.5px solid rgba(56, 189, 248, 0.8);
@@ -850,12 +840,12 @@ function injectGrabStyles() {
       box-shadow: 0 0 18px rgba(74, 222, 128, 0.55);
     }
     .gp-btn.sip {
-      background: rgba(120, 53, 15, 0.9);
+      background: rgba(120, 53, 15, 0.92);
       border-color: #fbbf24;
       color: #fef3c7;
     }
     .gp-btn.drop {
-      background: rgba(30, 41, 59, 0.9);
+      background: rgba(30, 41, 59, 0.92);
       border-color: rgba(148, 163, 184, 0.5);
       color: #cbd5e1;
       padding: 8px 11px;
@@ -867,7 +857,7 @@ function injectGrabStyles() {
       top: calc(82px + env(safe-area-inset-top, 0px));
       transform: translateX(-50%);
       z-index: 20;
-      background: rgba(8, 15, 28, 0.84);
+      background: rgba(8, 15, 28, 0.86);
       border: 1px solid rgba(74, 222, 128, 0.55);
       color: #dcfce7;
       padding: 5px 12px;
@@ -1097,7 +1087,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
   const meta = (gameState.state.meta = gameState.state.meta || {});
 
   if (preset === 'interior') {
-    // 1. Daily DHL Parcel right inside the real South apartment door -> Carry to open corner of Desk
     if (meta.dhlDeliveredDay !== today) {
       const dhlBuilt = buildDhlParcelMesh(helpers);
       const startPos = new THREE.Vector3(0.22, 0.01, 2.86);
@@ -1118,12 +1107,14 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
         startPos,
         targetPos,
         targetRotY: -Math.PI / 2,
+        aimYOffset: 0.14,
+        minDot: 0.84,
         holdOffset: new THREE.Vector3(0.0, -0.25, -0.62),
         holdRot: new THREE.Euler(0.12, 0.0, 0.0),
         grabLabel: '📦 حمل طرد DHL من المدخل',
         carryHint: '📦 احمل طرد DHL وضعه فوق الشبح الأخضر على مكتبك',
         placeLabel: '📦 وضع وفتح طرد DHL على المكتب',
-        range: 2.25,
+        range: 2.0,
         placeRange: 2.5,
         placed: false,
         onPlaced() {
@@ -1141,7 +1132,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       });
     }
 
-    // 2. Steaming Coffee Mug on the real East kitchen worktop -> Sip OR place on Desk
     const mugBuilt = buildCoffeeMugMesh(helpers);
     const mugStart = new THREE.Vector3(2.48, 0.902, 3.04);
     const mugTarget = new THREE.Vector3(2.58, 0.762, -0.80);
@@ -1162,12 +1152,14 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       startPos: mugStart,
       targetPos: mugTarget,
       targetRotY: -0.4,
+      aimYOffset: 0.06,
+      minDot: 0.88,
       holdOffset: new THREE.Vector3(0.20, -0.18, -0.46),
       holdRot: new THREE.Euler(0.05, -0.35, 0.0),
       grabLabel: '☕ حمل كوب القهوة الساخن',
       carryHint: '☕ يمكنك شرب القهوة بيدك أو وضعها على مكتبك',
       placeLabel: '☕ وضع الكوب على المكتب',
-      range: 2.1,
+      range: 1.9,
       placeRange: 2.4,
       placed: false,
       canSip: () => sipsLeft > 0,
@@ -1189,7 +1181,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       }
     });
   } else if (preset === 'office') {
-    // Customer PC Delivery Crate in front of Reception (clear of exit door) -> next to PC Bench!
     if (meta.officeCrateDay !== today) {
       const crateBuilt = buildTechCrateMesh(helpers, {
         title: 'PC-LIEFERUNG',
@@ -1213,12 +1204,14 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
         startPos,
         targetPos,
         targetRotY: Math.PI,
+        aimYOffset: 0.16,
+        minDot: 0.78,
         holdOffset: new THREE.Vector3(0.0, -0.26, -0.66),
         holdRot: new THREE.Euler(0.10, 0.0, 0.0),
         grabLabel: '🖥️ حمل شحنة كمبيوتر العميل',
         carryHint: '🖥️ احمل الشحنة وضعها بجانب طاولة الصيانة (الشبح الأخضر)',
         placeLabel: '🖥️ إنزال الشحنة بمكان الصيانة (+35 €)',
-        range: 2.5,
+        range: 2.35,
         placeRange: 2.8,
         placed: false,
         onPlaced() {
@@ -1260,12 +1253,14 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
         startPos,
         targetPos,
         targetRotY: 0,
+        aimYOffset: 0.16,
+        minDot: 0.78,
         holdOffset: new THREE.Vector3(0.0, -0.26, -0.66),
         holdRot: new THREE.Euler(0.10, 0.0, 0.0),
         grabLabel: '📦 مساعدة تعبئة رفوف EDEKA (+16 €)',
         carryHint: '📦 احمل صندوق البضاعة وضعه عند الرف (الشبح الأخضر)',
         placeLabel: '📦 إنزال البضاعة عند الرف (+16 €)',
-        range: 2.5,
+        range: 2.35,
         placeRange: 2.8,
         placed: false,
         onPlaced() {
@@ -1306,7 +1301,7 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
   dropBtn.style.display = 'none';
 
   promptBar.append(actBtn, sipBtn, dropBtn);
-  hostParent.appendChild(promptBar);
+  getActionStack(hostParent).appendChild(promptBar);
 
   const carryChip = document.createElement('div');
   carryChip.className = 'gp-carry-chip';
@@ -1479,7 +1474,7 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       const dz = heldItem.targetPos.z - _camPos.z;
       const dist = Math.hypot(dx, dz);
       const dot = dist > 0.01 ? (dx / dist) * fx + (dz / dist) * fz : 1;
-      lookingAtGhost = dist <= heldItem.placeRange && (dot >= 0.42 || dist <= 1.25);
+      lookingAtGhost = dist <= heldItem.placeRange && (dot >= 0.48 || dist <= 1.1);
 
       carryChip.classList.add('show');
       setReticle(lookingAtGhost ? 'place' : '');
@@ -1508,11 +1503,15 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
         const it = items[i];
         if (it.placed) continue;
         const dx = it.mesh.position.x - _camPos.x;
+        const dy = (it.mesh.position.y + (it.aimYOffset || 0.12)) - _camPos.y;
         const dz = it.mesh.position.z - _camPos.z;
-        const dist = Math.hypot(dx, dz);
-        const dot = dist > 0.01 ? (dx / dist) * fx + (dz / dist) * fz : 1;
-        if (dist <= it.range && (dot >= 0.52 || dist <= 1.15)) {
-          const sc = dist - dot * 0.7;
+        const dist2D = Math.hypot(dx, dz);
+        const dist3D = Math.hypot(dx, dy, dz) || 1;
+        const dot3D = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / dist3D;
+        const reqDot = it.minDot ?? 0.84;
+
+        if (dist2D <= it.range && dot3D >= reqDot) {
+          const sc = dist2D - dot3D * 1.1;
           if (sc < bestScore) {
             bestScore = sc;
             best = it;
