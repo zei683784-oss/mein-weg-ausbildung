@@ -145,7 +145,7 @@ src/world/WeatherModule.js
   - src/systems/CrosshairAimSystem.js
   - src/systems/DailyEventsSystem.js
 
-[part_12.txt] (32.0 KB):
+[part_12.txt] (32.2 KB):
   - src/systems/GermanArchitectureKit.js
   - src/systems/GermanLifeModule.js
 
