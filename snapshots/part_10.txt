@@ -35,7 +35,8 @@ const ROOM_AIM_PROFILE = {
 };
 
 export class BedroomScene {
-  constructor() {
+  constructor(renderer = null) {
+    this._renderer = renderer;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#cfd8e3');
 
@@ -113,7 +114,7 @@ export class BedroomScene {
     this._setupLighting();
     this._apartment = new ApartmentModule(this.scene, this._textures);
     this._props = new ApartmentPropsManager(this.scene, this._apartment);
-    this._visualUpgrade = applyVisualUpgrade(this.scene, null, { preset: 'interior' });
+    this._visualUpgrade = applyVisualUpgrade(this.scene, this._renderer, { preset: 'interior' });
     this._fridgeCtrl = new Fridge3DController(this._apartment);
     this._hands = new FPSHandsModule(this.camera, this.scene);
     this._heldItem = new HeldItemRig(this.camera);
@@ -198,17 +199,13 @@ export class BedroomScene {
   }
 
   _setupLighting() {
-    this._sunLight = new THREE.DirectionalLight('#fff2d6', 1.35);
-    this._sunLight.position.set(1.2, 3.4, -5.2);
+    // Reuse LightingRig's single window DirectionalLight & cool HemisphereLight
+    // so mobile GPUs never render two shadow maps or wash out white cabinets.
+    this._sunLight = this._lighting.sunLight;
     this._sunLight.target.position.set(0, 0.2, 0.8);
-    this._sunLight.castShadow = true;
-    this._sunLight.shadow.mapSize.set(1024, 1024);
-    this._sunLight.shadow.bias = -0.0008;
-    this.scene.add(this._sunLight);
-    this.scene.add(this._sunLight.target);
-
-    const fillLight = new THREE.HemisphereLight('#fffaf0', '#b89f82', 0.65);
-    this.scene.add(fillLight);
+    if (!this._sunLight.target.parent) {
+      this.scene.add(this._sunLight.target);
+    }
   }
 
   _holdTempCoffee() {
@@ -299,16 +296,21 @@ export class BedroomScene {
 
     if (hour >= 6 && hour < 10) {
       this._sunLight.color.set('#fde68a');
-      this._sunLight.intensity = 1.25;
+      this._sunLight.intensity = 1.08;
     } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#fffbeb');
-      this._sunLight.intensity = 1.6;
+      this._sunLight.color.set('#fff9ec');
+      this._sunLight.intensity = 1.28;
     } else if (hour >= 17 && hour < 20.5) {
-      this._sunLight.color.set('#fb923c');
-      this._sunLight.intensity = 0.85;
+      this._sunLight.color.set('#fb9f58');
+      this._sunLight.intensity = 0.86;
     } else {
-      this._sunLight.color.set('#3b82f6');
-      this._sunLight.intensity = lampActive ? 0.25 : 0.08;
+      this._sunLight.color.set('#5a8bd6');
+      this._sunLight.intensity = lampActive ? 0.26 : 0.1;
+    }
+    if (this._lighting?.lampLight) {
+      this._lighting.lampLight.intensity = lampActive
+        ? (hour >= 6 && hour < 19 ? 0.34 : 0.92)
+        : 0.12;
     }
   }
 
@@ -1205,7 +1207,11 @@ export class BedroomScene {
     if (canvasEl) canvasEl.style.filter = 'none';
     this._routineBox?.remove();
     this._apartment?.dispose();
-    this._textures.forEach((t) => t.dispose());
+    this._lighting?.dispose?.();
+    this._textures.forEach((t) => {
+      if (t && !t.userData?._sharedCache && typeof t.dispose === 'function') t.dispose();
+    });
+    this._textures = [];
   }
 
   dispose() {
@@ -1523,78 +1529,82 @@ export class LightingRig {
   constructor(scene) {
     this.scene = scene;
 
-    // Ambient base light
-    this.ambientLight = new THREE.AmbientLight(0xffffff, 0.35);
-    this.scene.add(this.ambientLight);
-
-    // Hemisphere light (sky vs ground bounce)
-    this.hemiLight = new THREE.HemisphereLight(0xbad7ff, 0x3b3228, 0.45);
-    this.hemiLight.position.set(0, 10, 0);
+    // Cool window-side hemisphere light vs warm wood bounce for natural depth
+    this.hemiLight = new THREE.HemisphereLight(0xcfe4ff, 0x7b654e, 0.72);
+    this.hemiLight.position.set(0, 8, -3);
     this.scene.add(this.hemiLight);
 
-    // Main directional sunlight coming through window
-    this.sunLight = new THREE.DirectionalLight(0xfff4e0, 1.2);
-    this.sunLight.position.set(4, 6, 3);
+    // Main directional sunlight coming from the North window (single shadow caster)
+    this.sunLight = new THREE.DirectionalLight(0xfff4df, 1.15);
+    this.sunLight.position.set(1.4, 4.2, -5.0);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = 1024;
     this.sunLight.shadow.mapSize.height = 1024;
     this.sunLight.shadow.camera.near = 0.5;
-    this.sunLight.shadow.camera.far = 20;
-    this.sunLight.shadow.camera.left = -5;
-    this.sunLight.shadow.camera.right = 5;
-    this.sunLight.shadow.camera.top = 5;
-    this.sunLight.shadow.camera.bottom = -5;
-    this.sunLight.shadow.bias = -0.001;
+    this.sunLight.shadow.camera.far = 16;
+    this.sunLight.shadow.camera.left = -4.5;
+    this.sunLight.shadow.camera.right = 4.5;
+    this.sunLight.shadow.camera.top = 4.5;
+    this.sunLight.shadow.camera.bottom = -4.5;
+    this.sunLight.shadow.bias = -0.0009;
+    this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
 
-    // Warm indoor desk/room lamp for evening & night
-    this.lampLight = new THREE.PointLight(0xffc98b, 0.2, 10, 1.5);
-    this.lampLight.position.set(0, 2.4, 0);
+    // Gentle warm indoor ceiling fill (no shadow map)
+    this.lampLight = new THREE.PointLight(0xffd29d, 0.42, 9.5, 1.5);
+    this.lampLight.position.set(0.15, 2.45, 0.35);
     this.scene.add(this.lampLight);
 
-    this._daySky = new THREE.Color(0x87b5e8);
-    this._sunsetSky = new THREE.Color(0xd97b59);
+    this._daySky = new THREE.Color(0xc8dcf0);
+    this._morningSky = new THREE.Color(0xe6d6c3);
+    this._sunsetSky = new THREE.Color(0xdc9972);
     this._nightSky = new THREE.Color(0x0b1220);
     this._currentSky = new THREE.Color();
+    this._sunColorTmp = new THREE.Color();
   }
 
   updateByTime(normalizedTime = 0.35) {
-    // normalizedTime: 0.0 = 00:00, 0.5 = 12:00, 1.0 = 24:00
+    const hour = normalizedTime * 24;
     const angle = (normalizedTime - 0.25) * Math.PI * 2;
-    const sunHeight = Math.sin(angle); // -1 at midnight, +1 at noon
+    const sunHeight = Math.sin(angle);
     const sunFactor = Math.max(0, sunHeight);
 
-    // Move sun across the sky
     this.sunLight.position.set(
-      Math.cos(angle) * 6,
-      Math.max(1.5, sunHeight * 7),
-      3
+      Math.cos(angle) * 3.8,
+      Math.max(2.2, 2.0 + sunFactor * 3.4),
+      -4.6
     );
 
-    // Intensities
-    this.sunLight.intensity = 0.15 + sunFactor * 1.35;
-    this.ambientLight.intensity = 0.22 + sunFactor * 0.28;
-    this.hemiLight.intensity = 0.2 + sunFactor * 0.4;
-
-    // Turn indoor lamp up at night
-    this.lampLight.intensity = 0.25 + (1 - sunFactor) * 1.1;
-
-    // Sky / background color transition
-    if (sunHeight > 0.2) {
+    if (hour >= 6 && hour < 10) {
+      this._sunColorTmp.set('#ffe4b5');
+      this.sunLight.intensity = 1.05;
+      this.hemiLight.intensity = 0.72;
+      this._currentSky.copy(this._morningSky);
+    } else if (hour >= 10 && hour < 17) {
+      this._sunColorTmp.set('#fff8eb');
+      this.sunLight.intensity = 1.28;
+      this.hemiLight.intensity = 0.76;
       this._currentSky.copy(this._daySky);
-    } else if (sunHeight > -0.1) {
-      const t = (sunHeight + 0.1) / 0.3;
-      this._currentSky.lerpColors(this._sunsetSky, this._daySky, t);
+    } else if (hour >= 17 && hour < 20.5) {
+      this._sunColorTmp.set('#ffae6b');
+      this.sunLight.intensity = 0.85;
+      this.hemiLight.intensity = 0.56;
+      this._currentSky.copy(this._sunsetSky);
     } else {
-      const t = Math.max(0, (sunHeight + 0.4) / 0.3);
-      this._currentSky.lerpColors(this._nightSky, this._sunsetSky, t);
+      this._sunColorTmp.set('#7aa7e0');
+      this.sunLight.intensity = 0.22;
+      this.hemiLight.intensity = 0.30;
+      this._currentSky.copy(this._nightSky);
     }
+    this.sunLight.color.copy(this._sunColorTmp);
 
+    // Gentle warm indoor fill balances white cabinets & wood floors
+    this.lampLight.intensity = 0.36 + (1 - sunFactor) * 0.78;
     this.scene.background = this._currentSky;
   }
 
   dispose() {
-    this.scene.remove(this.ambientLight, this.hemiLight, this.sunLight, this.lampLight);
+    this.scene.remove(this.hemiLight, this.sunLight, this.lampLight);
   }
 }
 

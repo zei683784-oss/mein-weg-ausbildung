@@ -2,6 +2,10 @@
 === FILE: src/world/GermanWorldTextures.js ===
 ==========================================
 import * as THREE from 'three';
+import { markShared } from '../core/GraphicsCache.js';
+
+const _worldCanvasCache = new Map();
+const _worldTexCache = new Map();
 
 function makeRng(seed) {
   let s = seed;
@@ -19,7 +23,7 @@ export function createCanvasTexture(w, h, draw, repeatX = 1, repeatY = 1, sink =
   draw(g, w, h);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 2;
   if (repeatX !== 1 || repeatY !== 1) {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.repeat.set(repeatX, repeatY);
@@ -28,8 +32,33 @@ export function createCanvasTexture(w, h, draw, repeatX = 1, repeatY = 1, sink =
   return t;
 }
 
+function getCachedWorldTex(baseKey, w, h, draw, repeatX = 1, repeatY = 1) {
+  const fullKey = `${baseKey}|${repeatX}|${repeatY}`;
+  const found = _worldTexCache.get(fullKey);
+  if (found) return found;
+
+  let c = _worldCanvasCache.get(baseKey);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    _worldCanvasCache.set(baseKey, c);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 2;
+  if (repeatX !== 1 || repeatY !== 1) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
+  }
+  markShared(t);
+  _worldTexCache.set(fullKey, t);
+  return t;
+}
+
 export function createAsphaltTexture(repeatX = 1, repeatY = 10) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex('asphalt', 256, 256, (g, w, h) => {
     // Realistic medium-dark German asphalt so grain reads clearly in daylight
     g.fillStyle = '#474c55';
     g.fillRect(0, 0, w, h);
@@ -62,7 +91,7 @@ export function createAsphaltTexture(repeatX = 1, repeatY = 10) {
 }
 
 export function createSidewalkTexture(repeatX = 3, repeatY = 24) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex('sidewalk', 256, 256, (g, w, h) => {
     g.fillStyle = '#8b8780';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(202);
@@ -100,7 +129,7 @@ export function createSidewalkTexture(repeatX = 3, repeatY = 24) {
 }
 
 export function createBikeLaneTexture(repeatX = 1, repeatY = 28) {
-  return createCanvasTexture(128, 256, (g, w, h) => {
+  return getCachedWorldTex('bikelane', 128, 256, (g, w, h) => {
     g.fillStyle = '#8c2626';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(303);
@@ -116,7 +145,7 @@ export function createBikeLaneTexture(repeatX = 1, repeatY = 28) {
 }
 
 export function createCurbTexture(repeatX = 1, repeatY = 18) {
-  return createCanvasTexture(128, 128, (g, w, h) => {
+  return getCachedWorldTex('curb', 128, 128, (g, w, h) => {
     g.fillStyle = '#9ca3af';
     g.fillRect(0, 0, w, h);
     g.strokeStyle = '#4b5563';
@@ -128,7 +157,7 @@ export function createCurbTexture(repeatX = 1, repeatY = 18) {
 }
 
 export function createPutzTexture(baseHex = '#d8c8a8', repeatX = 4, repeatY = 4) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex(`putz|${baseHex}`, 256, 256, (g, w, h) => {
     g.fillStyle = baseHex;
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(404);
@@ -149,7 +178,7 @@ export function createPutzTexture(baseHex = '#d8c8a8', repeatX = 4, repeatY = 4)
 }
 
 export function createRoofTileTexture(repeatX = 6, repeatY = 3) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex('rooftile', 256, 256, (g, w, h) => {
     g.fillStyle = '#7c2d12';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(505);
@@ -171,7 +200,7 @@ export function createRoofTileTexture(repeatX = 6, repeatY = 3) {
 }
 
 export function createStoneBaseTexture(repeatX = 4, repeatY = 1) {
-  return createCanvasTexture(256, 128, (g, w, h) => {
+  return getCachedWorldTex('stonebase', 256, 128, (g, w, h) => {
     g.fillStyle = '#6b665e';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(606);
@@ -836,7 +865,8 @@ export class StairwellModule {
 === FILE: src/world/StreetClutterModule.js ===
 ==========================================
 import * as THREE from 'three';
-import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { markShared } from '../core/GraphicsCache.js';
 
 /* ==================================================================== */
 /*  Helpers                                                              */
@@ -963,27 +993,63 @@ function createBarkTexture() {
   return t;
 }
 
+function normalizeGeo(rawGeo) {
+  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+  if (!g.attributes.normal) g.computeVertexNormals();
+  if (!g.attributes.uv) {
+    const count = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  for (const key of Object.keys(g.attributes)) {
+    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+      g.deleteAttribute(key);
+    }
+  }
+  return g;
+}
+
+function mergeNormalizedParts(parts) {
+  if (!parts.length) return null;
+  const normalized = parts.map((p) => {
+    const n = normalizeGeo(p);
+    p.dispose();
+    return n;
+  });
+  let merged = null;
+  try {
+    merged = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized, false);
+  } catch {
+    merged = null;
+  }
+  if (merged) {
+    if (merged !== normalized[0]) normalized.forEach((n) => n.dispose());
+    return merged;
+  }
+  normalized.forEach((n) => n.dispose());
+  return null;
+}
+
 function getSharedLeafMat() {
   if (!_sharedLeafMat) {
-    const tex = createLeafTexture();
-    _sharedLeafMat = new THREE.MeshStandardMaterial({
+    const tex = markShared(createLeafTexture());
+    _sharedLeafMat = markShared(new THREE.MeshStandardMaterial({
       map: tex,
       alphaTest: 0.5,
       side: THREE.DoubleSide,
       roughness: 0.85,
       color: '#ffffff'
-    });
+    }));
   }
   return _sharedLeafMat;
 }
 
 function getSharedTrunkMat() {
   if (!_sharedTrunkMat) {
-    const tex = createBarkTexture();
-    _sharedTrunkMat = new THREE.MeshStandardMaterial({
+    const tex = markShared(createBarkTexture());
+    _sharedTrunkMat = markShared(new THREE.MeshStandardMaterial({
       map: tex,
       roughness: 0.95
-    });
+    }));
   }
   return _sharedTrunkMat;
 }
@@ -995,10 +1061,6 @@ function getSharedTrunkMat() {
 function createProperTree(seed = 1) {
   const g = new THREE.Group();
   const rng = makeRng(seed);
-
-  const merge =
-    BufferGeometryUtils.mergeGeometries ||
-    BufferGeometryUtils.mergeBufferGeometries;
 
   /* ---------- Trunk + branches (merged) ---------- */
   const trunkParts = [];
@@ -1023,24 +1085,12 @@ function createProperTree(seed = 1) {
     trunkParts.push(branch);
   }
 
-  let mergedTrunk = null;
-  try {
-    mergedTrunk = merge(trunkParts, false);
-  } catch (e) {
-    mergedTrunk = null;
-  }
-
+  const mergedTrunk = mergeNormalizedParts(trunkParts);
   if (mergedTrunk) {
-    trunkParts.forEach((p) => p.dispose());
     const trunkMesh = new THREE.Mesh(mergedTrunk, getSharedTrunkMat());
     trunkMesh.castShadow = false;
     trunkMesh.receiveShadow = false;
     g.add(trunkMesh);
-  } else {
-    trunkParts.forEach((geo) => {
-      const mesh = new THREE.Mesh(geo, getSharedTrunkMat());
-      g.add(mesh);
-    });
   }
 
   /* ---------- Foliage (merged cross-planes) ---------- */
@@ -1086,24 +1136,12 @@ function createProperTree(seed = 1) {
     leafPlanes.push(hGeo);
   });
 
-  let mergedLeaves = null;
-  try {
-    mergedLeaves = merge(leafPlanes, false);
-  } catch (e) {
-    mergedLeaves = null;
-  }
-
+  const mergedLeaves = mergeNormalizedParts(leafPlanes);
   if (mergedLeaves) {
-    leafPlanes.forEach((p) => p.dispose());
     const leafMesh = new THREE.Mesh(mergedLeaves, getSharedLeafMat());
     leafMesh.castShadow = false;
     leafMesh.receiveShadow = false;
     g.add(leafMesh);
-  } else {
-    leafPlanes.forEach((geo) => {
-      const mesh = new THREE.Mesh(geo, getSharedLeafMat());
-      g.add(mesh);
-    });
   }
 
   return g;

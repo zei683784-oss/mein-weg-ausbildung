@@ -4,6 +4,10 @@
 import * as THREE from 'three';
 import { gameState } from '../core/GameState.js';
 import { SCENE_ANCHORS } from '../core/SceneRegistry.js';
+import {
+  getSharedContactShadowGeo,
+  getSharedContactShadowMaterial
+} from '../core/GraphicsCache.js';
 
 const _camPos = new THREE.Vector3();
 const _prevCamPos = new THREE.Vector3();
@@ -13,7 +17,8 @@ const _objDelta = new THREE.Vector3();
 const _box = new THREE.Box3();
 const _size = new THREE.Vector3();
 const _center = new THREE.Vector3();
-const _vehBox = new THREE.Box3();
+const _activeVehicles = [];
+const _activePeds = [];
 
 function isOurAddonObject(obj) {
   let cur = obj;
@@ -38,22 +43,8 @@ function getSfxGain() {
 
 function isFullscreen3DOverlayOpen() {
   return Boolean(
-    document.querySelector('.pc3d-root, .sp3d-root, .vd-drive-root')
+    document.querySelector('.pc3d-root, .sp3d-root, .vd-drive-root, .ed-root')
   );
-}
-
-function createVehicleShadowTex() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
-  const g = c.getContext('2d');
-  const rad = g.createRadialGradient(64, 64, 14, 64, 64, 62);
-  rad.addColorStop(0.0, 'rgba(5, 10, 20, 0.76)');
-  rad.addColorStop(0.62, 'rgba(5, 10, 20, 0.42)');
-  rad.addColorStop(1.0, 'rgba(5, 10, 20, 0.0)');
-  g.fillStyle = rad;
-  g.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
 }
 
 export function attachImmersionRealism(scene, renderer = null, { preset = 'interior', weather = null } = {}) {
@@ -227,9 +218,8 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   };
 
   const streetActors = new Map();
-  const shadowTex = preset === 'street' ? createVehicleShadowTex() : null;
-  const shadowGeo = preset === 'street' ? new THREE.PlaneGeometry(1, 1) : null;
-  const shadowMats = [];
+  const shadowGeo = preset === 'street' ? getSharedContactShadowGeo() : null;
+  const shadowMat = preset === 'street' ? getSharedContactShadowMaterial(0.6) : null;
   const shadowMeshes = [];
   let streetScanCooldown = 0;
 
@@ -260,8 +250,11 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
             kind: 'unknown',
             candidate: isVehicleSized ? 'vehicle' : 'ped',
             prevPos: _objPos.clone(),
+            curPos: _objPos.clone(),
             size: _size.clone(),
+            box: _box.clone(),
             moveHits: 0,
+            hasOwnShadow: Boolean(obj.userData?._hasContactShadow),
             shadowMesh: null
           });
         }
@@ -274,18 +267,11 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   };
 
   const attachShadowToVehicle = (vehObj, info) => {
-    if (!shadowTex || !shadowGeo || info.shadowMesh) return;
-    const mat = new THREE.MeshBasicMaterial({
-      map: shadowTex,
-      transparent: true,
-      opacity: 0.62,
-      depthWrite: false
-    });
-    shadowMats.push(mat);
-    const mesh = new THREE.Mesh(shadowGeo, mat);
+    if (!shadowMat || !shadowGeo || info.shadowMesh || info.hasOwnShadow || vehObj.userData?._hasContactShadow) return;
+    const mesh = new THREE.Mesh(shadowGeo, shadowMat);
     mesh.rotation.x = -Math.PI / 2;
     mesh.scale.set(info.size.x * 1.08, info.size.z * 1.08, 1);
-    mesh.position.set(info.prevPos.x, 0.028, info.prevPos.z);
+    mesh.position.set(info.prevPos.x, 0.024, info.prevPos.z);
     mesh.renderOrder = 1;
     mesh.name = 'azubi-veh-shadow';
     scene.add(mesh);
@@ -301,8 +287,8 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       indexStreetCandidates();
     }
 
-    const activeVehicles = [];
-    const activePeds = [];
+    _activeVehicles.length = 0;
+    _activePeds.length = 0;
 
     for (const [obj, info] of streetActors.entries()) {
       if (!obj.parent || !obj.visible) continue;
@@ -320,24 +306,26 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       }
 
       info.prevPos.copy(_objPos);
+      info.curPos.copy(_objPos);
 
       if (info.kind === 'vehicle') {
-        _vehBox.setFromObject(obj);
-        activeVehicles.push({ obj, info, box: _vehBox.clone() });
+        info.box.setFromObject(obj);
+        _activeVehicles.push(info);
         if (info.shadowMesh) {
-          _vehBox.getCenter(_center);
-          info.shadowMesh.position.set(_center.x, 0.028, _center.z);
+          info.box.getCenter(_center);
+          info.shadowMesh.position.set(_center.x, 0.024, _center.z);
         }
       } else if (info.kind === 'ped') {
-        activePeds.push({ obj, info, pos: _objPos.clone() });
+        _activePeds.push({ obj, pos: info.curPos });
       }
     }
 
-    if (activeVehicles.length > 0 && activePeds.length > 0) {
-      for (let p = 0; p < activePeds.length; p++) {
-        const ped = activePeds[p];
-        for (let v = 0; v < activeVehicles.length; v++) {
-          const vb = activeVehicles[v].box;
+    if (_activeVehicles.length > 0 && _activePeds.length > 0) {
+      const k = Math.min(1, dt * 16);
+      for (let p = 0; p < _activePeds.length; p++) {
+        const ped = _activePeds[p];
+        for (let v = 0; v < _activeVehicles.length; v++) {
+          const vb = _activeVehicles[v].box;
           const padX = 0.85;
           const padZ = 0.55;
 
@@ -350,8 +338,8 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
             const midZ = (vb.min.z + vb.max.z) * 0.5;
             const targetZ = ped.pos.z >= midZ ? vb.max.z + padZ + 0.18 : vb.min.z - padZ - 0.18;
             const dz = targetZ - ped.pos.z;
-            ped.obj.position.z += dz * Math.min(1, dt * 16);
-            ped.pos.z += dz * Math.min(1, dt * 16);
+            ped.obj.position.z += dz * k;
+            ped.pos.z += dz * k;
           }
         }
       }
@@ -361,6 +349,11 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
+
+    if (document.hidden || isFullscreen3DOverlayOpen()) {
+      lastNow = now;
+      return;
+    }
 
     const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
     lastNow = now;
@@ -383,24 +376,22 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       _camDelta.copy(_camPos).sub(_prevCamPos);
       detectCameraLockedHands(camera, _camDelta);
 
-      if (!isFullscreen3DOverlayOpen()) {
-        const horizDist = Math.hypot(_camDelta.x, _camDelta.z);
-        const horizSpeed = horizDist / dt;
-        if (horizSpeed > 0.35 && horizSpeed < 8.5) {
-          strideAccum += horizDist;
-          if (strideAccum >= 0.72) {
-            strideAccum = 0;
-            let surface = 'tile';
-            if (preset === 'interior') {
-              surface = SCENE_ANCHORS.interior.isTileFloor(_camPos.x, _camPos.z) ? 'tile' : 'wood';
-            } else if (preset === 'street') {
-              surface = weather?.getMode?.() === 'rainy' ? 'wet_asphalt' : 'asphalt';
-            }
-            playFootstep(surface);
+      const horizDist = Math.hypot(_camDelta.x, _camDelta.z);
+      const horizSpeed = horizDist / dt;
+      if (horizSpeed > 0.35 && horizSpeed < 8.5) {
+        strideAccum += horizDist;
+        if (strideAccum >= 0.72) {
+          strideAccum = 0;
+          let surface = 'tile';
+          if (preset === 'interior') {
+            surface = SCENE_ANCHORS.interior.isTileFloor(_camPos.x, _camPos.z) ? 'tile' : 'wood';
+          } else if (preset === 'street') {
+            surface = weather?.getMode?.() === 'rainy' ? 'wet_asphalt' : 'asphalt';
           }
-        } else if (horizSpeed <= 0.1) {
-          strideAccum = Math.min(strideAccum, 0.35);
+          playFootstep(surface);
         }
+      } else if (horizSpeed <= 0.1) {
+        strideAccum = Math.min(strideAccum, 0.35);
       }
     }
 
@@ -435,9 +426,7 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       hiddenHands.length = 0;
 
       shadowMeshes.forEach((m) => m.parent?.remove(m));
-      shadowMats.forEach((m) => m.dispose());
-      shadowGeo?.dispose();
-      shadowTex?.dispose();
+      shadowMeshes.length = 0;
       streetActors.clear();
       handTrackers.clear();
     }

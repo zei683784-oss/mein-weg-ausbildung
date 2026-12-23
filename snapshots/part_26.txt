@@ -66,57 +66,45 @@ function safeAttach(fn) {
   }
 }
 
+import {
+  getSharedContactShadowGeo,
+  getSharedContactShadowMaterial,
+  getSharedPMREMEnv
+} from '../core/GraphicsCache.js';
+
 /* ---------------- Soft Grounding Contact Shadow Helper ---------------- */
 
 export function createContactShadowHelper(parent) {
-  const size = 128;
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const g = c.getContext('2d');
-
-  const rad = g.createRadialGradient(size / 2, size / 2, size * 0.14, size / 2, size / 2, size * 0.5);
-  rad.addColorStop(0.0, 'rgba(10, 15, 28, 0.72)');
-  rad.addColorStop(0.55, 'rgba(10, 15, 28, 0.34)');
-  rad.addColorStop(1.0, 'rgba(10, 15, 28, 0.0)');
-  g.fillStyle = rad;
-  g.fillRect(0, 0, size, size);
-
-  const tex = new THREE.CanvasTexture(c);
-  const geo = new THREE.PlaneGeometry(1, 1);
-  const mats = [];
+  const geo = getSharedContactShadowGeo();
   const meshes = [];
 
   return {
     add(x, z, w, d, opacity = 0.55, y = 0.008) {
-      const mat = new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        opacity,
-        depthWrite: false
-      });
-      mats.push(mat);
+      const mat = getSharedContactShadowMaterial(opacity);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.x = -Math.PI / 2;
       mesh.position.set(x, y, z);
       mesh.scale.set(w, d, 1);
       mesh.renderOrder = 1;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       parent.add(mesh);
       meshes.push(mesh);
       return mesh;
     },
     dispose() {
       meshes.forEach((m) => m.parent?.remove(m));
-      mats.forEach((m) => m.dispose());
-      geo.dispose();
-      tex.dispose();
+      meshes.length = 0;
     }
   };
 }
 
-/* ---------------- Procedural Micro-Grain Bump Texture ---------------- */
+/* ---------------- Procedural Micro-Grain Bump Texture (Cached) ---------------- */
+
+let _cachedMicroBump = null;
 
 function createMicroBumpTexture() {
+  if (_cachedMicroBump) return _cachedMicroBump;
   const size = 128;
   const c = document.createElement('canvas');
   c.width = size;
@@ -143,72 +131,27 @@ function createMicroBumpTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(4, 4);
+  tex.userData = { _sharedCache: true };
+  _cachedMicroBump = tex;
   return tex;
 }
 
-/* ---------------- Controlled PMREM Environment Scene ---------------- */
+/* ---------------- Balanced Equirectangular Fallback (No Renderer) ---------------- */
 
-function buildEnvironmentScene(preset) {
-  const envScene = new THREE.Scene();
-  const geos = [];
-  const mats = [];
-
-  const addPanel = (geo, color, intensity, pos, rot = [0, 0, 0]) => {
-    geos.push(geo);
-    const mat = new THREE.MeshBasicMaterial({ color });
-    if (intensity !== 1) mat.color.multiplyScalar(intensity);
-    mats.push(mat);
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(pos[0], pos[1], pos[2]);
-    mesh.rotation.set(rot[0], rot[1], rot[2]);
-    envScene.add(mesh);
-  };
-
-  if (preset === 'street') {
-    const skyGeo = new THREE.SphereGeometry(28, 16, 12);
-    geos.push(skyGeo);
-    const skyMat = new THREE.MeshBasicMaterial({ color: '#78b4eb', side: THREE.BackSide });
-    mats.push(skyMat);
-    envScene.add(new THREE.Mesh(skyGeo, skyMat));
-
-    addPanel(new THREE.PlaneGeometry(45, 45), '#4b5563', 0.85, [0, -8, 0], [-Math.PI / 2, 0, 0]);
-    addPanel(new THREE.CircleGeometry(6, 16), '#fff4cf', 2.2, [-10, 14, -8], [0.7, 0.5, 0]);
-    addPanel(new THREE.PlaneGeometry(24, 9), '#cbd5e1', 0.9, [0, 2, -16], [0, 0, 0]);
-  } else {
-    const isWarm = preset === 'interior';
-    const wallCol = isWarm ? '#7c7368' : '#64748b';
-    const floorCol = isWarm ? '#4c3a28' : '#334155';
-
-    const roomGeo = new THREE.BoxGeometry(20, 12, 20);
-    geos.push(roomGeo);
-    const roomMat = new THREE.MeshBasicMaterial({ color: wallCol, side: THREE.BackSide });
-    mats.push(roomMat);
-    envScene.add(new THREE.Mesh(roomGeo, roomMat));
-
-    addPanel(new THREE.PlaneGeometry(19, 19), floorCol, 0.9, [0, -5.8, 0], [-Math.PI / 2, 0, 0]);
-    addPanel(new THREE.PlaneGeometry(6.5, 2.4), '#ffffff', 1.75, [-3.8, 5.8, -2], [Math.PI / 2, 0, 0]);
-    addPanel(new THREE.PlaneGeometry(6.5, 2.4), '#e0f2fe', 1.65, [3.8, 5.8, 2.5], [Math.PI / 2, 0, 0]);
-    addPanel(new THREE.PlaneGeometry(7.5, 4.8), isWarm ? '#fff7ed' : '#dbeafe', 1.85, [-9.8, 1.2, 0], [0, Math.PI / 2, 0]);
-    addPanel(new THREE.PlaneGeometry(8, 3.6), '#93c5fd', 0.9, [9.8, 1.0, 0], [0, -Math.PI / 2, 0]);
-  }
-
-  return {
-    envScene,
-    cleanup() {
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
-    }
-  };
-}
+const _equirectCache = new Map();
 
 function createEquirectangularEnvTex(preset) {
+  const key = preset === 'street' ? 'street' : 'room';
+  const existing = _equirectCache.get(key);
+  if (existing) return existing;
+
   const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 256;
+  c.width = 256;
+  c.height = 128;
   const g = c.getContext('2d');
 
-  const grad = g.createLinearGradient(0, 0, 0, 256);
-  if (preset === 'street') {
+  const grad = g.createLinearGradient(0, 0, 0, 128);
+  if (key === 'street') {
     grad.addColorStop(0.0, '#4f94db');
     grad.addColorStop(0.46, '#cfe6fb');
     grad.addColorStop(0.55, '#64748b');
@@ -220,23 +163,25 @@ function createEquirectangularEnvTex(preset) {
     grad.addColorStop(1.0, '#334155');
   }
   g.fillStyle = grad;
-  g.fillRect(0, 0, 512, 256);
+  g.fillRect(0, 0, 256, 128);
 
-  g.fillStyle = 'rgba(255, 255, 255, 0.85)';
-  g.fillRect(50, 22, 130, 26);
-  g.fillRect(320, 22, 130, 26);
-  g.fillStyle = 'rgba(255, 248, 230, 0.88)';
-  g.fillRect(96, 86, 98, 60);
+  g.fillStyle = 'rgba(255, 255, 255, 0.78)';
+  g.fillRect(25, 11, 65, 13);
+  g.fillRect(160, 11, 65, 13);
+  g.fillStyle = 'rgba(255, 248, 230, 0.8)';
+  g.fillRect(48, 43, 49, 30);
 
   const tex = new THREE.CanvasTexture(c);
   tex.mapping = THREE.EquirectangularReflectionMapping;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { _sharedCache: true };
+  _equirectCache.set(key, tex);
   return tex;
 }
 
 /* ---------------- Balanced Scene PBR Material Enhancer ---------------- */
 
-export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.65) {
+export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.62) {
   if (!scene) return;
   const visited = new Set();
 
@@ -253,25 +198,39 @@ export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.65) 
       m.userData = m.userData || {};
       m.userData._pbrUpgraded = true;
 
+      // Never wash out matte interior walls or the open fridge liner!
+      if (m.userData._isFridgeLiner) {
+        m.envMapIntensity = 0.08;
+        m.needsUpdate = true;
+        continue;
+      }
+
       const metal = Number(m.metalness) || 0;
       const rough = Number.isFinite(m.roughness) ? m.roughness : 0.72;
-      const isGlass = Boolean(m.transparent && (m.opacity ?? 1) < 0.72);
+      const isGlass = Boolean(m.transparent && (m.opacity ?? 1) < 0.78);
       const isEmissiveBright = (Number(m.emissiveIntensity) || 0) > 0.75;
 
       if (isGlass) {
-        m.envMapIntensity = 1.35 * envIntensity;
+        m.envMapIntensity = Math.min(0.85, 1.15 * envIntensity);
         m.roughness = Math.min(rough, 0.14);
-      } else if (metal >= 0.4) {
-        m.envMapIntensity = 1.2 * envIntensity;
-      } else if (rough <= 0.42) {
-        m.envMapIntensity = 0.65 * envIntensity;
+      } else if (metal >= 0.45) {
+        m.envMapIntensity = Math.min(0.82, 1.12 * envIntensity);
+      } else if (metal >= 0.28 && rough <= 0.35) {
+        // Car paint clearcoat-like specular response
+        m.envMapIntensity = Math.min(0.8, 1.08 * envIntensity);
+      } else if (rough <= 0.38) {
+        // Ceramic tiles, kitchen counters, lacquered surfaces
+        m.envMapIntensity = Math.min(0.55, 0.72 * envIntensity);
+      } else if (rough >= 0.85) {
+        // Plaster walls, fabric, asphalt, stone — keep subtle so walls never wash out
+        m.envMapIntensity = 0.12;
       } else {
-        m.envMapIntensity = 0.24 * envIntensity;
+        m.envMapIntensity = 0.28 * envIntensity;
       }
 
-      if (microBumpTex && !m.bumpMap && !m.normalMap && !isGlass && !isEmissiveBright && rough >= 0.35) {
+      if (microBumpTex && !m.bumpMap && !m.normalMap && !isGlass && !isEmissiveBright && rough >= 0.38) {
         m.bumpMap = microBumpTex;
-        m.bumpScale = metal >= 0.4 ? 0.005 : 0.012;
+        m.bumpScale = metal >= 0.4 ? 0.004 : 0.009;
       }
 
       m.needsUpdate = true;
@@ -292,33 +251,29 @@ export function applyVisualUpgrade(
     typeof envIntensity === 'number'
       ? envIntensity
       : preset === 'street'
-        ? 0.82
+        ? 0.74
         : preset === 'shop'
-          ? 0.65
-          : 0.62;
+          ? 0.58
+          : 0.54;
 
-  let renderTarget = null;
   let envTex = null;
   const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
 
   try {
-    if (renderer && typeof THREE.PMREMGenerator === 'function') {
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const built = buildEnvironmentScene(preset);
-      renderTarget = pmrem.fromScene(built.envScene, 0.04);
-      envTex = renderTarget.texture;
-      built.cleanup();
-      pmrem.dispose();
+    if (renderer) {
+      const pmremEntry = getSharedPMREMEnv(renderer, preset);
+      envTex = pmremEntry ? pmremEntry.texture : null;
 
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      if (!renderer.toneMappingExposure || renderer.toneMappingExposure > 1.06) {
-        renderer.toneMappingExposure = preset === 'street' ? 1.02 : 0.98;
-      }
+      renderer.toneMappingExposure = preset === 'street' ? 1.08 : 1.05;
     } else {
       envTex = createEquirectangularEnvTex(preset);
     }
 
-    scene.environment = envTex;
+    if (envTex) {
+      scene.environment = envTex;
+    }
     if (enhanceMaterials) {
       enhanceSceneMaterials(scene, microBumpTex, intensity);
     }
@@ -379,13 +334,6 @@ export function applyVisualUpgrade(
         try { d?.dispose?.(); } catch { /* ignore */ }
       });
       if (scene.environment === envTex) scene.environment = null;
-      if (renderTarget) {
-        renderTarget.dispose();
-        renderTarget = null;
-      } else if (envTex) {
-        envTex.dispose();
-      }
-      if (microBumpTex) microBumpTex.dispose();
     }
   };
 }
