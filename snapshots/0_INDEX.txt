@@ -22,6 +22,7 @@ src/scenes/BedroomScene.js
 src/scenes/CharacterBuilder.js
 src/scenes/CharacterPreviewScene.js
 src/scenes/LightingRig.js
+src/src/core/SceneRegistry.js
 src/systems/AudioAndPhone.js
 src/systems/AusbildungSystem.js
 src/systems/CinematicPostFX.js
@@ -129,10 +130,11 @@ src/world/WeatherModule.js
   - src/player/InventoryModule.js
   - src/scenes/BedroomScene.js
 
-[part_10.txt] (46.8 KB):
+[part_10.txt] (53.8 KB):
   - src/scenes/CharacterBuilder.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
+  - src/src/core/SceneRegistry.js
   - src/systems/AudioAndPhone.js
 
 [part_11.txt] (61.2 KB):
