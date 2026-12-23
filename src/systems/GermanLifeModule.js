@@ -1,8 +1,9 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
+import { showSceneToast } from '../core/SceneRegistry.js';
 
-const SHOP_CLOSE_HOUR = 20;
+const SHOP_CLOSE_HOUR = 22;
 const SHOP_OPEN_HOUR = 6;
 const RUHZEIT_START = 22;
 const RUHZEIT_END = 6;
@@ -47,11 +48,10 @@ class GermanLifeModule {
 
   _onCaptureClick(e) {
     const target = e.target.closest && e.target.closest('#gs-interact-btn');
-    if (!target) return;
-    if (!target.classList.contains('visible')) return;
+    if (!target || !target.classList.contains('visible')) return;
 
     const txt = target.textContent || '';
-    // Späti & Sparkasse 24h ATM remain open; regular shops respect Sonntag & 20:00 Ladenschluss
+    // Späti & Sparkasse 24h ATM remain open; regular shops close on Sunday & after 22:00
     const isRegularShop = /قهوة|بريتزل|بريتسل|صيدلية|دونر|مقهى|سوبرماركت|Kaffee|Brezel|Brot|Apotheke|Döner|Café|EDEKA|Coffee|Pretzel|Pharmacy|Doner|Groceries/i.test(txt);
     if (!isRegularShop) return;
 
@@ -61,9 +61,9 @@ class GermanLifeModule {
     e.preventDefault();
 
     if (this._isSunday()) {
-      eventBus.emit('ui:toast', '🚫 Sonntag! Geschäfte sind zu — nur Späti & Sparkasse ATM offen');
+      showSceneToast('🚫 اليوم أحد (Sonntag)! المحلات مغلقة — فقط Späti و Sparkasse ATM مفتوحان');
     } else {
-      eventBus.emit('ui:toast', '🚫 Ladenschluss! Nach 20:00 Uhr ist zu (Späti & ATM offen)');
+      showSceneToast('🚫 المحلات أغلقت (22:00–06:00) — يمكنك الشراء من Späti أو الصراف الآلي');
     }
   }
 
@@ -77,7 +77,7 @@ class GermanLifeModule {
   }
 
   _checkNoise() {
-    if (!document.getElementById('hud-interact-btn')) {
+    if (!document.getElementById('hud-interact-btn') || document.querySelector('.gs-root, .st-root, .wi-root, .ed-root')) {
       this._noiseAccum = 0;
       this._lastPos = null;
       return;
@@ -111,7 +111,7 @@ class GermanLifeModule {
     if (this._noiseAccum > 10 && this._lastComplaintNight !== nightDay) {
       this._lastComplaintNight = nightDay;
       this._noiseAccum = 0;
-      eventBus.emit('ui:toast', '🔊 Nachbar: "Es ist Ruhezeit (22:00-06:00)! Bitte leiser!"');
+      showSceneToast('🔊 الجار يطرق الباب: "Es ist Ruhezeit (22:00–06:00)! هدوء من فضلك!"');
       const needs = gameState.state.player.needs;
       if (needs) {
         needs.stress = Math.min(100, (needs.stress ?? 15) + 12);
