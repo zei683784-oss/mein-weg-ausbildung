@@ -23,9 +23,9 @@ const ROOM_AIM_PROFILE = {
   shower:   { y: 1.35, hitRadius: 0.85, minDot: 0.85, accent: '#38bdf8' },
   toilet:   { y: 0.58, hitRadius: 0.65, minDot: 0.86, accent: '#94a3b8' },
   sink:     { y: 0.94, hitRadius: 0.65, minDot: 0.87, accent: '#38bdf8' },
-  window:   { y: 1.48, hitRadius: 0.95, minDot: 0.84, accent: '#7dd3fc' },
+  window:   { y: 1.82, hitRadius: 0.55, minDot: 0.91, accent: '#7dd3fc' },
   wardrobe: { y: 1.28, hitRadius: 0.88, minDot: 0.85, accent: '#f59e0b' },
-  trash:    { y: 0.45, hitRadius: 0.62, minDot: 0.86, accent: '#4ade80' },
+  trash:    { y: 0.45, hitRadius: 0.55, minDot: 0.88, accent: '#4ade80' },
   door:     { y: 1.25, hitRadius: 0.88, minDot: 0.84, accent: '#4ade80' }
 };
 
@@ -427,9 +427,19 @@ export class BedroomScene {
       return;
     }
 
+    const px = this._playerRoot.position.x;
+    const pz = this._playerRoot.position.z;
+    const inKitchen = px > 0.75 && pz > 0.25;
+    const inBathroom = px < -0.90 && pz > 0.65;
+
     const candidates = [];
     for (const item of this._apartment.interactables) {
       if (!item || item.id === 'radiator') continue;
+
+      if ((item.id === 'trash' || item.id === 'fridge' || item.id === 'espresso') && !inKitchen) continue;
+      if ((item.id === 'shower' || item.id === 'toilet' || item.id === 'sink') && !inBathroom) continue;
+      if (item.id === 'door' && (inKitchen || inBathroom)) continue;
+
       const prof = ROOM_AIM_PROFILE[item.id] || { y: 1.05, hitRadius: 0.78, minDot: 0.86, accent: '#38bdf8' };
 
       let label = i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback;
@@ -442,7 +452,7 @@ export class BedroomScene {
       candidates.push({
         ...item,
         y: prof.y,
-        maxDist: Math.max(Number(item.radius) || 1.6, 2.2),
+        maxDist: Math.max(Number(item.radius) || 1.6, 2.1),
         hitRadius: prof.hitRadius,
         minDot: prof.minDot,
         accent: prof.accent,
@@ -460,7 +470,7 @@ export class BedroomScene {
       eventBus.emit('interaction:available', best);
     }
 
-    this._crosshairHud?.setTarget(best ? best.label : '', best?.accent || '#38bdf8');
+    this._crosshairHud?.setTarget('');
   }
 
   _sleep() {
