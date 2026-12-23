@@ -1115,7 +1115,70 @@ function advanceTimeSafe(mins) {
   }
 }
 
+let activeFeierabendPill = null;
+let activeFeierabendTimer = null;
+
+function clearFeierabendPill() {
+  clearTimeout(activeFeierabendTimer);
+  activeFeierabendTimer = null;
+  if (activeFeierabendPill) {
+    activeFeierabendPill.remove();
+    activeFeierabendPill = null;
+  }
+}
+
+function showFeierabendPill(text) {
+  clearFeierabendPill();
+  const pill = document.createElement('div');
+  pill.id = 'wd-feierabend-pill';
+  pill.dir = getLang() === 'ar' ? 'rtl' : 'ltr';
+  pill.textContent = text;
+  pill.style.cssText = `
+    position: fixed;
+    top: calc(58px + env(safe-area-inset-top, 0px));
+    left: 50%;
+    transform: translate(-50%, -10px);
+    z-index: 9800;
+    pointer-events: none;
+    max-width: min(92vw, 520px);
+    padding: 9px 18px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94));
+    border: 1.5px solid rgba(251, 191, 36, 0.65);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
+    color: #fef3c7;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    font-size: 0.84rem;
+    font-weight: 800;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0;
+    transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  `;
+  document.body.appendChild(pill);
+  activeFeierabendPill = pill;
+  requestAnimationFrame(() => {
+    if (activeFeierabendPill !== pill) return;
+    pill.style.opacity = '1';
+    pill.style.transform = 'translate(-50%, 0)';
+  });
+  activeFeierabendTimer = setTimeout(() => {
+    if (activeFeierabendPill !== pill) return;
+    pill.style.opacity = '0';
+    pill.style.transform = 'translate(-50%, -8px)';
+    setTimeout(() => {
+      if (activeFeierabendPill === pill) {
+        pill.remove();
+        activeFeierabendPill = null;
+      }
+    }, 320);
+  }, 5000);
+}
+
 export function destroyDoorCommute() {
+  clearFeierabendPill();
   if (activeStreet) {
     activeStreet.destroy();
     activeStreet = null;
@@ -1202,9 +1265,7 @@ function openWorkdaySession(destination, onClose) {
 }
 
 function renderFeierabendSummary(destination, score, onClose) {
-  injectWorkdayStyles();
   const isWork = destination === 'work';
-  const isRtl = getLang() === 'ar';
   const sched = ausbildungSystem.getTodaySchedule();
 
   advanceTimeSafe(390);
@@ -1218,86 +1279,65 @@ function renderFeierabendSummary(destination, score, onClose) {
     baseXp
   });
 
+  const gradeShort = score === 3 ? '1,0' : score === 2 ? '2,0' : '3,5';
   const grade = score === 3 ? '1,0 (Sehr gut!)' : score === 2 ? '2,0 (Gut)' : '3,5 (Ausreichend)';
   const trustSign = res.trustDelta >= 0 ? '+' : '';
-  const trustCol = res.trustDelta >= 0 ? '#4ade80' : '#f87171';
   const reportDueFriday = sched.isFriday && !ausbildungSystem.isBerichtsheftDoneThisWeek();
+  const feedbackAr =
+    score === 3
+      ? 'ملاحظة المدرب: أداء ممتاز جداً ودقة عالية في حل المهام!'
+      : score === 2
+        ? 'ملاحظة المدرب: شغل جيد اليوم، استمر بنفس الحماس.'
+        : 'ملاحظة المدرب: تحتاج تركيز أكثر في المهام القادمة، بالتوفيق غداً.';
+  const fridayLine = reportDueFriday
+    ? '\n📝 تذكير الجمعة: لا تنسَ تسليم تقرير Berichtsheft من تبويب المسار قبل النوم!'
+    : '';
 
-  const wrap = document.createElement('div');
-  wrap.className = 'wd-backdrop';
-  wrap.innerHTML = `
-    <div class="wd-card" dir="${isRtl ? 'rtl' : 'ltr'}">
-      <div class="wd-header">
-        <h3 class="wd-title">🎉 ${tr('نهاية الدوام (Feierabend!)', 'Feierabend!', 'Shift Complete!')}</h3>
-        <span class="wd-badge">${grade}</span>
-      </div>
-
-      <div class="wd-progress"><div class="wd-progress-fill" style="width:100%"></div></div>
-
-      <div style="font-size:0.84rem; color:#cbd5e1; margin-bottom:8px;">
-        ${tr(
-          `أنجزت ${score} من 3 مهام بنجاح (${sched.dayNameAr}). الباص 42 وصّلك لمحطة حيّك بالمساء — انزل وارجع لبنايتك!`,
-          `Du hast ${score}/3 Aufgaben gelöst. Bus 42 bringt dich nach Hause — steig aus!`,
-          `You solved ${score}/3 tasks. Bus 42 dropped you off at home — step off the bus!`
-        )}
-      </div>
-
-      <div class="wd-summary-grid">
-        <div class="wd-stat">
-          <div class="wd-stat-val" style="color:#4ade80;">+${res.earnedMoney} €</div>
-          <div class="wd-stat-lbl">${tr('بدل يومي', 'Vergütung', 'Stipend')}</div>
-        </div>
-        <div class="wd-stat">
-          <div class="wd-stat-val">+${res.earnedXp} XP</div>
-          <div class="wd-stat-lbl">${tr('خبرة IT', 'IT-XP', 'IT XP')}</div>
-        </div>
-        <div class="wd-stat">
-          <div class="wd-stat-val" style="color:${trustCol};">${trustSign}${res.trustDelta}%</div>
-          <div class="wd-stat-lbl">${tr('ثقة الشركة', 'Vertrauen', 'Company Trust')}</div>
-        </div>
-      </div>
-
-      ${
-        reportDueFriday
-          ? `<div class="wd-note">📝 ${tr(
-              'تذكير يوم الجمعة: لا تنسَ فتح الهاتف وتسليم دفتر التقارير (Berichtsheft) قبل النوم!',
-              'Freitag-Erinnerung: Berichtsheft vor dem Schlafen im Handy abgeben!',
-              'Friday reminder: Submit your weekly Berichtsheft on your phone before sleeping!'
-            )}</div>`
-          : ''
+  // Deliver the full detailed breakdown to the player's in-game Phone (increments unread badge)
+  ausbildungSystem.pushMessage({
+    from: isWork ? '🏢 تقرير الدوام (TechNova IT)' : '🏫 تقرير اليوم (Berufsschule IT)',
+    text:
+      `🎉 نهاية دوام ${sched.dayNameAr}\n` +
+      `✅ المهام المنجزة: ${score} / 3\n` +
+      `📊 التقييم: ${grade}\n` +
+      `💶 البدل اليومي: +${res.earnedMoney} € · ⚡ +${res.earnedXp} XP · 🤝 ${trustSign}${res.trustDelta}% ثقة\n` +
+      `${feedbackAr}${fridayLine}`,
+    choices: [
+      {
+        label: '✓ تم الاطلاع على التقرير',
+        trust: 0,
+        money: 0,
+        mood: 0,
+        resultText: '📋 تم حفظ التقرير اليومي في الرسائل.'
       }
-
-      <div class="wd-actions">
-        <button type="button" class="wd-btn wd-btn-pri" id="wd-sunset-walk">
-          🚌 ${tr('النزول من الباص 42 عند الغروب', 'Aus Bus 42 aussteigen (Feierabend)', 'Step off Bus 42 at Sunset')}
-        </button>
-      </div>
-    </div>
-  `;
-  document.body.appendChild(wrap);
-  activeOverlay = wrap;
-
-  wrap.querySelector('#wd-sunset-walk').addEventListener('click', () => {
-    wrap.remove();
-    activeOverlay = null;
-    activeStreet = enhanceStreetScene(
-      new GermanStreetScene({
-        mode: 'return',
-        destination,
-        spawnNearHome: false,
-        onReturnHome: () => {
-          activeStreet = null;
-          eventBus.emit('ui:toast', tr(
-            `🏠 وصلت شقتك بالسلامة (+${res.earnedMoney} € · +${res.earnedXp} XP)`,
-            `🏠 Sicher zuhause! (+${res.earnedMoney} €)`,
-            `🏠 Safe at home! (+${res.earnedMoney} €)`
-          ));
-          onClose({ worked: true, returnedHome: true });
-        }
-      }),
-      STREET_DEPS
-    );
+    ]
   });
+
+  // Seamless transition directly onto the sunset street (no blocking modal!)
+  activeStreet = enhanceStreetScene(
+    new GermanStreetScene({
+      mode: 'return',
+      destination,
+      spawnNearHome: false,
+      onReturnHome: () => {
+        activeStreet = null;
+        eventBus.emit('ui:toast', tr(
+          `🏠 وصلت شقتك بالسلامة (+${res.earnedMoney} € · +${res.earnedXp} XP)`,
+          `🏠 Sicher zuhause! (+${res.earnedMoney} €)`,
+          `🏠 Safe at home! (+${res.earnedMoney} €)`
+        ));
+        onClose({ worked: true, returnedHome: true });
+      }
+    }),
+    STREET_DEPS
+  );
+
+  // Sleek non-blocking top-center notification pill (~5s)
+  showFeierabendPill(tr(
+    `Feierabend • +${res.earnedMoney} € • +${res.earnedXp} XP • التقييم ${gradeShort}`,
+    `Feierabend • +${res.earnedMoney} € • +${res.earnedXp} XP • Note ${gradeShort}`,
+    `Feierabend • +${res.earnedMoney} € • +${res.earnedXp} XP • Grade ${gradeShort}`
+  ));
 }
 
 ==========================================

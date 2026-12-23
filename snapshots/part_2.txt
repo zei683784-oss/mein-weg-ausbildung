@@ -1,4 +1,741 @@
 ==========================================
+=== FILE: src/apartment/AtmosphereAddon.js ===
+==========================================
+import * as THREE from 'three';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+
+export class AtmosphereAddon {
+  constructor(apartment) {
+    this.apt = apartment;
+    this.scene = apartment.scene;
+    this.group = new THREE.Group();
+    this.group.userData.dynamic = true;
+    this.scene.add(this.group);
+
+    this._lastPhase = null;
+    this._lastAutoNight = null;
+    this._unsubs = [];
+
+    this._buildStreetBackdrop();
+    this._buildCeilingPointLights();
+    this._hookApartmentMethods();
+    this._sync(true);
+
+    this._unsubs.push(
+      eventBus.on('time:tick', () => this._sync(false)),
+      eventBus.on('state:loaded', () => this._sync(true)),
+      eventBus.on('state:reset', () => this._sync(true))
+    );
+  }
+
+  _buildStreetBackdrop() {
+    this._canvas = document.createElement('canvas');
+    this._canvas.width = 512;
+    this._canvas.height = 320;
+    this._ctx = this._canvas.getContext('2d');
+
+    this._streetTex = new THREE.CanvasTexture(this._canvas);
+    this._streetTex.colorSpace = THREE.SRGBColorSpace;
+
+    this._streetGeo = new THREE.PlaneGeometry(7.6, 4.6);
+    this._streetMat = new THREE.MeshBasicMaterial({ map: this._streetTex });
+    this._streetMesh = new THREE.Mesh(this._streetGeo, this._streetMat);
+    this._streetMesh.position.set(0, 1.85, -5.8);
+    this.group.add(this._streetMesh);
+  }
+
+  _buildCeilingPointLights() {
+    // Main room + Kitchen warm lights (no shadow maps to keep 60 FPS on mobile)
+    this._roomLight = new THREE.PointLight('#ffedd5', 0, 7.5, 1.6);
+    this._roomLight.position.set(0, 2.55, -0.8);
+    this.group.add(this._roomLight);
+
+    this._kitchenLight = new THREE.PointLight('#fef3c7', 0, 6.2, 1.6);
+    this._kitchenLight.position.set(2.1, 2.55, 1.7);
+    this.group.add(this._kitchenLight);
+  }
+
+  _hookApartmentMethods() {
+    if (typeof this.apt.toggleLamp === 'function') {
+      const origToggle = this.apt.toggleLamp.bind(this.apt);
+      this.apt.toggleLamp = () => {
+        const isOn = origToggle();
+        this.applyLights(Boolean(isOn));
+        return isOn;
+      };
+    }
+
+    if (typeof this.apt.dispose === 'function') {
+      const origDispose = this.apt.dispose.bind(this.apt);
+      this.apt.dispose = () => {
+        this.dispose();
+        origDispose();
+      };
+    }
+  }
+
+  _drawStreet(phase) {
+    const ctx = this._ctx;
+    if (!ctx) return;
+
+    const skies = {
+      morning: ['#7dd3fc', '#fef3c7'],
+      noon: ['#38bdf8', '#e0f2fe'],
+      sunset: ['#4c1d95', '#fb923c'],
+      night: ['#020617', '#1e293b']
+    };
+    const [topCol, botCol] = skies[phase] || skies.noon;
+    const grad = ctx.createLinearGradient(0, 0, 0, 215);
+    grad.addColorStop(0, topCol);
+    grad.addColorStop(1, botCol);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 320);
+
+    if (phase === 'night') {
+      ctx.fillStyle = '#f8fafc';
+      [
+        [38, 30], [115, 52], [198, 24], [295, 44],
+        [385, 26], [462, 58], [158, 78], [342, 72]
+      ].forEach(([sx, sy]) => ctx.fillRect(sx, sy, 2, 2));
+
+      // Crescent moon
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.arc(430, 56, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(437, 52, 14, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (phase === 'morning' || phase === 'sunset') {
+      ctx.fillStyle = phase === 'sunset' ? '#fdba74' : '#fef08a';
+      ctx.beginPath();
+      ctx.arc(phase === 'sunset' ? 115 : 405, 86, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const buildings = [
+      { x: 0, w: 126, h: 192, day: '#e6ccb2', night: '#1e293b', roof: '#9a3412' },
+      { x: 126, w: 138, h: 214, day: '#f3d5b5', night: '#172554', roof: '#7f1d1d' },
+      { x: 264, w: 120, h: 180, day: '#d6ccc2', night: '#1f2937', roof: '#57534e' },
+      { x: 384, w: 128, h: 204, day: '#e9d8a6', night: '#1e293b', roof: '#9a3412' }
+    ];
+
+    buildings.forEach((b, bi) => {
+      const topY = 320 - b.h;
+      ctx.fillStyle = phase === 'night' ? b.night : phase === 'sunset' ? '#c28b70' : b.day;
+      ctx.fillRect(b.x, topY, b.w, b.h);
+
+      ctx.fillStyle = phase === 'night' ? '#0f172a' : b.roof;
+      ctx.fillRect(b.x, topY - 18, b.w, 18);
+
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 3; c++) {
+          const wx = b.x + 14 + c * 36;
+          const wy = topY + 18 + r * 38;
+          const isLit = (bi + r * 2 + c) % 3 !== 0;
+
+          if (phase === 'night') {
+            ctx.fillStyle = isLit ? '#fde047' : '#0f172a';
+          } else if (phase === 'sunset') {
+            ctx.fillStyle = isLit ? '#fed7aa' : '#475569';
+          } else {
+            ctx.fillStyle = '#64748b';
+          }
+          ctx.fillRect(wx, wy, 20, 26);
+        }
+      }
+    });
+
+    // Trees
+    ctx.fillStyle = phase === 'night' ? '#052e16' : '#4d7c0f';
+    ctx.beginPath();
+    ctx.arc(82, 296, 48, 0, Math.PI * 2);
+    ctx.arc(432, 300, 44, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Warm streetlamp glow at night
+    if (phase === 'night') {
+      [145, 365].forEach((lx) => {
+        const glow = ctx.createRadialGradient(lx, 278, 2, lx, 278, 26);
+        glow.addColorStop(0, 'rgba(254, 240, 138, 0.9)');
+        glow.addColorStop(1, 'rgba(254, 240, 138, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lx, 278, 26, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    this._streetTex.needsUpdate = true;
+  }
+
+  applyLights(on) {
+    this._roomLight.intensity = on ? 1.3 : 0;
+    this._kitchenLight.intensity = on ? 1.05 : 0;
+
+    if (this.apt._lampLight) {
+      this.apt._lampLight.intensity = on ? 0.95 : 0.12;
+    }
+    if (this.apt._mats?.led) {
+      this.apt._mats.led.emissiveIntensity = on ? 1.35 : 0.12;
+    }
+    if (this.apt._mats?.bulb) {
+      this.apt._mats.bulb.emissiveIntensity = on ? 1.35 : 0.1;
+    }
+  }
+
+  _sync(force = false) {
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+
+    let phase = 'night';
+    if (hour >= 6 && hour < 10) phase = 'morning';
+    else if (hour >= 10 && hour < 17) phase = 'noon';
+    else if (hour >= 17 && hour < 20) phase = 'sunset';
+
+    if (force || phase !== this._lastPhase) {
+      this._lastPhase = phase;
+      this._drawStreet(phase);
+      const bgMap = {
+        morning: '#dbeafe',
+        noon: '#cfd8e3',
+        sunset: '#e9c7a8',
+        night: '#090d1a'
+      };
+      this.scene.background = new THREE.Color(bgMap[phase]);
+    }
+
+    const isEveningOrNight = hour >= 18 || hour < 6.5;
+    if (force || isEveningOrNight !== this._lastAutoNight) {
+      this._lastAutoNight = isEveningOrNight;
+      this.apt.lampOn = isEveningOrNight;
+      this.applyLights(isEveningOrNight);
+    }
+  }
+
+  dispose() {
+    this._unsubs.forEach((u) => u && u());
+    this._unsubs = [];
+    this._streetGeo?.dispose();
+    this._streetMat?.dispose();
+    this._streetTex?.dispose();
+    this.scene.remove(this.group);
+  }
+}
+
+==========================================
+=== FILE: src/apartment/Fridge3DController.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { getFridgeMeals } from '../systems/LifeEconomyModule.js';
+
+/**
+ * Dynamic inventory-synced 3D contents inside the openable apartment refrigerator.
+ * Uses cached low-poly geometries, cached materials, and cached procedural CanvasTextures
+ * so zero textures or materials are allocated per frame.
+ */
+export class Fridge3DController {
+  constructor(apartment) {
+    this._apartment = apartment;
+    this._geos = new Set();
+    this._mats = new Set();
+    this._texs = [];
+    this._items = [];
+    this._extraBoxes = [];
+    this._pickTargets = [];
+    this._selectedItem = null;
+    this._highlightBaseEmissive = null;
+
+    this._contentsGroup = new THREE.Group();
+    this._contentsGroup.name = 'fridge-inventory-items';
+    this._contentsGroup.userData.dynamic = true;
+    this._apartment.group.add(this._contentsGroup);
+
+    this._doorExtras = new THREE.Group();
+    this._doorExtras.name = 'fridge-door-inventory';
+    if (this._apartment._fridgeDoor) {
+      this._apartment._fridgeDoor.add(this._doorExtras);
+    }
+
+    this._highlightMat = this._bm({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this._highlightRing = new THREE.Mesh(
+      this._g(new THREE.RingGeometry(0.068, 0.088, 20)),
+      this._highlightMat
+    );
+    this._highlightRing.rotation.x = -Math.PI / 2;
+    this._highlightRing.visible = false;
+    this._contentsGroup.add(this._highlightRing);
+
+    this._buildItems();
+    this._buildEmptyStateProps();
+    this.sync();
+  }
+
+  _g(geo) {
+    this._geos.add(geo);
+    return geo;
+  }
+
+  _m(opts) {
+    const m = new THREE.MeshStandardMaterial(opts);
+    this._mats.add(m);
+    return m;
+  }
+
+  _bm(opts) {
+    const m = new THREE.MeshBasicMaterial(opts);
+    this._mats.add(m);
+    return m;
+  }
+
+  _tex(w, h, draw) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(t);
+    return t;
+  }
+
+  _labelTex(title, sub, bg, fg, accent) {
+    return this._tex(192, 96, (g, w, h) => {
+      g.fillStyle = bg;
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = accent;
+      g.fillRect(0, 0, w, 18);
+      g.strokeStyle = 'rgba(15,23,42,0.22)';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      g.fillStyle = fg;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = 'bold 28px sans-serif';
+      g.fillText(title, w / 2, 50);
+      if (sub) {
+        g.font = 'bold 18px sans-serif';
+        g.fillStyle = accent === '#f8fafc' ? fg : accent;
+        g.fillText(sub, w / 2, 78);
+      }
+    });
+  }
+
+  _put(geo, mat, x, y, z, parent, rot = null) {
+    const mesh = new THREE.Mesh(this._g(geo), mat);
+    mesh.position.set(x, y, z);
+    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  _registerPick(mesh, payload) {
+    mesh.userData.fridgePick = payload;
+    this._pickTargets.push(mesh);
+    return mesh;
+  }
+
+  _addItem(meta, parent, pos, builder) {
+    const group = new THREE.Group();
+    group.position.set(pos[0], pos[1], pos[2]);
+    parent.add(group);
+
+    const primaryMat = builder(group);
+    // Invisible slightly larger tap hitbox for comfortable mobile raycasting
+    const hitSize = meta.hitSize || [0.16, 0.16, 0.16];
+    const hitMesh = this._put(
+      new THREE.BoxGeometry(hitSize[0], hitSize[1], hitSize[2]),
+      this._mHitbox(),
+      0,
+      meta.hitY ?? hitSize[1] * 0.45,
+      0,
+      group
+    );
+
+    const item = {
+      ...meta,
+      group,
+      primaryMat,
+      baseScale: 1,
+      basePos: new THREE.Vector3(pos[0], pos[1], pos[2]),
+      isDoorChild: parent === this._doorExtras
+    };
+    this._registerPick(hitMesh, { kind: 'item', item });
+    this._items.push(item);
+    return item;
+  }
+
+  _mHitbox() {
+    if (!this._hitMat) {
+      this._hitMat = this._bm({ visible: false });
+    }
+    return this._hitMat;
+  }
+
+  _buildItems() {
+    // Shelf top surfaces from ApartmentModule._buildFridge():
+    //   Shelf 1 (above crisper): y = 1.045, x ∈ [2.85, 3.24], z ∈ [1.35, 1.85]
+    //   Shelf 2 (middle):        y = 1.305, x ∈ [2.85, 3.24], z ∈ [1.35, 1.85]
+    //   Shelf 3 (top):           y = 1.555, x ∈ [2.85, 3.24], z ∈ [1.35, 1.85]
+    //   Door middle rack base:   y = 1.318 (door local: x ≈ 0.062, z ∈ [0.14, 0.50])
+
+    // Shared basic materials
+    const mWhite = this._m({ color: '#f8fafc', roughness: 0.45 });
+    const mCapRed = this._m({ color: '#dc2626', roughness: 0.38 });
+    const mCapBlue = this._m({ color: '#0284c7', roughness: 0.38 });
+
+    // 1. Meal 1 — Pasta & Pesto container (Middle shelf, front-center) -> cook recipeIdx 0
+    const pastaTex = this._labelTex('PESTO', 'PASTA', '#ecfdf5', '#14532d', '#16a34a');
+    this._addItem(
+      {
+        id: 'pasta_box',
+        kind: 'meal',
+        recipeIdx: 0,
+        titleAr: 'باستا بيستو',
+        actionLabel: '🍳 طبخ باستا بيستو',
+        hitSize: [0.19, 0.12, 0.19],
+        hitY: 0.045
+      },
+      this._contentsGroup,
+      [2.98, 1.308, 1.52],
+      (g) => {
+        const mBody = this._m({ color: '#dcfce7', roughness: 0.42 });
+        const mLid = this._m({ map: pastaTex, roughness: 0.38 });
+        this._put(new RoundedBoxGeometry(0.14, 0.075, 0.16, 2, 0.012), mBody, 0, 0.038, 0, g);
+        this._put(new THREE.BoxGeometry(0.145, 0.012, 0.165), mLid, 0, 0.08, 0, g);
+        return mBody;
+      }
+    );
+
+    // 2. Meal 2 — 6 Bio Eier Carton (Middle shelf, right) -> cook recipeIdx 1
+    const eggTex = this._labelTex('6 EIER', 'BIO · DE', '#fef9c3', '#713f12', '#ca8a04');
+    this._addItem(
+      {
+        id: 'egg_carton',
+        kind: 'meal',
+        recipeIdx: 1,
+        titleAr: 'أومليت جبنة (بيض)',
+        actionLabel: '🍳 طبخ أومليت جبنة',
+        hitSize: [0.19, 0.11, 0.21],
+        hitY: 0.04
+      },
+      this._contentsGroup,
+      [3.04, 1.308, 1.73],
+      (g) => {
+        const mCarton = this._m({ color: '#d6c3a1', roughness: 0.85 });
+        const mLbl = this._m({ map: eggTex, roughness: 0.65 });
+        this._put(new RoundedBoxGeometry(0.12, 0.068, 0.17, 1, 0.008), mCarton, 0, 0.034, 0, g);
+        this._put(new THREE.PlaneGeometry(0.105, 0.14), mLbl, 0, 0.07, 0, g, [-Math.PI / 2, 0, Math.PI / 2]);
+        return mCarton;
+      }
+    );
+
+    // 3. Meal 3 — Frische Vollmilch 3,5% Carton (Shelf 1, left) -> quick drink snack
+    const milkTex = this._labelTex('MILCH', '3,5% FRISCH', '#f8fafc', '#1e3a8a', '#2563eb');
+    this._addItem(
+      {
+        id: 'milk_carton',
+        kind: 'snack',
+        titleAr: 'حليب طازج (Vollmilch)',
+        actionLabel: '🥛 شرب الحليب (+14 شبع · +10 طاقة)',
+        hunger: 14,
+        energy: 10,
+        mood: 5,
+        toastMsg: '🥛 شربت حليب طازج! (+14 شبع · +10 طاقة)',
+        hitSize: [0.14, 0.24, 0.14],
+        hitY: 0.11
+      },
+      this._contentsGroup,
+      [2.97, 1.048, 1.44],
+      (g) => {
+        const mMilk = this._m({ map: milkTex, roughness: 0.42 });
+        this._put(new RoundedBoxGeometry(0.082, 0.19, 0.082, 1, 0.006), mMilk, 0, 0.095, 0, g);
+        this._put(new THREE.CylinderGeometry(0.016, 0.016, 0.022, 8), mCapBlue, 0.015, 0.20, 0, g);
+        return mMilk;
+      }
+    );
+
+    // 4. Meal 4 — Hähnchen-Pfanne fresh meal box (Shelf 1, right) -> cook recipeIdx 2
+    const pfanneTex = this._labelTex('PFANNE', 'CHICKEN', '#fef2f2', '#7f1d1d', '#dc2626');
+    this._addItem(
+      {
+        id: 'chicken_box',
+        kind: 'meal',
+        recipeIdx: 2,
+        titleAr: 'دجاج وخضار',
+        actionLabel: '🍳 طبخ دجاج وخضار',
+        hitSize: [0.20, 0.12, 0.21],
+        hitY: 0.048
+      },
+      this._contentsGroup,
+      [3.04, 1.048, 1.69],
+      (g) => {
+        const mBody = this._m({ color: '#fee2e2', roughness: 0.4 });
+        const mTop = this._m({ map: pfanneTex, roughness: 0.36 });
+        this._put(new RoundedBoxGeometry(0.16, 0.082, 0.18, 2, 0.012), mBody, 0, 0.041, 0, g);
+        this._put(new THREE.BoxGeometry(0.165, 0.012, 0.185), mTop, 0, 0.086, 0, g);
+        return mBody;
+      }
+    );
+
+    // 5. Meal 5 — Apfelschorle Pfand Bottle (on the inside door rack!) -> quick drink + 1 Pfand
+    const schorleTex = this._labelTex('SCHORLE', 'APFEL · PFAND', '#ecfccb', '#365314', '#65a30d');
+    this._addItem(
+      {
+        id: 'apfelschorle',
+        kind: 'snack',
+        titleAr: 'عصير Apfelschorle',
+        actionLabel: '🧃 شرب عصير (+16 طاقة · +1 Pfand)',
+        hunger: 6,
+        energy: 16,
+        mood: 7,
+        addPfand: 1,
+        toastMsg: '🧃 انتعاش Apfelschorle! (+16 طاقة · +1 قنينة Pfand)',
+        hitSize: [0.11, 0.25, 0.11],
+        hitY: 0.11
+      },
+      this._doorExtras,
+      [0.062, 1.32, 0.32],
+      (g) => {
+        const mBot = this._m({ color: '#84cc16', roughness: 0.2, metalness: 0.08, transparent: true, opacity: 0.88 });
+        const mLbl = this._m({ map: schorleTex, roughness: 0.4 });
+        this._put(new THREE.CylinderGeometry(0.032, 0.035, 0.18, 12), mBot, 0, 0.09, 0, g);
+        this._put(new THREE.CylinderGeometry(0.034, 0.034, 0.075, 12), mLbl, 0, 0.09, 0, g);
+        this._put(new THREE.CylinderGeometry(0.014, 0.026, 0.04, 10), mBot, 0, 0.195, 0, g);
+        this._put(new THREE.CylinderGeometry(0.015, 0.015, 0.018, 8), mCapRed, 0, 0.22, 0, g);
+        return mBot;
+      }
+    );
+
+    // 6. Meal 6 — Joghurt & Beeren cup (Top shelf, left) -> quick snack
+    const jogTex = this._labelTex('JOGHURT', 'BEEREN', '#fdf2f8', '#831843', '#db2777');
+    this._addItem(
+      {
+        id: 'yogurt_cup',
+        kind: 'snack',
+        titleAr: 'زبادي بالتوت (Joghurt)',
+        actionLabel: '🥄 أكل زبادي (+14 شبع · +8 طاقة)',
+        hunger: 14,
+        energy: 8,
+        mood: 6,
+        toastMsg: '🥄 وجبة خفيفة زبادي بالتوت! (+14 شبع · +8 طاقة)',
+        hitSize: [0.13, 0.12, 0.13],
+        hitY: 0.055
+      },
+      this._contentsGroup,
+      [2.97, 1.558, 1.48],
+      (g) => {
+        const mLid = this._m({ map: jogTex, roughness: 0.35 });
+        this._put(new THREE.CylinderGeometry(0.048, 0.038, 0.09, 12), mWhite, 0, 0.045, 0, g);
+        this._put(new THREE.CircleGeometry(0.05, 12), mLid, 0, 0.091, 0, g, [-Math.PI / 2, 0, 0]);
+        return mWhite;
+      }
+    );
+
+    // 7. Meal 7 — German Gouda Käse block (Top shelf, right) -> quick snack
+    const goudaTex = this._labelTex('GOUDA', 'KÄSE 48%', '#fef08a', '#78350f', '#d97706');
+    this._addItem(
+      {
+        id: 'gouda_cheese',
+        kind: 'snack',
+        titleAr: 'جبنة Gouda ألمانية',
+        actionLabel: '🧀 تناول جبنة Gouda (+16 شبع · +8 طاقة)',
+        hunger: 16,
+        energy: 8,
+        mood: 5,
+        toastMsg: '🧀 جبنة Gouda لذيذة! (+16 شبع · +8 طاقة)',
+        hitSize: [0.16, 0.11, 0.18],
+        hitY: 0.045
+      },
+      this._contentsGroup,
+      [3.03, 1.558, 1.72],
+      (g) => {
+        const mCheese = this._m({ color: '#facc15', roughness: 0.55 });
+        const mLbl = this._m({ map: goudaTex, roughness: 0.45 });
+        this._put(new RoundedBoxGeometry(0.11, 0.068, 0.14, 2, 0.012), mCheese, 0, 0.034, 0, g);
+        this._put(new THREE.PlaneGeometry(0.09, 0.11), mLbl, 0, 0.07, 0, g, [-Math.PI / 2, 0, Math.PI / 2]);
+        return mCheese;
+      }
+    );
+
+    // Extra stacked boxes when player has > 7 meals (purely visual reinforcement, shares geo & mat)
+    const extraGeo = this._g(new RoundedBoxGeometry(0.12, 0.065, 0.13, 1, 0.01));
+    const extraMat = this._m({ color: '#bbf7d0', roughness: 0.45 });
+    [
+      [3.16, 1.342, 1.52],
+      [3.16, 1.592, 1.50],
+      [3.16, 1.082, 1.46]
+    ].forEach(([ex, ey, ez]) => {
+      const m = new THREE.Mesh(extraGeo, extraMat);
+      m.position.set(ex, ey, ez);
+      this._contentsGroup.add(m);
+      this._extraBoxes.push(m);
+    });
+  }
+
+  _buildEmptyStateProps() {
+    // 1. Single tiny leftover water bottle on top shelf back corner when meals === 0
+    const wg = new THREE.Group();
+    wg.position.set(3.16, 1.558, 1.74);
+    this._contentsGroup.add(wg);
+    this._leftoverWater = wg;
+
+    const mWater = this._m({ color: '#bae6fd', transparent: true, opacity: 0.62, roughness: 0.12 });
+    const mCap = this._m({ color: '#0284c7', roughness: 0.4 });
+    this._put(new THREE.CylinderGeometry(0.025, 0.027, 0.13, 10), mWater, 0, 0.065, 0, wg);
+    this._put(new THREE.CylinderGeometry(0.012, 0.022, 0.028, 8), mWater, 0, 0.142, 0, wg);
+    this._put(new THREE.CylinderGeometry(0.013, 0.013, 0.014, 8), mCap, 0, 0.16, 0, wg);
+    const waterHit = this._put(new THREE.BoxGeometry(0.11, 0.2, 0.11), this._mHitbox(), 0, 0.09, 0, wg);
+    this._registerPick(waterHit, { kind: 'water' });
+
+    // 2. Slightly tilted yellow sticky note on the inside of the open upper fridge door reading "EDEKA 🛒"
+    const noteTex = this._tex(256, 256, (g, w, h) => {
+      g.fillStyle = '#fef08a';
+      g.fillRect(0, 0, w, h);
+      // Slight adhesive tape strip at top
+      g.fillStyle = 'rgba(255,255,255,0.65)';
+      g.fillRect(w / 2 - 42, 6, 84, 24);
+      g.strokeStyle = 'rgba(202,138,4,0.35)';
+      g.lineWidth = 6;
+      g.strokeRect(3, 3, w - 6, h - 6);
+      g.fillStyle = '#1e3a8a';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = '900 48px sans-serif';
+      g.fillText('EDEKA', w / 2, 112);
+      g.font = '56px sans-serif';
+      g.fillText('🛒', w / 2, 178);
+    });
+    const noteGeo = this._g(new THREE.PlaneGeometry(0.17, 0.17));
+    const noteMat = this._bm({ map: noteTex, side: THREE.DoubleSide });
+    const note = new THREE.Mesh(noteGeo, noteMat);
+    // Inside upper liner of door (+X face at x=0.026; parallel in-plane tilt above top rack lip at y=1.598)
+    note.position.set(0.032, 1.70, 0.31);
+    note.rotation.order = 'YXZ';
+    note.rotation.set(0, Math.PI / 2, -0.09);
+    this._doorExtras.add(note);
+    this._stickyNote = note;
+    this._registerPick(note, { kind: 'sticky' });
+  }
+
+  sync() {
+    const meals = getFridgeMeals();
+    this._items.forEach((it, idx) => {
+      it.group.visible = idx < meals;
+    });
+    this._extraBoxes.forEach((mesh, idx) => {
+      mesh.visible = meals > 7 + idx;
+    });
+
+    const isEmpty = meals <= 0;
+    if (this._leftoverWater) this._leftoverWater.visible = isEmpty;
+    if (this._stickyNote) this._stickyNote.visible = isEmpty;
+
+    if (this._selectedItem && !this._selectedItem.group.visible) {
+      this.clearSelection();
+    }
+    return meals;
+  }
+
+  selectItem(item) {
+    if (this._selectedItem === item) return item;
+    this.clearSelection();
+    if (!item || !item.group.visible) return null;
+
+    this._selectedItem = item;
+    if (item.primaryMat && item.primaryMat.emissive) {
+      this._highlightBaseEmissive = item.primaryMat.emissive.getHex();
+      item.primaryMat.emissive.set('#0284c7');
+      item.primaryMat.emissiveIntensity = 0.42;
+    }
+    if (!item.isDoorChild) {
+      this._highlightRing.position.set(item.basePos.x, item.basePos.y + 0.004, item.basePos.z);
+      this._highlightRing.visible = true;
+    } else {
+      this._highlightRing.visible = false;
+    }
+    return item;
+  }
+
+  clearSelection() {
+    if (this._selectedItem) {
+      const prev = this._selectedItem;
+      prev.group.scale.setScalar(1);
+      if (prev.primaryMat && prev.primaryMat.emissive && this._highlightBaseEmissive !== null) {
+        prev.primaryMat.emissive.setHex(this._highlightBaseEmissive);
+        prev.primaryMat.emissiveIntensity = 0;
+      }
+      this._selectedItem = null;
+      this._highlightBaseEmissive = null;
+    }
+    this._highlightRing.visible = false;
+  }
+
+  getSelectedItem() {
+    return this._selectedItem;
+  }
+
+  pick(raycaster, ndc, camera) {
+    raycaster.setFromCamera(ndc, camera);
+    const activeTargets = [];
+    for (let i = 0; i < this._pickTargets.length; i++) {
+      const obj = this._pickTargets[i];
+      if (!obj) continue;
+      let vis = true;
+      for (let p = obj; p; p = p.parent) {
+        if (!p.visible) { vis = false; break; }
+      }
+      if (vis) activeTargets.push(obj);
+    }
+    const hits = raycaster.intersectObjects(activeTargets, false);
+    if (hits.length > 0 && hits[0].object?.userData?.fridgePick) {
+      return hits[0].object.userData.fridgePick;
+    }
+
+    // Fallback: tapping the open fridge door itself closes the fridge
+    const doorTargets = this._apartment?.getFridgeDoorMeshes?.() || [];
+    if (doorTargets.length > 0) {
+      const doorHits = raycaster.intersectObjects(doorTargets, false);
+      if (doorHits.length > 0) return { kind: 'door' };
+    }
+    return null;
+  }
+
+  update(t) {
+    if (this._selectedItem && this._selectedItem.group.visible) {
+      const pulse = 1.05 + Math.sin(t * 5.2) * 0.03;
+      this._selectedItem.group.scale.setScalar(pulse);
+      if (this._highlightRing.visible) {
+        this._highlightMat.opacity = 0.52 + Math.sin(t * 6.0) * 0.25;
+      }
+    }
+  }
+
+  dispose() {
+    this.clearSelection();
+    if (this._contentsGroup.parent) this._contentsGroup.parent.remove(this._contentsGroup);
+    if (this._doorExtras.parent) this._doorExtras.parent.remove(this._doorExtras);
+    this._geos.forEach((g) => g?.dispose?.());
+    this._mats.forEach((m) => m?.dispose?.());
+    this._texs.forEach((t) => t?.dispose?.());
+    this._geos.clear();
+    this._mats.clear();
+    this._texs = [];
+    this._items = [];
+    this._extraBoxes = [];
+    this._pickTargets = [];
+  }
+}
+
+==========================================
 === FILE: src/apartment/WindowBackdrop.js ===
 ==========================================
 import * as THREE from 'three';

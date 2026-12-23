@@ -1,4 +1,484 @@
 ==========================================
+=== FILE: src/systems/KitchenCookBench.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+import { getFridgeMeals, addFridgeMeals } from './LifeEconomyModule.js';
+
+/* ============================================================================
+ * KitchenCookBench.js
+ * Tactile Interactive German WG Stove Cooking Mini-Game:
+ *  - Pick a dish (Pasta Pesto, Käse-Omelett, Hähnchen-Pfanne) using 1 fridge meal
+ *  - Turn on the electric stove -> procedural sizzle sound + rising steam
+ *  - Flip/stir to keep heat steady and lift the pan right in the Golden Zone!
+ *  - Perfect timing = Chef Meal (+55 Hunger, +20 Energy, +14 Mood, +10 XP)
+ * Zero edits to ApartmentModule.js or BedroomScene.js.
+ * ============================================================================ */
+
+let activeCookEl = null;
+
+const RECIPES = [
+  { id: 'pasta',  icon: '🍝', nameAr: 'باستا بيستو ألمانية',   speed: 24, sweetMin: 64, sweetMax: 84 },
+  { id: 'omelet', icon: '🍳', nameAr: 'أومليت بالجبنة والأعشاب', speed: 29, sweetMin: 68, sweetMax: 85 },
+  { id: 'pfanne', icon: '🥘', nameAr: 'مقلاة دجاج وخضار (Pfanne)', speed: 33, sweetMin: 70, sweetMax: 86 }
+];
+
+function injectCookStyles() {
+  if (document.getElementById('azubi-cookbench-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-cookbench-styles';
+  s.textContent = `
+    .kc-btn {
+      position: fixed;
+      left: 14px;
+      top: 198px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(251, 146, 60, 0.58);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #ffedd5;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
+    }
+    body.azubi-clean-hud .kc-btn {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
+    }
+
+    .kc-backdrop {
+      position: fixed; inset: 0; z-index: 9735;
+      background: rgba(2, 6, 23, 0.86);
+      backdrop-filter: blur(9px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .kc-backdrop * { box-sizing: border-box; }
+    .kc-card {
+      width: min(480px, 96vw);
+      background: linear-gradient(155deg, #0b1120 0%, #1c1917 100%);
+      border: 1.5px solid rgba(251, 146, 60, 0.52);
+      border-radius: 18px;
+      padding: 14px 16px;
+      box-shadow: 0 26px 66px rgba(0, 0, 0, 0.84);
+    }
+    .kc-recipes {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+      margin-bottom: 10px;
+    }
+    .kc-rec {
+      background: rgba(15, 23, 42, 0.82);
+      border: 1.5px solid #334155;
+      border-radius: 11px; padding: 7px 5px;
+      color: #e2e8f0; text-align: center;
+      font-size: 0.69rem; font-weight: 800;
+      cursor: pointer; touch-action: manipulation;
+    }
+    .kc-rec.on {
+      border-color: #fb923c;
+      background: rgba(154, 52, 18, 0.32);
+      color: #ffedd5;
+    }
+
+    /* Interactive Frying Pan Visual */
+    .kc-stove {
+      position: relative;
+      height: 158px;
+      background: radial-gradient(circle at 50% 58%, #292524 0%, #0c0a09 75%);
+      border: 2px solid #44403c;
+      border-radius: 14px;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .kc-burner {
+      width: 124px; height: 124px; border-radius: 50%;
+      background: radial-gradient(circle, #1c1917 30%, #44403c 68%, #1c1917 100%);
+      border: 3px solid #57534e;
+      display: flex; align-items: center; justify-content: center;
+      transition: box-shadow 0.25s ease, border-color 0.25s ease;
+    }
+    .kc-burner.hot {
+      border-color: #f97316;
+      box-shadow: 0 0 32px rgba(249, 115, 22, 0.72), inset 0 0 24px rgba(239, 68, 68, 0.55);
+    }
+    .kc-pan {
+      width: 96px; height: 96px; border-radius: 50%;
+      background: radial-gradient(circle at 38% 35%, #334155 0%, #0f172a 78%);
+      border: 4px solid #64748b;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 2.3rem;
+      position: relative;
+      transition: transform 0.14s ease;
+    }
+    .kc-pan.flip { transform: scale(1.12) rotate(-14deg); }
+    .kc-steam {
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+      font-size: 1.25rem; opacity: 0; pointer-events: none;
+    }
+    .kc-stove.cooking .kc-steam {
+      animation: kcSteam 1.1s ease-out infinite;
+    }
+    @keyframes kcSteam {
+      0%   { opacity: 0; transform: translate(-50%, 16px) scale(0.7); }
+      45%  { opacity: 0.85; }
+      100% { opacity: 0; transform: translate(-50%, -26px) scale(1.35); }
+    }
+
+    /* Doneness Progress Bar with Golden Sweet Spot */
+    .kc-bar-wrap {
+      position: relative;
+      height: 22px;
+      background: #0f172a;
+      border: 1.5px solid #475569;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .kc-sweet {
+      position: absolute; top: 0; bottom: 0;
+      background: rgba(34, 197, 94, 0.34);
+      border-left: 2px solid #4ade80;
+      border-right: 2px solid #4ade80;
+      z-index: 2;
+    }
+    .kc-burn {
+      position: absolute; top: 0; bottom: 0; right: 0;
+      background: rgba(239, 68, 68, 0.28);
+      z-index: 1;
+    }
+    .kc-fill {
+      position: absolute; top: 0; bottom: 0; left: 0;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #fbbf24, #f97316);
+      z-index: 3;
+      transition: width 0.04s linear;
+    }
+
+    .kc-actions { display: flex; gap: 8px; }
+    .kc-act-btn {
+      flex: 1; border: none; border-radius: 11px;
+      padding: 10px 12px; font-weight: 900; font-size: 0.82rem;
+      cursor: pointer; touch-action: manipulation;
+    }
+    .kc-act-btn:disabled { opacity: 0.45; cursor: default; }
+  `;
+  document.head.appendChild(s);
+}
+
+export function closeKitchenCookModal() {
+  if (activeCookEl) {
+    activeCookEl._cleanup?.();
+    activeCookEl.remove();
+    activeCookEl = null;
+  }
+}
+
+export function openKitchenCookModal() {
+  closeKitchenCookModal();
+  injectCookStyles();
+  ausbildungSystem.ensure();
+
+  let selectedIdx = 0;
+  let cooking = false;
+  let finished = false;
+  let progress = 0; // 0..100
+  let rafId = null;
+  let lastNow = 0;
+  let resultMsg = '';
+
+  let audioCtx = null;
+  let sizzleSrc = null;
+  let sizzleGain = null;
+
+  const stopSizzle = () => {
+    if (sizzleSrc) {
+      try { sizzleSrc.stop(); } catch { /* ignore */ }
+      sizzleSrc = null;
+    }
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+  };
+
+  const startSizzle = () => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audioCtx = new Ctx();
+      const len = Math.floor(audioCtx.sampleRate * 2);
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.25;
+
+      sizzleSrc = audioCtx.createBufferSource();
+      sizzleSrc.buffer = buf;
+      sizzleSrc.loop = true;
+
+      const hp = audioCtx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 2600;
+
+      sizzleGain = audioCtx.createGain();
+      sizzleGain.gain.value = 0.08;
+
+      sizzleSrc.connect(hp).connect(sizzleGain).connect(audioCtx.destination);
+      sizzleSrc.start();
+    } catch {
+      // Ignore audio errors
+    }
+  };
+
+  const playChime = (ok) => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const c = new Ctx();
+      const now = c.currentTime;
+      const o = c.createOscillator();
+      const g = c.createGain();
+      o.type = ok ? 'triangle' : 'sawtooth';
+      o.frequency.setValueAtTime(ok ? 660 : 200, now);
+      o.frequency.exponentialRampToValueAtTime(ok ? 1046 : 130, now + 0.2);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      o.connect(g).connect(c.destination);
+      o.start(now);
+      o.stop(now + 0.24);
+      setTimeout(() => c.close().catch(() => {}), 300);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'kc-backdrop';
+  backdrop._cleanup = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    stopSizzle();
+  };
+  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop && !cooking) closeKitchenCookModal();
+  });
+
+  const card = document.createElement('div');
+  card.className = 'kc-card';
+  card.dir = 'rtl';
+  backdrop.appendChild(card);
+  document.body.appendChild(backdrop);
+  activeCookEl = backdrop;
+
+  const finishDish = (burnt = false) => {
+    cooking = false;
+    finished = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    stopSizzle();
+
+    const rec = RECIPES[selectedIdx];
+    const p = gameState.state.player;
+    const needs = p.needs || {};
+    const c = ausbildungSystem.ensure();
+
+    if (burnt || progress >= 98) {
+      playChime(false);
+      needs.mood = Math.max(0, (needs.mood ?? 75) - 6);
+      resultMsg = '🔥 احترقت الوجبة! راحت وجبة من الثلاجة — انتبه للتوقيت بالمرة الجاية.';
+    } else if (progress >= rec.sweetMin && progress <= rec.sweetMax) {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 55);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 20);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 14);
+      needs.stress = Math.max(0, (needs.stress ?? 15) - 8);
+      c.xp += 10;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+      resultMsg = `👨‍🍳 وجبة شيف ممتازة! (+55 شبع · +20 طاقة · +14 مزاج · +10 XP)`;
+    } else if (progress < rec.sweetMin) {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 28);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 8);
+      resultMsg = '🍽️ استوت نص استواء — مقبولة (+28 شبع · +8 طاقة).';
+    } else {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 34);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 10);
+      resultMsg = '🍳 تحمّصت شوي زيادة بس طيبة (+34 شبع · +10 طاقة).';
+    }
+
+    timeSystem.advanceMinutes(18);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('ui:toast', resultMsg);
+    render();
+  };
+
+  const loop = (now) => {
+    if (!cooking) return;
+    rafId = requestAnimationFrame(loop);
+    const dt = Math.min((now - lastNow) / 1000, 0.05);
+    lastNow = now;
+
+    const rec = RECIPES[selectedIdx];
+    progress = Math.min(100, progress + rec.speed * dt);
+
+    const fillEl = card.querySelector('#kc-fill');
+    if (fillEl) fillEl.style.width = `${progress.toFixed(1)}%`;
+
+    if (progress >= 100) {
+      finishDish(true);
+    }
+  };
+
+  const render = () => {
+    const rec = RECIPES[selectedIdx];
+    const meals = getFridgeMeals();
+    const burnWidth = Math.max(6, 100 - rec.sweetMax);
+
+    card.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
+        <div>
+          <strong style="font-size:0.94rem; color:#fdba74;">🍳 مطبخ الغاز التفاعلي (WG Küche)</strong>
+          <div style="font-size:0.7rem; color:#94a3b8;">وجبات الثلاجة المتاحة: <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} 🥘</strong></div>
+        </div>
+        <button type="button" id="kc-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+      </div>
+
+      <div class="kc-recipes">
+        ${RECIPES.map(
+          (r, i) => `
+          <button type="button" class="kc-rec ${i === selectedIdx ? 'on' : ''}" data-rec="${i}" ${cooking ? 'disabled' : ''}>
+            <div style="font-size:1.25rem;">${r.icon}</div>
+            <div style="margin-top:2px;">${r.nameAr}</div>
+          </button>
+        `
+        ).join('')}
+      </div>
+
+      <div class="kc-stove ${cooking ? 'cooking' : ''}">
+        <div class="kc-steam">💨 ♨️ 💨</div>
+        <div class="kc-burner ${cooking ? 'hot' : ''}">
+          <div class="kc-pan" id="kc-pan">${rec.icon}</div>
+        </div>
+      </div>
+
+      <div style="font-size:0.7rem; color:#cbd5e1; margin-bottom:4px; display:flex; justify-content:space-between;">
+        <span>مؤشر النضج — ارفع المقلاة عند <strong style="color:#4ade80;">المنطقة الخضراء</strong>!</span>
+        <span style="color:#f87171;">🔥 احتراق</span>
+      </div>
+      <div class="kc-bar-wrap" dir="ltr">
+        <div class="kc-sweet" style="left:${rec.sweetMin}%; width:${rec.sweetMax - rec.sweetMin}%;"></div>
+        <div class="kc-burn" style="width:${burnWidth}%;"></div>
+        <div class="kc-fill" id="kc-fill" style="width:${progress.toFixed(1)}%;"></div>
+      </div>
+
+      <div class="kc-actions">
+        ${
+          !cooking && !finished
+            ? `<button type="button" class="kc-act-btn" id="kc-start" ${meals <= 0 ? 'disabled' : ''} style="background:linear-gradient(135deg,#f97316,#ea580c); color:#fff;">
+                ${meals > 0 ? '🔥 تشغيل الغاز وبدء الطبخ (1 وجبة)' : '🧊 الثلاجة فاضية — تسوّق من EDEKA'}
+              </button>`
+            : cooking
+              ? `<button type="button" class="kc-act-btn" id="kc-flip" style="background:#1e293b; border:1px solid #64748b; color:#f8fafc;">🥄 تقليب المقلاة</button>
+                 <button type="button" class="kc-act-btn" id="kc-serve" style="background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">🍽️ رفع وتقديم الآن!</button>`
+              : `<button type="button" class="kc-act-btn" id="kc-again" style="background:linear-gradient(135deg,#38bdf8,#0284c7); color:#020617;">✅ تمام (إغلاق)</button>`
+        }
+      </div>
+
+      ${resultMsg ? `<div style="margin-top:9px; text-align:center; font-size:0.77rem; font-weight:800; color:#fde047;">${resultMsg}</div>` : ''}
+    `;
+
+    card.querySelector('#kc-close')?.addEventListener('click', closeKitchenCookModal);
+    card.querySelector('#kc-again')?.addEventListener('click', closeKitchenCookModal);
+
+    card.querySelectorAll('[data-rec]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (cooking) return;
+        selectedIdx = Number(btn.dataset.rec);
+        finished = false;
+        progress = 0;
+        resultMsg = '';
+        render();
+      });
+    });
+
+    card.querySelector('#kc-start')?.addEventListener('click', () => {
+      if (getFridgeMeals() <= 0 || cooking) return;
+      addFridgeMeals(-1);
+      cooking = true;
+      finished = false;
+      progress = 0;
+      resultMsg = '';
+      startSizzle();
+      render();
+      lastNow = performance.now();
+      rafId = requestAnimationFrame(loop);
+    });
+
+    card.querySelector('#kc-flip')?.addEventListener('click', () => {
+      if (!cooking) return;
+      const pan = card.querySelector('#kc-pan');
+      pan?.classList.add('flip');
+      setTimeout(() => pan?.classList.remove('flip'), 150);
+      progress = Math.max(0, progress - 6);
+    });
+
+    card.querySelector('#kc-serve')?.addEventListener('click', () => {
+      if (!cooking) return;
+      finishDish(false);
+    });
+  };
+
+  render();
+}
+
+export function attachKitchenCookHUD(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || preset !== 'interior') return { dispose() {} };
+
+  injectCookStyles();
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'kc-btn';
+  btn.dir = 'rtl';
+  btn.textContent = '🍳 طبخ عالغاز';
+  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openKitchenCookModal();
+  });
+  hostParent.appendChild(btn);
+
+  return {
+    dispose() {
+      closeKitchenCookModal();
+      btn.remove();
+    }
+  };
+}
+
+==========================================
 === FILE: src/systems/LaptopHubModule.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
@@ -927,694 +1407,5 @@ export function openLaptopHubModal({
   };
 
   render();
-}
-
-==========================================
-=== FILE: src/systems/LifeEconomyModule.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
-import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
-
-let activeModalEl = null;
-let sharedAudioCtx = null;
-
-function getAudioCtx() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
-    if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
-    return sharedAudioCtx;
-  } catch {
-    return null;
-  }
-}
-
-function playEcoSfx(type) {
-  const ctx = getAudioCtx();
-  if (!ctx) return;
-  const now = ctx.currentTime;
-
-  const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, now + delay);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-    g.gain.setValueAtTime(0.0001, now + delay);
-    g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-    osc.connect(g).connect(ctx.destination);
-    osc.start(now + delay);
-    osc.stop(now + delay + dur + 0.02);
-  };
-
-  try {
-    if (type === 'bottle') {
-      tone(1480, 0.07, 0.08, 'triangle', 0, 1120);
-      tone(1980, 0.05, 0.05, 'sine', 0.04, 1650);
-      tone(135, 0.16, 0.045, 'sawtooth', 0.05, 110);
-    } else if (type === 'receipt') {
-      tone(880, 0.09, 0.09, 'triangle', 0);
-      tone(1174, 0.11, 0.09, 'triangle', 0.08);
-      tone(1568, 0.18, 0.1, 'triangle', 0.17);
-    } else if (type === 'beep') {
-      tone(2150, 0.09, 0.09, 'square', 0);
-    } else if (type === 'cook') {
-      tone(523, 0.09, 0.08, 'sine', 0);
-      tone(659, 0.1, 0.08, 'sine', 0.08);
-      tone(784, 0.16, 0.09, 'sine', 0.16);
-    } else if (type === 'coffee') {
-      tone(440, 0.14, 0.06, 'triangle', 0, 620);
-      tone(784, 0.16, 0.08, 'sine', 0.12);
-    } else if (type === 'warn') {
-      tone(240, 0.14, 0.09, 'sawtooth', 0, 180);
-    }
-  } catch {
-    // Ignore Web Audio errors
-  }
-}
-
-function roundEuro(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function fmtEuro(n) {
-  return roundEuro(n).toFixed(2).replace('.', ',');
-}
-
-export function getPfandCount() {
-  const inv = gameState.state.player?.inventory;
-  if (!Array.isArray(inv)) return 0;
-  return inv.reduce((sum, it) => {
-    if (it && (it.id === 'bottle' || it.id === 'pfand_bottle')) {
-      return sum + (Number(it.qty) || 0);
-    }
-    return sum;
-  }, 0);
-}
-
-export function addPfandBottles(delta) {
-  const p = gameState.state.player;
-  if (!p || !delta) return getPfandCount();
-  if (!Array.isArray(p.inventory)) p.inventory = [];
-
-  let entry = p.inventory.find((it) => it && (it.id === 'bottle' || it.id === 'pfand_bottle'));
-  if (!entry && delta > 0) {
-    entry = { id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty: 0 };
-    p.inventory.push(entry);
-  }
-  if (entry) {
-    entry.qty = Math.max(0, (Number(entry.qty) || 0) + delta);
-    if (entry.qty === 0) {
-      p.inventory = p.inventory.filter((it) => it !== entry);
-    }
-  }
-  eventBus.emit('hud:refresh');
-  return getPfandCount();
-}
-
-export function getFridgeMeals() {
-  ausbildungSystem.ensure();
-  return Math.max(0, Math.floor(Number(gameState.state.player?.fridgeMeals) || 0));
-}
-
-export function addFridgeMeals(delta) {
-  ausbildungSystem.ensure();
-  const p = gameState.state.player;
-  p.fridgeMeals = Math.max(0, Math.floor((Number(p.fridgeMeals) || 0) + delta));
-  eventBus.emit('hud:refresh');
-  return p.fridgeMeals;
-}
-
-function injectEcoStyles() {
-  if (document.getElementById('azubi-life-eco-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-life-eco-styles';
-  s.textContent = `
-    .le-backdrop {
-      position: fixed; inset: 0; z-index: 9700;
-      background: rgba(2, 6, 23, 0.52);
-      display: flex; align-items: flex-end; justify-content: center;
-      padding: 14px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .le-backdrop * { box-sizing: border-box; }
-    .le-card {
-      width: min(460px, 95vw);
-      max-height: 78dvh; overflow-y: auto;
-      background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(22, 34, 58, 0.96) 100%);
-      border: 1px solid rgba(56, 189, 248, 0.42);
-      border-radius: 20px; padding: 14px 16px;
-      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72);
-    }
-    .le-head {
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      margin-bottom: 10px; padding-bottom: 8px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    }
-    .le-title { margin: 0; font-size: 0.98rem; font-weight: 800; }
-    .le-close {
-      background: rgba(239, 68, 68, 0.22); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.45);
-      border-radius: 9px; padding: 4px 10px;
-      font-weight: 800; font-size: 0.82rem;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .le-stats {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
-      margin-bottom: 10px;
-    }
-    .le-stat {
-      background: rgba(2, 6, 23, 0.56);
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      border-radius: 10px; padding: 7px 6px; text-align: center;
-    }
-    .le-stat-v { font-size: 0.9rem; font-weight: 900; color: #38bdf8; }
-    .le-stat-l { font-size: 0.66rem; color: #94a3b8; margin-top: 2px; }
-    .le-list { display: flex; flex-direction: column; gap: 7px; }
-    .le-item {
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid rgba(148, 163, 184, 0.26);
-      border-radius: 12px; padding: 9px 11px;
-      display: flex; justify-content: space-between; align-items: center; gap: 9px;
-    }
-    .le-item.highlight {
-      border-color: rgba(74, 222, 128, 0.55);
-      background: rgba(20, 83, 45, 0.22);
-    }
-    .le-item-t { font-weight: 800; font-size: 0.83rem; color: #f8fafc; }
-    .le-item-d { font-size: 0.72rem; color: #94a3b8; margin-top: 2px; line-height: 1.35; }
-    .le-btn {
-      border: none; border-radius: 10px; padding: 8px 12px;
-      font-weight: 800; font-size: 0.78rem;
-      cursor: pointer; white-space: nowrap;
-      touch-action: manipulation; pointer-events: auto !important;
-    }
-    .le-btn:disabled { opacity: 0.48; cursor: default; }
-    .le-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
-    .le-btn-yel { background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b; }
-    .le-btn-sec {
-      background: rgba(30, 41, 59, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      color: #e2e8f0;
-    }
-    .le-note {
-      margin-top: 8px; font-size: 0.75rem; text-align: center;
-      color: #7dd3fc; min-height: 16px; font-weight: 700;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function closeLifeEconomyModals() {
-  if (activeModalEl) {
-    activeModalEl.remove();
-    activeModalEl = null;
-  }
-}
-
-function createModalHost(onBackdropClose) {
-  closeLifeEconomyModals();
-  injectEcoStyles();
-
-  const backdrop = document.createElement('div');
-  backdrop.className = 'le-backdrop';
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop && typeof onBackdropClose === 'function') {
-      onBackdropClose();
-    }
-  });
-
-  const card = document.createElement('div');
-  card.className = 'le-card';
-  card.dir = 'rtl';
-  backdrop.appendChild(card);
-  document.body.appendChild(backdrop);
-  activeModalEl = backdrop;
-  return { backdrop, card };
-}
-
-export function openFridgeModal({
-  onMealEaten = () => {},
-  onEspressoBrewed = () => {},
-  onClose = () => {}
-} = {}) {
-  ausbildungSystem.ensure();
-
-  const finish = () => {
-    closeLifeEconomyModals();
-    onClose();
-  };
-
-  const { card } = createModalHost(finish);
-
-  const render = (note = '') => {
-    const p = gameState.state.player;
-    const needs = p.needs || {};
-    const money = roundEuro(p.money || 0);
-    const meals = getFridgeMeals();
-    const hasEspresso = ausbildungSystem.hasUpgrade('espresso');
-    const today = Number(gameState.state.time?.day) || 1;
-    const brewedToday = (gameState.state.meta?.lastEspressoDay || 0) === today;
-    const isFull = (needs.hunger ?? 80) > 88;
-
-    card.innerHTML = `
-      <div class="le-head">
-        <h3 class="le-title">🧊 ثلاجة ومطبخ الشقة</h3>
-        <button type="button" class="le-close" id="le-close">✕</button>
-      </div>
-
-      <div class="le-stats">
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} 🥘</div>
-          <div class="le-stat-l">وجبات بالثلاجة</div>
-        </div>
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#fbbf24;">${Math.round(needs.hunger ?? 80)}%</div>
-          <div class="le-stat-l">الشبع</div>
-        </div>
-        <div class="le-stat">
-          <div class="le-stat-v" style="color:#38bdf8;">${Math.round(needs.energy ?? 85)}%</div>
-          <div class="le-stat-l">الطاقة</div>
-        </div>
-      </div>
-
-      <div class="le-list">
-        <div class="le-item ${meals > 0 ? 'highlight' : ''}">
-          <div>
-            <div class="le-item-t">🍳 طبخ وجبة بيتية من الثلاجة</div>
-            <div class="le-item-d">
-              ${
-                meals > 0
-                  ? 'مجاناً (تستهلك وجبة واحدة) · +38 شبع · +14 طاقة · +8 مزاج'
-                  : 'الثلاجة فاضية! انزل للشارع وادخل سوبرماركت EDEKA لتعبّيها.'
-              }
-            </div>
-          </div>
-          <button type="button" class="le-btn le-btn-grn" id="le-cook-home" ${meals <= 0 || isFull ? 'disabled' : ''}>
-            ${meals <= 0 ? 'فارغة' : isFull ? 'شبعان' : 'طبخ (0 €)'}
-          </button>
-        </div>
-
-        <div class="le-item">
-          <div>
-            <div class="le-item-t">☕ تحضير إسبريسو (ماكينتك الخاصة)</div>
-            <div class="le-item-d">
-              ${
-                hasEspresso
-                  ? brewedToday
-                    ? 'شربت فنجانك اليومي — متاح مجدداً غداً!'
-                    : 'مجاناً يومياً · +24 طاقة · +15 تركيز (أو وجّه النقطة عالماكينة!)'
-                  : '🔒 اشترِ ماكينة الإسبريسو من الهاتف (140 €) لتظهر بمطبخك!'
-              }
-            </div>
-          </div>
-          <button type="button" class="le-btn le-btn-yel" id="le-espresso" ${!hasEspresso || brewedToday ? 'disabled' : ''}>
-            ${!hasEspresso ? '🔒 مقفل' : brewedToday ? '✓ تم' : 'تحضير'}
-          </button>
-        </div>
-
-        <div class="le-item">
-          <div>
-            <div class="le-item-t">🛵 طلب طعام سريع (Lieferando)</div>
-            <div class="le-item-d">طوارئ إذا الثلاجة فاضية · +42 شبع · +1 قنينة Pfand</div>
-          </div>
-          <button type="button" class="le-btn le-btn-sec" id="le-delivery" ${money < 12 || isFull ? 'disabled' : ''}>
-            ${isFull ? 'شبعان' : '12,00 €'}
-          </button>
-        </div>
-      </div>
-
-      <div class="le-note">${note}</div>
-    `;
-
-    card.querySelector('#le-close')?.addEventListener('click', finish);
-
-    card.querySelector('#le-cook-home')?.addEventListener('click', () => {
-      if (getFridgeMeals() <= 0 || (needs.hunger ?? 80) > 88) return;
-      addFridgeMeals(-1);
-      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 38);
-      needs.energy = Math.min(100, (needs.energy ?? 80) + 14);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 8);
-      needs.stress = Math.max(0, (needs.stress ?? 15) - 5);
-      timeSystem.advanceMinutes(20);
-
-      playEcoSfx('cook');
-      onMealEaten();
-      eventBus.emit('hud:refresh');
-      const msg = `🍳 طبخت وجبة بيتية مجانية! (المتبقي بالثلاجة: ${getFridgeMeals()} وجبات)`;
-      eventBus.emit('ui:toast', msg);
-      render(msg);
-    });
-
-    card.querySelector('#le-espresso')?.addEventListener('click', () => {
-      if (!hasEspresso || brewedToday) return;
-      gameState.state.meta = gameState.state.meta || {};
-      gameState.state.meta.lastEspressoDay = today;
-      needs.energy = Math.min(100, (needs.energy ?? 75) + 24);
-      needs.focus = Math.min(100, (needs.focus ?? 70) + 15);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
-
-      playEcoSfx('coffee');
-      onEspressoBrewed();
-      eventBus.emit('hud:refresh');
-      const msg = '☕ إسبريسو طازج! (+24 طاقة · +15 تركيز)';
-      eventBus.emit('ui:toast', msg);
-      render(msg);
-    });
-
-    card.querySelector('#le-delivery')?.addEventListener('click', () => {
-      if ((p.money || 0) < 12) {
-        playEcoSfx('warn');
-        render('💸 لا يوجد رصيد كافٍ للطلب (12 €)');
-        return;
-      }
-      p.money = roundEuro((p.money || 0) - 12);
-      ausbildungSystem.addTransaction('🛵 طلب طعام Lieferando', -12);
-      addPfandBottles(1);
-      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 42);
-      needs.energy = Math.min(100, (needs.energy ?? 80) + 12);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 10);
-
-      playEcoSfx('cook');
-      onMealEaten();
-      eventBus.emit('hud:refresh');
-      const msg = '🛵 وصل طلب Lieferando (-12 € · +1 قنينة Pfand)';
-      eventBus.emit('ui:toast', msg);
-      render(msg);
-    });
-  };
-
-  render();
-}
-
-const SHOP_TX_LABELS = {
-  bakery: '🥨 Bäckerei Müller (فطور)',
-  spaeti: '🥤 Späti (مشروب + Pfand)',
-  apotheke: '💊 Apotheke (فيتامينات)',
-  doener: '🥙 Döner Kebab',
-  cafe: '☕ Café am Markt'
-};
-
-export function enhanceStreetScene(street, deps = {}) {
-  if (!street || street._ecoEnhanced) return street;
-  street._ecoEnhanced = true;
-
-  const { EdekaShopScene = null, HeldItemRig = null, applyVisualUpgrade = null } = deps;
-
-  let activeShop = null;
-  let activeShopVisual = null;
-  let pfandBusy = false;
-  let heldClearTimer = null;
-
-  const streetVisual =
-    applyVisualUpgrade && street._scene
-      ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
-      : null;
-
-  const streetDot = street.root?.querySelector('.gs-crosshair') || null;
-  const crosshairHud = createCrosshairHUD({
-    parent: street.root || document.body,
-    existingDot: streetDot,
-    zIndex: 48
-  });
-
-  const heldRig = HeldItemRig && street._camera ? new HeldItemRig(street._camera) : null;
-  let rigRaf = null;
-  let rigLast = performance.now();
-  let rigBob = 0;
-
-  if (heldRig) {
-    const tickRig = (now) => {
-      if (!street._active) return;
-      rigRaf = requestAnimationFrame(tickRig);
-      const dt = Math.min((now - rigLast) / 1000, 0.05);
-      rigLast = now;
-      const j = street._joyVec || { x: 0, y: 0 };
-      const moving = street.phase === 'street' && Math.hypot(j.x, j.y) > 0.12;
-      if (moving) rigBob += dt * 9.0;
-      else rigBob = 0;
-      heldRig.update(dt, { moving, bobTime: rigBob });
-    };
-    rigRaf = requestAnimationFrame(tickRig);
-  }
-
-  const holdTemporaryItem = (type, action = 'drink', clearAfterMs = 6500) => {
-    if (!heldRig) return;
-    clearTimeout(heldClearTimer);
-    heldRig.setItem(type);
-    if (action) heldRig.playAction(action, 0.72);
-    if (clearAfterMs > 0) {
-      heldClearTimer = setTimeout(() => {
-        if (heldRig.getItem() === type) heldRig.clear();
-      }, clearAfterMs);
-    }
-  };
-
-  const runStreet3DPfand = () => {
-    if (pfandBusy) return;
-    const count = getPfandCount();
-    if (count <= 0) {
-      playEcoSfx('warn');
-      street._toast?.('🍾 لا توجد قناني فارغة — اشترِ مشروباً من Späti أو EDEKA أولاً!');
-      return;
-    }
-
-    pfandBusy = true;
-    clearTimeout(heldClearTimer);
-    const prevHeld = heldRig?.getItem();
-    heldRig?.setItem('pfand');
-
-    const pulses = Math.min(count, 4);
-    for (let i = 0; i < pulses; i++) {
-      setTimeout(() => {
-        if (!street._active) return;
-        heldRig?.playAction('deposit', 0.34);
-        playEcoSfx('bottle');
-      }, i * 290);
-    }
-
-    setTimeout(() => {
-      if (!street._active) return;
-      const cash = roundEuro(count * 0.25);
-      addPfandBottles(-count);
-      const p = gameState.state.player;
-      p.money = roundEuro((p.money || 0) + cash);
-      ausbildungSystem.addTransaction(`♻️ Pfandbon الشارع (${count}×0,25 €)`, cash);
-
-      const c = ausbildungSystem.ensure();
-      const xpGain = Math.min(10, count * 2);
-      c.xp += xpGain;
-      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
-
-      playEcoSfx('receipt');
-      if (prevHeld === 'edeka_bag') heldRig?.setItem('edeka_bag');
-      else heldRig?.clear();
-      pfandBusy = false;
-
-      street._updateHudStats?.();
-      eventBus.emit('hud:refresh');
-      street._toast?.(`♻️ أرجعت ${count} قناني واستلمت +${fmtEuro(cash)} € (+${xpGain} XP)!`);
-    }, pulses * 290 + 180);
-  };
-
-  // Prevent 60fps DOM thrashing on #gs-interact-btn (fixes dropped mobile taps!)
-  const gsBtn = street.root?.querySelector('#gs-interact-btn');
-  if (gsBtn) {
-    gsBtn.style.touchAction = 'manipulation';
-    gsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  }
-
-  let lastStreetBtnKey = '';
-  let suppressRawBtnUpdate = false;
-  const origSetBtn = street._setInteractButton.bind(street);
-
-  const applyStreetBtn = (found) => {
-    street._currentInteract = found || null;
-    const key = found ? `${found.id}|${found.style || ''}|${found.label || ''}` : '';
-    if (key === lastStreetBtnKey) return;
-    lastStreetBtnKey = key;
-    origSetBtn(found);
-  };
-
-  street._setInteractButton = function (found) {
-    if (suppressRawBtnUpdate) {
-      this._currentInteract = found || null;
-      return;
-    }
-    applyStreetBtn(found);
-  };
-
-  const origCheck = street._checkInteractables.bind(street);
-  const origTrigger = street._triggerInteract.bind(street);
-  const origDestroy = street.destroy.bind(street);
-
-  street._checkInteractables = function () {
-    suppressRawBtnUpdate = true;
-    origCheck();
-    suppressRawBtnUpdate = false;
-
-    crosshairHud.setTarget('');
-
-    let target = this._currentInteract;
-
-    const inActiveStreet =
-      this.phase === 'street' &&
-      !pfandBusy &&
-      !this._homeDoorOpening &&
-      !this._enteringDest &&
-      this._busState !== 'arrivedDest' &&
-      !this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-
-    if (inActiveStreet) {
-      const distPfand = Math.hypot(this._playerPos.x - -1.0, this._playerPos.z - 5.5);
-      const aimedAtPfand =
-        distPfand < 2.8 &&
-        this._camera &&
-        isAimedAtPoint(this._camera, {
-          x: -1.0,
-          y: 1.15,
-          z: 5.5,
-          maxDist: 3.1,
-          hitRadius: 1.15,
-          minDot: 0.72
-        });
-
-      if (aimedAtPfand) {
-        const cnt = getPfandCount();
-        const label = cnt > 0
-          ? this._tr(
-              `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
-            )
-          : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)');
-
-        target = {
-          id: 'pfandautomat',
-          style: cnt > 0 ? 'success' : undefined,
-          label
-        };
-      } else if (target?.id === 'edeka') {
-        const lbl = this._tr(
-          `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-          `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-          `🚪 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
-        );
-        target = { ...target, style: 'success', label: lbl };
-      }
-    }
-
-    applyStreetBtn(target);
-  };
-
-  street._triggerInteract = function (target) {
-    if (!target || pfandBusy || this._homeDoorOpening || this._enteringDest) return;
-
-    if (target.id === 'pfandautomat') {
-      runStreet3DPfand();
-      return;
-    }
-
-    if (target.id === 'edeka' && EdekaShopScene) {
-      this.phase = 'modal';
-      this._joyVec = { x: 0, y: 0 };
-      this._setHandsVisible?.(false);
-      applyStreetBtn(null);
-      crosshairHud.setTarget('');
-      crosshairHud.setVisible(false);
-
-      activeShop = new EdekaShopScene({
-        onExit: ({ bought = false } = {}) => {
-          activeShopVisual?.dispose?.();
-          activeShopVisual = null;
-          activeShop = null;
-          if (!this._active) return;
-          this.phase = 'street';
-          crosshairHud.setVisible(true);
-          this._setHandsVisible?.(true);
-          this._updateHudStats?.();
-          if (bought) {
-            holdTemporaryItem('edeka_bag', 'raise', 0);
-            this._toast?.('🛍️ معك كيس EDEKA — ارجع لشقتك لتطبخ من الثلاجة!');
-          }
-        }
-      });
-
-      // Prevent 60fps DOM thrashing on EDEKA's interact button as well
-      const origShopSetBtn = activeShop._setInteractBtn?.bind(activeShop);
-      if (origShopSetBtn) {
-        const edBtn = activeShop.root?.querySelector('#ed-interact-btn');
-        if (edBtn) {
-          edBtn.style.touchAction = 'manipulation';
-          edBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-        }
-        let lastShopBtnKey = '';
-        activeShop._setInteractBtn = function (found) {
-          this._currentInteract = found || null;
-          const key = found ? `${found.id}|${found.cls || ''}|${found.label || ''}` : '';
-          if (key === lastShopBtnKey) return;
-          lastShopBtnKey = key;
-          origShopSetBtn(found);
-        };
-      }
-
-      if (applyVisualUpgrade && activeShop._scene) {
-        activeShopVisual = applyVisualUpgrade(activeShop._scene, activeShop._renderer || null, { preset: 'shop' });
-      }
-      return;
-    }
-
-    const beforeMoney = roundEuro(gameState.state.player?.money || 0);
-    origTrigger(target);
-    const afterMoney = roundEuro(gameState.state.player?.money || 0);
-    const diff = roundEuro(afterMoney - beforeMoney);
-
-    if (diff !== 0 && SHOP_TX_LABELS[target.id]) {
-      ausbildungSystem.addTransaction(SHOP_TX_LABELS[target.id], diff);
-      eventBus.emit('hud:refresh');
-
-      if (target.id === 'bakery' || target.id === 'cafe') {
-        holdTemporaryItem('coffee', 'drink', 7000);
-      } else if (target.id === 'doener') {
-        holdTemporaryItem('doener', 'drink', 7000);
-      } else if (target.id === 'spaeti') {
-        holdTemporaryItem('pfand', 'drink', 5500);
-      }
-    }
-  };
-
-  street.destroy = function () {
-    clearTimeout(heldClearTimer);
-    if (rigRaf) {
-      cancelAnimationFrame(rigRaf);
-      rigRaf = null;
-    }
-    if (activeShopVisual) {
-      activeShopVisual.dispose();
-      activeShopVisual = null;
-    }
-    if (activeShop) {
-      activeShop.destroy();
-      activeShop = null;
-    }
-    crosshairHud.destroy();
-    heldRig?.dispose();
-    streetVisual?.dispose();
-    closeLifeEconomyModals();
-    origDestroy();
-  };
-
-  return street;
 }
 

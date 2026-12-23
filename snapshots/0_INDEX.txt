@@ -2,6 +2,7 @@
 src/Tuning.js
 src/apartment/ApartmentModule.js
 src/apartment/AtmosphereAddon.js
+src/apartment/Fridge3DController.js
 src/apartment/WindowBackdrop.js
 src/assets/ProceduralTextures.js
 src/commute/EdekaShopScene.js
@@ -91,14 +92,15 @@ src/world/WeatherModule.js
 
 === SNAPSHOT PARTS MAP ===
 
-[part_1.txt] (61.3 KB):
+[part_1.txt] (60.6 KB):
   - index.html
   - package.json
   - src/Tuning.js
   - src/apartment/ApartmentModule.js
-  - src/apartment/AtmosphereAddon.js
 
-[part_2.txt] (8.7 KB):
+[part_2.txt] (33.1 KB):
+  - src/apartment/AtmosphereAddon.js
+  - src/apartment/Fridge3DController.js
   - src/apartment/WindowBackdrop.js
   - src/assets/ProceduralTextures.js
 
@@ -117,71 +119,71 @@ src/world/WeatherModule.js
 [part_7.txt] (75.8 KB):
   - src/commute/WorkdayInteriorScene.js
 
-[part_8.txt] (58.2 KB):
+[part_8.txt] (59.3 KB):
   - src/commute/WorkdayMiniGames.js
   - src/commute/WorkdayModule.js
   - src/core/Engine.js
   - src/core/EventBus.js
   - src/core/GameState.js
 
-[part_9.txt] (63.0 KB):
+[part_9.txt] (33.9 KB):
   - src/core/SceneRegistry.js
   - src/main.js
   - src/player/FPSHandsModule.js
   - src/player/HeldItems.js
   - src/player/InventoryModule.js
-  - src/scenes/BedroomScene.js
 
-[part_10.txt] (53.8 KB):
+[part_10.txt] (60.8 KB):
+  - src/scenes/BedroomScene.js
   - src/scenes/CharacterBuilder.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
   - src/src/core/SceneRegistry.js
+
+[part_11.txt] (37.5 KB):
   - src/systems/AudioAndPhone.js
 
-[part_11.txt] (61.2 KB):
+[part_12.txt] (61.2 KB):
   - src/systems/AusbildungSystem.js
   - src/systems/CinematicPostFX.js
   - src/systems/CrosshairAimSystem.js
   - src/systems/DailyEventsSystem.js
 
-[part_12.txt] (56.3 KB):
+[part_13.txt] (56.3 KB):
   - src/systems/GermanArchitectureKit.js
   - src/systems/GermanLifeModule.js
   - src/systems/GermanMailbox3DMode.js
 
-[part_13.txt] (53.9 KB):
+[part_14.txt] (53.9 KB):
   - src/systems/GermanMailboxSystem.js
   - src/systems/GermanNightAtmosphere.js
   - src/systems/GermanPBRMaterials.js
 
-[part_14.txt] (51.7 KB):
+[part_15.txt] (51.7 KB):
   - src/systems/GermanSoundscapeSystem.js
   - src/systems/GermanWeatherSystem.js
   - src/systems/GrabAndPlace3DSystem.js
 
-[part_15.txt] (24.6 KB):
+[part_16.txt] (62.0 KB):
   - src/systems/HeldItemAndPropsModule.js
   - src/systems/I18nSystem.js
-
-[part_16.txt] (54.5 KB):
   - src/systems/IHKExamModule.js
+
+[part_17.txt] (52.7 KB):
   - src/systems/ImmersionRealismSystem.js
-
-[part_17.txt] (55.5 KB):
   - src/systems/KitchenCook3DMode.js
+
+[part_18.txt] (51.8 KB):
   - src/systems/KitchenCookBench.js
-
-[part_18.txt] (58.5 KB):
   - src/systems/LaptopHubModule.js
-  - src/systems/LifeEconomyModule.js
 
-[part_19.txt] (51.9 KB):
+[part_19.txt] (55.3 KB):
+  - src/systems/LifeEconomyModule.js
   - src/systems/LivingWorldEnhancer.js
   - src/systems/MeinWegJourneySystem.js
-  - src/systems/MuellTrennungModule.js
 
-[part_20.txt] (43.5 KB):
+[part_20.txt] (57.6 KB):
+  - src/systems/MuellTrennungModule.js
   - src/systems/PCBench3DMode.js
 
 [part_21.txt] (51.8 KB):
