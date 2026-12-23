@@ -144,7 +144,9 @@ class App {
   _isOverlayWebGLActive() {
     return Boolean(
       document.getElementById('cc-studio-root') ||
-      document.querySelector('.gs-root, .st-root')
+      document.querySelector(
+        '.gs-root, .st-root, .wi-root, .ed-root, .vd-drive-root, .pc3d-root, .sp3d-root, .kc3d-root, .mb3d-root'
+      )
     );
   }
 
@@ -155,7 +157,6 @@ class App {
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
 
-    // Pause background apartment WebGL rendering whenever Street, Stairwell, or Character Studio is active
     if (this.activeScene && !this._isOverlayWebGLActive()) {
       this.activeScene.update(dt);
       polish.update(this.activeScene, dt);
