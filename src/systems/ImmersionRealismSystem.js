@@ -1,17 +1,6 @@
 import * as THREE from 'three';
 import { gameState } from '../core/GameState.js';
-
-/* ============================================================================
- * ImmersionRealismSystem.js
- * Phase 1 Simulator Realism Fixes (Zero edits to legacy scene files):
- *  1. Hides static/frozen first-person hand meshes at the bottom of the screen
- *     in the Apartment while preserving GrabAndPlace3DSystem holding hands
- *  2. Procedural Web Audio surface-aware footsteps (German oak parquet, kitchen
- *     ceramic tiles, wet/dry Berlin asphalt & terrazzo) synced to walk stride
- *  3. Street Traffic & Pedestrian Anti-Clipping: prevents pedestrians from
- *     walking through cars/buses at the crosswalk + adds grounding contact
- *     shadows underneath moving vehicles
- * ============================================================================ */
+import { SCENE_ANCHORS } from '../core/SceneRegistry.js';
 
 const _camPos = new THREE.Vector3();
 const _prevCamPos = new THREE.Vector3();
@@ -72,8 +61,6 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   let rafId = null;
   let lastNow = performance.now();
   let hasPrevCam = false;
-
-  /* ---------------- 1. Procedural Surface-Aware Footstep Synth ---------------- */
 
   let audioCtx = null;
   let noiseBuf = null;
@@ -141,29 +128,23 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
     };
 
     if (surface === 'wood') {
-      // Warm hollow German oak parquet step
       playThud(128, 54, 0.065, 0.09);
       playNoise(560, 1.4, 0.045, 0.055);
     } else if (surface === 'tile') {
-      // Crisp indoor ceramic / terrazzo tap
       playThud(215, 105, 0.04, 0.055);
       playNoise(1750, 2.0, 0.038, 0.065);
     } else if (surface === 'wet_asphalt') {
-      // Wet German street step with subtle rain splash
       playThud(102, 52, 0.055, 0.07);
       playNoise(1050, 1.1, 0.05, 0.065);
       playNoise(3300, 1.4, 0.07, 0.05, 'highpass');
     } else {
-      // Dry Berliner Gehweg / asphalt grit
       playThud(105, 56, 0.055, 0.075);
       playNoise(1180, 1.3, 0.048, 0.065);
     }
   };
 
-  /* ---------------- 2. Hide Frozen First-Person Hands (Apartment) ---------------- */
-
   const hiddenHands = [];
-  const handTrackers = new Map(); // obj -> { prevPos, lockStreak }
+  const handTrackers = new Map();
   let handsScanDone = false;
 
   const hideHandObj = (obj) => {
@@ -175,14 +156,12 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   const scanStaticHands = (cam) => {
     if (preset !== 'interior' || !cam) return;
 
-    // A. Hide non-addon viewmodel meshes attached directly to camera
     for (let i = 0; i < cam.children.length; i++) {
       const ch = cam.children[i];
       if (!ch || isOurAddonObject(ch) || ch.isLight) continue;
       hideHandObj(ch);
     }
 
-    // B. Hide explicitly named hand/arm viewmodel rigs in scene
     scene.traverse((obj) => {
       if (!obj || !obj.visible || obj === cam || isOurAddonObject(obj) || obj.isLight || obj.isCamera) return;
       const nm = String(obj.name || '').toLowerCase();
@@ -195,7 +174,6 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   const detectCameraLockedHands = (cam, camDelta) => {
     if (preset !== 'interior' || camDelta.lengthSq() < 0.00025) return;
 
-    // Scan direct children of scene for small un-parented hand rigs following camera in lockstep
     for (let i = 0; i < scene.children.length; i++) {
       const ch = scene.children[i];
       if (!ch || !ch.visible || ch === cam || isOurAddonObject(ch) || ch.isLight || ch.isCamera) continue;
@@ -233,9 +211,7 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
     }
   };
 
-  /* ---------------- 3. Street Anti-Clipping & Vehicle Ground Shadows ---------------- */
-
-  const streetActors = new Map(); // obj -> { kind: 'unknown'|'vehicle'|'ped', prevPos, size, shadowMesh }
+  const streetActors = new Map();
   const shadowTex = preset === 'street' ? createVehicleShadowTex() : null;
   const shadowGeo = preset === 'street' ? new THREE.PlaneGeometry(1, 1) : null;
   const shadowMats = [];
@@ -249,7 +225,6 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       if (!obj || !obj.visible || obj.isLight || obj.isCamera || isOurAddonObject(obj)) return;
       if (streetActors.has(obj)) return;
 
-      // Check both top-level groups and 1-level nested groups (e.g., trafficGroup -> carGroup)
       if (obj.isGroup && obj.children.length > 0 && depth < 2) {
         obj.updateWorldMatrix(true, false);
         _box.setFromObject(obj);
@@ -343,7 +318,6 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       }
     }
 
-    // Prevent Pedestrians from clipping through moving Cars / Yellow Bus!
     if (activeVehicles.length > 0 && activePeds.length > 0) {
       for (let p = 0; p < activePeds.length; p++) {
         const ped = activePeds[p];
@@ -358,7 +332,6 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
             ped.pos.z >= vb.min.z - padZ &&
             ped.pos.z <= vb.max.z + padZ
           ) {
-            // Smoothly step the pedestrian back to the safe side of the vehicle (toward sidewalk)
             const midZ = (vb.min.z + vb.max.z) * 0.5;
             const targetZ = ped.pos.z >= midZ ? vb.max.z + padZ + 0.18 : vb.min.z - padZ - 0.18;
             const dz = targetZ - ped.pos.z;
@@ -369,8 +342,6 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       }
     }
   };
-
-  /* ---------------- Main Frame Loop ---------------- */
 
   const tick = (now) => {
     if (disposed) return;
@@ -397,7 +368,6 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       _camDelta.copy(_camPos).sub(_prevCamPos);
       detectCameraLockedHands(camera, _camDelta);
 
-      // Surface-aware footsteps while walking (ignore instant teleports & 3D modals)
       if (!isFullscreen3DOverlayOpen()) {
         const horizDist = Math.hypot(_camDelta.x, _camDelta.z);
         const horizSpeed = horizDist / dt;
@@ -407,7 +377,7 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
             strideAccum = 0;
             let surface = 'tile';
             if (preset === 'interior') {
-              surface = _camPos.x < -0.35 && _camPos.z < 0.45 ? 'tile' : 'wood';
+              surface = SCENE_ANCHORS.interior.isTileFloor(_camPos.x, _camPos.z) ? 'tile' : 'wood';
             } else if (preset === 'street') {
               surface = weather?.getMode?.() === 'rainy' ? 'wet_asphalt' : 'asphalt';
             }
