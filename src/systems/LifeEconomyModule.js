@@ -7,10 +7,6 @@ import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
 let activeModalEl = null;
 let sharedAudioCtx = null;
 
-/* ============================================================================
- * Audio Feedback (Supermarket Scanner, Bottle Clink, Receipt Printer, Sizzle)
- * ============================================================================ */
-
 function getAudioCtx() {
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -68,10 +64,6 @@ function playEcoSfx(type) {
   }
 }
 
-/* ============================================================================
- * Inventory & Formatting Helpers
- * ============================================================================ */
-
 function roundEuro(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
@@ -124,10 +116,6 @@ export function addFridgeMeals(delta) {
   return p.fridgeMeals;
 }
 
-/* ============================================================================
- * Shared Compact Styles & Modal Host (Apartment Fridge stays compact & clear)
- * ============================================================================ */
-
 function injectEcoStyles() {
   if (document.getElementById('azubi-life-eco-styles')) return;
   const s = document.createElement('style');
@@ -136,7 +124,6 @@ function injectEcoStyles() {
     .le-backdrop {
       position: fixed; inset: 0; z-index: 9700;
       background: rgba(2, 6, 23, 0.52);
-      backdrop-filter: blur(4px);
       display: flex; align-items: flex-end; justify-content: center;
       padding: 14px;
       pointer-events: auto !important;
@@ -241,10 +228,6 @@ function createModalHost(onBackdropClose) {
   activeModalEl = backdrop;
   return { backdrop, card };
 }
-
-/* ============================================================================
- * Apartment Fridge Bottom-Sheet
- * ============================================================================ */
 
 export function openFridgeModal({
   onMealEaten = () => {},
@@ -400,10 +383,6 @@ export function openFridgeModal({
   render();
 }
 
-/* ============================================================================
- * 3D Street Immersion Enhancer (With Crosshair Gaze Targeting!)
- * ============================================================================ */
-
 const SHOP_TX_LABELS = {
   bakery: '🥨 Bäckerei Müller (فطور)',
   spaeti: '🥤 Späti (مشروب + Pfand)',
@@ -423,13 +402,12 @@ export function enhanceStreetScene(street, deps = {}) {
   let pfandBusy = false;
   let heldClearTimer = null;
 
-  // 1. Apply PBR Environment Map reflections & micro-bump to the street
   const streetVisual =
     applyVisualUpgrade && street._scene
       ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
       : null;
 
-  // 2. Attach reactive Crosshair HUD to street root
+  // Keep only the subtle center dot; never duplicate the bottom-right interact label
   const streetDot = street.root?.querySelector('.gs-crosshair') || null;
   const crosshairHud = createCrosshairHUD({
     parent: street.root || document.body,
@@ -437,7 +415,6 @@ export function enhanceStreetScene(street, deps = {}) {
     zIndex: 48
   });
 
-  // 3. Attach 3D Held Item Rig directly to the street camera
   const heldRig = HeldItemRig && street._camera ? new HeldItemRig(street._camera) : null;
   let rigRaf = null;
   let rigLast = performance.now();
@@ -524,30 +501,30 @@ export function enhanceStreetScene(street, deps = {}) {
 
   street._checkInteractables = function () {
     origCheck();
+    crosshairHud.setTarget('');
 
     const inActiveStreet =
       this.phase === 'street' &&
       !pfandBusy &&
-      !this._homeDoorEntering &&
+      !this._homeDoorOpening &&
       !this._enteringDest &&
       this._busState !== 'arrivedDest' &&
       !this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
 
-    if (!inActiveStreet) {
-      crosshairHud.setTarget('');
-      return;
-    }
+    if (!inActiveStreet) return;
 
-    // 1. TRUE 3D CROSSHAIR AIM check for the street Pfandautomat at (-1.0, 1.15, 5.5)!
+    // 1. Street Pfandautomat at (-1.0, 1.15, 5.5) when close and facing it
+    const distPfand = Math.hypot(this._playerPos.x - -1.0, this._playerPos.z - 5.5);
     const aimedAtPfand =
+      distPfand < 2.8 &&
       this._camera &&
       isAimedAtPoint(this._camera, {
         x: -1.0,
         y: 1.15,
         z: 5.5,
-        maxDist: 3.2,
-        hitRadius: 0.92,
-        minDot: 0.89
+        maxDist: 3.1,
+        hitRadius: 1.15,
+        minDot: 0.72
       });
 
     if (aimedAtPfand) {
@@ -565,29 +542,10 @@ export function enhanceStreetScene(street, deps = {}) {
         style: cnt > 0 ? 'success' : undefined,
         label
       });
-      crosshairHud.setTarget(cnt > 0 ? `♻️ Pfandautomat (+${fmtEuro(cnt * 0.25)} €)` : '♻️ Pfandautomat', '#4ade80');
       return;
     }
 
-    // 2. If street interactable carries coordinates, require looking toward it!
-    const cur = this._currentInteract;
-    if (cur && this._camera && Number.isFinite(Number(cur.x)) && Number.isFinite(Number(cur.z))) {
-      const aimed = isAimedAtPoint(this._camera, {
-        x: Number(cur.x),
-        y: Number.isFinite(Number(cur.y)) ? Number(cur.y) : 1.35,
-        z: Number(cur.z),
-        maxDist: 5.5,
-        hitRadius: 1.35,
-        minDot: 0.78
-      });
-      if (!aimed) {
-        this._setInteractButton(null);
-        crosshairHud.setTarget('');
-        return;
-      }
-    }
-
-    // 3. Upgrade EDEKA prompt to Walk-in 3D Supermarket
+    // 2. Upgrade EDEKA prompt to Walk-in 3D Supermarket (no broken gaze-kill!)
     if (this._currentInteract?.id === 'edeka') {
       const lbl = this._tr(
         `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
@@ -595,20 +553,11 @@ export function enhanceStreetScene(street, deps = {}) {
         `🚪 Enter 3D EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
       );
       this._setInteractButton({ ...this._currentInteract, style: 'success', label: lbl });
-      crosshairHud.setTarget('🛒 EDEKA Supermarkt', '#facc15');
-      return;
-    }
-
-    // 4. Reflect any other active street target on the reactive crosshair
-    if (this._currentInteract?.label) {
-      crosshairHud.setTarget(this._currentInteract.label, '#38bdf8');
-    } else {
-      crosshairHud.setTarget('');
     }
   };
 
   street._triggerInteract = function (target) {
-    if (!target || pfandBusy || this._homeDoorEntering || this._enteringDest) return;
+    if (!target || pfandBusy || this._homeDoorOpening || this._enteringDest) return;
 
     if (target.id === 'pfandautomat') {
       runStreet3DPfand();
