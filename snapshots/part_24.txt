@@ -1,72 +1,27 @@
 ==========================================
-=== FILE: src/systems/ServerPatchBench.js ===
+=== FILE: src/systems/ServerPatch3DMode.js ===
 ==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 
 /* ============================================================================
- * ServerPatchBench.js
- * Tactile 19" Server Rack, RJ45 Patch Panel Cabling & Firewall Workbench:
- *  - Tap a Switch Port -> Tap its matching Patch Panel Socket to snap a
- *    curved animated SVG RJ45 patch cable between them (live data pulses!)
- *  - Configure real Linux Firewall (UFW) ports: ALLOW required services and
- *    BLOCK insecure ports (like Telnet 23 / exposed DB)
- *  - Run live Terminal Diagnostics (ping / traceroute / ufw status)
- *  - 4 escalating German IT Network Contracts (+85 € up to +185 € & XP!)
- * Zero edits to existing scene files.
+ * ServerPatch3DMode.js
+ * True 3D Interactive 19" Server Rack, Cat6 TubeGeometry Patch Cables &
+ * Mechanical UFW Firewall Switches (Replaces the 2D ServerPatchBench modal!):
+ *  - Drag 1 finger to orbit and inspect the 19" rack & protruding 3D cables
+ *  - Tap a 3D Switch Port -> Tap a 3D Patch Panel Jack -> drapes a curved 3D
+ *    Cat6 TubeGeometry cable with RJ45 plugs & animated flowing data pulses!
+ *  - Tap physical 3D metallic Firewall Toggle Switches to ALLOW / BLOCK ports
+ *  - Tap the physical 3D green "PING & VERIFY" console button to run live
+ *    diagnostics on the 3D CRT/LCD monitor and claim Euros + XP + Trust!
+ *  - Uses class 'spb-backdrop' so SmartThermalOptimizer pauses background shadows.
  * ============================================================================ */
 
-let activePatchEl = null;
-let patchAudio = null;
-
-function playPatchSfx(type) {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!patchAudio) patchAudio = new Ctx();
-    if (patchAudio.state === 'suspended') patchAudio.resume();
-    const ctx = patchAudio;
-    const now = ctx.currentTime;
-
-    const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = wave;
-      osc.frequency.setValueAtTime(freq, now + delay);
-      if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-      g.gain.setValueAtTime(0.0001, now + delay);
-      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-      osc.connect(g).connect(ctx.destination);
-      osc.start(now + delay);
-      osc.stop(now + delay + dur + 0.02);
-    };
-
-    if (type === 'pick') {
-      tone(520, 0.05, 0.06, 'triangle', 0, 720);
-    } else if (type === 'plug') {
-      // Crisp RJ45 clip snap!
-      tone(340, 0.04, 0.09, 'square', 0, 820);
-      tone(1260, 0.06, 0.07, 'triangle', 0.03, 1540);
-    } else if (type === 'unplug') {
-      tone(420, 0.06, 0.07, 'triangle', 0, 210);
-    } else if (type === 'toggle') {
-      tone(680, 0.04, 0.06, 'square', 0, 520);
-    } else if (type === 'fail') {
-      tone(220, 0.14, 0.09, 'sawtooth', 0, 155);
-      tone(175, 0.18, 0.08, 'sawtooth', 0.13, 130);
-    } else if (type === 'success') {
-      tone(523.25, 0.09, 0.08, 'triangle', 0);
-      tone(659.25, 0.09, 0.08, 'triangle', 0.09);
-      tone(783.99, 0.11, 0.09, 'triangle', 0.18);
-      tone(1046.5, 0.22, 0.10, 'triangle', 0.28);
-    }
-  } catch {
-    // Ignore audio errors
-  }
-}
+let activePatch3D = null;
 
 const NETWORK_CONTRACTS = [
   {
@@ -78,14 +33,13 @@ const NETWORK_CONTRACTS = [
     pay: 85,
     xp: 35,
     trust: 5,
-    briefAr: 'وصّل كابلات السويتش بمخارج الـ Patch Panel المطابقة، وافتح منفذي HTTPS و DNS بالـ Firewall.',
+    briefAr: 'وصّل كابلات الـ 4 منافذ حسب الـ VLAN، وافتح HTTPS/DNS وأغلق TELNET.',
     topPorts: [
       { id: 'wan',  label: 'WAN-IN',  vlan: 'UPLINK', color: '#38bdf8' },
       { id: 'dev',  label: 'VLAN-10', vlan: 'DEV-PC', color: '#4ade80' },
       { id: 'voip', label: 'VLAN-20', vlan: 'PHONE',  color: '#fbbf24' },
       { id: 'nas',  label: 'VLAN-30', vlan: 'BACKUP', color: '#c084fc' }
     ],
-    // Shuffled bottom wall jacks (matches topPorts via targetId)
     bottomJacks: [
       { id: 'j0', targetId: 'voip', label: 'VOIP-TEL',  hint: 'VLAN-20' },
       { id: 'j1', targetId: 'wan',  label: 'GLASFASER', hint: 'UPLINK'  },
@@ -93,10 +47,10 @@ const NETWORK_CONTRACTS = [
       { id: 'j3', targetId: 'dev',  label: 'AZUBI-DEV', hint: 'VLAN-10' }
     ],
     firewallRules: [
-      { port: '443', name: 'HTTPS (Web)',   required: true,  initial: false },
-      { port: '53',  name: 'DNS (Resolve)', required: true,  initial: false },
-      { port: '23',  name: 'TELNET (خطر!)', required: false, initial: true  },
-      { port: '22',  name: 'SSH (Admin)',   required: true,  initial: true  }
+      { port: '443', name: 'HTTPS',   required: true,  initial: false },
+      { port: '53',  name: 'DNS',     required: true,  initial: false },
+      { port: '23',  name: 'TELNET!', required: false, initial: true  },
+      { port: '22',  name: 'SSH',     required: true,  initial: true  }
     ],
     pingHost: 'gateway.technova.de'
   },
@@ -109,7 +63,7 @@ const NETWORK_CONTRACTS = [
     pay: 115,
     xp: 48,
     trust: 6,
-    briefAr: 'عزل شبكة المحاسبة وتوصيل الـ VPN! وصّل جميع الكابلات، فعّل HTTPS/VPN/DNS وأغلق Telnet و SMB المكشوف.',
+    briefAr: 'وصّل كابلات المحاسبة والـ VPN، فعّل HTTPS و WireGuard واحظر SMB و TELNET.',
     topPorts: [
       { id: 'fw',   label: 'DMZ-FW',  vlan: 'ISP',    color: '#38bdf8' },
       { id: 'acc',  label: 'VLAN-40', vlan: 'DATEV',  color: '#f97316' },
@@ -123,23 +77,23 @@ const NETWORK_CONTRACTS = [
       { id: 'j3', targetId: 'vpn', label: 'WIREGUARD', hint: 'REMOTE'  }
     ],
     firewallRules: [
-      { port: '443',   name: 'HTTPS (DATEV)', required: true,  initial: false },
-      { port: '51820', name: 'WireGuard VPN', required: true,  initial: false },
-      { port: '445',   name: 'SMB WAN (خطر)', required: false, initial: true  },
-      { port: '23',    name: 'TELNET (خطر)',  required: false, initial: true  }
+      { port: '443',   name: 'HTTPS',   required: true,  initial: false },
+      { port: '51820', name: 'WG-VPN',  required: true,  initial: false },
+      { port: '445',   name: 'SMB!',    required: false, initial: true  },
+      { port: '23',    name: 'TELNET!', required: false, initial: true  }
     ],
-    pingHost: 'datev-vpn.weber-kanzlei.de'
+    pingHost: 'datev-vpn.weber.de'
   },
   {
     id: 'cloud_cluster',
     code: '#NET-308',
-    client: 'Berlin Cloud GmbH — ربط سيرفر قواعد البيانات',
+    client: 'Berlin Cloud — سيرفر قواعد البيانات',
     tierAr: 'متقدم',
     minDone: 1,
     pay: 145,
     xp: 60,
     trust: 7,
-    briefAr: 'ربط Load Balancer بسيرفر API وقاعدة PostgreSQL الداخلية مع إغلاق بورت FTP غير المشفّر.',
+    briefAr: 'اربط Load Balancer و API و PostgreSQL، وفعّل HTTPS/PGSQL/SSH وأغلق FTP.',
     topPorts: [
       { id: 'lb',  label: 'NGINX-LB', vlan: 'EDGE',    color: '#38bdf8' },
       { id: 'api', label: 'NODE-API', vlan: 'APP',     color: '#4ade80' },
@@ -153,23 +107,23 @@ const NETWORK_CONTRACTS = [
       { id: 'j3', targetId: 'lb',  label: 'CF-EDGE',   hint: 'EDGE'    }
     ],
     firewallRules: [
-      { port: '443',  name: 'HTTPS TLS 1.3',  required: true,  initial: false },
-      { port: '5432', name: 'PostgreSQL LAN', required: true,  initial: false },
-      { port: '21',   name: 'FTP Plain (خطر)',required: false, initial: true  },
-      { port: '22',   name: 'SSH Key-Only',   required: true,  initial: false }
+      { port: '443',  name: 'HTTPS', required: true,  initial: false },
+      { port: '5432', name: 'PGSQL', required: true,  initial: false },
+      { port: '21',   name: 'FTP!',  required: false, initial: true  },
+      { port: '22',   name: 'SSH',   required: true,  initial: false }
     ],
     pingHost: 'api-prod.berlin-cloud.de'
   },
   {
     id: 'ddos_failover',
     code: '#NET-412',
-    client: '🚨 طوارئ: Rechenzentrum Frankfurt Failover',
+    client: '🚨 Rechenzentrum Frankfurt Failover',
     tierAr: 'خبير IT',
     minDone: 2,
     pay: 185,
     xp: 75,
     trust: 9,
-    briefAr: 'سيرفر الإنتاج وقع! حوّل كابلات المسار الاحتياطي فوراً، فعّل BGP/HTTPS/SSH واحظر هجوم RDP و Telnet!',
+    briefAr: 'طوارئ! حوّل كابلات المسار الاحتياطي، فعّل HTTPS و BGP واحظر RDP و TELNET.',
     topPorts: [
       { id: 'bgp', label: 'BGP-CORE', vlan: 'DE-CIX',  color: '#ef4444' },
       { id: 'ha',  label: 'HA-SYNC',  vlan: 'CLUSTER', color: '#38bdf8' },
@@ -183,10 +137,10 @@ const NETWORK_CONTRACTS = [
       { id: 'j3', targetId: 'ha',  label: 'FAILOVER',  hint: 'CLUSTER' }
     ],
     firewallRules: [
-      { port: '443',  name: 'HTTPS Failover', required: true,  initial: false },
-      { port: '179',  name: 'BGP Routing',    required: true,  initial: false },
-      { port: '3389', name: 'RDP WAN (هجوم!)',required: false, initial: true  },
-      { port: '23',   name: 'TELNET (خطر)',   required: false, initial: true  }
+      { port: '443',  name: 'HTTPS',   required: true,  initial: false },
+      { port: '179',  name: 'BGP',     required: true,  initial: false },
+      { port: '3389', name: 'RDP!',    required: false, initial: true  },
+      { port: '23',   name: 'TELNET!', required: false, initial: true  }
     ],
     pingHost: 'core-ffm.de-cix.net'
   }
@@ -207,369 +161,867 @@ function getNetDailyState() {
   };
 }
 
-function injectPatchStyles() {
-  if (document.getElementById('azubi-patchbench-styles')) return;
+function injectSP3DStyles() {
+  if (document.getElementById('azubi-sp3d-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-patchbench-styles';
+  s.id = 'azubi-sp3d-styles';
   s.textContent = `
-    .spb-launch-btn {
+    .sp3d-root {
       position: fixed;
-      z-index: 44;
-      height: 34px;
-      padding: 0 11px;
-      border-radius: 11px;
-      border: 1px solid rgba(56, 189, 248, 0.56);
-      background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(8px);
-      color: #bae6fd;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.73rem;
-      font-weight: 800;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      cursor: pointer;
+      inset: 0;
+      z-index: 9756;
+      background: #060a12;
+      overflow: hidden;
       pointer-events: auto !important;
-      touch-action: manipulation;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-      white-space: nowrap;
-    }
-    body.azubi-clean-hud .spb-launch-btn {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-    }
-
-    .spb-backdrop {
-      position: fixed; inset: 0; z-index: 9730;
-      background: rgba(2, 6, 23, 0.89);
-      backdrop-filter: blur(10px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 8px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc;
     }
-    .spb-backdrop * { box-sizing: border-box; }
-    .spb-shell {
-      width: min(820px, 98vw);
-      max-height: 94dvh;
-      display: flex; flex-direction: column;
-      background: linear-gradient(155deg, #070d19 0%, #111c33 100%);
-      border: 1.5px solid rgba(56, 189, 248, 0.48);
-      border-radius: 18px;
+    .sp3d-canvas { position: absolute; inset: 0; z-index: 1; }
+    .sp3d-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
+
+    .sp3d-top {
+      position: absolute;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: 12px;
+      right: 12px;
+      z-index: 5;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .sp3d-pill {
+      background: rgba(8, 13, 24, 0.88);
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      border-radius: 12px;
+      padding: 6px 12px;
+      font-size: 0.75rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      pointer-events: auto;
+      max-width: 72vw;
+      white-space: nowrap;
       overflow: hidden;
-      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.85);
+      text-overflow: ellipsis;
     }
-    .spb-head {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      padding: 8px 14px;
-      background: #040811;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    .sp3d-btn {
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      background: rgba(15, 23, 42, 0.90);
+      color: #f8fafc;
+      border-radius: 11px;
+      padding: 7px 11px;
+      font-size: 0.75rem;
+      font-weight: 800;
+      cursor: pointer;
+      pointer-events: auto;
+      touch-action: manipulation;
     }
-    .spb-close {
-      background: rgba(239, 68, 68, 0.24); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.48);
-      border-radius: 8px; padding: 3px 10px; font-weight: 800; cursor: pointer;
+    .sp3d-btn:active { transform: scale(0.95); }
+    .sp3d-btn.danger {
+      background: rgba(185, 28, 28, 0.84);
+      border-color: rgba(248, 113, 113, 0.65);
     }
-
-    /* Contract Selector Pills */
-    .spb-contracts {
-      display: flex; gap: 6px; padding: 7px 12px;
-      background: rgba(15, 23, 42, 0.72);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.15);
-      overflow-x: auto;
-    }
-    .spb-ct-btn {
-      border: 1px solid #334155; background: #162032; color: #cbd5e1;
-      border-radius: 9px; padding: 5px 10px;
-      font-size: 0.71rem; font-weight: 800; white-space: nowrap;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .spb-ct-btn.active {
-      background: rgba(2, 132, 199, 0.34);
-      border-color: #38bdf8; color: #fff;
-    }
-    .spb-ct-btn:disabled { opacity: 0.42; cursor: default; }
-
-    .spb-main {
-      display: grid;
-      grid-template-columns: 1.18fr 0.82fr;
-      gap: 10px;
-      padding: 10px 12px;
-      overflow-y: auto;
-      flex: 1;
-    }
-    @media (max-width: 640px) {
-      .spb-main { grid-template-columns: 1fr; }
-    }
-
-    /* 19-inch Metal Server Rack Chassis */
-    .spb-rack {
-      background: #090e18;
-      border: 2.5px solid #334155;
-      border-radius: 13px;
-      padding: 9px;
-      display: flex; flex-direction: column;
-      box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.85);
-    }
-    .spb-unit {
-      background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
-      border: 1.5px solid #475569;
-      border-radius: 9px;
-      padding: 6px;
-    }
-    .spb-unit-lbl {
-      display: flex; justify-content: space-between; align-items: center;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.62rem; font-weight: 800; color: #94a3b8;
-      margin-bottom: 5px; padding: 0 3px;
-      direction: ltr;
-    }
-    .spb-ports-row {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
-      direction: ltr;
-    }
-    .spb-port {
-      position: relative;
-      background: #060b14;
-      border: 1.5px solid #334155;
-      border-radius: 8px;
-      padding: 6px 3px;
-      color: #e2e8f0;
-      text-align: center;
-      cursor: pointer; touch-action: manipulation;
-      transition: transform 0.1s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-    .spb-port:active { transform: scale(0.95); }
-    .spb-port.selected {
-      border-color: #ffffff;
-      box-shadow: 0 0 14px var(--pcol, #38bdf8);
-      background: rgba(56, 189, 248, 0.18);
-    }
-    .spb-port.linked {
-      border-color: var(--pcol, #4ade80);
-      background: rgba(20, 83, 45, 0.22);
-    }
-    .spb-rj45 {
-      width: 24px; height: 18px; margin: 3px auto 0;
-      background: #020617;
-      border: 1.5px solid #475569;
-      border-radius: 3px;
-      position: relative;
-    }
-    .spb-rj45::after {
-      content: ''; position: absolute; bottom: 2px; left: 4px; right: 4px; height: 4px;
-      background: repeating-linear-gradient(90deg, #eab308 0 2px, transparent 2px 3.5px);
-    }
-    .spb-led {
-      position: absolute; top: 4px; right: 4px;
-      width: 6px; height: 6px; border-radius: 50%;
-      background: #334155;
-    }
-    .spb-led.on {
-      background: #22c55e;
-      box-shadow: 0 0 7px #22c55e;
-    }
-    .spb-led.err {
-      background: #ef4444;
-      box-shadow: 0 0 7px #ef4444;
-    }
-
-    /* SVG Curved Cable Bay */
-    .spb-cable-bay {
-      position: relative;
-      height: 82px;
-      width: 100%;
-      overflow: visible;
-    }
-    .spb-cable-svg {
-      width: 100%; height: 100%;
-      display: block;
-      overflow: visible;
-    }
-    .spb-pulse-line {
-      stroke-dasharray: 8 14;
-      animation: spbFlow 0.85s linear infinite;
-    }
-    @keyframes spbFlow {
-      from { stroke-dashoffset: 22; }
-      to { stroke-dashoffset: 0; }
-    }
-
-    /* Right Side: Firewall & Diagnostics Terminal */
-    .spb-side {
-      display: flex; flex-direction: column; gap: 7px;
-    }
-    .spb-fw-box {
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid #334155;
-      border-radius: 11px; padding: 8px 9px;
-    }
-    .spb-fw-row {
-      display: flex; justify-content: space-between; align-items: center; gap: 6px;
-      padding: 4px 0;
-      border-bottom: 1px dashed rgba(148, 163, 184, 0.16);
-      font-size: 0.72rem;
-    }
-    .spb-fw-row:last-child { border-bottom: none; }
-    .spb-fw-toggle {
-      border: none; border-radius: 7px; padding: 4px 9px;
-      font-size: 0.68rem; font-weight: 900; cursor: pointer;
-      min-width: 68px; touch-action: manipulation;
-    }
-    .spb-fw-toggle.allow { background: rgba(22, 163, 74, 0.28); color: #86efac; border: 1px solid #22c55e; }
-    .spb-fw-toggle.block { background: rgba(220, 38, 38, 0.28); color: #fecaca; border: 1px solid #ef4444; }
-
-    .spb-term {
-      background: #030711;
-      border: 1.5px solid #1e293b;
-      border-radius: 10px;
-      padding: 7px 9px;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.67rem;
-      line-height: 1.48;
-      color: #94a3b8;
-      min-height: 76px;
-      direction: ltr;
-      text-align: left;
-    }
-    .spb-term.ok { border-color: #22c55e; color: #86efac; background: #031912; }
-    .spb-term.err { border-color: #ef4444; color: #fca5a5; }
-
-    .spb-run-btn {
-      width: 100%; border: none; border-radius: 11px;
-      padding: 10px 12px; font-weight: 900; font-size: 0.81rem;
-      cursor: pointer; touch-action: manipulation;
-      background: linear-gradient(135deg, #38bdf8, #0284c7);
-      color: #020617;
-      box-shadow: 0 6px 20px rgba(56, 189, 248, 0.36);
-    }
-    .spb-run-btn.done {
-      background: linear-gradient(135deg, #4ade80, #16a34a);
+    .sp3d-btn.success {
+      background: linear-gradient(135deg, #22c55e, #15803d);
+      border-color: #86efac;
       color: #022c22;
+      padding: 9px 15px;
+      font-size: 0.81rem;
     }
+
+    .sp3d-bottom {
+      position: absolute;
+      left: 50%;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+      pointer-events: none;
+      width: min(560px, 94vw);
+    }
+    .sp3d-hint {
+      background: rgba(6, 11, 22, 0.90);
+      border: 1.5px solid rgba(56, 189, 248, 0.58);
+      border-radius: 999px;
+      padding: 6px 15px;
+      font-size: 0.76rem;
+      font-weight: 800;
+      text-align: center;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+    }
+    .sp3d-hint.ok { border-color: #4ade80; color: #86efac; }
+    .sp3d-hint.err { border-color: #ef4444; color: #fca5a5; }
+    .sp3d-actions {
+      display: none;
+      gap: 8px;
+      pointer-events: auto;
+    }
+    .sp3d-actions.show { display: inline-flex; }
   `;
   document.head.appendChild(s);
 }
 
-export function closeServerPatchModal() {
-  if (activePatchEl) {
-    activePatchEl.remove();
-    activePatchEl = null;
-  }
-}
+class ServerPatch3DSession {
+  constructor({ contractIdx = null, onClose = () => {} } = {}) {
+    this.onClose = onClose;
+    this._active = true;
+    this._geos = [];
+    this._mats = [];
+    this._texs = [];
 
-export function openServerPatchModal({ onComplete = () => {}, onClose = () => {} } = {}) {
-  closeServerPatchModal();
-  injectPatchStyles();
-  ausbildungSystem.ensure();
+    const daily = getNetDailyState();
+    const unlocked = NETWORK_CONTRACTS.filter((c) => daily.totalDone >= c.minDone);
+    const maxIdx = Math.max(0, unlocked.length - 1);
+    this._contractIdx =
+      typeof contractIdx === 'number'
+        ? Math.min(contractIdx % NETWORK_CONTRACTS.length, maxIdx)
+        : daily.totalDone % (maxIdx + 1);
+    this._contract = NETWORK_CONTRACTS[this._contractIdx];
 
-  let contractIdx = 0;
-  let selectedTopIdx = null;
-  let links = {}; // topIdx -> bottomIdx
-  let fwState = {};
-  let termState = 'idle'; // 'idle' | 'err' | 'ok'
-  let termLines = [];
-  let completed = false;
-
-  const loadContract = (idx) => {
-    contractIdx = idx;
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    selectedTopIdx = null;
-    links = {};
-    fwState = {};
-    ct.firewallRules.forEach((r) => {
-      fwState[r.port] = Boolean(r.initial);
+    // Live interactive state
+    this._selectedTop = null;
+    this._links = {}; // topIdx -> bottomIdx
+    this._fwState = {};
+    this._contract.firewallRules.forEach((r) => {
+      this._fwState[r.port] = Boolean(r.initial);
     });
-    termState = 'idle';
-    completed = false;
-    termLines = [
-      `$ ssh admin@${ct.pingHost}`,
-      `> Waiting for 4/4 Patch Panel RJ45 links & UFW policy...`
+    this._completed = false;
+    this._termMode = 'idle'; // 'idle' | 'err' | 'ok'
+    this._termLines = [
+      `$ ssh admin@${this._contract.pingHost}`,
+      `> 1. Tap Switch Port -> Tap Patch Jack`,
+      `> 2. Flip Firewall Switches`,
+      `> 3. Press Green PING Button`
     ];
-  };
 
-  loadContract(0);
+    // Smooth camera orbit framing both 19" Rack (left) & 3D Terminal Console (right)
+    this._yaw = 0.08;
+    this._pitch = 0.06;
+    this._dist = 1.68;
+    this._targetYaw = 0.08;
+    this._targetPitch = 0.06;
+    this._targetDist = 1.68;
+    this._lookAt = new THREE.Vector3(0.11, 0.56, 0.0);
+    this._targetLookAt = new THREE.Vector3(0.11, 0.56, 0.0);
 
-  const finishClose = () => {
-    closeServerPatchModal();
-    onClose();
-  };
+    // 3D References
+    this._interactables = [];
+    this._topPortRefs = [];
+    this._botJackRefs = [];
+    this._fwSwitchRefs = [];
+    this._cableGroup = null;
+    this._cableDynamicGeos = [];
+    this._cableDynamicMats = [];
+    this._cablePulses = [];
+    this._pingBtnPress = 0;
 
-  const backdrop = document.createElement('div');
-  backdrop.className = 'spb-backdrop';
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) finishClose();
-  });
+    this._raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
+    this._clock = new THREE.Clock();
+    this._audioCtx = null;
 
-  const shell = document.createElement('div');
-  shell.className = 'spb-shell';
-  shell.dir = 'rtl';
-  backdrop.appendChild(shell);
-  document.body.appendChild(backdrop);
-  activePatchEl = backdrop;
+    this._mount();
+  }
 
-  const verifyAndFinish = () => {
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    const linkedCount = Object.keys(links).length;
+  _g(geo) { this._geos.push(geo); return geo; }
+  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
+  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
+
+  _makeTex(w, h, draw) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(t);
+    return t;
+  }
+
+  _put(geo, mat, x, y, z, parent, rot = null) {
+    const mesh = new THREE.Mesh(this._g(geo), mat);
+    mesh.position.set(x, y, z);
+    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  _tagHit(mesh, payload) {
+    mesh.userData.hit = payload;
+    this._interactables.push(mesh);
+    return mesh;
+  }
+
+  _sfx(type) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!this._audioCtx) this._audioCtx = new Ctx();
+      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
+      const ctx = this._audioCtx;
+      const now = ctx.currentTime;
+
+      const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = wave;
+        o.frequency.setValueAtTime(f0, now + delay);
+        o.frequency.exponentialRampToValueAtTime(f1, now + delay + dur);
+        g.gain.setValueAtTime(0.0001, now + delay);
+        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.007);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+        o.connect(g).connect(ctx.destination);
+        o.start(now + delay);
+        o.stop(now + delay + dur + 0.02);
+      };
+
+      if (type === 'pick') {
+        tone(540, 760, 0.05, 0.06, 'triangle', 0);
+      } else if (type === 'plug') {
+        tone(340, 880, 0.04, 0.09, 'square', 0);
+        tone(1280, 1620, 0.06, 0.07, 'triangle', 0.03);
+      } else if (type === 'unplug') {
+        tone(460, 210, 0.06, 0.07, 'triangle', 0);
+      } else if (type === 'switch') {
+        tone(760, 380, 0.035, 0.08, 'square', 0);
+        tone(1120, 920, 0.03, 0.05, 'triangle', 0.02);
+      } else if (type === 'fail') {
+        tone(220, 155, 0.14, 0.09, 'sawtooth', 0);
+        tone(175, 125, 0.18, 0.08, 'sawtooth', 0.13);
+      } else if (type === 'success') {
+        tone(523.25, 523.25, 0.09, 0.08, 'triangle', 0);
+        tone(659.25, 659.25, 0.09, 0.08, 'triangle', 0.09);
+        tone(783.99, 783.99, 0.11, 0.09, 'triangle', 0.18);
+        tone(1046.5, 1046.5, 0.24, 0.10, 'triangle', 0.28);
+      }
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  _mount() {
+    injectSP3DStyles();
+    ausbildungSystem.ensure();
+
+    const daily = getNetDailyState();
+    this.root = document.createElement('div');
+    // Includes 'spb-backdrop' so SmartThermalOptimizer automatically pauses background shadows!
+    this.root.className = 'sp3d-root spb-backdrop';
+    this.root.dir = 'rtl';
+    this.root.innerHTML = `
+      <div class="sp3d-canvas" id="sp3d-canvas"></div>
+
+      <div class="sp3d-top">
+        <div class="sp3d-pill">
+          <span style="color:#38bdf8;">🌐 ${this._contract.code}</span>
+          <span>·</span>
+          <span>${this._contract.client}</span>
+          <span style="color:#94a3b8; font-size:0.68rem;">(${daily.count}/${daily.maxPaid})</span>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="sp3d-btn" id="sp3d-cam">🔍 تقريب</button>
+          <button type="button" class="sp3d-btn danger" id="sp3d-exit">✕ خروج</button>
+        </div>
+      </div>
+
+      <div class="sp3d-bottom">
+        <div class="sp3d-hint" id="sp3d-hint">${this._contract.briefAr}</div>
+        <div class="sp3d-actions" id="sp3d-actions">
+          <button type="button" class="sp3d-btn success" id="sp3d-next">⚡ استلام عقد شبكة تالي</button>
+          <button type="button" class="sp3d-btn" id="sp3d-done-exit">✅ العودة للمكتب</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+
+    this._init3D();
+    this._bindEvents();
+    this._syncRackStates();
+    this._updateTerminalCanvas();
+
+    this._clock.start();
+    this._loop();
+  }
+
+  _init3D() {
+    const wrap = this.root.querySelector('#sp3d-canvas');
+    const w = Math.max(window.innerWidth, 320);
+    const h = Math.max(window.innerHeight, 240);
+
+    this._scene = new THREE.Scene();
+    this._scene.background = new THREE.Color('#070d18');
+    this._scene.fog = new THREE.Fog('#070d18', 3.4, 8.5);
+
+    this._camera = new THREE.PerspectiveCamera(44, w / h, 0.04, 24);
+    this._scene.add(this._camera);
+
+    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this._renderer.setSize(w, h);
+    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMappingExposure = 1.08;
+    wrap.appendChild(this._renderer.domElement);
+
+    // Server Room Cold Cyan + Overhead Work Light
+    const amb = new THREE.AmbientLight('#cbd5e1', 0.65);
+    const hemi = new THREE.HemisphereLight('#bae6fd', '#0f172a', 0.6);
+    const key = new THREE.DirectionalLight('#f8fafc', 1.35);
+    key.position.set(1.5, 2.2, 2.6);
+    const cyanRim = new THREE.DirectionalLight('#38bdf8', 0.78);
+    cyanRim.position.set(-2.2, 1.4, 0.8);
+    const warmRack = new THREE.PointLight('#e0f2fe', 1.0, 4.5, 1.5);
+    warmRack.position.set(0.0, 1.35, 0.85);
+    this._scene.add(amb, hemi, key, cyanRim, warmRack);
+
+    this._buildServerRoomBackdrop();
+    this._buildRackCabinet();
+    this._buildConsoleTerminal();
+  }
+
+  _buildServerRoomBackdrop() {
+    const mFloor = this._m({ color: '#111827', roughness: 0.75, metalness: 0.2 });
+    const mWall = this._m({ color: '#0b1220', roughness: 0.9 });
+    this._put(new THREE.BoxGeometry(4.5, 0.08, 2.4), mFloor, 0, -0.04, 0, this._scene);
+    this._put(new THREE.PlaneGeometry(6.0, 3.6), mWall, 0, 1.4, -0.85, this._scene);
+  }
+
+  _buildRackCabinet() {
+    const ct = this._contract;
+    this._rackRoot = new THREE.Group();
+    this._rackRoot.position.set(-0.22, 0.0, -0.06);
+    this._scene.add(this._rackRoot);
+
+    const mCabinet = this._m({ color: '#090e17', roughness: 0.45, metalness: 0.68 });
+    const mRail = this._m({ color: '#475569', roughness: 0.35, metalness: 0.8 });
+    const mFace = this._m({ color: '#172033', roughness: 0.48, metalness: 0.55 });
+    const mSocketIn = this._m({ color: '#020617', roughness: 0.85 });
+    const mGoldPin = this._m({ color: '#eab308', roughness: 0.25, metalness: 0.9 });
+
+    // 19" Cabinet outer frame & perforated side walls
+    this._put(new RoundedBoxGeometry(0.84, 1.18, 0.44, 2, 0.015), mCabinet, 0, 0.59, -0.22, this._rackRoot);
+    // Vertical steel mounting rails left & right
+    this._put(new THREE.BoxGeometry(0.032, 1.12, 0.025), mRail, -0.39, 0.59, -0.005, this._rackRoot);
+    this._put(new THREE.BoxGeometry(0.032, 1.12, 0.025), mRail, 0.39, 0.59, -0.005, this._rackRoot);
+
+    // Top Header Banner on Cabinet
+    const hdrTex = this._makeTex(512, 64, (g, w, h) => {
+      g.fillStyle = '#090f1c'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#38bdf8'; g.fillRect(0, h - 6, w, 6);
+      g.fillStyle = '#e2e8f0'; g.font = 'bold 26px monospace';
+      g.fillText('TECHNOVA RACK-01 · 19" CORE', 18, 40);
+      g.fillStyle = '#4ade80'; g.fillText('● PWR', 418, 40);
+    });
+    this._put(new THREE.PlaneGeometry(0.76, 0.09), this._bm({ map: hdrTex }), 0, 1.10, 0.003, this._rackRoot);
+
+    // Helper to build a single tactile 3D RJ45 port bay with label plate, LED, & hitbox
+    const buildRJ45Socket = ({ x, y, title, sub, accentCol, labelAbove, hitPayload }) => {
+      const grp = new THREE.Group();
+      grp.position.set(x, y, 0.012);
+      this._rackRoot.add(grp);
+
+      const collarMat = this._m({
+        color: accentCol,
+        emissive: accentCol,
+        emissiveIntensity: 0.22,
+        roughness: 0.35
+      });
+      const ledMat = this._m({
+        color: '#334155',
+        emissive: '#000000',
+        emissiveIntensity: 0.0
+      });
+
+      // Outer port frame + recessed RJ45 jack cavity + gold contacts
+      this._put(new RoundedBoxGeometry(0.095, 0.072, 0.022, 2, 0.004), collarMat, 0, 0, 0, grp);
+      this._put(new THREE.BoxGeometry(0.064, 0.048, 0.024), mSocketIn, 0, -0.004, 0.003, grp);
+      this._put(new THREE.BoxGeometry(0.046, 0.010, 0.010), mGoldPin, 0, -0.020, 0.012, grp);
+      // Status LED right above-right of socket
+      this._put(new THREE.SphereGeometry(0.009, 10, 8), ledMat, 0.036, 0.024, 0.014, grp);
+
+      // Selection glowing ring (shown while picking cable destination)
+      const selRingMat = this._bm({ color: '#ffffff', transparent: true, opacity: 0.0, side: THREE.DoubleSide });
+      const selRing = this._put(new THREE.RingGeometry(0.052, 0.064, 24), selRingMat, 0, 0, 0.018, grp);
+
+      // Crisp Label Plate (above for Switch ports, below for Patch Panel jacks)
+      const lblTex = this._makeTex(256, 112, (g, w, h) => {
+        g.fillStyle = '#090f1d'; g.fillRect(0, 0, w, h);
+        g.strokeStyle = accentCol; g.lineWidth = 6; g.strokeRect(4, 4, w - 8, h - 8);
+        g.fillStyle = '#ffffff'; g.font = 'bold 42px monospace';
+        g.textAlign = 'center';
+        g.fillText(title, w / 2, 52);
+        g.fillStyle = accentCol; g.font = 'bold 30px monospace';
+        g.fillText(sub, w / 2, 92);
+      });
+      this._put(
+        new THREE.PlaneGeometry(0.155, 0.066),
+        this._bm({ map: lblTex }),
+        0,
+        labelAbove ? 0.074 : -0.074,
+        0.010,
+        grp
+      );
+
+      // Generous invisible touch hitbox slightly proud in +Z for reliable mobile taps
+      const hitMesh = this._put(
+        new THREE.BoxGeometry(0.165, 0.165, 0.08),
+        this._bm({ visible: false }),
+        0,
+        labelAbove ? 0.025 : -0.025,
+        0.04,
+        grp
+      );
+      this._tagHit(hitMesh, hitPayload);
+
+      return {
+        group: grp,
+        anchor: new THREE.Vector3(x, y, 0.024),
+        collarMat,
+        ledMat,
+        selRing,
+        selRingMat
+      };
+    };
+
+    const portXs = [-0.265, -0.088, 0.088, 0.265];
+
+    /* ---- UNIT 1 (Top): Cisco Catalyst Core Switch (y = 0.90) ---- */
+    this._put(new RoundedBoxGeometry(0.75, 0.21, 0.03, 2, 0.005), mFace, 0, 0.92, -0.005, this._rackRoot);
+    ct.topPorts.forEach((tp, ti) => {
+      const ref = buildRJ45Socket({
+        x: portXs[ti],
+        y: 0.88,
+        title: tp.label,
+        sub: tp.vlan,
+        accentCol: tp.color,
+        labelAbove: true,
+        hitPayload: { kind: 'top', idx: ti }
+      });
+      this._topPortRefs.push(ref);
+    });
+
+    /* ---- UNIT 2 (Middle): Cat6A Wall Patch Panel (y = 0.56) ---- */
+    this._put(new RoundedBoxGeometry(0.75, 0.21, 0.03, 2, 0.005), mFace, 0, 0.54, -0.005, this._rackRoot);
+    ct.bottomJacks.forEach((bj, bi) => {
+      const ref = buildRJ45Socket({
+        x: portXs[bi],
+        y: 0.58,
+        title: bj.label,
+        sub: bj.hint,
+        accentCol: '#94a3b8',
+        labelAbove: false,
+        hitPayload: { kind: 'bot', idx: bi }
+      });
+      this._botJackRefs.push(ref);
+    });
+
+    /* ---- Cable Holder Group (for dynamic 3D TubeGeometry Cat6 cables!) ---- */
+    this._cableGroup = new THREE.Group();
+    this._rackRoot.add(this._cableGroup);
+
+    /* ---- UNIT 3 (Lower): Linux UFW Hardware Firewall Panel with 4 Physical 3D Switches ---- */
+    this._put(new RoundedBoxGeometry(0.75, 0.34, 0.032, 2, 0.006), mFace, 0, 0.21, -0.005, this._rackRoot);
+
+    const fwHdrTex = this._makeTex(512, 48, (g, w, h) => {
+      g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#fbbf24'; g.font = 'bold 26px monospace';
+      g.fillText('🛡️ LINUX UFW HARDWARE FIREWALL · TAP TOGGLE', 14, 33);
+    });
+    this._put(new THREE.PlaneGeometry(0.72, 0.06), this._bm({ map: fwHdrTex }), 0, 0.345, 0.013, this._rackRoot);
+
+    const mChrome = this._m({ color: '#cbd5e1', roughness: 0.22, metalness: 0.88 });
+    const mSwitchHousing = this._m({ color: '#090d16', roughness: 0.5, metalness: 0.4 });
+
+    ct.firewallRules.forEach((rule, fi) => {
+      const sx = portXs[fi];
+      const sy = 0.19;
+      const sg = new THREE.Group();
+      sg.position.set(sx, sy, 0.014);
+      this._rackRoot.add(sg);
+
+      // Switch bezel + metal toggle pivot
+      this._put(new RoundedBoxGeometry(0.088, 0.105, 0.022, 2, 0.005), mSwitchHousing, 0, 0, 0, sg);
+      this._put(new THREE.CylinderGeometry(0.016, 0.019, 0.018, 12), mChrome, 0, 0, 0.012, sg, [Math.PI / 2, 0, 0]);
+
+      const leverPivot = new THREE.Group();
+      leverPivot.position.set(0, 0, 0.014);
+      sg.add(leverPivot);
+      const leverTipMat = this._m({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 0.35, roughness: 0.3 });
+      this._put(new THREE.CylinderGeometry(0.007, 0.009, 0.055, 10), mChrome, 0, 0, 0.026, leverPivot, [Math.PI / 2, 0, 0]);
+      this._put(new THREE.SphereGeometry(0.016, 12, 10), leverTipMat, 0, 0, 0.056, leverPivot);
+
+      const ledMat = this._m({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 1.5 });
+      this._put(new THREE.SphereGeometry(0.011, 10, 8), ledMat, 0, 0.068, 0.012, sg);
+
+      // High-contrast label under each physical switch
+      const swTex = this._makeTex(256, 112, (g, w, h) => {
+        const isDanger = !rule.required;
+        g.fillStyle = '#090f1d'; g.fillRect(0, 0, w, h);
+        g.strokeStyle = isDanger ? '#f87171' : '#38bdf8';
+        g.lineWidth = 5; g.strokeRect(4, 4, w - 8, h - 8);
+        g.fillStyle = '#ffffff'; g.font = 'bold 42px monospace'; g.textAlign = 'center';
+        g.fillText(`:${rule.port}`, w / 2, 50);
+        g.fillStyle = isDanger ? '#fca5a5' : '#93c5fd';
+        g.font = 'bold 30px monospace';
+        g.fillText(rule.name, w / 2, 92);
+      });
+      this._put(new THREE.PlaneGeometry(0.155, 0.068), this._bm({ map: swTex }), 0, -0.095, 0.006, sg);
+
+      // Generous mobile hitbox
+      const hitMesh = this._put(
+        new THREE.BoxGeometry(0.16, 0.21, 0.11),
+        this._bm({ visible: false }),
+        0, -0.02, 0.04, sg
+      );
+      this._tagHit(hitMesh, { kind: 'fw', port: rule.port });
+
+      this._fwSwitchRefs.push({
+        port: rule.port,
+        leverPivot,
+        leverTipMat,
+        ledMat
+      });
+    });
+  }
+
+  _buildConsoleTerminal() {
+    // Angled 3D Rack-Side Diagnostic Terminal + Physical 3D Green PING Pushbutton!
+    const con = new THREE.Group();
+    con.position.set(0.56, 0.0, 0.04);
+    con.rotation.y = -0.32;
+    this._scene.add(con);
+
+    const mBody = this._m({ color: '#111827', roughness: 0.44, metalness: 0.58 });
+    const mTrim = this._m({ color: '#334155', roughness: 0.35, metalness: 0.7 });
+
+    // Pedestal stand + monitor chassis
+    this._put(new RoundedBoxGeometry(0.46, 0.04, 0.30, 2, 0.008), mBody, 0, 0.02, 0, con);
+    this._put(new THREE.BoxGeometry(0.10, 0.44, 0.06), mTrim, 0, 0.24, -0.05, con);
+    this._put(new RoundedBoxGeometry(0.60, 0.42, 0.04, 2, 0.01), mBody, 0, 0.64, -0.02, con);
+
+    this._termCanvas = document.createElement('canvas');
+    this._termCanvas.width = 512;
+    this._termCanvas.height = 340;
+    this._termTex = new THREE.CanvasTexture(this._termCanvas);
+    this._termTex.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(this._termTex);
+
+    this._put(new THREE.PlaneGeometry(0.55, 0.365), this._bm({ map: this._termTex }), 0, 0.64, 0.003, con);
+
+    // Physical 3D Industrial "PING & VERIFY" Pushbutton Desk Module directly under the monitor!
+    const btnBase = new THREE.Group();
+    btnBase.position.set(0, 0.25, 0.07);
+    btnBase.rotation.x = 0.26;
+    con.add(btnBase);
+
+    this._put(new RoundedBoxGeometry(0.44, 0.14, 0.14, 2, 0.012), mBody, 0, 0, 0, btnBase);
+    this._pingBtnMat = this._m({
+      color: '#22c55e',
+      emissive: '#16a34a',
+      emissiveIntensity: 1.15,
+      roughness: 0.28
+    });
+    this._pingCap = this._put(
+      new RoundedBoxGeometry(0.32, 0.07, 0.05, 2, 0.012),
+      this._pingBtnMat,
+      0, 0.01, 0.062, btnBase
+    );
+
+    const btnTxtTex = this._makeTex(256, 64, (g, w, h) => {
+      g.fillStyle = '#052e16'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#86efac'; g.font = 'bold 30px monospace';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('▶ PING / VERIFY', w / 2, h / 2 + 2);
+    });
+    this._put(new THREE.PlaneGeometry(0.28, 0.055), this._bm({ map: btnTxtTex }), 0, 0.01, 0.089, btnBase);
+
+    const btnHit = this._put(
+      new THREE.BoxGeometry(0.42, 0.16, 0.14),
+      this._bm({ visible: false }),
+      0, 0.01, 0.07, btnBase
+    );
+    this._tagHit(btnHit, { kind: 'verify' });
+  }
+
+  _clearDynamicCables() {
+    while (this._cableGroup.children.length > 0) {
+      this._cableGroup.remove(this._cableGroup.children[0]);
+    }
+    this._cableDynamicGeos.forEach((g) => g.dispose());
+    this._cableDynamicMats.forEach((m) => m.dispose());
+    this._cableDynamicGeos.length = 0;
+    this._cableDynamicMats.length = 0;
+    this._cablePulses.length = 0;
+  }
+
+  _rebuildCables() {
+    this._clearDynamicCables();
+    const ct = this._contract;
+
+    const addDynGeo = (geo) => { this._cableDynamicGeos.push(geo); return geo; };
+    const addDynMat = (mat) => { this._cableDynamicMats.push(mat); return mat; };
+
+    const plugGeo = addDynGeo(new RoundedBoxGeometry(0.042, 0.032, 0.048, 2, 0.005));
+    const pulseGeo = addDynGeo(new THREE.SphereGeometry(0.012, 8, 6));
+
+    // 1. Draw all plugged 3D Cat6 TubeGeometry cables!
+    Object.entries(this._links).forEach(([tiStr, bi], orderIdx) => {
+      const ti = Number(tiStr);
+      const topRef = this._topPortRefs[ti];
+      const botRef = this._botJackRefs[bi];
+      const tp = ct.topPorts[ti];
+      if (!topRef || !botRef || !tp) return;
+
+      const p0 = topRef.anchor.clone();
+      const p3 = botRef.anchor.clone();
+
+      // Natural outward 3D drape + slight depth layering per cable so crossing cables never collide!
+      const bulgeZ = 0.145 + orderIdx * 0.026 + Math.abs(ti - bi) * 0.018;
+      const p1 = new THREE.Vector3(p0.x, p0.y - 0.08, p0.z + bulgeZ);
+      const p2 = new THREE.Vector3(p3.x, p3.y + 0.07, p3.z + bulgeZ);
+
+      const curve = new THREE.CubicBezierCurve3(p0, p1, p2, p3);
+      const tubeGeo = addDynGeo(new THREE.TubeGeometry(curve, 22, 0.0115, 8, false));
+      const cableMat = addDynMat(
+        new THREE.MeshStandardMaterial({
+          color: tp.color,
+          emissive: tp.color,
+          emissiveIntensity: 0.16,
+          roughness: 0.42,
+          metalness: 0.12
+        })
+      );
+      this._cableGroup.add(new THREE.Mesh(tubeGeo, cableMat));
+
+      // Molded 3D RJ45 boot plugs at both ends
+      const plugMat = addDynMat(new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4, metalness: 0.35 }));
+      const plugTop = new THREE.Mesh(plugGeo, plugMat);
+      plugTop.position.set(p0.x, p0.y, p0.z + 0.016);
+      const plugBot = new THREE.Mesh(plugGeo, plugMat);
+      plugBot.position.set(p3.x, p3.y, p3.z + 0.016);
+      this._cableGroup.add(plugTop, plugBot);
+
+      // Animated data packet pulse traveling down the 3D Cat6 cable!
+      const pulseMat = addDynMat(new THREE.MeshBasicMaterial({ color: '#ffffff' }));
+      const pulseDot = new THREE.Mesh(pulseGeo, pulseMat);
+      this._cableGroup.add(pulseDot);
+      this._cablePulses.push({ mesh: pulseDot, curve, phase: orderIdx * 0.27 });
+    });
+
+    // 2. If user currently picked a Top Port, show a dangling loose cable end waiting to be plugged!
+    if (this._selectedTop !== null) {
+      const topRef = this._topPortRefs[this._selectedTop];
+      const tp = ct.topPorts[this._selectedTop];
+      if (topRef && tp) {
+        const p0 = topRef.anchor.clone();
+        const looseCurve = new THREE.CubicBezierCurve3(
+          p0,
+          new THREE.Vector3(p0.x, p0.y - 0.04, p0.z + 0.11),
+          new THREE.Vector3(p0.x, p0.y - 0.12, p0.z + 0.13),
+          new THREE.Vector3(p0.x, p0.y - 0.16, p0.z + 0.08)
+        );
+        const looseGeo = addDynGeo(new THREE.TubeGeometry(looseCurve, 14, 0.0115, 8, false));
+        const looseMat = addDynMat(
+          new THREE.MeshStandardMaterial({
+            color: tp.color,
+            emissive: tp.color,
+            emissiveIntensity: 0.55,
+            roughness: 0.35
+          })
+        );
+        this._cableGroup.add(new THREE.Mesh(looseGeo, looseMat));
+      }
+    }
+  }
+
+  _syncRackStates() {
+    const ct = this._contract;
+    const botToTop = {};
+    Object.entries(this._links).forEach(([ti, bi]) => {
+      botToTop[bi] = Number(ti);
+    });
+
+    // Update Top Switch LEDs & Selection Rings
+    this._topPortRefs.forEach((ref, ti) => {
+      const linked = this._links[ti] !== undefined;
+      const sel = this._selectedTop === ti;
+      ref.selRingMat.opacity = sel ? 0.95 : 0.0;
+      if (linked) {
+        ref.ledMat.color.set('#22c55e');
+        ref.ledMat.emissive.set('#22c55e');
+        ref.ledMat.emissiveIntensity = 1.8;
+      } else if (sel) {
+        ref.ledMat.color.set('#facc15');
+        ref.ledMat.emissive.set('#facc15');
+        ref.ledMat.emissiveIntensity = 1.9;
+      } else {
+        ref.ledMat.color.set('#334155');
+        ref.ledMat.emissive.set('#000000');
+        ref.ledMat.emissiveIntensity = 0;
+      }
+    });
+
+    // Update Bottom Patch Panel LEDs (Green = exact VLAN match, Red = mismatch!)
+    this._botJackRefs.forEach((ref, bi) => {
+      const linkedTi = botToTop[bi];
+      if (linkedTi !== undefined) {
+        const match = ct.topPorts[linkedTi]?.id === ct.bottomJacks[bi]?.targetId;
+        const col = match ? '#22c55e' : '#ef4444';
+        ref.ledMat.color.set(col);
+        ref.ledMat.emissive.set(col);
+        ref.ledMat.emissiveIntensity = 1.9;
+        ref.collarMat.color.set(ct.topPorts[linkedTi].color);
+      } else {
+        ref.ledMat.color.set('#334155');
+        ref.ledMat.emissive.set('#000000');
+        ref.ledMat.emissiveIntensity = 0;
+        ref.collarMat.color.set('#64748b');
+      }
+    });
+
+    // Update 3D Firewall Switch LED colors
+    this._fwSwitchRefs.forEach((sw) => {
+      const allow = Boolean(this._fwState[sw.port]);
+      const col = allow ? '#22c55e' : '#ef4444';
+      sw.ledMat.color.set(col);
+      sw.ledMat.emissive.set(col);
+      sw.leverTipMat.color.set(col);
+      sw.leverTipMat.emissive.set(col);
+    });
+
+    this._rebuildCables();
+  }
+
+  _updateTerminalCanvas() {
+    if (!this._termCanvas || !this._termTex) return;
+    const g = this._termCanvas.getContext('2d');
+    const w = 512, h = 340;
+    const ct = this._contract;
+
+    const bg = this._termMode === 'ok' ? '#041d14' : this._termMode === 'err' ? '#1f080d' : '#081120';
+    const border = this._termMode === 'ok' ? '#22c55e' : this._termMode === 'err' ? '#ef4444' : '#38bdf8';
+
+    g.fillStyle = bg; g.fillRect(0, 0, w, h);
+    g.strokeStyle = border; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16);
+
+    g.fillStyle = border;
+    g.font = 'bold 24px monospace';
+    g.fillText(`TECHNOVA NET-CONSOLE [${ct.code}]`, 22, 46);
+
+    // Live cabling & firewall summary bar
+    const linked = Object.keys(this._links).length;
+    g.fillStyle = '#94a3b8';
+    g.font = 'bold 18px monospace';
+    g.fillText(`PATCH LINKS: ${linked}/4   HOST: ${ct.pingHost}`, 22, 82);
+
+    // Firewall live matrix on screen
+    g.fillStyle = '#cbd5e1';
+    g.font = 'bold 17px monospace';
+    ct.firewallRules.forEach((r, idx) => {
+      const allow = Boolean(this._fwState[r.port]);
+      const rx = 22 + (idx % 2) * 240;
+      const ry = 116 + Math.floor(idx / 2) * 30;
+      g.fillStyle = allow ? '#4ade80' : '#f87171';
+      g.fillText(`${allow ? '[ALLOW]' : '[BLOCK]'} :${r.port} ${r.name}`, rx, ry);
+    });
+
+    // Terminal output lines
+    g.strokeStyle = 'rgba(148,163,184,0.28)';
+    g.lineWidth = 2;
+    g.beginPath(); g.moveTo(20, 168); g.lineTo(w - 20, 168); g.stroke();
+
+    g.font = '18px monospace';
+    this._termLines.slice(0, 5).forEach((line, i) => {
+      g.fillStyle =
+        this._termMode === 'ok' ? '#86efac' :
+        this._termMode === 'err' && line.startsWith('!') ? '#fca5a5' :
+        '#e2e8f0';
+      g.fillText(line.slice(0, 44), 22, 202 + i * 28);
+    });
+
+    this._termTex.needsUpdate = true;
+  }
+
+  _setHint(text, mode = '') {
+    const h = this.root.querySelector('#sp3d-hint');
+    if (!h) return;
+    h.textContent = text;
+    h.classList.remove('ok', 'err');
+    if (mode) h.classList.add(mode);
+  }
+
+  _verifyNetwork() {
+    if (this._completed) return;
+    this._pingBtnPress = 1.0;
+
+    const ct = this._contract;
+    const linkedCount = Object.keys(this._links).length;
     if (linkedCount < ct.topPorts.length) {
-      playPatchSfx('fail');
-      termState = 'err';
-      termLines = [
+      this._sfx('fail');
+      this._termMode = 'err';
+      this._termLines = [
         `$ ping -c 2 ${ct.pingHost}`,
-        `! ERROR: Only ${linkedCount}/4 RJ45 cables plugged in.`,
-        `> Connect all 4 Switch ports to matching Patch Panel jacks!`
+        `! ERROR: Only ${linkedCount}/4 Cat6 cables linked.`,
+        `> Tap Switch port -> Tap Patch Jack!`
       ];
-      render();
+      this._setHint(`⚠️ وصّل جميع الكابلات الـ 4 أولاً (${linkedCount}/4 موصولة)`, 'err');
+      this._updateTerminalCanvas();
       return;
     }
 
-    // Check every cable routing match
     const wrongCables = [];
     ct.topPorts.forEach((tp, ti) => {
-      const bi = links[ti];
+      const bi = this._links[ti];
       const bj = ct.bottomJacks[bi];
       if (!bj || bj.targetId !== tp.id) {
-        wrongCables.push(`${tp.label} ≠ ${bj?.label || '?'}`);
+        wrongCables.push(`${tp.label} != ${bj?.label || '?'}`);
       }
     });
 
     if (wrongCables.length > 0) {
-      playPatchSfx('fail');
-      termState = 'err';
-      termLines = [
+      this._sfx('fail');
+      this._termMode = 'err';
+      this._termLines = [
         `$ traceroute ${ct.pingHost}`,
-        `! VLAN MISMATCH: ${wrongCables.slice(0, 2).join(' | ')}`,
-        `> Tap a wrong port to unplug & match the VLAN tag!`
+        `! VLAN MISMATCH: ${wrongCables[0]}`,
+        `> Tap red-LED port to unplug & fix VLAN!`
       ];
-      render();
+      this._setHint('⚠️ في كبل موصول بمنفذ VLAN غلط (لمبته حمراء) — اضغطه لفكّه وتعديله!', 'err');
+      this._updateTerminalCanvas();
       return;
     }
 
-    // Check Firewall rules
-    const badRules = ct.firewallRules.filter((r) => Boolean(fwState[r.port]) !== Boolean(r.required));
-    if (badRules.length > 0) {
-      playPatchSfx('fail');
-      termState = 'err';
-      const first = badRules[0];
-      termLines = [
+    const badRule = ct.firewallRules.find((r) => Boolean(this._fwState[r.port]) !== Boolean(r.required));
+    if (badRule) {
+      this._sfx('fail');
+      this._termMode = 'err';
+      this._termLines = [
         `$ ufw status verbose`,
-        `! SECURITY AUDIT FAILED on Port ${first.port} (${first.name})`,
-        first.required
-          ? `> Port ${first.port} MUST be ALLOWED for service to reach host.`
-          : `> Port ${first.port} is a security vulnerability — BLOCK it!`
+        `! AUDIT FAIL: Port :${badRule.port} (${badRule.name})`,
+        badRule.required ? `> Flip switch :${badRule.port} UP (ALLOW)!` : `> Flip switch :${badRule.port} DOWN (BLOCK)!`
       ];
-      render();
+      this._setHint(
+        badRule.required
+          ? `🛡️ المنفذ :${badRule.port} (${badRule.name}) لازم يكون مفتوح ALLOW!`
+          : `🛡️ المنفذ :${badRule.port} (${badRule.name}) خطر أمني — أغلقه BLOCK!`,
+        'err'
+      );
+      this._updateTerminalCanvas();
       return;
     }
 
     // SUCCESS!
-    completed = true;
-    termState = 'ok';
-    playPatchSfx('success');
+    this._completed = true;
+    this._termMode = 'ok';
+    this._sfx('success');
 
     const daily = getNetDailyState();
     const meta = (gameState.state.meta = gameState.state.meta || {});
@@ -577,9 +1029,8 @@ export function openServerPatchModal({ onComplete = () => {}, onClose = () => {}
 
     const c = ausbildungSystem.ensure();
     const p = gameState.state.player;
-    const paidAvailable = daily.count < daily.maxPaid;
 
-    if (paidAvailable) {
+    if (daily.count < daily.maxPaid) {
       meta.netBenchCount = (Number(meta.netBenchCount) || 0) + 1;
       const bonusMult = ausbildungSystem.hasUpgrade('thinkpad') ? 1.15 : 1.0;
       const earnedPay = Math.round(ct.pay * bonusMult);
@@ -589,7 +1040,7 @@ export function openServerPatchModal({ onComplete = () => {}, onClose = () => {}
       c.xp += earnedXp;
       c.trust = Math.min(100, c.trust + ct.trust);
       meta.ausbildungXp = c.xp;
-      ausbildungSystem.addTransaction(`🌐 عقد شبكة ${ct.code}`, earnedPay);
+      ausbildungSystem.addTransaction(`🌐 شبكة وسيرفر (${ct.code})`, earnedPay);
 
       if (p.needs) {
         p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 10);
@@ -598,1272 +1049,260 @@ export function openServerPatchModal({ onComplete = () => {}, onClose = () => {}
       }
       timeSystem.advanceMinutes(35);
 
-      termLines = [
+      this._termLines = [
         `$ ping -c 3 ${ct.pingHost}`,
-        `64 bytes from ${ct.pingHost}: icmp_seq=1 ttl=64 time=9.4 ms`,
-        `✓ 0% packet loss · UFW ACTIVE · Earned +${earnedPay} € & +${earnedXp} XP!`
+        `64 bytes: icmp_seq=1 ttl=64 time=8.2 ms`,
+        `✓ 0% packet loss · UFW ACTIVE`,
+        `✓ REWARD: +${earnedPay} EUR · +${earnedXp} XP!`
       ];
-      eventBus.emit('ui:toast', `🌐 عقد ${ct.code} ناجح! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
+      this._setHint(`✅ عقد ${ct.code} ناجح! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`, 'ok');
+      eventBus.emit('ui:toast', `🌐 عقد شبكة (${ct.code}) ناجح! +${earnedPay} € · +${earnedXp} XP`);
     } else {
       c.xp += 10;
       meta.ausbildungXp = c.xp;
-      termLines = [
+      this._termLines = [
         `$ ping -c 3 ${ct.pingHost}`,
-        `✓ 0% packet loss · UFW ACTIVE · Lab Practice (+10 XP)`
+        `✓ 0% packet loss · UFW ACTIVE`,
+        `✓ LAB PRACTICE COMPLETE (+10 XP)`
       ];
-      eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
+      this._setHint('✅ فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!', 'ok');
+      eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP)');
     }
 
+    this.root.querySelector('#sp3d-actions')?.classList.add('show');
+    this._updateTerminalCanvas();
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
-    onComplete({ contract: ct });
-    render();
-  };
-
-  const renderCablesSvg = (ct) => {
-    const paths = [];
-    Object.entries(links).forEach(([tiStr, bi]) => {
-      const ti = Number(tiStr);
-      const tp = ct.topPorts[ti];
-      const bj = ct.bottomJacks[bi];
-      if (!tp || !bj) return;
-      const x1 = 50 + ti * 100;
-      const x2 = 50 + bi * 100;
-      const col = tp.color || '#38bdf8';
-      const d = `M ${x1} 2 C ${x1} 48, ${x2} 34, ${x2} 80`;
-
-      paths.push(`
-        <path d="${d}" fill="none" stroke="rgba(0,0,0,0.55)" stroke-width="8" stroke-linecap="round"/>
-        <path d="${d}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round"/>
-        <path d="${d}" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.8" class="spb-pulse-line"/>
-        <circle cx="${x1}" cy="3" r="4.5" fill="${col}" stroke="#0f172a" stroke-width="1.5"/>
-        <circle cx="${x2}" cy="79" r="4.5" fill="${col}" stroke="#0f172a" stroke-width="1.5"/>
-      `);
-    });
-    return `<svg class="spb-cable-svg" viewBox="0 0 400 82" preserveAspectRatio="none">${paths.join('')}</svg>`;
-  };
-
-  const render = () => {
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    const daily = getNetDailyState();
-    const linkedBottomToTop = {};
-    Object.entries(links).forEach(([ti, bi]) => {
-      linkedBottomToTop[bi] = Number(ti);
-    });
-
-    shell.innerHTML = `
-      <div class="spb-head">
-        <div>
-          <strong style="font-size:0.88rem; color:#38bdf8;">🌐 معمل الشبكات والسيرفرات (Patch Panel & Firewall)</strong>
-          <span style="font-size:0.69rem; color:#94a3b8; margin-right:8px;">عقود اليوم: ${daily.count}/${daily.maxPaid} · منجز: ${daily.totalDone}</span>
-        </div>
-        <button type="button" class="spb-close" id="spb-close">✕</button>
-      </div>
-
-      <div class="spb-contracts">
-        ${NETWORK_CONTRACTS.map((c, i) => {
-          const locked = daily.totalDone < c.minDone;
-          return `
-            <button type="button" class="spb-ct-btn ${i === contractIdx ? 'active' : ''}" data-ct="${i}" ${locked ? 'disabled' : ''}>
-              ${locked ? '🔒' : '⚡'} ${c.code} (${c.tierAr} · +${c.pay}€)
-            </button>
-          `;
-        }).join('')}
-      </div>
-
-      <div class="spb-main">
-        <!-- LEFT: 19" Switch + SVG Patch Cables + Wall Patch Panel -->
-        <div class="spb-rack">
-          <div style="font-size:0.74rem; color:#e2e8f0; background:rgba(2,132,199,0.16); border:1px solid rgba(56,189,248,0.32); border-radius:8px; padding:6px 9px; margin-bottom:8px; line-height:1.4;">
-            <strong style="color:#7dd3fc;">${ct.client}:</strong> ${ct.briefAr}
-          </div>
-
-          <div class="spb-unit">
-            <div class="spb-unit-lbl">
-              <span>CISCO CATALYST 24P · CORE SWITCH [1U]</span>
-              <span style="color:#4ade80;">● PWR OK</span>
-            </div>
-            <div class="spb-ports-row">
-              ${ct.topPorts
-                .map((tp, ti) => {
-                  const isSel = selectedTopIdx === ti;
-                  const isLinked = links[ti] !== undefined;
-                  return `
-                    <button type="button" class="spb-port ${isSel ? 'selected' : ''} ${isLinked ? 'linked' : ''}"
-                      data-top="${ti}" style="--pcol:${tp.color};">
-                      <span class="spb-led ${isLinked ? 'on' : ''}"></span>
-                      <div style="font-size:0.66rem; font-weight:900; color:${tp.color};">${tp.label}</div>
-                      <div style="font-size:0.59rem; color:#94a3b8;">${tp.vlan}</div>
-                      <div class="spb-rj45"></div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
-
-          <div class="spb-cable-bay">
-            ${renderCablesSvg(ct)}
-          </div>
-
-          <div class="spb-unit">
-            <div class="spb-unit-lbl">
-              <span>CAT6A PATCH PANEL · RACK JACKS [1U]</span>
-              <span>TAP PORT → TAP JACK</span>
-            </div>
-            <div class="spb-ports-row">
-              ${ct.bottomJacks
-                .map((bj, bi) => {
-                  const linkedTi = linkedBottomToTop[bi];
-                  const isLinked = linkedTi !== undefined;
-                  const cableCol = isLinked ? ct.topPorts[linkedTi].color : '#64748b';
-                  const isMatch = isLinked && ct.topPorts[linkedTi].id === bj.targetId;
-                  return `
-                    <button type="button" class="spb-port ${isLinked ? 'linked' : ''}"
-                      data-bot="${bi}" style="--pcol:${cableCol};">
-                      <span class="spb-led ${isLinked ? (isMatch ? 'on' : 'err') : ''}"></span>
-                      <div class="spb-rj45" style="margin:0 auto 3px;"></div>
-                      <div style="font-size:0.64rem; font-weight:900;">${bj.label}</div>
-                      <div style="font-size:0.58rem; color:#94a3b8;">${bj.hint}</div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
-        </div>
-
-        <!-- RIGHT: UFW Firewall Rules & Live Ping Terminal -->
-        <div class="spb-side">
-          <div class="spb-fw-box">
-            <div style="font-size:0.75rem; font-weight:900; color:#fbbf24; margin-bottom:5px;">
-              🛡️ جدار الحماية (Linux UFW Firewall)
-            </div>
-            ${ct.firewallRules
-              .map((r) => {
-                const allowed = Boolean(fwState[r.port]);
-                return `
-                  <div class="spb-fw-row">
-                    <div>
-                      <strong style="color:#f8fafc; direction:ltr; display:inline-block;">:${r.port}</strong>
-                      <span style="color:#cbd5e1; margin-right:4px;">${r.name}</span>
-                    </div>
-                    <button type="button" class="spb-fw-toggle ${allowed ? 'allow' : 'block'}" data-fw="${r.port}">
-                      ${allowed ? '✓ ALLOW' : '✕ BLOCK'}
-                    </button>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-
-          <div class="spb-term ${termState === 'ok' ? 'ok' : termState === 'err' ? 'err' : ''}">
-            ${termLines.map((l) => `<div>${l}</div>`).join('')}
-          </div>
-
-          ${
-            completed
-              ? `<button type="button" class="spb-run-btn done" id="spb-done">✅ تسليم العقد بنجاح (إغلاق)</button>`
-              : `<button type="button" class="spb-run-btn" id="spb-verify">▶ تشغيل فحص الشبكة (Ping & Verify)</button>`
-          }
-        </div>
-      </div>
-    `;
-
-    shell.querySelector('#spb-close')?.addEventListener('click', finishClose);
-    shell.querySelector('#spb-done')?.addEventListener('click', finishClose);
-
-    shell.querySelectorAll('[data-ct]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        playPatchSfx('pick');
-        loadContract(Number(btn.dataset.ct));
-        render();
-      });
-    });
-
-    shell.querySelectorAll('[data-top]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const ti = Number(btn.dataset.top);
-        if (links[ti] !== undefined) {
-          delete links[ti];
-          selectedTopIdx = ti;
-          playPatchSfx('unplug');
-        } else {
-          selectedTopIdx = selectedTopIdx === ti ? null : ti;
-          playPatchSfx('pick');
-        }
-        render();
-      });
-    });
-
-    shell.querySelectorAll('[data-bot]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const bi = Number(btn.dataset.bot);
-        const existingTop = linkedBottomToTop[bi];
-
-        if (selectedTopIdx !== null) {
-          // Disconnect any cable currently occupying this bottom jack
-          if (existingTop !== undefined) delete links[existingTop];
-          links[selectedTopIdx] = bi;
-          selectedTopIdx = null;
-          playPatchSfx('plug');
-          render();
-        } else if (existingTop !== undefined) {
-          delete links[existingTop];
-          playPatchSfx('unplug');
-          render();
-        }
-      });
-    });
-
-    shell.querySelectorAll('[data-fw]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const port = btn.dataset.fw;
-        fwState[port] = !fwState[port];
-        playPatchSfx('toggle');
-        render();
-      });
-    });
-
-    shell.querySelector('#spb-verify')?.addEventListener('click', () => {
-      if (!completed) verifyAndFinish();
-    });
-  };
-
-  render();
-}
-
-export function attachServerPatchHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene || (preset !== 'interior' && preset !== 'office')) {
-    return { dispose() {} };
   }
 
-  injectPatchStyles();
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+  _handleHit(hit) {
+    if (!hit) return;
 
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'spb-launch-btn';
-  btn.dir = 'rtl';
-  btn.textContent = '🌐 شبكة وسيرفر';
-
-  if (preset === 'interior') {
-    btn.style.left = '234px';
-    btn.style.top = '158px';
-  } else {
-    // Sits cleanly right above CameraFeel buttons in TechNova / Berufsschule
-    btn.style.left = '146px';
-    btn.style.bottom = 'calc(64px + env(safe-area-inset-bottom, 0px))';
-  }
-
-  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openServerPatchModal();
-  });
-  hostParent.appendChild(btn);
-
-  return {
-    dispose() {
-      closeServerPatchModal();
-      btn.remove();
+    if (hit.kind === 'verify') {
+      this._verifyNetwork();
+      return;
     }
-  };
-}
 
-==========================================
-=== FILE: src/systems/SettingsSystem.js ===
-==========================================
-import { Preferences } from '@capacitor/preferences';
-import { eventBus } from '../core/EventBus.js';
+    if (this._completed) return;
 
-const SETTINGS_KEY = 'mein_weg_settings_v1';
-
-export const DEFAULT_SETTINGS = {
-  language: 'de', // 'de' | 'ar' | 'en'
-  graphicsQuality: 'medium', // 'low' | 'medium' | 'high'
-  showFps: false,
-  masterVolume: 0.8,
-  musicVolume: 0.6,
-  sfxVolume: 0.8,
-  vibration: true
-};
-
-class SettingsSystem {
-  constructor() {
-    this._settings = { ...DEFAULT_SETTINGS };
-  }
-
-  get all() {
-    return { ...this._settings };
-  }
-
-  get settings() {
-    return this._settings;
-  }
-
-  get(key) {
-    return this._settings[key];
-  }
-
-  async load() {
-    try {
-      let raw = null;
-      try {
-        const res = await Preferences.get({ key: SETTINGS_KEY });
-        raw = res?.value || null;
-      } catch {
-        raw = localStorage.getItem(SETTINGS_KEY);
+    if (hit.kind === 'top') {
+      const ti = hit.idx;
+      if (this._links[ti] !== undefined) {
+        delete this._links[ti];
+        this._selectedTop = ti;
+        this._sfx('unplug');
+      } else {
+        this._selectedTop = this._selectedTop === ti ? null : ti;
+        this._sfx('pick');
       }
-
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        this._settings = { ...DEFAULT_SETTINGS, ...parsed };
+      this._syncRackStates();
+      this._updateTerminalCanvas();
+      if (this._selectedTop !== null) {
+        const tp = this._contract.topPorts[this._selectedTop];
+        this._setHint(`🔌 اختر مخرج الـ Patch Panel المطابق لـ ${tp.label} (${tp.vlan})`);
       }
-    } catch (err) {
-      console.warn('[SettingsSystem] Failed to load settings, using defaults:', err);
-      this._settings = { ...DEFAULT_SETTINGS };
-    }
+    } else if (hit.kind === 'bot') {
+      const bi = hit.idx;
+      const existingTop = Object.keys(this._links).find((k) => this._links[k] === bi);
 
-    eventBus.emit('settings:changed', this.all);
-    return this.all;
-  }
-
-  async set(key, value) {
-    if (!(key in DEFAULT_SETTINGS)) return;
-    this._settings[key] = value;
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-
-  async update(partial) {
-    this._settings = { ...this._settings, ...partial };
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-
-  async save() {
-    const raw = JSON.stringify(this._settings);
-    try {
-      await Preferences.set({ key: SETTINGS_KEY, value: raw });
-    } catch {
-      // Fallback for web browser
-    }
-    try {
-      localStorage.setItem(SETTINGS_KEY, raw);
-    } catch {
-      // Ignore storage quota errors
+      if (this._selectedTop !== null) {
+        if (existingTop !== undefined) delete this._links[existingTop];
+        this._links[this._selectedTop] = bi;
+        this._selectedTop = null;
+        this._sfx('plug');
+        this._setHint(this._contract.briefAr);
+      } else if (existingTop !== undefined) {
+        delete this._links[existingTop];
+        this._sfx('unplug');
+      }
+      this._syncRackStates();
+      this._updateTerminalCanvas();
+    } else if (hit.kind === 'fw') {
+      this._fwState[hit.port] = !this._fwState[hit.port];
+      this._sfx('switch');
+      this._syncRackStates();
+      this._updateTerminalCanvas();
     }
   }
 
-  async reset() {
-    this._settings = { ...DEFAULT_SETTINGS };
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-}
+  _bindEvents() {
+    const dom = this._renderer.domElement;
+    let pointerDown = false;
+    let downX = 0, downY = 0, lastX = 0, lastY = 0;
+    let moved = false;
+    let zoomed = false;
 
-export const settingsSystem = new SettingsSystem();
+    const onDown = (e) => {
+      pointerDown = true;
+      moved = false;
+      downX = lastX = e.clientX;
+      downY = lastY = e.clientY;
+    };
 
-==========================================
-=== FILE: src/systems/SimulatorCameraFeel.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * SimulatorCameraFeel.js
- * AAA First-Person Simulator Camera Physics & Controls (Zero edits to scenes):
- *  - Velocity-driven camera banking / strafe roll (critically damped spring)
- *  - Subtle yaw-turn roll + organic micro-breathing sway when idle
- *  - Dynamic motion FOV boost + smooth Inspect Telephoto Zoom (🔍 button / Z)
- *  - One-tap Cinema / Clean HUD toggle (👁️) for pure simulator immersion
- * ============================================================================ */
-
-const _pos = new THREE.Vector3();
-const _prevPos = new THREE.Vector3();
-const _vel = new THREE.Vector3();
-const _forward = new THREE.Vector3();
-const _right = new THREE.Vector3();
-const _up = new THREE.Vector3(0, 1, 0);
-
-function injectCameraFeelStyles() {
-  if (document.getElementById('azubi-camfeel-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-camfeel-styles';
-  s.textContent = `
-    .cf-dock {
-      position: fixed;
-      z-index: 44;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      pointer-events: none;
-    }
-    .cf-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 11px;
-      border: 1px solid rgba(148, 163, 184, 0.36);
-      background: rgba(15, 23, 42, 0.74);
-      backdrop-filter: blur(8px);
-      color: #f8fafc;
-      font-size: 0.92rem;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-    }
-    .cf-btn:active { transform: scale(0.92); }
-    .cf-btn.active {
-      background: rgba(2, 132, 199, 0.85);
-      border-color: #7dd3fc;
-      box-shadow: 0 0 14px rgba(56, 189, 248, 0.55);
-    }
-
-    /* Subtle telephoto ring overlay when Inspect Zoom is active */
-    .cf-zoom-veil {
-      position: fixed;
-      inset: 0;
-      z-index: 3;
-      pointer-events: none;
-      opacity: 0;
-      background: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0) 46%, rgba(2, 6, 23, 0.48) 100%);
-      transition: opacity 0.2s ease;
-    }
-    .cf-zoom-veil.on { opacity: 1; }
-
-    /* Clean HUD Cinema Mode — keeps crosshair, joystick & interact button usable */
-    body.azubi-clean-hud #azubi-routine-box,
-    body.azubi-clean-hud #azubi-phone-btn,
-    body.azubi-clean-hud .wi-hud-top,
-    body.azubi-clean-hud .ed-hud-top,
-    body.azubi-clean-hud .gs-hud-top {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-      transition: opacity 0.2s ease;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  injectCameraFeelStyles();
-
-  let disposed = false;
-  let camera = null;
-  let baseFov = null;
-  let hasPrev = false;
-  let prevYaw = 0;
-
-  // Smoothed physics states
-  let curRoll = 0;
-  let curFov = 64;
-  let zoomActive = false;
-  let cleanHud = false;
-  let elapsed = 0;
-  let lastNow = performance.now();
-  let rafId = null;
-
-  const findCamera = () => {
-    if (camera) return camera;
-    scene.traverse((obj) => {
-      if (!camera && obj && obj.isCamera && obj.isPerspectiveCamera) {
-        camera = obj;
+    const onMove = (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
+      if (moved) {
+        this._targetYaw = THREE.MathUtils.clamp(this._targetYaw - dx * 0.0055, -0.58, 0.65);
+        this._targetPitch = THREE.MathUtils.clamp(this._targetPitch + dy * 0.0045, -0.18, 0.42);
       }
-    });
-    if (camera && baseFov === null) {
-      baseFov = Number(camera.fov) || 64;
-      curFov = baseFov;
-    }
-    return camera;
-  };
+    };
 
-  // Mount unobtrusive simulator utility buttons (Inspect Zoom + Clean HUD)
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const dock = document.createElement('div');
-  dock.className = 'cf-dock';
-  dock.id = `cf-dock-${preset}`;
+    const onUp = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      if (moved) return;
 
-  if (preset === 'interior') {
-    // Sits cleanly right beneath the top-left Phone button in Apartment
-    dock.style.left = '14px';
-    dock.style.top = '116px';
-  } else {
-    // Sits neatly beside the left joystick with zero overlap
-    dock.style.left = '146px';
-    dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
-  }
+      const rect = dom.getBoundingClientRect();
+      this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this._raycaster.setFromCamera(this._ndc, this._camera);
 
-  const zoomBtn = document.createElement('button');
-  zoomBtn.type = 'button';
-  zoomBtn.className = 'cf-btn';
-  zoomBtn.title = 'تركيز / زوم (Z)';
-  zoomBtn.textContent = '🔍';
-
-  const hudBtn = document.createElement('button');
-  hudBtn.type = 'button';
-  hudBtn.className = 'cf-btn';
-  hudBtn.title = 'إخفاء/إظهار الواجهة';
-  hudBtn.textContent = '👁️';
-
-  dock.append(zoomBtn, hudBtn);
-  hostParent.appendChild(dock);
-
-  const zoomVeil = document.createElement('div');
-  zoomVeil.className = 'cf-zoom-veil';
-  hostParent.appendChild(zoomVeil);
-
-  const setZoom = (on) => {
-    zoomActive = Boolean(on);
-    zoomBtn.classList.toggle('active', zoomActive);
-    zoomVeil.classList.toggle('on', zoomActive);
-  };
-
-  const setCleanHud = (on) => {
-    cleanHud = Boolean(on);
-    hudBtn.classList.toggle('active', cleanHud);
-    document.body.classList.toggle('azubi-clean-hud', cleanHud);
-  };
-
-  const stopProp = (e) => e.stopPropagation();
-  zoomBtn.addEventListener('pointerdown', stopProp);
-  hudBtn.addEventListener('pointerdown', stopProp);
-
-  zoomBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setZoom(!zoomActive);
-  });
-
-  hudBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setCleanHud(!cleanHud);
-  });
-
-  const onKeyDown = (e) => {
-    if (e.code === 'KeyZ' && !e.repeat) setZoom(true);
-  };
-  const onKeyUp = (e) => {
-    if (e.code === 'KeyZ') setZoom(false);
-  };
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-
-    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
-    lastNow = now;
-    elapsed += dt;
-
-    const cam = findCamera();
-    if (!cam) return;
-
-    cam.getWorldPosition(_pos);
-    cam.getWorldDirection(_forward);
-
-    // Compute planar right vector & current heading
-    _right.crossVectors(_forward, _up);
-    if (_right.lengthSq() > 0.0001) _right.normalize();
-    const curYaw = Math.atan2(_forward.x, -_forward.z);
-
-    let lateralSpeed = 0;
-    let forwardSpeed = 0;
-    let yawRate = 0;
-
-    if (hasPrev) {
-      _vel.subVectors(_pos, _prevPos).divideScalar(dt);
-      // Ignore teleports / scene transitions (>12 m/s)
-      const planarSpeed = Math.hypot(_vel.x, _vel.z);
-      if (planarSpeed < 12) {
-        lateralSpeed = _vel.x * _right.x + _vel.z * _right.z;
-        forwardSpeed = _vel.x * _forward.x + _vel.z * _forward.z;
+      const hits = this._raycaster.intersectObjects(this._interactables, false);
+      if (hits.length > 0) {
+        this._handleHit(hits[0].object?.userData?.hit);
       }
+    };
 
-      const dyaw = Math.atan2(Math.sin(curYaw - prevYaw), Math.cos(curYaw - prevYaw));
-      if (Math.abs(dyaw) < 0.7) {
-        yawRate = dyaw / dt;
-      }
-    }
+    dom.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
 
-    _prevPos.copy(_pos);
-    prevYaw = curYaw;
-    hasPrev = true;
+    const onCamToggle = () => {
+      zoomed = !zoomed;
+      this._targetDist = zoomed ? 1.18 : 1.68;
+      this._targetLookAt.set(zoomed ? -0.16 : 0.11, zoomed ? 0.56 : 0.56, 0.0);
+      const btn = this.root.querySelector('#sp3d-cam');
+      if (btn) btn.textContent = zoomed ? '🔭 إبعاد' : '🔍 تقريب';
+    };
 
-    // 1. Weighty strafe & turn camera roll (clamped to subtle realistic ±0.032 rad ≈ ±1.8°)
-    const strafeRoll = THREE.MathUtils.clamp(-lateralSpeed * 0.0095, -0.024, 0.024);
-    const turnRoll = THREE.MathUtils.clamp(-yawRate * 0.0042, -0.014, 0.014);
-    const idleBreathRoll = Math.sin(elapsed * 1.45) * 0.0022;
-    const targetRoll = (zoomActive ? 0.25 : 1.0) * (strafeRoll + turnRoll + idleBreathRoll);
+    const onExit = () => this.destroy();
+    const onNext = () => {
+      const daily = getNetDailyState();
+      const unlockedCount = Math.max(1, NETWORK_CONTRACTS.filter((c) => daily.totalDone >= c.minDone).length);
+      const nextIdx = (this._contractIdx + 1) % unlockedCount;
+      const cb = this.onClose;
+      this.destroy();
+      openServerPatch3D({ contractIdx: nextIdx, onClose: cb });
+    };
 
-    const rollSmooth = 1 - Math.exp(-10 * dt);
-    curRoll = THREE.MathUtils.lerp(curRoll, targetRoll, rollSmooth);
-    cam.rotation.z = curRoll;
+    const onResize = () => {
+      if (!this._renderer || !this._camera) return;
+      const w = Math.max(window.innerWidth, 320);
+      const h = Math.max(window.innerHeight, 240);
+      this._camera.aspect = w / h;
+      this._camera.updateProjectionMatrix();
+      this._renderer.setSize(w, h);
+    };
 
-    // 2. Dynamic FOV: crisp inspect zoom (40°) OR subtle speed expansion while walking forward
-    const moveFovBoost = !zoomActive && forwardSpeed > 0.4
-      ? Math.min(3.4, forwardSpeed * 0.95)
-      : 0;
-    const targetFov = zoomActive ? Math.max(36, baseFov - 24) : baseFov + moveFovBoost;
-    const fovSmooth = 1 - Math.exp(-11 * dt);
-    const nextFov = THREE.MathUtils.lerp(curFov, targetFov, fovSmooth);
+    this.root.querySelector('#sp3d-cam')?.addEventListener('click', onCamToggle);
+    this.root.querySelector('#sp3d-exit')?.addEventListener('click', onExit);
+    this.root.querySelector('#sp3d-done-exit')?.addEventListener('click', onExit);
+    this.root.querySelector('#sp3d-next')?.addEventListener('click', onNext);
+    window.addEventListener('resize', onResize);
 
-    if (Math.abs(nextFov - curFov) > 0.015) {
-      curFov = nextFov;
-      cam.fov = curFov;
-      cam.updateProjectionMatrix();
-    }
-  };
-
-  findCamera();
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    setZoom,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      if (cleanHud) document.body.classList.remove('azubi-clean-hud');
-      dock.remove();
-      zoomVeil.remove();
-
-      if (camera) {
-        camera.rotation.z = 0;
-        if (baseFov !== null && Math.abs(camera.fov - baseFov) > 0.05) {
-          camera.fov = baseFov;
-          camera.updateProjectionMatrix();
-        }
-      }
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/SimulatorCleanHUD.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { isUIBlocking, ensureGlobalUILayers } from '../core/SceneRegistry.js';
-
-const NEEDS_SPEC = [
-  { key: 'hunger',  icon: '🍔', label: 'الجوع',   invert: false },
-  { key: 'energy',  icon: '⚡', label: 'الطاقة',  invert: false },
-  { key: 'hygiene', icon: '🧼', label: 'النظافة', invert: false },
-  { key: 'stress',  icon: '🧠', label: 'التوتر',  invert: true  },
-  { key: 'focus',   icon: '🎯', label: 'التركيز', invert: false }
-];
-
-const RING_R = 16;
-const RING_CIRC = 2 * Math.PI * RING_R;
-
-function injectCleanHudStyles() {
-  if (document.getElementById('azubi-cleanhud-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-cleanhud-styles';
-  s.textContent = `
-    .sch-legacy-hidden {
-      display: none !important;
-      pointer-events: none !important;
-    }
-
-    .sch-dock {
-      position: fixed;
-      left: 50%;
-      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      z-index: 16;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      background: rgba(8, 13, 24, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-      pointer-events: none;
-      user-select: none;
-      -webkit-user-select: none;
-      transition: opacity 0.18s ease, transform 0.18s ease;
-    }
-    .sch-dock.sch-hidden {
-      opacity: 0 !important;
-      visibility: hidden !important;
-      transform: translateX(-50%) translateY(10px);
-    }
-
-    .sch-gauge {
-      position: relative;
-      width: 38px;
-      height: 38px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .sch-gauge svg {
-      width: 38px;
-      height: 38px;
-      transform: rotate(-90deg);
-      overflow: visible;
-    }
-    .sch-track {
-      fill: rgba(15, 23, 42, 0.65);
-      stroke: rgba(148, 163, 184, 0.22);
-      stroke-width: 3.2;
-    }
-    .sch-prog {
-      fill: none;
-      stroke-width: 3.2;
-      stroke-linecap: round;
-      transition: stroke-dashoffset 0.28s ease, stroke 0.25s ease;
-    }
-    .sch-icon {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 0.88rem;
-      line-height: 1;
-      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.65));
-    }
-    .sch-gauge.warn {
-      animation: schPulseWarn 1.1s ease-in-out infinite;
-    }
-    @keyframes schPulseWarn {
-      0%, 100% { transform: scale(1); }
-      50% { transform: scale(1.1); }
-    }
-
-    .sch-reticle-ring {
-      position: fixed;
-      left: 50%;
-      top: 50%;
-      width: 24px;
-      height: 24px;
-      transform: translate(-50%, -50%) scale(0.7);
-      border-radius: 50%;
-      border: 2px solid rgba(56, 189, 248, 0.88);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
-      opacity: 0;
-      pointer-events: none;
-      z-index: 15;
-      transition: opacity 0.14s ease, transform 0.14s ease, border-color 0.14s ease;
-    }
-    .sch-reticle-ring.grab {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1);
-      border-color: #38bdf8;
-    }
-    .sch-reticle-ring.place {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1.12);
-      border-color: #4ade80;
-      box-shadow: 0 0 14px rgba(74, 222, 128, 0.65);
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-  ensureGlobalUILayers();
-  injectCleanHudStyles();
-
-  let disposed = false;
-  const hiddenLegacyNodes = [];
-
-  const reticleRing = document.createElement('div');
-  reticleRing.className = 'sch-reticle-ring';
-  reticleRing.dataset.schOwn = '1';
-  document.body.appendChild(reticleRing);
-
-  const onReticleMode = (mode) => {
-    reticleRing.classList.remove('grab', 'place');
-    if (mode === 'grab') reticleRing.classList.add('grab');
-    else if (mode === 'place') reticleRing.classList.add('place');
-  };
-  const unsubReticle = eventBus.on('reticle:mode', onReticleMode);
-
-  if (preset !== 'interior') {
-    return {
-      dispose() {
-        disposed = true;
-        unsubReticle?.();
-        reticleRing.remove();
-      }
+    this._unbind = () => {
+      dom.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('resize', onResize);
     };
   }
 
-  const dock = document.createElement('div');
-  dock.className = 'sch-dock sch-hidden';
-  dock.dataset.schOwn = '1';
-  dock.dir = 'rtl';
+  _loop() {
+    if (!this._active) return;
+    this._rafId = requestAnimationFrame(() => this._loop());
 
-  const gaugeRefs = {};
-  for (const spec of NEEDS_SPEC) {
-    const g = document.createElement('div');
-    g.className = 'sch-gauge';
-    g.title = spec.label;
-    g.innerHTML = `
-      <svg viewBox="0 0 40 40">
-        <circle class="sch-track" cx="20" cy="20" r="${RING_R}"></circle>
-        <circle class="sch-prog" cx="20" cy="20" r="${RING_R}"
-          stroke-dasharray="${RING_CIRC.toFixed(2)}"
-          stroke-dashoffset="0" stroke="#38bdf8"></circle>
-      </svg>
-      <span class="sch-icon">${spec.icon}</span>
-    `;
-    dock.appendChild(g);
-    gaugeRefs[spec.key] = {
-      wrap: g,
-      prog: g.querySelector('.sch-prog'),
-      invert: spec.invert
-    };
-  }
-  document.body.appendChild(dock);
+    const dt = Math.min(this._clock.getDelta(), 0.05);
+    const t = this._clock.elapsedTime;
 
-  const ownEls = new Set([dock, reticleRing]);
+    // 1. Smooth Camera Orbit
+    const lf = Math.min(1, dt * 8.0);
+    this._yaw += (this._targetYaw - this._yaw) * lf;
+    this._pitch += (this._targetPitch - this._pitch) * lf;
+    this._dist += (this._targetDist - this._dist) * lf;
+    this._lookAt.lerp(this._targetLookAt, lf);
 
-  const hideLegacyNeedsBar = () => {
-    const legacy = document.querySelector('#ui-root .hud-bottom');
-    if (legacy && !legacy.classList.contains('sch-legacy-hidden')) {
-      legacy.classList.add('sch-legacy-hidden');
-      hiddenLegacyNodes.push(legacy);
+    const cx = this._lookAt.x + Math.sin(this._yaw) * Math.cos(this._pitch) * this._dist;
+    const cy = this._lookAt.y + Math.sin(this._pitch) * this._dist;
+    const cz = this._lookAt.z + Math.cos(this._yaw) * Math.cos(this._pitch) * this._dist;
+    this._camera.position.set(cx, cy, cz);
+    this._camera.lookAt(this._lookAt);
+
+    // 2. Smoothly animate 3D Firewall metallic levers (UP = ALLOW, DOWN = BLOCK)
+    for (let i = 0; i < this._fwSwitchRefs.length; i++) {
+      const sw = this._fwSwitchRefs[i];
+      const targetAngle = this._fwState[sw.port] ? -0.46 : 0.46;
+      sw.leverPivot.rotation.x += (targetAngle - sw.leverPivot.rotation.x) * Math.min(1, dt * 16);
     }
-  };
 
-  const syncGauges = () => {
-    if (disposed) return;
-    const needs = gameState.state?.player?.needs || {};
-
-    for (const spec of NEEDS_SPEC) {
-      const ref = gaugeRefs[spec.key];
-      const raw = Number(needs[spec.key]);
-      const val = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : (spec.invert ? 15 : 80);
-
-      const offset = RING_CIRC * (1 - val / 100);
-      ref.prog.style.strokeDashoffset = offset.toFixed(2);
-
-      let strokeCol = '#38bdf8';
-      let isWarn = false;
-      if (spec.invert) {
-        if (val >= 72) { strokeCol = '#ef4444'; isWarn = true; }
-        else if (val >= 45) { strokeCol = '#f59e0b'; }
-        else { strokeCol = '#4ade80'; }
-      } else {
-        if (val <= 24) { strokeCol = '#ef4444'; isWarn = true; }
-        else if (val <= 50) { strokeCol = '#facc15'; }
-        else { strokeCol = '#38bdf8'; }
-      }
-      ref.prog.style.stroke = strokeCol;
-      ref.wrap.classList.toggle('warn', isWarn);
+    // 3. Animate glowing data pulses streaming along every 3D Cat6 cable!
+    for (let i = 0; i < this._cablePulses.length; i++) {
+      const p = this._cablePulses[i];
+      const u = (t * 0.72 + p.phase) % 1.0;
+      p.curve.getPoint(u, p.mesh.position);
     }
-  };
 
-  const syncVisibility = () => {
-    if (disposed) return;
-    hideLegacyNeedsBar();
-    const blocked = isUIBlocking('interior', document.body, ownEls);
-    dock.classList.toggle('sch-hidden', blocked);
-    if (blocked) reticleRing.classList.remove('grab', 'place');
-    else syncGauges();
-  };
-
-  const unsubHud = eventBus.on('hud:refresh', syncVisibility);
-  const unsubNav = eventBus.on('ui:navigate', syncVisibility);
-  syncVisibility();
-  const pollId = setInterval(syncVisibility, 220);
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      clearInterval(pollId);
-      unsubHud?.();
-      unsubNav?.();
-      unsubReticle?.();
-      dock.remove();
-      reticleRing.remove();
-      hiddenLegacyNodes.forEach((n) => n?.classList?.remove('sch-legacy-hidden'));
-      hiddenLegacyNodes.length = 0;
+    // 4. Physical 3D Ping Pushbutton depress & spring-back animation
+    if (this._pingCap) {
+      this._pingBtnPress = Math.max(0, this._pingBtnPress - dt * 5.5);
+      this._pingCap.position.z = 0.062 - this._pingBtnPress * 0.022;
+      const ready = Object.keys(this._links).length === this._contract.topPorts.length && !this._completed;
+      this._pingBtnMat.emissiveIntensity = ready ? 1.1 + Math.sin(t * 5.5) * 0.55 : this._completed ? 0.5 : 0.65;
     }
-  };
-}
 
-==========================================
-=== FILE: src/systems/SimulatorCompassHUD.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * SimulatorCompassHUD.js
- * AAA Open-World Top Compass Ribbon (N/NE/E/SE/S/SW/W/NW) with live 3D
- * landmark markers & real-time distances in meters (m).
- *  - EDEKA ('shop'): Kasse 1, Pfand, Produce, Backshop, Drinks, Exit
- *  - TechNova / Berufsschule ('office'): auto-locks onto active task beacon!
- *  - German Street ('street'): cardinal tape + Pfandautomat + glowing beacons
- * Zero edits to scene files — pure 3D camera & scene-graph tracking.
- * ============================================================================ */
-
-const CARDINALS = [
-  { deg: 0,   lbl: 'N',  major: true },
-  { deg: 45,  lbl: 'NE', major: false },
-  { deg: 90,  lbl: 'E',  major: true },
-  { deg: 135, lbl: 'SE', major: false },
-  { deg: 180, lbl: 'S',  major: true },
-  { deg: 225, lbl: 'SW', major: false },
-  { deg: 270, lbl: 'W',  major: true },
-  { deg: 315, lbl: 'NW', major: false }
-];
-
-const EDEKA_WAYPOINTS = [
-  { id: 'kasse',    icon: '💳', label: 'Kasse',   x: 3.45,  z: 2.55,  color: '#4ade80', clamp: false },
-  { id: 'pfand',    icon: '♻️', label: 'Pfand',   x: -5.78, z: 3.15,  color: '#38bdf8', clamp: false },
-  { id: 'produce',  icon: '🥘', label: 'طبخ',     x: -2.2,  z: -1.1,  color: '#facc15', clamp: false },
-  { id: 'backshop', icon: '🥪', label: 'مخبز',    x: 0.0,   z: -6.1,  color: '#fb923c', clamp: false },
-  { id: 'drinks',   icon: '🥤', label: 'مشروبات', x: 2.1,   z: -1.1,  color: '#60a5fa', clamp: false },
-  { id: 'exit',     icon: '🚪', label: 'خروج',    x: 0.0,   z: 5.75,  color: '#86efac', clamp: false }
-];
-
-const STREET_STATIC_WAYPOINTS = [
-  { id: 'pfand', icon: '♻️', label: 'Pfand', x: -1.0, z: 5.5, color: '#4ade80', clamp: false }
-];
-
-const HALF_FOV_RAD = (76 * Math.PI) / 180;
-const _camPos = new THREE.Vector3();
-const _camDir = new THREE.Vector3();
-const _tmpPos = new THREE.Vector3();
-
-function injectCompassStyles() {
-  if (document.getElementById('azubi-compass-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-compass-styles';
-  s.textContent = `
-    .sim-compass {
-      position: fixed;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 9;
-      height: 32px;
-      border-radius: 999px;
-      background: linear-gradient(180deg, rgba(15, 23, 42, 0.84) 0%, rgba(15, 23, 42, 0.62) 100%);
-      border: 1px solid rgba(148, 163, 184, 0.34);
-      backdrop-filter: blur(10px);
-      overflow: hidden;
-      pointer-events: none;
-      user-select: none;
-      -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+    // 5. Pulse selected switch port ring
+    if (this._selectedTop !== null && this._topPortRefs[this._selectedTop]) {
+      const s = 1.0 + Math.sin(t * 8.0) * 0.1;
+      this._topPortRefs[this._selectedTop].selRing.scale.setScalar(s);
     }
-    .sim-compass-mask {
-      position: relative;
-      width: 100%;
-      height: 100%;
-      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
-      mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
-    }
-    .sim-compass-center {
-      position: absolute;
-      top: 0;
-      left: 50%;
-      transform: translateX(-50%);
-      width: 0;
-      height: 0;
-      border-left: 4px solid transparent;
-      border-right: 4px solid transparent;
-      border-top: 5px solid #38bdf8;
-      z-index: 4;
-    }
-    .sim-c-card {
-      position: absolute;
-      top: 5px;
-      transform: translateX(-50%);
-      font-size: 0.65rem;
-      font-weight: 800;
-      color: rgba(148, 163, 184, 0.78);
-      letter-spacing: 0.5px;
-      white-space: nowrap;
-      will-change: left;
-    }
-    .sim-c-card.major {
-      color: #e2e8f0;
-      font-size: 0.72rem;
-    }
-    .sim-c-card.north {
-      color: #f87171;
-    }
-    .sim-c-wp {
-      position: absolute;
-      top: 50%;
-      transform: translate(-50%, -50%);
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: rgba(2, 6, 23, 0.78);
-      border: 1px solid var(--wp-col, #38bdf8);
-      color: #f8fafc;
-      font-size: 0.65rem;
-      font-weight: 800;
-      white-space: nowrap;
-      z-index: 3;
-      will-change: left;
-    }
-    .sim-c-wp.primary {
-      box-shadow: 0 0 10px var(--wp-col, #38bdf8);
-    }
-    .sim-c-dist {
-      color: var(--wp-col, #7dd3fc);
-      font-size: 0.61rem;
-      direction: ltr;
-    }
-  `;
-  document.head.appendChild(s);
-}
 
-function wrapAngleRad(a) {
-  return Math.atan2(Math.sin(a), Math.cos(a));
-}
-
-export function attachSimulatorCompass(scene, renderer = null, { preset = 'street' } = {}) {
-  // Keep bedroom uncluttered; compass shines in Street, EDEKA & Work/School
-  if (!scene || preset === 'interior') return { dispose() {} };
-
-  injectCompassStyles();
-
-  let disposed = false;
-  let camera = null;
-  let rafId = null;
-  let beaconMesh = null;
-  let lastScanAt = 0;
-
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const bar = document.createElement('div');
-  bar.className = 'sim-compass';
-
-  if (preset === 'office') {
-    // Sits neatly right below WorkdayInteriorScene's objective bar with zero overlap
-    bar.style.top = 'calc(48px + env(safe-area-inset-top, 0px))';
-    bar.style.width = 'min(238px, 42vw)';
-    bar.style.height = '28px';
-  } else {
-    bar.style.top = 'calc(10px + env(safe-area-inset-top, 0px))';
-    bar.style.width = 'min(266px, 40vw)';
+    this._renderer.render(this._scene, this._camera);
   }
 
-  const mask = document.createElement('div');
-  mask.className = 'sim-compass-mask';
-  const caret = document.createElement('div');
-  caret.className = 'sim-compass-center';
-  bar.append(caret, mask);
-  hostParent.appendChild(bar);
-
-  // Pre-create cardinal direction nodes (zero DOM thrashing per frame)
-  const cardNodes = CARDINALS.map((c) => {
-    const el = document.createElement('span');
-    el.className = `sim-c-card${c.major ? ' major' : ''}${c.deg === 0 ? ' north' : ''}`;
-    el.textContent = c.lbl;
-    mask.appendChild(el);
-    return { rad: (c.deg * Math.PI) / 180, el };
-  });
-
-  // Dynamic waypoint element pool
-  const wpPool = new Map();
-  const getWpNode = (id) => {
-    let node = wpPool.get(id);
-    if (!node) {
-      const el = document.createElement('div');
-      el.className = 'sim-c-wp';
-      const iconSpan = document.createElement('span');
-      const distSpan = document.createElement('span');
-      distSpan.className = 'sim-c-dist';
-      el.append(iconSpan, distSpan);
-      mask.appendChild(el);
-      node = { el, iconSpan, distSpan };
-      wpPool.set(id, node);
+  destroy() {
+    if (!this._active) return;
+    this._active = false;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
     }
-    return node;
-  };
-
-  const scanDynamicTargets = (now) => {
-    if (now - lastScanAt < 500) return;
-    lastScanAt = now;
-
-    if (!camera) {
-      scene.traverse((o) => {
-        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
-      });
+    this._unbind?.();
+    this._clearDynamicCables();
+    if (this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
     }
-
-    // Auto-locate glowing RingGeometry target beacon (active task / checkout / destination)
-    if (!beaconMesh || !beaconMesh.parent) {
-      beaconMesh = null;
-      scene.traverse((o) => {
-        if (beaconMesh || !o.isMesh || !o.geometry) return;
-        if (o.geometry.type === 'RingGeometry') {
-          beaconMesh = o;
-        }
-      });
+    this._geos.forEach((g) => g?.dispose?.());
+    this._mats.forEach((m) => m?.dispose?.());
+    this._texs.forEach((t) => t?.dispose?.());
+    if (this._renderer) {
+      this._renderer.dispose();
+      this._renderer.forceContextLoss();
+      this._renderer = null;
     }
-  };
+    this.root?.remove();
+    if (activePatch3D === this) activePatch3D = null;
+    this.onClose?.();
+  }
+}
 
-  const collectWaypoints = () => {
-    const list = [];
+export function closeServerPatch3D() {
+  if (activePatch3D) {
+    activePatch3D.destroy();
+    activePatch3D = null;
+  }
+}
 
-    if (preset === 'shop') {
-      for (const wp of EDEKA_WAYPOINTS) {
-        const isCheckoutActive =
-          wp.id === 'kasse' &&
-          beaconMesh &&
-          beaconMesh.parent &&
-          beaconMesh.parent.visible;
-        list.push({
-          ...wp,
-          clamp: isCheckoutActive,
-          primary: isCheckoutActive
-        });
-      }
-      return list;
-    }
-
-    if (preset === 'office') {
-      if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
-        beaconMesh.getWorldPosition(_tmpPos);
-        const col = beaconMesh.material?.color;
-        const isExitGreen = Boolean(col && col.g > 0.65 && col.b < 0.55);
-        list.push({
-          id: 'active_beacon',
-          icon: isExitGreen ? '🚪' : '🎯',
-          label: isExitGreen ? 'خروج' : 'المهمة',
-          x: _tmpPos.x,
-          z: _tmpPos.z,
-          color: isExitGreen ? '#4ade80' : '#38bdf8',
-          clamp: true,
-          primary: true
-        });
-      }
-      return list;
-    }
-
-    // Street mode
-    for (const wp of STREET_STATIC_WAYPOINTS) list.push(wp);
-    if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
-      beaconMesh.getWorldPosition(_tmpPos);
-      list.push({
-        id: 'street_beacon',
-        icon: '📍',
-        label: 'الهدف',
-        x: _tmpPos.x,
-        z: _tmpPos.z,
-        color: '#38bdf8',
-        clamp: true,
-        primary: true
-      });
-    }
-    return list;
-  };
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-
-    scanDynamicTargets(now);
-    if (!camera) return;
-
-    camera.getWorldPosition(_camPos);
-    camera.getWorldDirection(_camDir);
-    const camYaw = Math.atan2(_camDir.x, -_camDir.z);
-
-    // 1. Update scrolling cardinal letters
-    for (let i = 0; i < cardNodes.length; i++) {
-      const c = cardNodes[i];
-      const delta = wrapAngleRad(c.rad - camYaw);
-      if (Math.abs(delta) > HALF_FOV_RAD * 1.15) {
-        c.el.style.display = 'none';
-      } else {
-        const pct = 50 + (delta / HALF_FOV_RAD) * 50;
-        c.el.style.display = '';
-        c.el.style.left = `${pct.toFixed(2)}%`;
-      }
-    }
-
-    // 2. Update 3D waypoints with live meter distances
-    const wps = collectWaypoints();
-    const activeIds = new Set();
-
-    for (let i = 0; i < wps.length; i++) {
-      const wp = wps[i];
-      activeIds.add(wp.id);
-      const node = getWpNode(wp.id);
-
-      const dx = wp.x - _camPos.x;
-      const dz = wp.z - _camPos.z;
-      const dist = Math.hypot(dx, dz);
-
-      // Hide non-primary markers once player is standing right on top of them
-      if (!wp.primary && dist < 1.1) {
-        node.el.style.display = 'none';
-        continue;
-      }
-
-      const targetYaw = Math.atan2(dx, -dz);
-      const delta = wrapAngleRad(targetYaw - camYaw);
-      const outOfView = Math.abs(delta) > HALF_FOV_RAD;
-
-      if (outOfView && !wp.clamp) {
-        node.el.style.display = 'none';
-        continue;
-      }
-
-      const clampedDelta = Math.max(-HALF_FOV_RAD * 0.9, Math.min(HALF_FOV_RAD * 0.9, delta));
-      const pct = 50 + (clampedDelta / HALF_FOV_RAD) * 50;
-      const arrow = outOfView ? (delta > 0 ? '›' : '‹') : '';
-
-      node.el.style.display = 'inline-flex';
-      node.el.style.left = `${pct.toFixed(2)}%`;
-      node.el.style.setProperty('--wp-col', wp.color || '#38bdf8');
-      node.el.classList.toggle('primary', Boolean(wp.primary));
-      node.iconSpan.textContent = arrow ? `${arrow}${wp.icon}` : wp.icon;
-      node.distSpan.textContent = `${Math.max(1, Math.round(dist))}m`;
-    }
-
-    // Hide stale pooled nodes
-    for (const [id, node] of wpPool.entries()) {
-      if (!activeIds.has(id)) node.el.style.display = 'none';
-    }
-  };
-
-  scanDynamicTargets(performance.now());
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      bar.remove();
-      wpPool.clear();
-    }
-  };
+export function openServerPatch3D(opts = {}) {
+  closeServerPatch3D();
+  activePatch3D = new ServerPatch3DSession(opts);
+  return activePatch3D;
 }
 

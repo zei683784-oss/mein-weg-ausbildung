@@ -1,1650 +1,665 @@
 ==========================================
-=== FILE: src/scenes/BedroomScene.js ===
+=== FILE: src/core/GraphicsCache.js ===
 ==========================================
 import * as THREE from 'three';
-import { LightingRig } from './LightingRig.js';
-import { ApartmentModule } from '../apartment/ApartmentModule.js';
-import { gameState } from '../core/GameState.js';
-import { timeSystem } from '../systems/TimeSystem.js';
-import { i18n } from '../systems/I18nSystem.js';
-import { eventBus } from '../core/EventBus.js';
-import { audioAndPhone } from '../systems/AudioAndPhone.js';
-import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.js';
-import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
-import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { addFridgeMeals, addPfandBottles, getFridgeMeals, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
-import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
-import { HeldItemRig, ApartmentPropsManager } from '../systems/HeldItemAndPropsModule.js';
-import { Fridge3DController } from '../apartment/Fridge3DController.js';
-import { openKitchenCook3D, closeKitchenCook3D } from '../systems/KitchenCook3DMode.js';
-import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
-import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
 
-const ROOM_AIM_PROFILE = {
-  bed:      { y: 0.56, hitRadius: 1.05, minDot: 0.85, accent: '#a78bfa' },
-  laptop:   { y: 0.94, hitRadius: 0.72, minDot: 0.88, accent: '#38bdf8' },
-  fridge:   { y: 1.18, hitRadius: 0.78, minDot: 0.87, accent: '#4ade80' },
-  espresso: { y: 1.08, hitRadius: 0.64, minDot: 0.88, accent: '#facc15' },
-  shower:   { y: 1.35, hitRadius: 0.85, minDot: 0.85, accent: '#38bdf8' },
-  toilet:   { y: 0.58, hitRadius: 0.65, minDot: 0.86, accent: '#94a3b8' },
-  sink:     { y: 0.94, hitRadius: 0.65, minDot: 0.87, accent: '#38bdf8' },
-  window:   { y: 1.82, hitRadius: 0.55, minDot: 0.91, accent: '#7dd3fc' },
-  wardrobe: { y: 1.28, hitRadius: 0.88, minDot: 0.85, accent: '#f59e0b' },
-  trash:    { y: 0.45, hitRadius: 0.55, minDot: 0.88, accent: '#4ade80' },
-  door:     { y: 1.25, hitRadius: 0.88, minDot: 0.84, accent: '#4ade80' }
-};
-
-export class BedroomScene {
-  constructor(renderer = null) {
-    this._renderer = renderer;
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#cfd8e3');
-
-    this.camera = new THREE.PerspectiveCamera(
-      65,
-      window.innerWidth / window.innerHeight,
-      0.1,
-      60
-    );
-
-    this._playerRoot = new THREE.Group();
-    this._playerRoot.position.set(0.0, 0, 1.15);
-    this._playerRoot.visible = true;
-    this.scene.add(this._playerRoot);
-
-    this._moveInput = { x: 0, y: 0 };
-    this._velocity = new THREE.Vector2(0, 0);
-    this._baseMoveSpeed = 2.2;
-    this._playerRadius = 0.32;
-
-    this._eyeHeight = 1.56;
-    this._camYaw = -0.25;
-    this._camPitch = -0.12;
-    this._bobTime = 0;
-    this._isDragging = false;
-    this._dragPointerId = null;
-    this._lastPointer = { x: 0, y: 0 };
-
-    this._activeInteractId = null;
-    this._lastInteractLabel = '';
-    this._modalOpen = false;
-    this._doorTransition = false;
-    this._roomTemp = 20;
-    this._needsDecayAccum = 0;
-    this._lowEnergyWarned = false;
-    this._sleeping = false;
-    this._heldClearTimer = null;
-
-    this._fridgeMode = 'closed'; // 'closed' | 'opening' | 'inspecting' | 'closing'
-    this._fridgeAnimElapsed = 0;
-    this._savedCamPos = new THREE.Vector3();
-    this._savedCamQuat = new THREE.Quaternion();
-    this._fridgeCamPos = new THREE.Vector3(1.98, 1.37, 1.66);
-    const _lookM = new THREE.Matrix4().lookAt(
-      this._fridgeCamPos,
-      new THREE.Vector3(3.02, 1.31, 1.54),
-      new THREE.Vector3(0, 1, 0)
-    );
-    this._fridgeCamQuat = new THREE.Quaternion().setFromRotationMatrix(_lookM);
-    this._fridgeRaycaster = new THREE.Raycaster();
-    this._fridgeNdc = new THREE.Vector2();
-    this._fridgeUI = null;
-    this._fridgeCloseBtn = null;
-    this._fridgeActionBtn = null;
-    this._fridgeHintEl = null;
-    this._fridgeTime = 0;
-
-    this._active = false;
-    this._extrasMounted = false;
-    this._routineBox = null;
-    this._crosshairHud = null;
-
-    this._dailyTasks = {
-      wake: true,
-      shower: false,
-      breakfast: false,
-      work: false,
-      dinner: false,
-      sleep: false
-    };
-
-    this._textures = [];
-    this._lighting = new LightingRig(this.scene);
-
-    this._setupLighting();
-    this._apartment = new ApartmentModule(this.scene, this._textures);
-    this._props = new ApartmentPropsManager(this.scene, this._apartment);
-    this._visualUpgrade = applyVisualUpgrade(this.scene, this._renderer, { preset: 'interior' });
-    this._fridgeCtrl = new Fridge3DController(this._apartment);
-    this._hands = new FPSHandsModule(this.camera, this.scene);
-    this._heldItem = new HeldItemRig(this.camera);
-
-    this._ensureNeedsState();
-    this._updateCamera();
-    this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
-    this._updateAtmosphere();
-
-    this._bindEvents();
-  }
-
-  _setCrosshairVisible(v) {
-    if (!this._crosshairHud) return;
-    if (!v) this._crosshairHud.setTarget('');
-    this._crosshairHud.setVisible(v);
-  }
-
-  _activate() {
-    this._active = true;
-
-    const p = gameState.state.player;
-    const pos = p.pos;
-    if (pos && typeof pos.x === 'number' && typeof pos.z === 'number') {
-      if (pos.z < 3.4 && this._apartment.canMoveTo(pos.x, pos.z, this._playerRadius)) {
-        this._playerRoot.position.set(pos.x, 0, pos.z);
-      }
-      if (typeof pos.yaw === 'number') this._camYaw = pos.yaw;
-      if (typeof pos.pitch === 'number') this._camPitch = pos.pitch;
-    }
-
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-    if (meta.dailyTasks && typeof meta.dailyTasks === 'object') {
-      this._dailyTasks = { ...this._dailyTasks, ...meta.dailyTasks };
-    }
-    meta.dailyTasks = this._dailyTasks;
-
-    this._crosshairHud?.destroy();
-    this._crosshairHud = createCrosshairHUD({ parent: document.body, zIndex: 48 });
-    this._setCrosshairVisible(true);
-
-    this._props?.sync();
-    this._visualUpgrade?.refreshMaterials?.();
-    this._mountRoutineWidget();
-    audioAndPhone.mount();
-    this._extrasMounted = true;
-    this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
-    this._updateAtmosphere();
-  }
-
-  _savePosition() {
-    const p = gameState.state.player;
-    if (!p) return;
-    p.pos = {
-      x: this._playerRoot.position.x,
-      z: Math.min(3.15, this._playerRoot.position.z),
-      yaw: this._camYaw,
-      pitch: this._camPitch
-    };
-    if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
-  }
-
-  _ensureNeedsState() {
-    const p = gameState.state.player;
-    if (!p.needs) {
-      p.needs = {
-        hunger: 80,
-        energy: 90,
-        hygiene: 85,
-        stress: 15,
-        focus: 75,
-        mood: 80,
-        bladder: 85
-      };
-    } else {
-      p.needs.mood = p.needs.mood ?? 80;
-      p.needs.bladder = p.needs.bladder ?? 85;
-    }
-    if (typeof p.money !== 'number') {
-      p.money = 850;
-    }
-  }
-
-  _setupLighting() {
-    // Reuse LightingRig's single window DirectionalLight & cool HemisphereLight
-    // so mobile GPUs never render two shadow maps or wash out white cabinets.
-    this._sunLight = this._lighting.sunLight;
-    this._sunLight.target.position.set(0, 0.2, 0.8);
-    if (!this._sunLight.target.parent) {
-      this.scene.add(this._sunLight.target);
-    }
-  }
-
-  _holdTempCoffee() {
-    if (!this._heldItem) return;
-    clearTimeout(this._heldClearTimer);
-    this._heldItem.setItem('coffee');
-    this._heldItem.playAction('drink', 0.78);
-    this._heldClearTimer = setTimeout(() => {
-      if (this._heldItem?.getItem() === 'coffee') this._heldItem.clear();
-    }, 6500);
-  }
-
-  _mountRoutineWidget() {
-    document.getElementById('azubi-routine-box')?.remove();
-    const box = document.createElement('div');
-    box.id = 'azubi-routine-box';
-    box.style.cssText = `
-      position: fixed;
-      top: 72px;
-      right: 14px;
-      z-index: 38;
-      background: rgba(15, 23, 42, 0.82);
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      border-radius: 12px;
-      padding: 8px 10px;
-      color: #f8fafc;
-      font-size: 0.75rem;
-      backdrop-filter: blur(8px);
-      pointer-events: auto;
-      min-width: 155px;
-    `;
-    document.body.appendChild(box);
-    this._routineBox = box;
-    this._renderRoutineWidget();
-  }
-
-  _renderRoutineWidget() {
-    if (!this._routineBox) return;
-    const speed = gameState.state.meta?.timeSpeed || 1;
-    const items = [
-      ['wake', '☀️ الاستيقاظ'],
-      ['shower', '🚿 الاستحمام'],
-      ['breakfast', '🍳 الفطور'],
-      ['work', '💻 مهمة/تقرير'],
-      ['dinner', '🍝 العشاء'],
-      ['sleep', '🛏️ النوم']
-    ];
-
-    this._routineBox.innerHTML = `
-      <div style="display:flex; gap:4px; margin-bottom:6px; justify-content:space-between;">
-        ${[1, 2, 5].map((s) => `
-          <button data-speed="${s}" style="
-            flex:1; padding:3px 0; border-radius:6px; border:none; cursor:pointer;
-            font-weight:700; font-size:0.72rem;
-            background:${speed === s ? '#0284c7' : '#1e293b'}; color:#fff;
-          ">${s}x</button>
-        `).join('')}
-      </div>
-      <div style="display:flex; flex-direction:column; gap:2px;">
-        ${items.map(([k, lbl]) => `
-          <div style="opacity:${this._dailyTasks[k] ? '0.55' : '1'}; text-decoration:${this._dailyTasks[k] ? 'line-through' : 'none'};">
-            ${this._dailyTasks[k] ? '✅' : '⬜'} ${lbl}
-          </div>
-        `).join('')}
-      </div>
-    `;
-
-    this._routineBox.querySelectorAll('[data-speed]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nextSpeed = Number(btn.dataset.speed);
-        gameState.state.meta = gameState.state.meta || {};
-        gameState.state.meta.timeSpeed = nextSpeed;
-        timeSystem._tickMs = Math.max(200, Math.round(1000 / nextSpeed));
-        if (timeSystem._timer) {
-          timeSystem.stop();
-          timeSystem.start();
-        }
-        this._renderRoutineWidget();
-        eventBus.emit('ui:toast', `⏱️ سرعة الوقت ${nextSpeed}x`);
-      });
-    });
-  }
-
-  _updateAtmosphere() {
-    const t = timeSystem.getNormalizedDayTime();
-    const hour = t * 24;
-    const lampActive = this._apartment?.lampOn ?? true;
-
-    if (hour >= 6 && hour < 10) {
-      this._sunLight.color.set('#fde68a');
-      this._sunLight.intensity = 1.08;
-    } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#fff9ec');
-      this._sunLight.intensity = 1.28;
-    } else if (hour >= 17 && hour < 20.5) {
-      this._sunLight.color.set('#fb9f58');
-      this._sunLight.intensity = 0.86;
-    } else {
-      this._sunLight.color.set('#5a8bd6');
-      this._sunLight.intensity = lampActive ? 0.26 : 0.1;
-    }
-    if (this._lighting?.lampLight) {
-      this._lighting.lampLight.intensity = lampActive
-        ? (hour >= 6 && hour < 19 ? 0.34 : 0.92)
-        : 0.12;
-    }
-  }
-
-  _updateNeedsLive(dt) {
-    const needs = gameState.state.player?.needs;
-    if (!needs) return;
-
-    this._needsDecayAccum += dt * (gameState.state.meta?.timeSpeed || 1);
-    if (this._needsDecayAccum < 12) return;
-    this._needsDecayAccum = 0;
-
-    needs.hunger = Math.max(0, (needs.hunger ?? 80) - 0.8);
-    needs.energy = Math.max(0, (needs.energy ?? 90) - 0.7);
-    needs.hygiene = Math.max(0, (needs.hygiene ?? 85) - 0.5);
-    needs.bladder = Math.max(0, (needs.bladder ?? 85) - 0.6);
-
-    if (this._apartment?.windowOpen) {
-      this._roomTemp = Math.max(12, this._roomTemp - 0.6);
-      needs.stress = Math.min(100, (needs.stress ?? 15) + 0.4);
-    } else {
-      this._roomTemp = Math.min(20, this._roomTemp + 0.4);
-    }
-
-    if ((needs.hunger ?? 80) < 20 || (needs.hygiene ?? 85) < 20) {
-      needs.mood = Math.max(0, (needs.mood ?? 80) - 1);
-    }
-
-    if (needs.energy < 20) {
-      if (!this._lowEnergyWarned) {
-        this._lowEnergyWarned = true;
-        eventBus.emit('ui:toast', '😴 طاقتك منخفضة جداً! المشي أبطأ والرؤية مشوشة');
-      }
-    } else if (needs.energy >= 30) {
-      this._lowEnergyWarned = false;
-    }
-
-    if (needs.stress > 80) {
-      needs.focus = Math.max(0, (needs.focus ?? 75) - 1.5);
-    }
-  }
-
-  _crossfadeSwap(fn) {
-    const veil = document.createElement('div');
-    veil.style.cssText = `
-      position: fixed; inset: 0; z-index: 9999;
-      background: #0b0e13; opacity: 0; pointer-events: none;
-      transition: opacity 0.14s ease;
-    `;
-    document.body.appendChild(veil);
-    requestAnimationFrame(() => { veil.style.opacity = '0.65'; });
-    setTimeout(() => {
-      fn();
-      veil.style.opacity = '0';
-      setTimeout(() => veil.remove(), 180);
-    }, 140);
-  }
-
-  _updateMovement(dt) {
-    const needs = gameState.state.player?.needs;
-    const lowEnergyFactor = (needs?.energy ?? 90) < 20 ? 0.58 : 1;
-    const speed = this._baseMoveSpeed * lowEnergyFactor;
-
-    const smooth = 1 - Math.exp(-12 * dt);
-    this._velocity.x = THREE.MathUtils.lerp(this._velocity.x, this._moveInput.x, smooth);
-    this._velocity.y = THREE.MathUtils.lerp(this._velocity.y, this._moveInput.y, smooth);
-
-    const speedMag = Math.hypot(this._velocity.x, this._velocity.y);
-    if (speedMag > 0.04) {
-      const sinY = Math.sin(this._camYaw);
-      const cosY = Math.cos(this._camYaw);
-
-      const forwardX = -sinY;
-      const forwardZ = -cosY;
-      const rightX = cosY;
-      const rightZ = -sinY;
-
-      const moveX = (rightX * this._velocity.x + forwardX * -this._velocity.y) * speed * dt;
-      const moveZ = (rightZ * this._velocity.x + forwardZ * -this._velocity.y) * speed * dt;
-
-      const nextX = this._playerRoot.position.x + moveX;
-      const nextZ = this._playerRoot.position.z + moveZ;
-
-      if (this._apartment.canMoveTo(nextX, this._playerRoot.position.z, this._playerRadius)) {
-        this._playerRoot.position.x = nextX;
-      }
-      if (this._apartment.canMoveTo(this._playerRoot.position.x, nextZ, this._playerRadius)) {
-        this._playerRoot.position.z = nextZ;
-      }
-
-      this._bobTime += dt * 9.5 * Math.min(speedMag, 1);
-    } else {
-      this._bobTime = 0;
-    }
-
-    if (
-      this._apartment?.frontDoorOpen &&
-      !this._doorTransition &&
-      this._playerRoot.position.z > 4.05
-    ) {
-      this._doorTransition = true;
-      this._modalOpen = true;
-      this._setCrosshairVisible(false);
-      this._moveInput.x = 0;
-      this._moveInput.y = 0;
-      const handedYaw = this._camYaw - Math.PI;
-      const handedPitch = this._camPitch;
-      this._crossfadeSwap(() => {
-        this._openStairwell('top', null, handedYaw, handedPitch);
-      });
-    }
-  }
-
-  _updateCamera() {
-    const cx = THREE.MathUtils.clamp(this._playerRoot.position.x, -3.1, 3.1);
-    const maxZ = this._apartment?.frontDoorOpen ? 4.85 : 3.25;
-    const cz = THREE.MathUtils.clamp(this._playerRoot.position.z, -3.0, maxZ);
-    const bobOffset = this._bobTime > 0 ? Math.sin(this._bobTime) * 0.032 : 0;
-
-    const needs = gameState.state.player?.needs;
-    const blurPx = this._active && (needs?.energy ?? 90) < 20 ? 1.8 : 0;
-    const canvasEl = document.querySelector('#app canvas');
-    if (canvasEl) {
-      canvasEl.style.filter = blurPx ? `blur(${blurPx}px)` : 'none';
-    }
-
-    this.camera.position.set(cx, this._eyeHeight + bobOffset, cz);
-    this.camera.rotation.order = 'YXZ';
-    this.camera.rotation.y = this._camYaw;
-    this.camera.rotation.x = this._camPitch;
-    this.camera.updateMatrixWorld();
-  }
-
-  _checkInteractions() {
-    if (this._modalOpen || this._sleeping) {
-      if (this._activeInteractId !== null) {
-        this._activeInteractId = null;
-        this._lastInteractLabel = '';
-        eventBus.emit('interaction:available', null);
-      }
-      this._crosshairHud?.setTarget('');
-      return;
-    }
-
-    const px = this._playerRoot.position.x;
-    const pz = this._playerRoot.position.z;
-    const inKitchen = px > 0.75 && pz > 0.25;
-    const inBathroom = px < -0.90 && pz > 0.65;
-
-    const candidates = [];
-    for (const item of this._apartment.interactables) {
-      if (!item || item.id === 'radiator') continue;
-
-      if ((item.id === 'trash' || item.id === 'fridge' || item.id === 'espresso') && !inKitchen) continue;
-      if ((item.id === 'shower' || item.id === 'toilet' || item.id === 'sink') && !inBathroom) continue;
-      if (item.id === 'door' && (inKitchen || inBathroom)) continue;
-
-      const prof = ROOM_AIM_PROFILE[item.id] || { y: 1.05, hitRadius: 0.78, minDot: 0.86, accent: '#38bdf8' };
-
-      let label = i18n.t(item.key) !== item.key ? i18n.t(item.key) : item.fallback;
-      if (item.id === 'door') {
-        label = this._apartment.frontDoorOpen
-          ? '🚪 إغلاق باب الشقة'
-          : '🚪 فتح باب الشقة (للدرج)';
-      }
-
-      candidates.push({
-        ...item,
-        y: prof.y,
-        maxDist: Math.max(Number(item.radius) || 1.6, 2.1),
-        hitRadius: prof.hitRadius,
-        minDot: prof.minDot,
-        accent: prof.accent,
-        label
-      });
-    }
-
-    const best = pickCrosshairTarget(this.camera, candidates);
-
-    const nextId = best ? best.id : null;
-    const nextLabel = best ? best.label : '';
-    if (nextId !== this._activeInteractId || nextLabel !== this._lastInteractLabel) {
-      this._activeInteractId = nextId;
-      this._lastInteractLabel = nextLabel;
-      eventBus.emit('interaction:available', best);
-    }
-
-    this._crosshairHud?.setTarget('');
-  }
-
-  _sleep() {
-    if (this._sleeping) return;
-    const needs = gameState.state.player.needs;
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const isDaytime = hour >= 7 && hour < 21;
-
-    if ((needs.energy ?? 90) > 85 && isDaytime) {
-      eventBus.emit('ui:toast', '😌 لست متعباً الآن');
-      return;
-    }
-
-    this._sleeping = true;
-    this._setCrosshairVisible(false);
-    this._moveInput.x = 0;
-    this._moveInput.y = 0;
-
-    const fade = document.createElement('div');
-    fade.style.cssText = `
-      position: fixed; inset: 0; background: #000; opacity: 0;
-      z-index: 90; pointer-events: none; transition: opacity 0.9s ease;
-    `;
-    document.body.appendChild(fade);
-    requestAnimationFrame(() => { fade.style.opacity = '1'; });
-
-    setTimeout(() => {
-      if (typeof timeSystem.advanceHours === 'function') {
-        timeSystem.advanceHours(8);
-      }
-
-      needs.energy = 100;
-      needs.stress = Math.max(0, (needs.stress ?? 15) - 20);
-      needs.hunger = Math.max(0, (needs.hunger ?? 80) - 15);
-      needs.bladder = Math.max(0, (needs.bladder ?? 85) - 20);
-      needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
-
-      this._dailyTasks.sleep = true;
-      this._lowEnergyWarned = false;
-      this._renderRoutineWidget();
-      this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
-      this._updateAtmosphere();
-      eventBus.emit('hud:refresh');
-
-      fade.style.opacity = '0';
-      setTimeout(() => {
-        fade.remove();
-        this._sleeping = false;
-        this._setCrosshairVisible(true);
-        eventBus.emit('ui:toast', '🛏️ نمت جيداً! الطاقة 100%');
-      }, 900);
-    }, 1000);
-  }
-
-  _openStairwell(startAt, onBackToApartmentCb, initialYaw = null, initialPitch = null) {
-    this._setCrosshairVisible(false);
-    launchStairwell({
-      startAt,
-      initialYaw,
-      initialPitch,
-      onBackToApartment: (ret = {}) => {
-        this._modalOpen = false;
-        this._doorTransition = false;
-        this._playerRoot.position.set(-0.15, 0, 3.02);
-        this._camYaw = typeof ret.yaw === 'number' ? ret.yaw : 0;
-        this._camPitch = typeof ret.pitch === 'number' ? ret.pitch : -0.05;
-        this._apartment?.setFrontDoorOpen?.(true, true);
-        setTimeout(() => this._apartment?.setFrontDoorOpen?.(false), 180);
-        this._props?.sync();
-        this._updateCamera();
-        this._setCrosshairVisible(true);
-        eventBus.emit('hud:refresh');
-        if (typeof onBackToApartmentCb === 'function') onBackToApartmentCb();
-      },
-      onReachStreet: (exitInfo = {}) => {
-        this._apartment?.setFrontDoorOpen?.(false, true);
-        launchDoorCommute({
-          initialYaw: exitInfo.yaw,
-          initialPitch: exitInfo.pitch,
-          onClose: (result = {}) => {
-            if (result.worked) {
-              this._dailyTasks.work = true;
-            }
-            this._props?.sync();
-            this._renderRoutineWidget();
-            this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
-            this._updateAtmosphere();
-            eventBus.emit('hud:refresh');
-            if (typeof timeSystem.triggerAutoSave === 'function') {
-              timeSystem.triggerAutoSave();
-            }
-
-            if (result.returnedHome) {
-              this._modalOpen = true;
-              this._openStairwell('bottom');
-            } else {
-              this._modalOpen = false;
-              this._doorTransition = false;
-              this._setCrosshairVisible(true);
-            }
-          }
-        });
-      }
-    });
-  }
-
-  _handleRoomAction(targetId) {
-    const player = gameState.state.player;
-    const needs = player.needs;
-
-    if (targetId === 'bed') {
-      this._sleep();
-      return;
-    }
-
-    if (targetId === 'espresso') {
-      const today = Number(gameState.state.time?.day) || 1;
-      const meta = (gameState.state.meta = gameState.state.meta || {});
-      if (meta.lastEspressoDay === today) {
-        this._holdTempCoffee();
-        eventBus.emit('ui:toast', '☕ شربت إسبريسو اليوم — الفنجان القادم غداً صباحاً!');
-        return;
-      }
-      meta.lastEspressoDay = today;
-      needs.energy = Math.min(100, (needs.energy ?? 75) + 24);
-      needs.focus = Math.min(100, (needs.focus ?? 70) + 15);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
-      this._holdTempCoffee();
-      audioAndPhone.playTone('cash');
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '☕ حضرت إسبريسو طازج من ماكينتك! (+24 طاقة · +15 تركيز)');
-      return;
-    }
-
-    if (targetId === 'laptop') {
-      this._modalOpen = true;
-      this._setCrosshairVisible(false);
-      this._moveInput.x = 0;
-      this._moveInput.y = 0;
-      audioAndPhone.playTone('typing');
-
-      openLaptopHubModal({
-        onTaskCompleted: () => {
-          this._dailyTasks.work = true;
-          this._renderRoutineWidget();
-        },
-        onOpenShop: () => {
-          this._modalOpen = false;
-          this._setCrosshairVisible(true);
-          audioAndPhone.openModal('shop');
-        },
-        onClose: () => {
-          this._modalOpen = false;
-          this._setCrosshairVisible(true);
-          this._props?.sync();
-          this._renderRoutineWidget();
-          eventBus.emit('hud:refresh');
-        }
-      });
-      return;
-    }
-
-    if (targetId === 'fridge') {
-      this._openFridgeInspection();
-      return;
-    }
-
-    if (targetId === 'shower') {
-      needs.hygiene = 100;
-      needs.stress = Math.max(0, (needs.stress ?? 15) - 10);
-      this._dailyTasks.shower = true;
-      this._renderRoutineWidget();
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🚿 استحمام منعش! النظافة 100%');
-      return;
-    }
-
-    if (targetId === 'toilet') {
-      needs.bladder = 100;
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🚽 تم');
-      return;
-    }
-
-    if (targetId === 'sink') {
-      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 12);
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🪥 تم تفريش الأسنان');
-      return;
-    }
-
-    if (targetId === 'window') {
-      const open = this._apartment.toggleWindow();
-      eventBus.emit('ui:toast', open ? '🪟 فتحت النافذة (هواء نقي)' : '🪟 أغلقت النافذة');
-      return;
-    }
-
-    if (targetId === 'wardrobe') {
-      this._apartment.toggleLamp();
-      needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
-      this._updateAtmosphere();
-      eventBus.emit('ui:toast', '👔 غيّرت ملابسك وضبطت الإضاءة');
-      return;
-    }
-
-    if (targetId === 'trash') {
-      needs.mood = Math.min(100, (needs.mood ?? 80) + 8);
-      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 5);
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '♻️ أخرجت النفايات (Mülltrennung)');
-      return;
-    }
-
-    if (targetId === 'door') {
-      if (this._doorTransition) return;
-      const isOpen = this._apartment.toggleFrontDoor();
-      if (isOpen) {
-        eventBus.emit('ui:toast', '🚪 الباب مفتوح — امشِ للخارج نحو الدرج');
-      } else {
-        eventBus.emit('ui:toast', '🚪 أغلقت باب الشقة');
-      }
-    }
-  }
-
-  _setFridgeHudSuppressed(suppressed) {
-    const joy = document.getElementById('joy-base');
-    const dot = document.getElementById('fp-crosshair');
-    const btn = document.getElementById('hud-interact-btn');
-    if (joy) {
-      joy.style.display = suppressed ? 'none' : 'flex';
-      joy.style.pointerEvents = suppressed ? 'none' : 'auto';
-    }
-    if (dot) dot.style.display = suppressed ? 'none' : 'block';
-    if (btn && suppressed) {
-      btn.style.opacity = '0';
-      btn.style.pointerEvents = 'none';
-    }
-  }
-
-  _removeFridgeUI() {
-    if (this._fridgeUI) {
-      this._fridgeUI.remove();
-      this._fridgeUI = null;
-    }
-    this._fridgeCloseBtn = null;
-    this._fridgeActionBtn = null;
-    this._fridgeHintEl = null;
-  }
-
-  _mountFridgeUI(meals) {
-    this._removeFridgeUI();
-    const wrap = document.createElement('div');
-    wrap.id = 'fridge-inspect-ui';
-    wrap.dir = 'rtl';
-    wrap.style.cssText = `
-      position: fixed;
-      inset: 0;
-      z-index: 62;
-      pointer-events: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    `;
-    wrap.innerHTML = `
-      <button type="button" id="fridge-close-btn" style="
-        position: fixed;
-        top: calc(76px + env(safe-area-inset-top, 0px));
-        left: 50%;
-        transform: translateX(-50%);
-        pointer-events: auto;
-        border: 1.5px solid rgba(148, 163, 184, 0.55);
-        background: rgba(15, 23, 42, 0.9);
-        color: #f8fafc;
-        border-radius: 999px;
-        padding: 8px 18px;
-        font-size: 0.82rem;
-        font-weight: 800;
-        cursor: pointer;
-        backdrop-filter: blur(8px);
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-        touch-action: manipulation;
-      ">✕ إغلاق الثلاجة</button>
-
-      <div id="fridge-bottom-bar" style="
-        position: fixed;
-        left: 50%;
-        bottom: calc(92px + env(safe-area-inset-bottom, 0px));
-        transform: translateX(-50%);
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 8px;
-        max-width: 92vw;
-      ">
-        <button type="button" id="fridge-action-btn" style="
-          display: none;
-          pointer-events: auto;
-          border: 1.5px solid rgba(74, 222, 128, 0.72);
-          background: linear-gradient(135deg, #22c55e, #15803d);
-          color: #022c22;
-          border-radius: 999px;
-          padding: 10px 20px;
-          font-size: 0.86rem;
-          font-weight: 900;
-          cursor: pointer;
-          box-shadow: 0 10px 28px rgba(22, 163, 74, 0.42);
-          touch-action: manipulation;
-          white-space: nowrap;
-        "></button>
-        <div id="fridge-hint-pill" style="
-          background: rgba(15, 23, 42, 0.84);
-          border: 1px solid rgba(148, 163, 184, 0.35);
-          color: #e2e8f0;
-          border-radius: 999px;
-          padding: 6px 14px;
-          font-size: 0.76rem;
-          font-weight: 700;
-          white-space: nowrap;
-          backdrop-filter: blur(6px);
-        "></div>
-      </div>
-    `;
-    document.body.appendChild(wrap);
-    this._fridgeUI = wrap;
-    this._fridgeCloseBtn = wrap.querySelector('#fridge-close-btn');
-    this._fridgeActionBtn = wrap.querySelector('#fridge-action-btn');
-    this._fridgeHintEl = wrap.querySelector('#fridge-hint-pill');
-
-    this._fridgeCloseBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this._closeFridgeInspection();
-    });
-    this._fridgeActionBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const sel = this._fridgeCtrl?.getSelectedItem?.();
-      if (sel) this._confirmFridgeItem(sel);
-    });
-
-    this._updateFridgeUIState(meals, null);
-  }
-
-  _updateFridgeUIState(meals, selectedItem) {
-    if (this._fridgeActionBtn) {
-      if (selectedItem) {
-        this._fridgeActionBtn.textContent = selectedItem.actionLabel;
-        this._fridgeActionBtn.style.display = 'inline-flex';
-      } else {
-        this._fridgeActionBtn.style.display = 'none';
-      }
-    }
-    if (this._fridgeHintEl) {
-      if (selectedItem) {
-        this._fridgeHintEl.textContent =
-          selectedItem.kind === 'meal'
-            ? `${selectedItem.titleAr} · يستهلك وجبة واحدة على الموقد`
-            : `${selectedItem.titleAr} · وجبة سريعة من الثلاجة`;
-      } else if (meals > 0) {
-        this._fridgeHintEl.textContent = `🧊 اضغط على أي وجبة بالثلاجة (${meals} متوفرة)`;
-      } else {
-        this._fridgeHintEl.textContent = '🛒 الثلاجة فاضية — اشترِ أغراض من EDEKA أو اطلب بالهاتف';
-      }
-    }
-  }
-
-  _openFridgeInspection() {
-    if (this._fridgeMode !== 'closed' || this._sleeping || this._doorTransition) return;
-    const meals = this._fridgeCtrl ? this._fridgeCtrl.sync() : getFridgeMeals();
-
-    this._savedCamPos.copy(this.camera.position);
-    this._savedCamQuat.copy(this.camera.quaternion);
-    this._fridgeMode = 'opening';
-    this._fridgeAnimElapsed = 0;
-    this._modalOpen = true;
-    this._moveInput.x = 0;
-    this._moveInput.y = 0;
-    this._velocity.set(0, 0);
-    this._isDragging = false;
-    this._dragPointerId = null;
-    this._activeInteractId = null;
-    this._lastInteractLabel = '';
-    eventBus.emit('interaction:available', null);
-
-    this._setCrosshairVisible(false);
-    this._setFridgeHudSuppressed(true);
-    this._apartment?.setFridgeOpen?.(true);
-    audioAndPhone.playTone('fridgeOpen');
-    this._mountFridgeUI(meals);
-  }
-
-  _closeFridgeInspection(instant = false) {
-    if (this._fridgeMode === 'closed') return;
-    this._fridgeCtrl?.clearSelection?.();
-    this._removeFridgeUI();
-    this._apartment?.setFridgeOpen?.(false, instant);
-    if (!instant) audioAndPhone.playTone('fridgeClose');
-
-    if (instant) {
-      this._fridgeMode = 'closed';
-      this._fridgeAnimElapsed = 0;
-      this.camera.position.copy(this._savedCamPos);
-      this.camera.quaternion.copy(this._savedCamQuat);
-      this.camera.updateMatrixWorld();
-      this._modalOpen = false;
-      this._setFridgeHudSuppressed(false);
-      this._setCrosshairVisible(true);
-      this._renderRoutineWidget();
-      return;
-    }
-
-    this._fridgeMode = 'closing';
-    this._fridgeAnimElapsed = 0;
-  }
-
-  _confirmFridgeItem(item) {
-    if (!item) return;
-    const meals = getFridgeMeals();
-    if (meals <= 0) {
-      this._fridgeCtrl?.sync?.();
-      this._updateFridgeUIState(0, null);
-      eventBus.emit('ui:toast', '🛒 الثلاجة فاضية! انزل للشارع وادخل سوبرماركت EDEKA');
-      return;
-    }
-
-    if (item.kind === 'meal') {
-      const recipeIdx = typeof item.recipeIdx === 'number' ? item.recipeIdx : 0;
-      audioAndPhone.playTone('fridgeClose');
-      this._closeFridgeInspection(true);
-      this._modalOpen = true;
-      this._setCrosshairVisible(false);
-      this._setFridgeHudSuppressed(true);
-
-      openKitchenCook3D({
-        recipeIdx,
-        onClose: () => {
-          this._fridgeCtrl?.sync?.();
-          if (timeSystem.getNormalizedDayTime() * 24 < 12) this._dailyTasks.breakfast = true;
-          else this._dailyTasks.dinner = true;
-          this._modalOpen = false;
-          this._setFridgeHudSuppressed(false);
-          this._setCrosshairVisible(true);
-          this._renderRoutineWidget();
-          eventBus.emit('hud:refresh');
-        }
-      });
-      return;
-    }
-
-    // Quick snack / chilled drink directly from shelf
-    const p = gameState.state.player;
-    const needs = p?.needs || {};
-    if ((needs.hunger ?? 80) > 94 && (needs.energy ?? 85) > 94) {
-      eventBus.emit('ui:toast', '😌 لست جائعاً أو متعباً الآن');
-      return;
-    }
-
-    addFridgeMeals(-1);
-    if (p?.needs) {
-      if (item.hunger) p.needs.hunger = Math.min(100, (p.needs.hunger ?? 70) + item.hunger);
-      if (item.energy) p.needs.energy = Math.min(100, (p.needs.energy ?? 80) + item.energy);
-      if (item.mood) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + item.mood);
-    }
-    if (item.addPfand) addPfandBottles(item.addPfand);
-    if (timeSystem.getNormalizedDayTime() * 24 < 12) this._dailyTasks.breakfast = true;
-    else this._dailyTasks.dinner = true;
-    this._renderRoutineWidget();
-    audioAndPhone.playTone('cash');
-
-    const left = this._fridgeCtrl ? this._fridgeCtrl.sync() : getFridgeMeals();
-    this._fridgeCtrl?.clearSelection?.();
-    this._updateFridgeUIState(left, null);
-    eventBus.emit('hud:refresh');
-    if (this._fridgeMode !== 'closed') this._setFridgeHudSuppressed(true);
-    eventBus.emit('ui:toast', item.toastMsg || '🍽️ بالهنا والشفا!');
-  }
-
-  _handleFridgeTap(e) {
-    if (this._fridgeMode !== 'opening' && this._fridgeMode !== 'inspecting') return;
-    if (e.target.closest('button, #azubi-gta-phone, #azubi-routine-box, #fridge-inspect-ui')) return;
-    const canvasEl = document.querySelector('#app canvas');
-    if (!canvasEl || !this._fridgeCtrl) return;
-
-    const rect = canvasEl.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    this._fridgeNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this._fridgeNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-
-    const hit = this._fridgeCtrl.pick(this._fridgeRaycaster, this._fridgeNdc, this.camera);
-    if (!hit) return;
-
-    if (hit.kind === 'door') {
-      this._closeFridgeInspection();
-    } else if (hit.kind === 'sticky') {
-      audioAndPhone.playTone('click');
-      eventBus.emit('ui:toast', '🛒 الثلاجة فاضية! انزل لـ EDEKA أو اطلب من Lieferando بالهاتف');
-    } else if (hit.kind === 'water') {
-      audioAndPhone.playTone('click');
-      const needs = gameState.state.player?.needs;
-      if (needs) needs.mood = Math.min(100, (needs.mood ?? 75) + 2);
-      eventBus.emit('ui:toast', '💧 آخر قنينة مي بالثلاجة — انزل لـ EDEKA لتعبّي الثلاجة!');
-    } else if (hit.kind === 'item' && hit.item) {
-      audioAndPhone.playTone('click');
-      this._fridgeCtrl.selectItem(hit.item);
-      this._updateFridgeUIState(getFridgeMeals(), hit.item);
-    }
-  }
-
-  _updateFridgeInspection(dt) {
-    if (this._fridgeMode === 'closed') return;
-    this._fridgeTime += dt;
-    this._fridgeAnimElapsed += dt;
-    this._fridgeCtrl?.update?.(this._fridgeTime);
-
-    const k = 1 - Math.exp(-8.5 * dt);
-    if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
-      this.camera.position.lerp(this._fridgeCamPos, k);
-      this.camera.quaternion.slerp(this._fridgeCamQuat, k);
-      this.camera.updateMatrixWorld();
-      if (
-        this._fridgeMode === 'opening' &&
-        (this._fridgeAnimElapsed > 0.45 || this.camera.position.distanceTo(this._fridgeCamPos) < 0.015)
-      ) {
-        this._fridgeMode = 'inspecting';
-      }
-    } else if (this._fridgeMode === 'closing') {
-      this.camera.position.lerp(this._savedCamPos, k);
-      this.camera.quaternion.slerp(this._savedCamQuat, k);
-      this.camera.updateMatrixWorld();
-      const dist = this.camera.position.distanceTo(this._savedCamPos);
-      const ang = this.camera.quaternion.angleTo(this._savedCamQuat);
-      if ((dist < 0.015 && ang < 0.025) || this._fridgeAnimElapsed > 0.65) {
-        this.camera.position.copy(this._savedCamPos);
-        this.camera.quaternion.copy(this._savedCamQuat);
-        this.camera.updateMatrixWorld();
-        this._fridgeMode = 'closed';
-        this._fridgeAnimElapsed = 0;
-        this._modalOpen = false;
-        this._setFridgeHudSuppressed(false);
-        this._setCrosshairVisible(true);
-        this._renderRoutineWidget();
-      }
-    }
-  }
-
-  _bindEvents() {
-    this._unsubTime = eventBus.on('time:tick', () => {
-      this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
-      this._updateAtmosphere();
-    });
-
-    this._unsubNewDay = eventBus.on('time:newDay', () => {
-      this._dailyTasks = {
-        wake: true,
-        shower: false,
-        breakfast: false,
-        work: false,
-        dinner: false,
-        sleep: false
-      };
-      if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
-      this._renderRoutineWidget();
-    });
-
-    this._unsubUpgrades = eventBus.on('upgrades:changed', () => {
-      this._props?.sync();
-      this._visualUpgrade?.refreshMaterials?.();
-    });
-
-    this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
-      this._props?.sync();
-      this._fridgeCtrl?.sync?.();
-      if (this._fridgeMode !== 'closed') {
-        this._setFridgeHudSuppressed(true);
-      }
-    });
-
-    this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
-      if (this._modalOpen || this._sleeping || this._fridgeMode !== 'closed') return;
-      this._moveInput.x = x || 0;
-      this._moveInput.y = y || 0;
-    });
-
-    this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
-      if (!this._active || !target || this._modalOpen || this._sleeping || this._fridgeMode !== 'closed') return;
-      if (target.id === 'radiator') return;
-      this._handleRoomAction(target.id);
-    });
-
-    this._unsubLaptopClose = eventBus.on('laptop:close', () => {
-      this._modalOpen = false;
-      this._setCrosshairVisible(true);
-      this._renderRoutineWidget();
-    });
-
-    this._onPointerDown = (e) => {
-      if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
-        this._handleFridgeTap(e);
-        return;
-      }
-      if (this._modalOpen) return;
-      if (e.target.closest('button, #joy-base, .hud-pill, #azubi-routine-box, #azubi-gta-phone')) return;
-      if (this._isDragging) return;
-      this._isDragging = true;
-      this._dragPointerId = e.pointerId;
-      this._lastPointer = { x: e.clientX, y: e.clientY };
-    };
-
-    this._onPointerMove = (e) => {
-      if (this._modalOpen) return;
-      if (!this._isDragging || e.pointerId !== this._dragPointerId) return;
-      const dx = e.clientX - this._lastPointer.x;
-      const dy = e.clientY - this._lastPointer.y;
-      this._lastPointer = { x: e.clientX, y: e.clientY };
-
-      this._camYaw -= dx * 0.0055;
-      this._camPitch = THREE.MathUtils.clamp(this._camPitch - dy * 0.0045, -1.05, 1.05);
-    };
-
-    this._onPointerUp = (e) => {
-      if (e.pointerId !== this._dragPointerId) return;
-      this._isDragging = false;
-      this._dragPointerId = null;
-    };
-
-    window.addEventListener('pointerdown', this._onPointerDown);
-    window.addEventListener('pointermove', this._onPointerMove);
-    window.addEventListener('pointerup', this._onPointerUp);
-    window.addEventListener('pointercancel', this._onPointerUp);
-  }
-
-  update(dt = 0.016) {
-    const safeDt = Math.min(dt, 0.05);
-    this._apartment?.update?.(safeDt);
-    this._props?.update?.(safeDt);
-
-    if (!this._active && document.getElementById('hud-interact-btn')) {
-      this._activate();
-    }
-
-    if (this._fridgeMode !== 'closed') {
-      this._updateFridgeInspection(safeDt);
-      return;
-    }
-
-    if (this._modalOpen) return;
-
-    if (!this._active) {
-      this._updateCamera();
-      return;
-    }
-
-    this._updateMovement(safeDt);
-    this._updateCamera();
-
-    const spd = Math.hypot(this._velocity.x, this._velocity.y);
-    const moving = spd > 0.05;
-    this._hands?.update(safeDt, {
-      moving,
-      speed: spd * this._baseMoveSpeed,
-      bobTime: this._bobTime
-    });
-    this._heldItem?.update(safeDt, { moving, bobTime: this._bobTime });
-
-    this._checkInteractions();
-    this._updateNeedsLive(safeDt);
-    this._savePosition();
-  }
-
-  resize(width, height) {
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
-  }
-
-  onResize(width, height) {
-    this.resize(width, height);
-  }
-
-  destroy() {
-    clearTimeout(this._heldClearTimer);
-    this._removeFridgeUI();
-    this._setFridgeHudSuppressed(false);
-    this._fridgeMode = 'closed';
-    this._fridgeCtrl?.dispose?.();
-    this._fridgeCtrl = null;
-    closeKitchenCook3D();
-    this._crosshairHud?.destroy();
-    this._crosshairHud = null;
-    closeLaptopHubModal();
-    closeLifeEconomyModals();
-    destroyStairwell();
-    destroyDoorCommute();
-    this._heldItem?.dispose();
-    this._hands?.dispose();
-    this._props?.dispose();
-    this._visualUpgrade?.dispose();
-    if (this._active) this._savePosition();
-    if (this._extrasMounted) audioAndPhone.unmount();
-    if (this._unsubTime) this._unsubTime();
-    if (this._unsubNewDay) this._unsubNewDay();
-    if (this._unsubUpgrades) this._unsubUpgrades();
-    if (this._unsubHudRefresh) this._unsubHudRefresh();
-    if (this._unsubMove) this._unsubMove();
-    if (this._unsubTrigger) this._unsubTrigger();
-    if (this._unsubLaptopClose) this._unsubLaptopClose();
-    window.removeEventListener('pointerdown', this._onPointerDown);
-    window.removeEventListener('pointermove', this._onPointerMove);
-    window.removeEventListener('pointerup', this._onPointerUp);
-    window.removeEventListener('pointercancel', this._onPointerUp);
-    const canvasEl = document.querySelector('#app canvas');
-    if (canvasEl) canvasEl.style.filter = 'none';
-    this._routineBox?.remove();
-    this._apartment?.dispose();
-    this._lighting?.dispose?.();
-    this._textures.forEach((t) => {
-      if (t && !t.userData?._sharedCache && typeof t.dispose === 'function') t.dispose();
-    });
-    this._textures = [];
-  }
-
-  dispose() {
-    this.destroy();
+/* ============================================================================
+ * GraphicsCache.js
+ * Central low-cost mobile realism & resource-caching utilities:
+ *  - Shared disposal-safe tag (`userData._sharedCache = true`)
+ *  - Renderer ACES Filmic tone mapping + smart DPR capping
+ *  - Per-renderer cached PMREM environment maps (RoomEnvironment / sky gradient)
+ *  - ONE shared soft radial contact-shadow CanvasTexture, PlaneGeometry & materials
+ *  - ONE shared German EU license plate CanvasTexture
+ *  - Keyed CanvasTexture cache for compact procedural PBR maps
+ * ============================================================================ */
+
+export function markShared(obj) {
+  if (!obj) return obj;
+  if (!obj.userData) obj.userData = {};
+  obj.userData._sharedCache = true;
+  return obj;
+}
+
+export function isShared(obj) {
+  return Boolean(obj && obj.userData && obj.userData._sharedCache);
+}
+
+export function safeDisposeGeo(geo) {
+  if (geo && !isShared(geo) && typeof geo.dispose === 'function') {
+    geo.dispose();
   }
 }
 
-==========================================
-=== FILE: src/scenes/CharacterBuilder.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+export function safeDisposeTex(tex) {
+  if (tex && !isShared(tex) && typeof tex.dispose === 'function') {
+    tex.dispose();
+  }
+}
 
-export function buildCharacter(appearance = {}) {
-  const {
-    skinTone = '#d9a78b',
-    hairStyle = 'short',
-    hairColor = '#241c18',
-    shirtColor = '#1e3a5f',
-    pantsColor = '#1f2937'
-  } = appearance;
+export function safeDisposeMat(mat, disposeMaps = false) {
+  if (!mat || isShared(mat)) return;
+  if (disposeMaps) {
+    safeDisposeTex(mat.map);
+    safeDisposeTex(mat.bumpMap);
+    safeDisposeTex(mat.normalMap);
+    safeDisposeTex(mat.roughnessMap);
+    safeDisposeTex(mat.metalnessMap);
+    safeDisposeTex(mat.emissiveMap);
+  }
+  if (typeof mat.dispose === 'function') {
+    mat.dispose();
+  }
+}
 
-  const root = new THREE.Group();
-  root.name = 'Character';
+/* ---------------- Renderer Configuration (Sharpness + Mobile FPS) ---------------- */
 
-  // Materials
-  const skinMat = new THREE.MeshStandardMaterial({ color: skinTone, roughness: 0.62 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.78 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.75 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.85 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55 });
-  const soleMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
-  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.2 });
-  const pupilMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.15 });
-  const mouthMat = new THREE.MeshStandardMaterial({ color: '#8c4a4a', roughness: 0.7 });
+export function getCappedPixelRatio(quality = 'medium') {
+  const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+  if (quality === 'low') return Math.min(dpr, 1.0);
+  if (quality === 'high') return Math.min(dpr, 1.75);
+  return Math.min(dpr, 1.5);
+}
 
-  const shadow = (mesh) => {
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    return mesh;
-  };
+export function configureRenderer(renderer, { quality = 'medium', exposure = 1.08 } = {}) {
+  if (!renderer) return renderer;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = exposure;
+  renderer.setPixelRatio(getCappedPixelRatio(quality));
+  return renderer;
+}
 
-  // --- Pelvis / Hips ---
-  const hips = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.16, 0.2, 3, 0.05), pantsMat));
-  hips.position.set(0, 0.82, 0);
-  root.add(hips);
+/* ---------------- Cached CanvasTexture Utility ---------------- */
 
-  // --- Legs (with Hip Pivots for Walk/Sit Animation) ---
-  const createLeg = (side) => {
-    const legPivot = new THREE.Group();
-    legPivot.position.set(side * 0.1, 0.8, 0);
+const _texCache = new Map();
 
-    const upperLeg = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.3, 6, 12), pantsMat));
-    upperLeg.position.y = -0.2;
-    legPivot.add(upperLeg);
+export function createCachedCanvasTex(
+  key,
+  w,
+  h,
+  draw,
+  { repeatX = 1, repeatY = 1, isColor = true, anisotropy = 2 } = {}
+) {
+  const fullKey = `${key}|${w}x${h}|${repeatX}x${repeatY}|${isColor ? 'c' : 'l'}`;
+  const existing = _texCache.get(fullKey);
+  if (existing) return existing;
 
-    const lowerLeg = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.3, 6, 12), pantsMat));
-    lowerLeg.position.y = -0.52;
-    legPivot.add(lowerLeg);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  draw(ctx, w, h);
 
-    // Sneaker (body + white sole)
-    const shoe = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.12, 0.085, 0.23, 3, 0.03), shoeMat));
-    shoe.position.set(0, -0.73, 0.045);
-    legPivot.add(shoe);
-
-    const sole = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.126, 0.025, 0.24, 2, 0.01), soleMat));
-    sole.position.set(0, -0.775, 0.045);
-    legPivot.add(sole);
-
-    return legPivot;
-  };
-
-  const leftLeg = createLeg(-1);
-  const rightLeg = createLeg(1);
-  root.add(leftLeg, rightLeg);
-
-  // --- Upper Body Group (Torso + Arms + Head) ---
-  const upperBody = new THREE.Group();
-  upperBody.position.set(0, 0.88, 0);
-  root.add(upperBody);
-
-  // T-Shirt Torso
-  const torso = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.5, 0.21, 4, 0.065), shirtMat));
-  torso.position.set(0, 0.26, 0);
-  upperBody.add(torso);
-
-  // Collar
-  const collar = shadow(new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.018, 8, 18), shirtMat));
-  collar.rotation.x = Math.PI / 2;
-  collar.position.set(0, 0.5, 0.005);
-  upperBody.add(collar);
-
-  // --- Arms (with Shoulder Pivots) ---
-  const createArm = (side) => {
-    const armPivot = new THREE.Group();
-    armPivot.position.set(side * 0.24, 0.46, 0);
-
-    // T-shirt sleeve
-    const sleeve = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.14, 6, 12), shirtMat));
-    sleeve.position.y = -0.08;
-    armPivot.add(sleeve);
-
-    // Forearm (skin)
-    const forearm = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.28, 6, 12), skinMat));
-    forearm.position.y = -0.3;
-    armPivot.add(forearm);
-
-    // Stylized Hand
-    const hand = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.065, 0.09, 0.045, 3, 0.02), skinMat));
-    hand.position.set(0, -0.49, 0.01);
-    armPivot.add(hand);
-
-    armPivot.rotation.z = side * -0.07;
-    return armPivot;
-  };
-
-  const leftArm = createArm(-1);
-  const rightArm = createArm(1);
-  upperBody.add(leftArm, rightArm);
-
-  // --- Neck & Head ---
-  const neck = shadow(new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.062, 0.11, 12), skinMat));
-  neck.position.set(0, 0.54, 0);
-  upperBody.add(neck);
-
-  const headGroup = new THREE.Group();
-  headGroup.position.set(0, 0.72, 0);
-  upperBody.add(headGroup);
-
-  // Stylized slightly oval head
-  const head = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.155, 22, 22), skinMat));
-  head.scale.set(0.95, 1.06, 0.98);
-  headGroup.add(head);
-
-  // Ears
-  const earGeo = new THREE.SphereGeometry(0.032, 10, 10);
-  [-1, 1].forEach((side) => {
-    const ear = shadow(new THREE.Mesh(earGeo, skinMat));
-    ear.scale.set(0.55, 1.1, 0.8);
-    ear.position.set(side * 0.145, -0.01, -0.01);
-    headGroup.add(ear);
-  });
-
-  // Eyes (white + pupil) & Eyebrows
-  [-1, 1].forEach((side) => {
-    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 10), eyeWhiteMat);
-    eyeWhite.scale.set(1, 1.1, 0.6);
-    eyeWhite.position.set(side * 0.052, 0.015, 0.138);
-    headGroup.add(eyeWhite);
-
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), pupilMat);
-    pupil.position.set(side * 0.052, 0.015, 0.151);
-    headGroup.add(pupil);
-
-    const brow = new THREE.Mesh(new RoundedBoxGeometry(0.046, 0.012, 0.015, 2, 0.004), hairMat);
-    brow.position.set(side * 0.052, 0.052, 0.142);
-    brow.rotation.z = side * -0.08;
-    headGroup.add(brow);
-  });
-
-  // Nose & Mouth
-  const nose = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 10), skinMat));
-  nose.scale.set(0.85, 1.15, 1.1);
-  nose.position.set(0, -0.018, 0.152);
-  headGroup.add(nose);
-
-  const mouth = new THREE.Mesh(new RoundedBoxGeometry(0.052, 0.01, 0.01, 2, 0.004), mouthMat);
-  mouth.position.set(0, -0.065, 0.142);
-  headGroup.add(mouth);
-
-  // --- Hair Styles (properly fitted to the head) ---
-  const hairGroup = new THREE.Group();
-  headGroup.add(hairGroup);
-
-  if (hairStyle === 'buzz') {
-    const cap = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.54), hairMat));
-    cap.scale.set(0.96, 1.07, 0.99);
-    cap.position.y = 0.006;
-    hairGroup.add(cap);
-  } else if (hairStyle === 'medium') {
-    const top = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.168, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.62), hairMat));
-    top.scale.set(0.98, 1.08, 1.02);
-    top.position.set(0, 0.015, -0.005);
-    hairGroup.add(top);
-
-    const back = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.29, 0.22, 0.15, 3, 0.05), hairMat));
-    back.position.set(0, -0.03, -0.085);
-    hairGroup.add(back);
-  } else if (hairStyle === 'curly') {
-    const baseCap = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.162, 18, 18, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat));
-    baseCap.scale.set(0.96, 1.06, 0.99);
-    hairGroup.add(baseCap);
-
-    const puffGeo = new THREE.SphereGeometry(0.068, 10, 10);
-    const offsets = [
-      [0, 0.16, 0.02], [-0.08, 0.15, 0.06], [0.08, 0.15, 0.06],
-      [-0.12, 0.11, -0.02], [0.12, 0.11, -0.02], [0, 0.14, -0.09],
-      [-0.07, 0.13, -0.09], [0.07, 0.13, -0.09], [0, 0.14, 0.09]
-    ];
-    for (const [x, y, z] of offsets) {
-      const puff = shadow(new THREE.Mesh(puffGeo, hairMat));
-      puff.position.set(x, y, z);
-      hairGroup.add(puff);
-    }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  if (repeatX !== 1 || repeatY !== 1) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
   } else {
-    // 'short' default (clean stylized fade + volume on top)
-    const cap = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.164, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat));
-    cap.scale.set(0.97, 1.07, 1.0);
-    cap.position.y = 0.01;
-    hairGroup.add(cap);
-
-    const topVolume = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.21, 0.065, 0.22, 3, 0.03), hairMat));
-    topVolume.position.set(0, 0.155, 0.025);
-    topVolume.rotation.x = -0.12;
-    hairGroup.add(topVolume);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
   }
+  tex.anisotropy = Math.min(2, anisotropy || 1);
+  tex.needsUpdate = true;
+  markShared(tex);
+  _texCache.set(fullKey, tex);
+  return tex;
+}
 
-  // Expose rig pivots for animations (idle, walk, sit)
-  root.userData.rig = {
-    upperBody,
-    headGroup,
-    leftArm,
-    rightArm,
-    leftLeg,
-    rightLeg
+/* ---------------- Shared Soft Radial Contact Shadow Assets ---------------- */
+
+let _contactShadowTex = null;
+let _contactShadowGeo = null;
+const _contactShadowMats = new Map();
+
+export function getSharedContactShadowTexture() {
+  if (_contactShadowTex) return _contactShadowTex;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const rad = ctx.createRadialGradient(
+    size * 0.5, size * 0.5, size * 0.1,
+    size * 0.5, size * 0.5, size * 0.49
+  );
+  rad.addColorStop(0.0, 'rgba(8, 12, 24, 0.72)');
+  rad.addColorStop(0.52, 'rgba(8, 12, 24, 0.34)');
+  rad.addColorStop(0.82, 'rgba(8, 12, 24, 0.10)');
+  rad.addColorStop(1.0, 'rgba(8, 12, 24, 0.0)');
+  ctx.fillStyle = rad;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  _contactShadowTex = markShared(tex);
+  return _contactShadowTex;
+}
+
+export function getSharedContactShadowGeo() {
+  if (_contactShadowGeo) return _contactShadowGeo;
+  const geo = new THREE.PlaneGeometry(1, 1);
+  _contactShadowGeo = markShared(geo);
+  return _contactShadowGeo;
+}
+
+export function getSharedContactShadowMaterial(opacity = 0.52) {
+  // Bucket opacities to 0.05 steps so virtually all decals share 1-3 materials
+  const bucket = Math.round(Math.max(0.05, Math.min(1, opacity)) * 20) / 20;
+  const existing = _contactShadowMats.get(bucket);
+  if (existing) return existing;
+
+  const mat = new THREE.MeshBasicMaterial({
+    map: getSharedContactShadowTexture(),
+    transparent: true,
+    opacity: bucket,
+    depthWrite: false
+  });
+  markShared(mat);
+  _contactShadowMats.set(bucket, mat);
+  return mat;
+}
+
+export function createContactShadowMesh(w, d, opacity = 0.52, x = 0, y = 0.01, z = 0) {
+  const mesh = new THREE.Mesh(
+    getSharedContactShadowGeo(),
+    getSharedContactShadowMaterial(opacity)
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(x, y, z);
+  mesh.scale.set(w, d, 1);
+  mesh.renderOrder = 1;
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.userData = mesh.userData || {};
+  mesh.userData.dynamic = true;
+  mesh.userData._isContactShadow = true;
+  return mesh;
+}
+
+/* ---------------- Shared German EU License Plate Texture ---------------- */
+
+let _sharedPlateTex = null;
+
+export function getSharedPlateTexture() {
+  if (_sharedPlateTex) return _sharedPlateTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 40;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 160, 40);
+  // EU blue strip
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(0, 0, 24, 40);
+  ctx.strokeStyle = '#facc15';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.arc(12, 13, 6.2, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('D', 12, 33);
+  // Outer plate border
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 2.8;
+  ctx.strokeRect(1.4, 1.4, 157.2, 37.2);
+  // Registration sticker dots
+  ctx.fillStyle = '#0284c7';
+  ctx.beginPath();
+  ctx.arc(54, 14, 3.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#ef4444';
+  ctx.beginPath();
+  ctx.arc(54, 26, 3.3, 0, Math.PI * 2);
+  ctx.fill();
+  // Text
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 20px monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('B MW 2026', 108, 21);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 2;
+  tex.needsUpdate = true;
+  _sharedPlateTex = markShared(tex);
+  return _sharedPlateTex;
+}
+
+/* ---------------- Per-Renderer Cached PMREM Environment ---------------- */
+
+const _pmremCacheByRenderer = new WeakMap();
+
+function buildStreetEnvScene() {
+  const envScene = new THREE.Scene();
+  const geos = [];
+  const mats = [];
+
+  // Tiny sky/horizon gradient dome (zero textures, immediate disposal after bake)
+  const skyGeo = new THREE.SphereGeometry(18, 16, 12);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: {
+      uTop: { value: new THREE.Color('#4a86d1') },
+      uHorizon: { value: new THREE.Color('#dcebfb') },
+      uGround: { value: new THREE.Color('#424b57') }
+    },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTop;
+      uniform vec3 uHorizon;
+      uniform vec3 uGround;
+      varying vec3 vDir;
+      void main() {
+        float h = vDir.y;
+        vec3 col = h >= 0.0
+          ? mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.6))
+          : mix(uHorizon, uGround, pow(clamp(-h, 0.0, 1.0), 0.45));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `
+  });
+  geos.push(skyGeo);
+  mats.push(skyMat);
+  envScene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  // Soft sun bounce disc for crisp specular glints on car paint & glass
+  const sunGeo = new THREE.CircleGeometry(3.0, 16);
+  const sunMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.75, 1.6, 1.38) });
+  const sun = new THREE.Mesh(sunGeo, sunMat);
+  sun.position.set(7, 9.5, 5.5);
+  sun.lookAt(0, 0, 0);
+  geos.push(sunGeo);
+  mats.push(sunMat);
+  envScene.add(sun);
+
+  return {
+    scene: envScene,
+    dispose() {
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+    }
+  };
+}
+
+function buildInteriorEnvScene() {
+  const envScene = new THREE.Scene();
+  const geos = [];
+  const mats = [];
+
+  const addPanel = (geo, hex, scale, pos, rot = [0, 0, 0]) => {
+    const col = new THREE.Color(hex);
+    if (scale !== 1) col.multiplyScalar(scale);
+    const mat = new THREE.MeshBasicMaterial({ color: col });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.rotation.set(rot[0], rot[1], rot[2]);
+    geos.push(geo);
+    mats.push(mat);
+    envScene.add(mesh);
   };
 
-  return root;
+  // Muted warm-neutral plaster shell prevents washed-out whites under PMREM
+  const roomGeo = new THREE.BoxGeometry(20, 12, 20);
+  const roomMat = new THREE.MeshBasicMaterial({ color: '#4f4840', side: THREE.BackSide });
+  geos.push(roomGeo);
+  mats.push(roomMat);
+  envScene.add(new THREE.Mesh(roomGeo, roomMat));
+
+  // Warm wood floor bounce & softer ceiling
+  addPanel(new THREE.PlaneGeometry(19, 19), '#2f241b', 0.9, [0, -5.8, 0], [-Math.PI / 2, 0, 0]);
+  addPanel(new THREE.PlaneGeometry(19, 19), '#6b6359', 0.85, [0, 5.8, 0], [Math.PI / 2, 0, 0]);
+  // One soft daylight window bounce + warm ceiling lamp strip (subtle speculars only)
+  addPanel(new THREE.PlaneGeometry(6.4, 3.6), '#cde0f5', 1.15, [0, 1.0, -9.8], [0, 0, 0]);
+  addPanel(new THREE.PlaneGeometry(4.5, 2.0), '#ffead0', 0.95, [0, 5.7, 0.5], [Math.PI / 2, 0, 0]);
+
+  return {
+    scene: envScene,
+    dispose() {
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+    }
+  };
+}
+
+/**
+ * Generates & caches ONE lightweight PMREM environment map per (renderer, preset).
+ * Immediately disposes the temporary scene and PMREMGenerator after baking.
+ * Safe to share across scene switches on the same renderer; call
+ * disposeRendererPMREM(renderer) only right before destroying that renderer.
+ */
+export function getSharedPMREMEnv(renderer, preset = 'interior') {
+  if (!renderer || typeof THREE.PMREMGenerator !== 'function') return null;
+
+  let perPreset = _pmremCacheByRenderer.get(renderer);
+  if (!perPreset) {
+    perPreset = new Map();
+    _pmremCacheByRenderer.set(renderer, perPreset);
+  }
+
+  const key = preset === 'street' ? 'street' : 'room';
+  const cached = perPreset.get(key);
+  if (cached) return cached;
+
+  let pmrem = null;
+  let tempEnv = null;
+  try {
+    pmrem = new THREE.PMREMGenerator(renderer);
+    pmrem.compileEquirectangularShader();
+
+    tempEnv = key === 'street' ? buildStreetEnvScene() : buildInteriorEnvScene();
+    const renderTarget = pmrem.fromScene(tempEnv.scene, 0.04);
+    tempEnv.dispose();
+    tempEnv = null;
+
+    const entry = {
+      renderTarget,
+      texture: markShared(renderTarget.texture)
+    };
+    perPreset.set(key, entry);
+    return entry;
+  } catch {
+    if (tempEnv) tempEnv.dispose();
+    if (roomEnv && typeof roomEnv.dispose === 'function') roomEnv.dispose();
+    return null;
+  } finally {
+    if (pmrem) pmrem.dispose();
+  }
+}
+
+export function disposeRendererPMREM(renderer) {
+  if (!renderer) return;
+  const perPreset = _pmremCacheByRenderer.get(renderer);
+  if (!perPreset) return;
+  for (const entry of perPreset.values()) {
+    try {
+      entry?.renderTarget?.dispose?.();
+    } catch {
+      // ignore
+    }
+  }
+  perPreset.clear();
+  _pmremCacheByRenderer.delete(renderer);
 }
 
 ==========================================
-=== FILE: src/scenes/CharacterPreviewScene.js ===
+=== FILE: src/core/ModelAssetManager.js ===
 ==========================================
 import * as THREE from 'three';
-import { buildCharacter } from './CharacterBuilder.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { markShared } from './GraphicsCache.js';
 
-export class CharacterPreviewScene {
-  constructor(initialAppearance = {}) {
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color('#0f172a');
+/* ============================================================================
+ * ModelAssetManager.js
+ * Session-cached GLB asset loader & normalizer tailored for mobile FPS:
+ *  - Fetches & parses each `<base>/models/<filename>.glb` ONCE per session.
+ *  - Validates the 4-byte binary glTF header ('glTF') to skip HTML 404s safely.
+ *  - Marks all cached geometries, materials, and texture maps with
+ *    `userData._sharedCache = true` so per-scene dispose() never frees them.
+ *  - Shares geometries and materials across clones for minimal GPU memory &
+ *    lean draw calls.
+ *  - Reuses scratch Box3/Vector3 objects during normalization.
+ * ============================================================================ */
 
-    this.camera = new THREE.PerspectiveCamera(
-      40,
-      window.innerWidth / window.innerHeight,
-      0.1,
-      50
-    );
-    this.camera.position.set(0, 1.35, 3.2);
-    this.camera.lookAt(0, 1.0, 0);
+const gltfLoader = new GLTFLoader();
+const prototypePromises = new Map();
+const prototypeCache = new Map();
+const failedModels = new Set();
 
-    // Studio lighting
-    const ambient = new THREE.AmbientLight(0xffffff, 0.55);
-    this.scene.add(ambient);
+// Reusable scratch math objects (zero allocations across repeated clones)
+const _box = new THREE.Box3();
+const _size = new THREE.Vector3();
+const _center = new THREE.Vector3();
 
-    const keyLight = new THREE.DirectionalLight(0xfff5e6, 1.35);
-    keyLight.position.set(2.5, 4, 3);
-    keyLight.castShadow = true;
-    this.scene.add(keyLight);
+const GLB_MAGIC_BYTES = [0x67, 0x6c, 0x54, 0x46]; // 'glTF'
 
-    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.7);
-    rimLight.position.set(-2.5, 2.5, -2.5);
-    this.scene.add(rimLight);
+export function getModelsBaseUrl() {
+  const base =
+    typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL
+      ? import.meta.env.BASE_URL
+      : './';
+  const normalized = base.endsWith('/') ? base : `${base}/`;
+  return `${normalized}models/`;
+}
 
-    // Pedestal
-    const pedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.65, 0.75, 0.12, 32),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4, metalness: 0.3 })
-    );
-    pedestal.position.y = -0.06;
-    pedestal.receiveShadow = true;
-    this.scene.add(pedestal);
+function normalizeFilename(filename) {
+  const raw = String(filename || '').trim();
+  if (!raw) return '';
+  return raw.toLowerCase().endsWith('.glb') ? raw : `${raw}.glb`;
+}
 
-    this._character = null;
-    this._rotationY = 0;
-    this._autoRotate = true;
-
-    this.updateAppearance(initialAppearance);
+function hasValidGlbHeader(buffer) {
+  if (!buffer || buffer.byteLength < 12) return false;
+  const view = new Uint8Array(buffer, 0, 4);
+  for (let i = 0; i < 4; i++) {
+    if (view[i] !== GLB_MAGIC_BYTES[i]) return false;
   }
+  return true;
+}
 
-  updateAppearance(appearance) {
-    if (this._character) {
-      this._rotationY = this._character.rotation.y;
-      this.scene.remove(this._character);
+function markPrototypeShared(root) {
+  const visitedMats = new Set();
+  root.traverse((obj) => {
+    if (!obj || !obj.isMesh) return;
+    obj.frustumCulled = true;
+    if (obj.geometry) markShared(obj.geometry);
+    if (!obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      if (!m || visitedMats.has(m)) continue;
+      visitedMats.add(m);
+      markShared(m);
+      ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'bumpMap'].forEach((k) => {
+        if (m[k]) markShared(m[k]);
+      });
     }
-    this._character = buildCharacter(appearance);
-    this._character.rotation.y = this._rotationY;
-    this.scene.add(this._character);
+  });
+}
+
+function logLoadErrorOnce(filename, reason) {
+  if (failedModels.has(filename)) return;
+  failedModels.add(filename);
+  console.warn(`[ModelAssetManager] Could not load "${filename}": ${reason}`);
+}
+
+/**
+ * Fetches, validates, parses, and caches a `.glb` prototype once per session.
+ * Resolves to the cached `THREE.Group` prototype, or `null` on failure.
+ */
+export function loadModelPrototype(filename) {
+  const clean = normalizeFilename(filename);
+  if (!clean || failedModels.has(clean)) return Promise.resolve(null);
+
+  if (prototypeCache.has(clean)) {
+    return Promise.resolve(prototypeCache.get(clean));
+  }
+  if (prototypePromises.has(clean)) {
+    return prototypePromises.get(clean);
   }
 
-  onResize(width, height) {
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
-  }
-
-  update(dt) {
-    if (this._character && this._autoRotate) {
-      this._character.rotation.y += dt * 0.45;
+  const url = `${getModelsBaseUrl()}${clean}`;
+  const promise = (async () => {
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) {
+        logLoadErrorOnce(clean, `HTTP ${resp.status}`);
+        return null;
+      }
+      const buffer = await resp.arrayBuffer();
+      if (!hasValidGlbHeader(buffer)) {
+        logLoadErrorOnce(clean, 'invalid binary glTF header');
+        return null;
+      }
+      const gltf = await new Promise((resolve, reject) => {
+        gltfLoader.parse(buffer, '', resolve, reject);
+      });
+      const root = gltf?.scene;
+      if (!root) {
+        logLoadErrorOnce(clean, 'empty glTF scene');
+        return null;
+      }
+      markPrototypeShared(root);
+      prototypeCache.set(clean, root);
+      return root;
+    } catch (err) {
+      logLoadErrorOnce(clean, err?.message || String(err));
+      return null;
+    } finally {
+      prototypePromises.delete(clean);
     }
+  })();
+
+  prototypePromises.set(clean, promise);
+  return promise;
+}
+
+/**
+ * Preloads a batch of `.glb` filenames in parallel without blocking rendering.
+ */
+export function preloadModels(filenames = []) {
+  return Promise.all(filenames.map((f) => loadModelPrototype(f)));
+}
+
+function buildNormalizedWrapper(prototype, {
+  targetHeight = null,
+  targetWidth = null,
+  targetLength = null,
+  alignBottom = true,
+  rotationY = 0,
+  maxEnvIntensity = 0.45,
+  maxMetalness = null,
+  minRoughness = null,
+  castShadow = false,
+  receiveShadow = true
+} = {}) {
+  const wrapper = new THREE.Group();
+  wrapper.userData._isGlbWrapper = true;
+
+  // Deep-clone hierarchy while sharing geometries & materials with the cache
+  const instance = prototype.clone(true);
+  if (rotationY) {
+    instance.rotation.y = rotationY;
+  }
+  instance.updateMatrixWorld(true);
+
+  _box.setFromObject(instance);
+  _box.getSize(_size);
+
+  let scale = 1;
+  if (typeof targetHeight === 'number' && targetHeight > 0 && _size.y > 1e-4) {
+    scale = targetHeight / _size.y;
+  } else if (typeof targetLength === 'number' && targetLength > 0) {
+    const longest = Math.max(_size.x, _size.z);
+    if (longest > 1e-4) scale = targetLength / longest;
+  } else if (typeof targetWidth === 'number' && targetWidth > 0 && _size.x > 1e-4) {
+    scale = targetWidth / _size.x;
   }
 
-  dispose() {
-    if (this._character) {
-      this.scene.remove(this._character);
-      this._character = null;
-    }
+  instance.scale.multiplyScalar(scale);
+  instance.updateMatrixWorld(true);
+
+  _box.setFromObject(instance);
+  _box.getCenter(_center);
+
+  instance.position.x -= _center.x;
+  instance.position.z -= _center.z;
+  if (alignBottom !== false) {
+    instance.position.y -= _box.min.y;
+  } else {
+    instance.position.y -= _center.y;
   }
+
+  const visitedMats = new Set();
+  instance.traverse((obj) => {
+    if (!obj || !obj.isMesh) return;
+    obj.frustumCulled = true;
+    obj.castShadow = Boolean(castShadow);
+    obj.receiveShadow = Boolean(receiveShadow);
+    if (!obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      if (!m || visitedMats.has(m)) continue;
+      visitedMats.add(m);
+      if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) {
+        const curEnv = Number.isFinite(m.envMapIntensity) ? m.envMapIntensity : 1;
+        if (curEnv > maxEnvIntensity) m.envMapIntensity = maxEnvIntensity;
+        if (typeof maxMetalness === 'number' && m.metalness > maxMetalness) {
+          m.metalness = maxMetalness;
+        }
+        if (typeof minRoughness === 'number' && m.roughness < minRoughness) {
+          m.roughness = minRoughness;
+        }
+        m.userData = m.userData || {};
+        m.userData._pbrUpgraded = true;
+        m.needsUpdate = true;
+      }
+    }
+  });
+
+  wrapper.add(instance);
+  return wrapper;
+}
+
+/**
+ * Synchronous helper for models already warmed via `preloadModels` / prior loads.
+ * Returns a normalized clone `THREE.Group`, or `null` if not cached yet.
+ */
+export function getCachedNormalizedClone(filename, options = {}) {
+  const clean = normalizeFilename(filename);
+  const proto = prototypeCache.get(clean);
+  if (!proto) return null;
+  return buildNormalizedWrapper(proto, options);
+}
+
+/**
+ * Loads (or reuses cached) `.glb` and returns a normalized `THREE.Group` clone
+ * scaled to requested dimensions, centered in X/Z, and grounded at y = 0.
+ * Returns `null` if the model fails to load.
+ */
+export async function loadNormalizedClone(filename, options = {}) {
+  const proto = await loadModelPrototype(filename);
+  if (!proto) return null;
+  return buildNormalizedWrapper(proto, options);
 }
 
 ==========================================
-=== FILE: src/scenes/LightingRig.js ===
-==========================================
-import * as THREE from 'three';
-
-export class LightingRig {
-  constructor(scene) {
-    this.scene = scene;
-
-    // Cool window-side hemisphere light vs warm wood bounce for natural depth
-    this.hemiLight = new THREE.HemisphereLight(0xcfe4ff, 0x7b654e, 0.72);
-    this.hemiLight.position.set(0, 8, -3);
-    this.scene.add(this.hemiLight);
-
-    // Main directional sunlight coming from the North window (single shadow caster)
-    this.sunLight = new THREE.DirectionalLight(0xfff4df, 1.15);
-    this.sunLight.position.set(1.4, 4.2, -5.0);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
-    this.sunLight.shadow.camera.near = 0.5;
-    this.sunLight.shadow.camera.far = 16;
-    this.sunLight.shadow.camera.left = -4.5;
-    this.sunLight.shadow.camera.right = 4.5;
-    this.sunLight.shadow.camera.top = 4.5;
-    this.sunLight.shadow.camera.bottom = -4.5;
-    this.sunLight.shadow.bias = -0.0009;
-    this.sunLight.shadow.normalBias = 0.02;
-    this.scene.add(this.sunLight);
-
-    // Gentle warm indoor ceiling fill (no shadow map)
-    this.lampLight = new THREE.PointLight(0xffd29d, 0.42, 9.5, 1.5);
-    this.lampLight.position.set(0.15, 2.45, 0.35);
-    this.scene.add(this.lampLight);
-
-    this._daySky = new THREE.Color(0xc8dcf0);
-    this._morningSky = new THREE.Color(0xe6d6c3);
-    this._sunsetSky = new THREE.Color(0xdc9972);
-    this._nightSky = new THREE.Color(0x0b1220);
-    this._currentSky = new THREE.Color();
-    this._sunColorTmp = new THREE.Color();
-  }
-
-  updateByTime(normalizedTime = 0.35) {
-    const hour = normalizedTime * 24;
-    const angle = (normalizedTime - 0.25) * Math.PI * 2;
-    const sunHeight = Math.sin(angle);
-    const sunFactor = Math.max(0, sunHeight);
-
-    this.sunLight.position.set(
-      Math.cos(angle) * 3.8,
-      Math.max(2.2, 2.0 + sunFactor * 3.4),
-      -4.6
-    );
-
-    if (hour >= 6 && hour < 10) {
-      this._sunColorTmp.set('#ffe4b5');
-      this.sunLight.intensity = 1.05;
-      this.hemiLight.intensity = 0.72;
-      this._currentSky.copy(this._morningSky);
-    } else if (hour >= 10 && hour < 17) {
-      this._sunColorTmp.set('#fff8eb');
-      this.sunLight.intensity = 1.28;
-      this.hemiLight.intensity = 0.76;
-      this._currentSky.copy(this._daySky);
-    } else if (hour >= 17 && hour < 20.5) {
-      this._sunColorTmp.set('#ffae6b');
-      this.sunLight.intensity = 0.85;
-      this.hemiLight.intensity = 0.56;
-      this._currentSky.copy(this._sunsetSky);
-    } else {
-      this._sunColorTmp.set('#7aa7e0');
-      this.sunLight.intensity = 0.22;
-      this.hemiLight.intensity = 0.30;
-      this._currentSky.copy(this._nightSky);
-    }
-    this.sunLight.color.copy(this._sunColorTmp);
-
-    // Gentle warm indoor fill balances white cabinets & wood floors
-    this.lampLight.intensity = 0.36 + (1 - sunFactor) * 0.78;
-    this.scene.background = this._currentSky;
-  }
-
-  dispose() {
-    this.scene.remove(this.hemiLight, this.sunLight, this.lampLight);
-  }
-}
-
-==========================================
-=== FILE: src/src/core/SceneRegistry.js ===
+=== FILE: src/core/SceneRegistry.js ===
 ==========================================
 import { eventBus } from './EventBus.js';
 
-/* ============================================================================
- * SceneRegistry.js
- * Single Source of Truth for verified 3D coordinates & global UI blocking.
- * Every add-on system reads anchors and modal/menu state from here so nothing
- * drifts, overlaps, or floats over the Main Menu.
- * ============================================================================ */
-
 export const SCENE_ANCHORS = {
   interior: {
-    // Verified from ApartmentModule.js:
-    // Floor x[-3.45..3.45], z[-3.45..3.65] | Door at (-0.15, 3.55)
-    // Kitchen worktop x[1.74..3.31], z[2.88..3.52], top y=0.90
-    // Desk x[2.37..3.13], z[-1.98..-0.32], top y=0.76
-    mailbox:      { x: -0.97, y: 1.34, z: 2.75, ry: Math.PI / 2 },
-    stovePan:     { x: 3.12,  y: 0.915, z: 3.31, ry: 0 },
+    mailbox:      { x: -0.97, y: 1.34, z: 1.55, ry: Math.PI / 2 },
+    stovePan:     { x: 3.12,  y: 0.915, z: 3.31, ry: Math.PI },
     meinWegBoard: { x: 3.36,  y: 1.54, z: 0.35, ry: -Math.PI / 2 },
-    studioTablet: { x: 2.94,  y: 0.762, z: -0.52, ry: -Math.PI / 2 },
+    studioTablet: { x: 2.98,  y: 0.762, z: -0.72, ry: -Math.PI / 2 },
 
     dhlStart:     { x: 0.22,  y: 0.01, z: 2.86, ry: -0.25 },
-    dhlTarget:    { x: 2.56,  y: 0.762, z: -1.55, ry: -Math.PI / 2 },
+    dhlTarget:    { x: 2.50,  y: 0.762, z: -1.82, ry: -Math.PI / 2 },
     mugStart:     { x: 2.48,  y: 0.902, z: 3.04, ry: 0 },
-    mugTarget:    { x: 2.52,  y: 0.762, z: -1.05, ry: -0.4 },
+    mugTarget:    { x: 2.58,  y: 0.762, z: -0.80, ry: -0.4 },
 
-    // Tile floor zones for footsteps (Kitchen + Bathroom)
     isTileFloor: (x, z) => (x >= 0.85 && z >= 0.2) || (x <= -1.05 && z >= 0.7)
   },
 
   street: {
-    // Verified from GermanStreetScene.js:
-    // South sidewalk z[2.02..6.40], y=0.14 | Red Radweg z=2.58
-    // Bus 42 lane z=0.62 | North curb parking z=-5.25, y=0.0
-    // Streetlamps at x=[-32,-20,-9,1,17,27,38], head at y=4.56, z=1.33
     scooter:      { x: -11.2, y: 0.14, z: 4.95, ry: -Math.PI / 2 },
     car:          { x: -5.5,  y: 0.0,  z: -5.25, ry: Math.PI / 2 },
     lampXs:       [-32, -20, -9, 1, 17, 27, 38],
@@ -1653,14 +668,10 @@ export const SCENE_ANCHORS = {
   },
 
   office: {
-    // Verified from WorkdayInteriorScene.js (TechNova IT):
-    // Room x[-6.5..6.5], z[-7.5..6.0] | Exit door x[-1.6..1.6], z=5.95
-    // Reception (Sabine) x[-4.08..-1.62], z[2.88..3.82]
-    // AZUBI PC x[-5.14..-2.96], z[-1.1..-0.1] | Server room x[-6.5..-1.25], z[-7.5..-3.4]
-    pcBench:      { x: 3.25,  y: 0.0,  z: 4.65, ry: Math.PI },
+    pcBench:      { x: 3.25,  y: 0.0,  z: 5.25, ry: Math.PI },
     serverRack:   { x: -1.96, y: 0.0,  z: -6.70, ry: 0 },
-    crateStart:   { x: -2.85, y: 0.01, z: 4.45, ry: 0 },
-    crateTarget:  { x: 2.18,  y: 0.01, z: 4.65, ry: Math.PI }
+    crateStart:   { x: -2.85, y: 0.01, z: 4.35, ry: 0 },
+    crateTarget:  { x: 2.18,  y: 0.01, z: 5.20, ry: Math.PI }
   },
 
   shop: {
@@ -1697,18 +708,34 @@ export function ensureGlobalUILayers() {
   const s = document.createElement('style');
   s.id = 'azubi-core-layers';
   s.textContent = `
-    /* Keep global toasts above Street (9500), Workday (9550), and EDEKA (9580) */
     .toast {
       z-index: 9920 !important;
       pointer-events: none !important;
     }
-    /* Never show floating backpack button over Main Menu / Settings / Creation */
+    /* Keep street & shop toasts cleanly below the top compass bar */
+    .gs-toast,
+    .ed-toast,
+    .wi-toast {
+      top: calc(84px + env(safe-area-inset-top, 0px)) !important;
+    }
+    /* Single unified stack above the 5 radial gauges — zero button collisions */
+    .azubi-action-stack {
+      position: fixed;
+      left: 50%;
+      bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 26;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
     body.azubi-menu-open #fps-inv-btn,
     body.azubi-menu-open #fps-inv-panel,
     body.azubi-menu-open .sch-dock,
-    body.azubi-menu-open .gp-prompt-bar,
-    body.azubi-menu-open .gp-carry-chip,
-    body.azubi-menu-open .ws-prompt-wrap {
+    body.azubi-menu-open .azubi-action-stack,
+    body.azubi-menu-open .gp-carry-chip {
       display: none !important;
       opacity: 0 !important;
       visibility: hidden !important;
@@ -1718,6 +745,20 @@ export function ensureGlobalUILayers() {
   document.head.appendChild(s);
 }
 
+export function getActionStack(hostParent = document.body) {
+  ensureGlobalUILayers();
+  const root = hostParent || document.body;
+  let stack = root.querySelector(':scope > .azubi-action-stack');
+  if (!stack) {
+    stack = document.createElement('div');
+    stack.className = 'azubi-action-stack';
+    stack.dataset.wsOwn = '1';
+    stack.dataset.gpOwn = '1';
+    root.appendChild(stack);
+  }
+  return stack;
+}
+
 function isOwnEl(el, ownEls) {
   if (!el || !ownEls) return false;
   if (ownEls instanceof Set) return ownEls.has(el);
@@ -1725,10 +766,6 @@ function isOwnEl(el, ownEls) {
   return el === ownEls;
 }
 
-/**
- * Reliable unified check: returns true whenever Main Menu, Settings,
- * Character Creation, another 3D scene overlay, or any modal is covering the view.
- */
 export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = null) {
   ensureGlobalUILayers();
 
@@ -1755,6 +792,7 @@ export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = nu
       if (!child || child.nodeType !== 1 || isOwnEl(child, ownEls)) continue;
       if (child.dataset?.gpOwn === '1' || child.dataset?.schOwn === '1' || child.dataset?.wsOwn === '1') continue;
       if (child.id === 'ui-root' || child.id === 'fps-inv-btn' || child.id === 'fps-inv-panel') continue;
+      if (child.classList?.contains('azubi-action-stack')) continue;
 
       const tag = child.tagName;
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
@@ -1783,9 +821,6 @@ export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = nu
   return false;
 }
 
-/**
- * Displays a toast guaranteed to be visible on whichever 3D scene is active.
- */
 let _sceneToastTimer = null;
 export function showSceneToast(msg, durationMs = 2900) {
   ensureGlobalUILayers();
@@ -1808,4 +843,921 @@ export function showSceneToast(msg, durationMs = 2900) {
 
   eventBus.emit('ui:toast', text);
 }
+
+==========================================
+=== FILE: src/main.js ===
+==========================================
+import * as THREE from 'three';
+import './ui/styles.css';
+
+import { eventBus } from './core/EventBus.js';
+import { settingsSystem } from './systems/SettingsSystem.js';
+import { i18n } from './systems/I18nSystem.js';
+import { BedroomScene } from './scenes/BedroomScene.js';
+import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
+import { MainMenu } from './ui/MainMenu.js';
+import { SettingsScreen } from './ui/SettingsScreen.js';
+import { CharacterCreation } from './ui/CharacterCreation.js';
+import { HUD } from './ui/HUD.js';
+import { feedback } from './ui/Feedback.js';
+import { polish } from './ui/Polish.js';
+import { autoSave } from './ui/AutoSave.js';
+import { muellTrennung } from './systems/MuellTrennungModule.js';
+import { pfandModule } from './systems/PfandModule.js';
+import { germanLifeModule } from './systems/GermanLifeModule.js';
+
+class App {
+  constructor() {
+    this.canvas = document.getElementById('game-canvas');
+    this.uiRoot = document.getElementById('ui-root');
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+
+    this.activeScene = null;
+    this.activeUI = null;
+    this._lastTime = performance.now();
+    this._rafId = null;
+
+    this._fpsEl = null;
+    this._fpsFrames = 0;
+    this._fpsLastUpdate = performance.now();
+  }
+
+  async init() {
+    const loaded = await settingsSystem.load();
+    const s = settingsSystem.settings || loaded || { language: 'de', graphicsQuality: 'medium', showFps: false };
+    i18n.setLanguage(s.language || 'de');
+    this._applyGraphicsSettings(s);
+
+    window.addEventListener('resize', () => this._onResize());
+
+    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s));
+
+    eventBus.on('ui:navigate', ({ screen, returnTo }) => {
+      this.navigate(screen, { returnTo });
+    });
+
+    eventBus.on('creation:appearanceChanged', (appearance) => {
+      if (this.activeScene && typeof this.activeScene.updateAppearance === 'function') {
+        this.activeScene.updateAppearance(appearance);
+      }
+    });
+
+    feedback.start();
+    polish.start();
+    autoSave.start();
+    muellTrennung.init();
+    pfandModule.init();
+    germanLifeModule.init();
+
+    this.navigate('menu');
+    this._loop();
+  }
+
+  _applyGraphicsSettings(settings) {
+    const quality = settings.graphicsQuality || 'medium';
+    const dpr = window.devicePixelRatio || 1;
+    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(dpr, 1.75) : Math.min(dpr, 1.5);
+    this.renderer.setPixelRatio(maxDpr);
+    this.renderer.shadowMap.enabled = quality !== 'low';
+
+    if (settings.showFps) {
+      if (!this._fpsEl) {
+        this._fpsEl = document.createElement('div');
+        this._fpsEl.className = 'fps-badge';
+        this._fpsEl.textContent = 'FPS: --';
+        document.body.appendChild(this._fpsEl);
+      }
+    } else if (this._fpsEl) {
+      this._fpsEl.remove();
+      this._fpsEl = null;
+    }
+  }
+
+  _clearActive() {
+    if (this.activeUI) {
+      this.activeUI.destroy();
+      this.activeUI = null;
+    }
+    if (this.activeScene) {
+      this.activeScene.dispose();
+      this.activeScene = null;
+    }
+  }
+
+  navigate(screen, options = {}) {
+    const aliases = { game: 'gameplay', play: 'gameplay', continue: 'gameplay', newgame: 'creation' };
+    screen = aliases[screen] || screen;
+
+    if (!['menu', 'settings', 'creation', 'gameplay'].includes(screen)) {
+      console.error('[App] Unknown screen:', screen);
+      screen = 'menu';
+    }
+
+    this._clearActive();
+
+    if (screen === 'menu') {
+      this.activeScene = new BedroomScene(this.renderer);
+      this.activeUI = new MainMenu(this.uiRoot);
+      this.activeUI.render();
+    } else if (screen === 'settings') {
+      this.activeScene = new BedroomScene(this.renderer);
+      this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
+      this.activeUI.render();
+    } else if (screen === 'creation') {
+      this.activeUI = new CharacterCreation(this.uiRoot);
+      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
+      this.activeUI.render();
+    } else if (screen === 'gameplay') {
+      this.activeScene = new BedroomScene(this.renderer);
+      this.activeUI = new HUD(this.uiRoot);
+      this.activeUI.render();
+    }
+  }
+
+  _onResize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.renderer.setSize(w, h);
+    if (this.activeScene) {
+      this.activeScene.onResize(w, h);
+    }
+  }
+
+  _isOverlayWebGLActive() {
+    return Boolean(
+      document.getElementById('cc-studio-root') ||
+      document.querySelector(
+        '.gs-root, .st-root, .wi-root, .ed-root, .vd-drive-root, .pc3d-root, .sp3d-root, .kc3d-root, .mb3d-root'
+      )
+    );
+  }
+
+  _loop() {
+    this._rafId = requestAnimationFrame(() => this._loop());
+
+    const now = performance.now();
+    const dt = Math.min((now - this._lastTime) / 1000, 0.1);
+    this._lastTime = now;
+
+    if (document.hidden) return;
+
+    if (this.activeScene && !this._isOverlayWebGLActive()) {
+      this.activeScene.update(dt);
+      polish.update(this.activeScene, dt);
+      this.renderer.render(this.activeScene.scene, this.activeScene.camera);
+    }
+
+    if (this._fpsEl) {
+      this._fpsFrames++;
+      if (now - this._fpsLastUpdate >= 500) {
+        const fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastUpdate));
+        this._fpsEl.textContent = `FPS: ${fps}`;
+        this._fpsFrames = 0;
+        this._fpsLastUpdate = now;
+      }
+    }
+  }
+}
+
+const app = new App();
+app.init();
+
+==========================================
+=== FILE: src/player/FPSHandsModule.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { TUNING } from '../Tuning.js';
+import { inventory } from './InventoryModule.js';
+import { createHeldItem } from './HeldItems.js';
+import { eventBus } from '../core/EventBus.js';
+import { audioModule } from '../world/AudioModule.js';
+
+const UP = new THREE.Vector3(0, 1, 0);
+
+function orientAlong(mesh, dir) {
+  const d = dir.clone().normalize();
+  mesh.quaternion.setFromUnitVectors(UP, d);
+}
+
+function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
+  const g = new THREE.Group();
+  const s = isRight ? 1 : -1;
+
+  const forearmDir = new THREE.Vector3(s * 0.08, -0.05, 1);
+  const forearm = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.050, 0.036, 0.24, 16),
+    sleeveMat
+  );
+  orientAlong(forearm, forearmDir);
+  forearm.position.set(s * 0.014, -0.014, 0.065);
+  g.add(forearm);
+
+  const cuff = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.039, 0.041, 0.035, 16),
+    cuffMat
+  );
+  orientAlong(cuff, forearmDir);
+  cuff.position.set(s * 0.006, -0.006, -0.045);
+  g.add(cuff);
+
+  const wrist = new THREE.Mesh(
+    new THREE.SphereGeometry(0.040, 16, 12),
+    skinMat
+  );
+  wrist.scale.set(1.0, 0.58, 1.25);
+  wrist.position.set(0, -0.002, -0.105);
+  g.add(wrist);
+
+  const palm = new THREE.Mesh(
+    new RoundedBoxGeometry(0.078, 0.028, 0.078, 4, 0.012),
+    skinMat
+  );
+  palm.position.set(0, -0.006, -0.158);
+  palm.rotation.x = -0.08;
+  g.add(palm);
+
+  const fingerX = [-0.028, -0.0095, 0.0095, 0.028].map((x) => x * s);
+  const fingerLen = [0.052, 0.058, 0.054, 0.043];
+  const fingerCurl = [0.22, 0.25, 0.28, 0.32];
+
+  for (let i = 0; i < 4; i++) {
+    const r = 0.0088;
+    const len = fingerLen[i];
+    const dir = new THREE.Vector3(0, -fingerCurl[i], -1);
+    const finger = new THREE.Mesh(
+      new THREE.CapsuleGeometry(r, len, 4, 8),
+      skinMat
+    );
+    orientAlong(finger, dir);
+
+    const base = new THREE.Vector3(fingerX[i], -0.010, -0.188);
+    finger.position
+      .copy(base)
+      .addScaledVector(dir.normalize(), len / 2 + r * 0.8);
+    g.add(finger);
+  }
+
+  const thumbR = 0.0102;
+  const thumbLen = 0.036;
+  const thumbDir = new THREE.Vector3(-s * 0.62, -0.16, -0.77);
+  const thumb = new THREE.Mesh(
+    new THREE.CapsuleGeometry(thumbR, thumbLen, 4, 8),
+    skinMat
+  );
+  orientAlong(thumb, thumbDir);
+  const thumbBase = new THREE.Vector3(-s * 0.036, -0.008, -0.118);
+  thumb.position
+    .copy(thumbBase)
+    .addScaledVector(thumbDir.normalize(), thumbLen / 2 + thumbR * 0.8);
+  g.add(thumb);
+
+  const anchor = new THREE.Group();
+  const off = TUNING.heldItems?.anchorOffset || { x: 0, y: -0.005, z: -0.17 };
+  anchor.position.set(off.x, off.y, off.z);
+  g.add(anchor);
+  g.userData.holdAnchor = anchor;
+
+  return g;
+}
+
+export class FPSHandsModule {
+  constructor(camera, scene, options = {}) {
+    this.camera = camera;
+    this.scene = scene;
+    this._disposed = false;
+    this._bobTime = 0;
+    this._sway = 0;
+    this._heldRight = null;
+    this._heldLeft = null;
+
+    this._lastFootstepFloor = 0;
+    this._wasMoving = false;
+
+    this._opts = {
+      ...TUNING.hands,
+      ...options,
+      rightPos: { x: 0.25, y: -0.24, z: -0.44 },
+      leftPos: { x: -0.25, y: -0.24, z: -0.44 },
+      rightRot: { x: -0.10, y: -0.15, z: -0.06 },
+      leftRot: { x: -0.10, y: 0.15, z: 0.06 },
+      scale: 1.0
+    };
+
+    if (camera.parent !== scene) {
+      scene.add(camera);
+    }
+
+    this.root = new THREE.Group();
+    this.root.name = 'fps-hands-root';
+    camera.add(this.root);
+
+    this._fillLight = new THREE.PointLight('#fff2e0', 0.55, 1.4, 2);
+    this._fillLight.position.set(0, 0.12, -0.2);
+    this.root.add(this._fillLight);
+
+    inventory.ensureMounted();
+    audioModule.init();
+
+    this.skinMat = new THREE.MeshStandardMaterial({
+      color: this._opts.skinColor || '#dfb295',
+      roughness: this._opts.skinRoughness ?? 0.65,
+      metalness: 0.0
+    });
+    this.sleeveMat = new THREE.MeshStandardMaterial({
+      color: this._opts.sleeveColor || '#1e293b',
+      roughness: 0.88
+    });
+    this.cuffMat = new THREE.MeshStandardMaterial({
+      color: this._opts.sleeveCuff || '#0f172a',
+      roughness: 0.85
+    });
+
+    this.rightHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, true);
+    this.rightHand.scale.setScalar(this._opts.scale);
+    this.rightHand.position.set(
+      this._opts.rightPos.x,
+      this._opts.rightPos.y,
+      this._opts.rightPos.z
+    );
+    this.rightHand.rotation.set(
+      this._opts.rightRot.x,
+      this._opts.rightRot.y,
+      this._opts.rightRot.z
+    );
+
+    this.leftHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, false);
+    this.leftHand.scale.setScalar(this._opts.scale);
+    this.leftHand.position.set(
+      this._opts.leftPos.x,
+      this._opts.leftPos.y,
+      this._opts.leftPos.z
+    );
+    this.leftHand.rotation.set(
+      this._opts.leftRot.x,
+      this._opts.leftRot.y,
+      this._opts.leftRot.z
+    );
+
+    this.root.add(this.rightHand, this.leftHand);
+    this._syncHandVisibility();
+
+    this._rBasePos = this.rightHand.position.clone();
+    this._lBasePos = this.leftHand.position.clone();
+    this._rBaseRotZ = this.rightHand.rotation.z;
+    this._lBaseRotZ = this.leftHand.rotation.z;
+
+    this._unsubInv = eventBus.on('inventory:itemClicked', ({ id }) => {
+      if (this._heldRight && this._heldRight.userData.heldId === id) {
+        this.setHeld('right', null);
+        audioModule.sfx('drop');
+      } else {
+        const mesh = createHeldItem(id);
+        if (mesh) {
+          this.setHeld('right', mesh);
+          audioModule.sfx('pickup');
+        }
+      }
+    });
+  }
+
+  _syncHandVisibility() {
+    const hasRight = Boolean(this._heldRight);
+    const hasLeft = Boolean(this._heldLeft);
+    const allow = this._opts.visible !== false;
+    if (this.rightHand) this.rightHand.visible = allow && hasRight;
+    if (this.leftHand) this.leftHand.visible = allow && hasLeft;
+    if (this.root) this.root.visible = allow && (hasRight || hasLeft);
+  }
+
+  _triggerFootstep() {
+    let scene = 'none';
+    if (document.querySelector('.gs-root')) scene = 'street';
+    else if (document.querySelector('.st-root')) scene = 'stairwell';
+    else if (document.querySelector('#hud-interact-btn')) scene = 'apartment';
+
+    if (scene === 'street') {
+      audioModule.footstep('asphalt');
+    } else if (scene === 'apartment') {
+      audioModule.footstep('wood');
+    }
+  }
+
+  setHeld(hand, mesh) {
+    const h = hand === 'left' ? this.leftHand : this.rightHand;
+    const anchor = h.userData.holdAnchor;
+    if (!anchor) return;
+
+    const prev = hand === 'left' ? this._heldLeft : this._heldRight;
+    if (prev && prev.parent === anchor) anchor.remove(prev);
+    if (prev) {
+      prev.traverse((x) => {
+        if (x.geometry) x.geometry.dispose();
+        if (x.material && !Array.isArray(x.material)) x.material.dispose();
+      });
+    }
+
+    if (mesh) anchor.add(mesh);
+    if (hand === 'left') this._heldLeft = mesh;
+    else this._heldRight = mesh;
+    this._syncHandVisibility();
+  }
+
+  clearHeld(hand) {
+    this.setHeld(hand, null);
+  }
+
+  update(dt, state = {}) {
+    if (this._disposed) return;
+
+    const o = this._opts;
+    const moving = !!state.moving;
+    const speed = state.speed || 0;
+
+    let bt = state.bobTime;
+    if (typeof bt !== 'number') {
+      bt = this._bobTime + dt * (moving ? o.bobSpeed || 9.5 : 0);
+      this._bobTime = bt;
+    }
+
+    const bobFactor = moving ? Math.min(1, speed / 1.5) : 0;
+    const y = Math.sin(bt) * (o.bobAmp || 0.014) * bobFactor;
+    const z = Math.abs(Math.cos(bt)) * 0.009 * bobFactor;
+
+    let swayTarget = 0;
+    if (typeof state.yawDelta === 'number') {
+      swayTarget = THREE.MathUtils.clamp(-state.yawDelta * 0.9, -0.05, 0.05);
+    }
+    this._sway += (swayTarget - this._sway) * Math.min(1, dt * 8);
+
+    this.rightHand.position.set(
+      this._rBasePos.x + this._sway * 0.018,
+      this._rBasePos.y + y,
+      this._rBasePos.z + z
+    );
+    this.leftHand.position.set(
+      this._lBasePos.x + this._sway * 0.018,
+      this._lBasePos.y - y,
+      this._lBasePos.z + z
+    );
+
+    this.rightHand.rotation.z = this._rBaseRotZ + this._sway * 0.12;
+    this.leftHand.rotation.z = this._lBaseRotZ + this._sway * 0.12;
+
+    if (typeof bt === 'number') {
+      const floor = Math.floor(bt / Math.PI);
+      if (moving) {
+        if (!this._wasMoving) {
+          this._triggerFootstep();
+          this._lastFootstepFloor = floor;
+        } else if (floor !== this._lastFootstepFloor) {
+          this._triggerFootstep();
+          this._lastFootstepFloor = floor;
+        }
+      } else {
+        this._lastFootstepFloor = floor;
+      }
+    }
+    this._wasMoving = moving;
+  }
+
+  dispose() {
+    this._disposed = true;
+    if (this._unsubInv) {
+      this._unsubInv();
+      this._unsubInv = null;
+    }
+    if (this.root && this.root.parent) this.root.parent.remove(this.root);
+
+    const disposeTree = (obj) => {
+      obj.traverse((x) => {
+        if (x.geometry) x.geometry.dispose();
+      });
+    };
+    if (this.rightHand) disposeTree(this.rightHand);
+    if (this.leftHand) disposeTree(this.leftHand);
+
+    this.skinMat?.dispose();
+    this.sleeveMat?.dispose();
+    this.cuffMat?.dispose();
+  }
+}
+
+==========================================
+=== FILE: src/player/HeldItems.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+
+function stdMat(color, opts = {}) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    roughness: opts.roughness ?? 0.6,
+    metalness: opts.metalness ?? 0.05,
+  });
+}
+
+export function createCup() {
+  const g = new THREE.Group();
+  const cup = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.032, 0.026, 0.085, 16),
+    stdMat('#f8fafc', { roughness: 0.35 })
+  );
+  cup.position.y = 0.042;
+  const lid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.034, 0.034, 0.012, 16),
+    stdMat('#1f2937', { roughness: 0.4 })
+  );
+  lid.position.y = 0.09;
+  const sleeve = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.03, 0.03, 0.032, 16),
+    stdMat('#92400e', { roughness: 0.85 })
+  );
+  sleeve.position.y = 0.042;
+  g.add(cup, lid, sleeve);
+  return g;
+}
+
+export function createPhone() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new RoundedBoxGeometry(0.068, 0.14, 0.008, 2, 0.004),
+    stdMat('#0f172a', { roughness: 0.3, metalness: 0.5 })
+  );
+  body.rotation.x = -0.55;
+  const screen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.06, 0.13),
+    new THREE.MeshBasicMaterial({ color: '#38bdf8' })
+  );
+  screen.position.set(0, 0, 0.005);
+  body.add(screen);
+  g.add(body);
+  return g;
+}
+
+export function createKeys() {
+  const g = new THREE.Group();
+  const mat = stdMat('#cbd5e1', { metalness: 0.85, roughness: 0.35 });
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0028, 8, 14), mat);
+  ring.position.y = 0.008;
+  g.add(ring);
+  for (let i = 0; i < 3; i++) {
+    const key = new THREE.Mesh(new RoundedBoxGeometry(0.007, 0.055, 0.002, 2, 0.0005), mat);
+    key.position.set(-0.006 + i * 0.006, -0.02, 0);
+    key.rotation.z = 0.25 - i * 0.25;
+    g.add(key);
+  }
+  return g;
+}
+
+export function createWallet() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new RoundedBoxGeometry(0.09, 0.06, 0.02, 2, 0.006),
+    stdMat('#78350f', { roughness: 0.85 })
+  );
+  g.add(body);
+  return g;
+}
+
+export function createTicket() {
+  const g = new THREE.Group();
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 160;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 256, 160);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('DEUTSCHLAND', 18, 42);
+  ctx.fillText('TICKET', 18, 68);
+  ctx.fillStyle = '#fde047';
+  ctx.font = 'bold 14px monospace';
+  ctx.fillText('AZUBI · 2026', 18, 100);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(0, 130, 256, 30);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const card = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.085, 0.053),
+    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
+  );
+  card.rotation.x = -0.55;
+  g.add(card);
+  return g;
+}
+
+export function createBottle() {
+  const g = new THREE.Group();
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.026, 0.026, 0.15, 16),
+    stdMat('#38bdf8', { roughness: 0.25, metalness: 0.2 })
+  );
+  body.position.y = 0.075;
+  const cap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.013, 0.013, 0.018, 12),
+    stdMat('#0f172a', { roughness: 0.4 })
+  );
+  cap.position.y = 0.16;
+  g.add(body, cap);
+  return g;
+}
+
+export function createBag() {
+  const g = new THREE.Group();
+  const bag = new THREE.Mesh(
+    new RoundedBoxGeometry(0.13, 0.17, 0.06, 2, 0.014),
+    stdMat('#e5e7eb', { roughness: 0.88 })
+  );
+  bag.position.y = 0.085;
+  g.add(bag);
+  [-0.045, 0.045].forEach((x) => {
+    const h = new THREE.Mesh(
+      new THREE.TorusGeometry(0.032, 0.003, 6, 12, Math.PI),
+      stdMat('#e5e7eb', { roughness: 0.9 })
+    );
+    h.position.set(x, 0.175, 0);
+    g.add(h);
+  });
+  return g;
+}
+
+export function createBerichtsheft() {
+  const g = new THREE.Group();
+  const book = new THREE.Mesh(
+    new RoundedBoxGeometry(0.09, 0.13, 0.018, 2, 0.004),
+    stdMat('#b91c1c', { roughness: 0.7 })
+  );
+  book.rotation.x = -0.55;
+  const label = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.06, 0.02),
+    new THREE.MeshBasicMaterial({ color: '#f8fafc' })
+  );
+  label.position.set(0, 0.03, 0.01);
+  book.add(label);
+  g.add(book);
+  return g;
+}
+
+export const HELD_ITEMS = {
+  cup: createCup,
+  phone: createPhone,
+  keys: createKeys,
+  wallet: createWallet,
+  ticket: createTicket,
+  bottle: createBottle,
+  bag: createBag,
+  bericht: createBerichtsheft,
+};
+
+export function createHeldItem(id) {
+  const factory = HELD_ITEMS[id];
+  if (!factory) return null;
+  const mesh = factory();
+  mesh.userData.heldId = id;
+  return mesh;
+}
+
+==========================================
+=== FILE: src/player/InventoryModule.js ===
+==========================================
+import { eventBus } from '../core/EventBus.js';
+import { gameState } from '../core/GameState.js';
+import { TUNING } from '../Tuning.js';
+
+export const INVENTORY_ITEMS = {
+  phone:   { id: 'phone',   name: 'هاتف',              nameDe: 'Handy',             icon: '📱' },
+  wallet:  { id: 'wallet',  name: 'محفظة',             nameDe: 'Geldbörse',         icon: '👛' },
+  keys:    { id: 'keys',    name: 'مفاتيح',             nameDe: 'Schlüssel',         icon: '🔑' },
+  ticket:  { id: 'ticket',  name: 'تذكرة Deutschland', nameDe: 'Deutschlandticket', icon: '🎫' },
+  bericht: { id: 'bericht', name: 'دفتر Berichtsheft', nameDe: 'Berichtsheft',      icon: '📓' },
+  cup:     { id: 'cup',     name: 'كاسة قهوة',         nameDe: 'Kaffeebecher',      icon: '☕' },
+  bottle:  { id: 'bottle',  name: 'قنينة ماء',         nameDe: 'Wasserflasche',     icon: '💧' },
+  bag:     { id: 'bag',     name: 'كيس تسوق',          nameDe: 'Einkaufstüte',      icon: '🛍️' },
+};
+
+class InventoryModule {
+  constructor() {
+    this._mounted = false;
+    this._panelOpen = false;
+  }
+
+  _getList() {
+    if (!gameState.state.player.inventory) {
+      gameState.state.player.inventory = [];
+    }
+    return gameState.state.player.inventory;
+  }
+
+  add(id, qty = 1) {
+    const meta = INVENTORY_ITEMS[id] || { id, name: id, nameDe: id, icon: '📦' };
+    const list = this._getList();
+    const existing = list.find((it) => it.id === id);
+    if (existing) existing.qty += qty;
+    else list.push({ ...meta, qty });
+    this._refreshUI();
+    return true;
+  }
+
+  remove(id, qty = 1) {
+    const list = this._getList();
+    const idx = list.findIndex((it) => it.id === id);
+    if (idx === -1) return false;
+    list[idx].qty -= qty;
+    if (list[idx].qty <= 0) list.splice(idx, 1);
+    this._refreshUI();
+    return true;
+  }
+
+  has(id) { return this._getList().some((it) => it.id === id); }
+  get(id) { return this._getList().find((it) => it.id === id) || null; }
+  list()  { return [...this._getList()]; }
+
+  clear() {
+    gameState.state.player.inventory = [];
+    this._refreshUI();
+  }
+
+  ensureMounted() {
+    if (this._mounted) return;
+    this._mounted = true;
+    this._injectStyles();
+    this._createDOM();
+
+    // Seed starting items if inventory is empty
+    if (this._getList().length === 0) {
+      (TUNING.inventory.startingItems || []).forEach((id) => this.add(id));
+    }
+    this._refreshUI();
+  }
+
+  _injectStyles() {
+    if (document.getElementById('fps-inventory-styles')) return;
+    const s = document.createElement('style');
+    s.id = 'fps-inventory-styles';
+    s.textContent = `
+      #fps-inv-btn {
+        position: fixed;
+        bottom: 24px; right: 20px;
+        width: 46px; height: 46px;
+        border-radius: 50%;
+        background: rgba(15, 23, 42, 0.88);
+        border: 1.5px solid rgba(148, 163, 184, 0.45);
+        color: #f8fafc;
+        font-size: 1.2rem;
+        display: flex; align-items: center; justify-content: center;
+        cursor: pointer;
+        z-index: 9000;
+        pointer-events: auto;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+        transition: transform 0.15s ease;
+        user-select: none;
+        font-family: system-ui, sans-serif;
+      }
+      #fps-inv-btn:active { transform: scale(0.92); }
+      #fps-inv-btn .count {
+        position: absolute; top: -4px; right: -4px;
+        min-width: 18px; height: 18px;
+        padding: 0 4px;
+        border-radius: 999px;
+        background: #38bdf8; color: #020617;
+        font-size: 0.68rem; font-weight: 900;
+        display: flex; align-items: center; justify-content: center;
+        border: 1.5px solid #0f172a;
+      }
+      #fps-inv-panel {
+        position: fixed;
+        bottom: 82px; right: 20px;
+        width: ${TUNING.inventory.panelWidth || '270px'};
+        max-height: 55vh; overflow-y: auto;
+        background: linear-gradient(155deg, rgba(15, 23, 42, 0.96), rgba(2, 6, 23, 0.96));
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        border-radius: 16px;
+        padding: 12px;
+        color: #f8fafc;
+        z-index: 9000;
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+        backdrop-filter: blur(10px);
+        display: none;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        direction: rtl;
+      }
+      #fps-inv-panel.open { display: block; }
+      #fps-inv-panel .inv-title {
+        font-size: 0.84rem; font-weight: 800;
+        margin-bottom: 10px; color: #7dd3fc;
+        display: flex; align-items: center; justify-content: space-between;
+      }
+      #fps-inv-panel .inv-close {
+        background: none; border: none; color: #94a3b8;
+        font-size: 1rem; cursor: pointer; padding: 0 4px;
+      }
+      #fps-inv-panel .inv-grid {
+        display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+      }
+      #fps-inv-panel .inv-item {
+        background: rgba(30, 41, 59, 0.7);
+        border: 1px solid rgba(148, 163, 184, 0.24);
+        border-radius: 10px;
+        padding: 8px 10px;
+        display: flex; align-items: center; gap: 8px;
+        font-size: 0.8rem; cursor: pointer;
+        transition: background 0.15s ease;
+      }
+      #fps-inv-panel .inv-item:hover {
+        background: rgba(56, 189, 248, 0.18);
+        border-color: rgba(56, 189, 248, 0.45);
+      }
+      #fps-inv-panel .inv-item.selected {
+        background: rgba(56, 189, 248, 0.28);
+        border-color: #38bdf8;
+      }
+      #fps-inv-panel .inv-item .icon { font-size: 1.15rem; }
+      #fps-inv-panel .inv-item .lbl { flex: 1; font-weight: 700; }
+      #fps-inv-panel .inv-item .qty { color: #7dd3fc; font-weight: 800; font-size: 0.72rem; }
+      #fps-inv-panel .inv-empty {
+        font-size: 0.78rem; color: #94a3b8; text-align: center; padding: 10px 0;
+      }
+    `;
+    document.head.appendChild(s);
+  }
+
+  _createDOM() {
+    if (document.getElementById('fps-inv-btn')) return;
+
+    const btn = document.createElement('button');
+    btn.id = 'fps-inv-btn';
+    btn.type = 'button';
+    btn.title = 'الحقيبة';
+    btn.innerHTML = `<span>🎒</span><span class="count" id="fps-inv-count">0</span>`;
+    document.body.appendChild(btn);
+
+    const panel = document.createElement('div');
+    panel.id = 'fps-inv-panel';
+    panel.innerHTML = `
+      <div class="inv-title">
+        <span>🎒 الحقيبة</span>
+        <button class="inv-close" id="fps-inv-close">✕</button>
+      </div>
+      <div class="inv-grid" id="fps-inv-grid"></div>
+    `;
+    document.body.appendChild(panel);
+
+    btn.addEventListener('click', () => {
+      this._panelOpen = !this._panelOpen;
+      panel.classList.toggle('open', this._panelOpen);
+      if (this._panelOpen) this._refreshUI();
+    });
+    panel.querySelector('#fps-inv-close').addEventListener('click', () => {
+      this._panelOpen = false;
+      panel.classList.remove('open');
+    });
+  }
+
+  _refreshUI() {
+    const btnCount = document.getElementById('fps-inv-count');
+    const grid = document.getElementById('fps-inv-grid');
+    const list = this._getList();
+    const total = list.reduce((s, it) => s + (it.qty || 0), 0);
+
+    if (btnCount) {
+      btnCount.textContent = String(total);
+      btnCount.style.display = total > 0 ? 'flex' : 'none';
+    }
+    if (!grid) return;
+    if (list.length === 0) {
+      grid.innerHTML = `<div class="inv-empty">الحقيبة فارغة</div>`;
+      return;
+    }
+    grid.innerHTML = list.map((it) => `
+      <div class="inv-item" data-id="${it.id}">
+        <span class="icon">${it.icon || '📦'}</span>
+        <span class="lbl">${it.name || it.id}</span>
+        <span class="qty">×${it.qty}</span>
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('.inv-item').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.dataset.id;
+        eventBus.emit('inventory:itemClicked', { id });
+        grid.querySelectorAll('.inv-item').forEach((e) => e.classList.remove('selected'));
+        el.classList.add('selected');
+      });
+    });
+  }
+}
+
+export const inventory = new InventoryModule();
 

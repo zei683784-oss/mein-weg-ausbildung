@@ -1,18 +1,21 @@
 ==========================================
-=== FILE: src/commute/GermanStreetScene.js ===
+=== FILE: src/commute/EdekaShopScene.js ===
 ==========================================
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
-import { timeSystem } from '../systems/TimeSystem.js';
-import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { ausbildungSystem } from '../systems/AusbildungSystem.js';
+import { HeldItemRig } from '../systems/HeldItemAndPropsModule.js';
+import {
+  addFridgeMeals,
+  addPfandBottles,
+  getFridgeMeals,
+  getPfandCount
+} from '../systems/LifeEconomyModule.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
-import { AtmosphereModule } from '../world/AtmosphereModule.js';
-import { StreetLivingTraffic, createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } from '../world/StreetLivingTraffic.js';
-import { StreetPedestrians } from '../world/StreetPedestrians.js';
-import { WalkableGermanBus } from './WalkableGermanBus.js';
+import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
+import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
 import {
   safeDisposeGeo,
   safeDisposeMat,
@@ -20,102 +23,175 @@ import {
   disposeRendererPMREM
 } from '../core/GraphicsCache.js';
 import {
-  createAsphaltTexture,
-  createSidewalkTexture,
-  createBikeLaneTexture,
-  createCurbTexture,
-  createPutzTexture,
-  createRoofTileTexture,
-  createShopSignTexture
-} from '../world/GermanWorldTextures.js';
+  preloadModels,
+  getCachedNormalizedClone,
+  loadNormalizedClone
+} from '../core/ModelAssetManager.js';
 
-const HOME_BUS_STOP_X = 10.6;
-const DEST_BUS_STOP_X = 152.0;
-const BUS_LANE_Z = 0.62;
-const DEST_DOOR_X = 160.0;
-const DEST_DOOR_Z = 6.32;
+const EDEKA_BELT_GLBS = {
+  week_basket: { file: 'food_bag.glb', targetHeight: 0.28 },
+  mega_basket: { file: 'food_carton.glb', targetHeight: 0.26 },
+  backshop: { file: 'food_bread.glb', targetLength: 0.34 },
+  drinks_pack: { file: 'food_soda_bottle.glb', targetHeight: 0.26 },
+  espresso_pack: { file: 'food_coffee_cup.glb', targetHeight: 0.16 }
+};
+const EDEKA_PRELOAD_LIST = [
+  'food_bag.glb',
+  'food_carton.glb',
+  'food_bread.glb',
+  'food_soda_bottle.glb',
+  'food_coffee_cup.glb',
+  'food_apple.glb'
+];
 
-export class GermanStreetScene {
+const EYE_H = 1.62;
+const ROOM_HALF_W = 6.2;
+const ROOM_MIN_Z = -6.8;
+const ROOM_MAX_Z = 5.8;
+const ROOM_H = 3.35;
+const DOOR_Z = 5.75;
+
+const SHOP_STATIONS = {
+  week_basket: {
+    id: 'week_basket',
+    icon: '🥘',
+    nameAr: 'سلة الطبخ (4 وجبات + 2 Pfand)',
+    shortAr: 'سلة الطبخ · 13 €',
+    price: 13.0,
+    meals: 4,
+    pfand: 2,
+    boxCol: '#22c55e',
+    x: -2.2,
+    y: 1.05,
+    z: -1.1,
+    maxDist: 3.25,
+    hitRadius: 1.25,
+    minDot: 0.83
+  },
+  mega_basket: {
+    id: 'mega_basket',
+    icon: '🥗',
+    nameAr: 'سلة التوفير الكبيرة (7 وجبات + 3 Pfand)',
+    shortAr: 'سلة التوفير · 19 €',
+    price: 19.0,
+    meals: 7,
+    pfand: 3,
+    boxCol: '#16a34a',
+    x: -5.45,
+    y: 1.25,
+    z: -1.5,
+    maxDist: 3.15,
+    hitRadius: 1.3,
+    minDot: 0.83
+  },
+  backshop: {
+    id: 'backshop',
+    icon: '🥪',
+    nameAr: 'ساندويش Backshop طازج + عصير',
+    shortAr: 'ساندويش Backshop · 4,50 €',
+    price: 4.5,
+    hunger: 30,
+    energy: 12,
+    mood: 6,
+    pfand: 1,
+    boxCol: '#f59e0b',
+    x: 0.0,
+    y: 1.2,
+    z: -5.9,
+    maxDist: 3.15,
+    hitRadius: 1.45,
+    minDot: 0.82
+  },
+  drinks_pack: {
+    id: 'drinks_pack',
+    icon: '🥤',
+    nameAr: 'عبوة مشروبات 6er-Pack (+4 Pfand)',
+    shortAr: 'مشروبات 6er · 6 €',
+    price: 6.0,
+    energy: 18,
+    mood: 8,
+    pfand: 4,
+    boxCol: '#0284c7',
+    x: 2.1,
+    y: 1.2,
+    z: -1.1,
+    maxDist: 3.25,
+    hitRadius: 1.25,
+    minDot: 0.83
+  },
+  espresso_pack: {
+    id: 'espresso_pack',
+    icon: '☕',
+    nameAr: 'قهوة إسبريسو وشوكولاتة ألمانية',
+    shortAr: 'إسبريسو وشوكولاتة · 7 €',
+    price: 7.0,
+    energy: 28,
+    focus: 18,
+    mood: 10,
+    boxCol: '#78350f',
+    x: 5.55,
+    y: 1.2,
+    z: -2.4,
+    maxDist: 3.1,
+    hitRadius: 1.15,
+    minDot: 0.84
+  }
+};
+
+function roundEuro(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function fmtEuro(n) {
+  return roundEuro(n).toFixed(2).replace('.', ',');
+}
+
+export class EdekaShopScene {
   constructor(options = {}) {
-    this.mode = options.mode || 'morning';
-    this.destination = options.destination || 'work';
-    this.onArrive = options.onArrive || (() => {});
-    this.onReturnHome = options.onReturnHome || (() => {});
+    this.onExit = options.onExit || (() => {});
 
-    const nearHome = Boolean(options.spawnNearHome);
-
-    this.phase = 'street';
     this._active = true;
+    this._exiting = false;
+    this._checkingOut = false;
+    this._pfandBusy = false;
+
     this._textures = [];
-    this._lampGlowMats = [];
+    this._materials = new Set();
+    this._geometries = new Set();
+    this._matCache = new Map();
+    this._texCache = new Map();
+    this._kasseCanvas = null;
+    this._kasseCtx = null;
+    this._kasseTex = null;
+    this._lastKasseText = null;
+    this._beltGeo = null;
+    this._pendingTimers = [];
+    this._toastTimer = null;
     this._colliders = [];
+    this._beltItems = [];
+    this._shadows = null;
+    this._crosshairHud = null;
 
-    this._busRig = null;
-    this._bus = null;
-    this._busState = 'hidden';
-    this._busX = -46;
-    this._busSpeed = 0;
-    this._ticketScanned = false;
-    this._seatedSeat = null;
-    this._stopRequested = false;
-    this._inspectorStarted = false;
-    this._inspectorCleared = false;
-    this._passedHbf = false;
-    this._stopHintShown = false;
-    this._busYaw = -0.58;
-    this._busPitch = -0.04;
+    this._cart = [];
+    this._paidAnything = false;
 
-    this._destDoorL = null;
-    this._destDoorR = null;
-    this._destDoorOpen = 0;
-    this._enteringDest = false;
-    this._transitCars = [];
-
-    this._traffic = null;
-    this._pedestrians = null;
-
-    this._asphaltMat = null;
-    this._sidewalkMat = null;
-    this._radMat = null;
-    this._wetColorDry = new THREE.Color('#ffffff');
-    this._wetColorRoad = new THREE.Color('#9aa6b8');
-    this._wetColorWalk = new THREE.Color('#b4bcc8');
-
-    this._ampelPhase = 'pedGreen';
-    this._ampelTimer = 0;
-    this._ampelRequested = false;
-    this._ampelGreen = true;
-    this._jaywalkWarned = false;
-
-    this._boughtCoffee = false;
-    this._boughtDoener = false;
-    this._boughtMed = false;
-    this._boughtCafe = false;
-    this._boughtEdeka = false;
-    this._checkedBank = false;
-    this._checkedMail = false;
-
-    if (this.mode === 'return' && !nearHome) {
-      this._playerPos = new THREE.Vector3(HOME_BUS_STOP_X + 1.2, 1.99, BUS_LANE_Z);
-      this._groundY = 0.34;
-      this._yaw = Math.PI;
-      this._pitch = -0.05;
-    } else {
-      this._playerPos = new THREE.Vector3(-15.5, 1.79, 4.15);
-      this._groundY = 0.14;
-      this._yaw = -Math.PI * 0.5;
-      this._pitch = -0.04;
-    }
+    this._playerPos = new THREE.Vector3(0, 0, 4.55);
+    this._yaw = 0;
+    this._pitch = -0.04;
     this._walkBob = 0;
+    this._lastStepPhase = 0;
 
+    this._slideDoorL = null;
+    this._slideDoorR = null;
+    this._doorOpen = 0.85;
+    this._cashierHead = null;
+    this._cashierTorso = null;
+    this._kasseScreenMat = null;
+    this._kasseBeacon = null;
+    this._pfandRingMat = null;
+    this._heldItem = null;
     this._hands = null;
     this._handsPivot = null;
-    this._handsRoot = null;
-
-    this._homeDoorPivot = null;
-    this._homeDoorAngle = 0;
-    this._homeDoorTarget = 0;
-    this._homeDoorOpening = false;
 
     this._joyPointerId = null;
     this._lookPointerId = null;
@@ -126,43 +202,14 @@ export class GermanStreetScene {
     this._currentInteract = null;
 
     this._audioCtx = null;
-    this._engineOsc = null;
-    this._engineGain = null;
     this._clock = new THREE.Clock();
     this._rafId = null;
-    this._unsubHud = null;
+    this._exitWarnCooldown = 0;
 
     this._mount();
   }
 
-  _lang() {
-    const sample = String(i18n.t('creation.title') || '');
-    if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
-    const raw = String(
-      i18n.lang ||
-      i18n.currentLang ||
-      document.documentElement.lang ||
-      gameState.state.settings?.language ||
-      'ar'
-    ).toLowerCase();
-    if (raw.startsWith('ar') || document.documentElement.dir === 'rtl') return 'ar';
-    if (raw.startsWith('de')) return 'de';
-    return 'en';
-  }
-
-  _tr(ar, de, en) {
-    const l = this._lang();
-    return l === 'de' ? de : l === 'en' ? en : ar;
-  }
-
-  _dayPhase() {
-    if (this.mode === 'return') return 'sunset';
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    if (h >= 6 && h < 10) return 'morning';
-    if (h >= 10 && h < 17) return 'noon';
-    if (h >= 17 && h < 20) return 'sunset';
-    return 'night';
-  }
+  /* ---------------- Audio ---------------- */
 
   _ensureAudio() {
     try {
@@ -176,1444 +223,1208 @@ export class GermanStreetScene {
     }
   }
 
-  _setEngineSound(active, speed = 0) {
-    if (!active) {
-      if (this._engineGain && this._audioCtx) {
-        this._engineGain.gain.setTargetAtTime(0.0001, this._audioCtx.currentTime, 0.2);
-      }
-      return;
-    }
-    const ctx = this._ensureAudio();
-    if (!ctx) return;
-    if (!this._engineOsc) {
-      try {
-        const osc = ctx.createOscillator();
-        const filt = ctx.createBiquadFilter();
-        const gain = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.value = 46;
-        filt.type = 'lowpass';
-        filt.frequency.value = 145;
-        gain.gain.value = 0.0001;
-        osc.connect(filt).connect(gain).connect(ctx.destination);
-        osc.start();
-        this._engineOsc = osc;
-        this._engineGain = gain;
-      } catch {
-        return;
-      }
-    }
-    const now = ctx.currentTime;
-    const targetFreq = 44 + Math.min(16, speed) * 2.4;
-    const targetGain = 0.022 + Math.min(1, speed / 12) * 0.025;
-    this._engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.15);
-    this._engineGain.gain.setTargetAtTime(targetGain, now, 0.18);
-  }
-
   _sfx(type) {
     try {
       const ctx = this._ensureAudio();
       if (!ctx) return;
       const now = ctx.currentTime;
-
-      const tone = (freq, dur, gainVal = 0.08, wave = 'sine', delay = 0) => {
+      const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
         const osc = ctx.createOscillator();
         const g = ctx.createGain();
         osc.type = wave;
         osc.frequency.setValueAtTime(freq, now + delay);
+        if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
         g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(gainVal, now + delay + 0.015);
+        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
         g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
         osc.connect(g).connect(ctx.destination);
         osc.start(now + delay);
         osc.stop(now + delay + dur + 0.02);
       };
 
-      if (type === 'scan') {
-        tone(1046, 0.09, 0.11, 'sine', 0);
-        tone(1568, 0.16, 0.11, 'sine', 0.09);
-      } else if (type === 'stop') {
-        tone(880, 0.14, 0.12, 'triangle', 0);
-        tone(660, 0.24, 0.11, 'triangle', 0.14);
-      } else if (type === 'buy') {
-        tone(740, 0.08, 0.08, 'sine', 0);
-        tone(988, 0.14, 0.09, 'sine', 0.08);
-      } else if (type === 'greet') {
-        tone(587, 0.08, 0.07, 'sine', 0);
-        tone(784, 0.12, 0.07, 'sine', 0.07);
-      } else if (type === 'horn') {
-        tone(400, 0.34, 0.11, 'sawtooth', 0);
-        tone(505, 0.34, 0.1, 'sawtooth', 0);
-      } else if (type === 'bell') {
-        tone(2280, 0.14, 0.09, 'sine', 0);
-        tone(3420, 0.12, 0.05, 'sine', 0);
-        tone(2280, 0.16, 0.09, 'sine', 0.13);
-        tone(3420, 0.14, 0.05, 'sine', 0.13);
+      if (type === 'step') {
+        tone(122, 0.055, 0.028, 'triangle', 0, 74);
+      } else if (type === 'pickup') {
+        tone(540, 0.07, 0.07, 'triangle', 0, 760);
+      } else if (type === 'beep') {
+        tone(2200, 0.085, 0.09, 'square', 0);
+      } else if (type === 'cash') {
+        tone(784, 0.09, 0.09, 'triangle', 0);
+        tone(1046.5, 0.12, 0.09, 'triangle', 0.09);
+        tone(1318.5, 0.2, 0.1, 'triangle', 0.19);
+      } else if (type === 'bottle') {
+        tone(1520, 0.07, 0.08, 'triangle', 0, 1140);
+        tone(140, 0.16, 0.045, 'sawtooth', 0.04, 110);
       } else if (type === 'warn') {
-        tone(320, 0.16, 0.09, 'sawtooth', 0);
-        tone(250, 0.2, 0.09, 'sawtooth', 0.15);
+        tone(230, 0.15, 0.08, 'sawtooth', 0, 175);
       } else if (type === 'door') {
-        const len = Math.floor(ctx.sampleRate * 0.45);
-        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const data = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        const filt = ctx.createBiquadFilter();
-        filt.type = 'bandpass';
-        filt.frequency.value = 1800;
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.07, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-        src.connect(filt).connect(g).connect(ctx.destination);
-        src.start(now);
+        tone(320, 0.18, 0.04, 'sine', 0, 480);
       }
     } catch {
-      // Ignore audio errors
+      // Ignore Web Audio errors
     }
   }
 
-  _injectStyles() {
-    document.getElementById('gs-commute-styles')?.remove();
-    const s = document.createElement('style');
-    s.id = 'gs-commute-styles';
-    s.textContent = `
-      .gs-root {
-        position: fixed;
-        inset: 0;
-        z-index: 9500;
-        background: #0b1220;
-        overflow: hidden;
-        pointer-events: auto !important;
-        user-select: none;
-        -webkit-user-select: none;
-        touch-action: none;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-        color: #f8fafc;
-      }
-      .gs-root * { box-sizing: border-box; }
-      .gs-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
-      .gs-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
+  /* ---------------- 3D Helpers ---------------- */
 
-      .gs-hud-top {
-        position: absolute;
-        top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px;
-        right: 12px;
-        z-index: 5;
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 10px;
-        pointer-events: none;
-      }
-      .gs-chip {
-        background: rgba(15, 23, 42, 0.8);
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        backdrop-filter: blur(10px);
-        padding: 7px 12px;
-        border-radius: 12px;
-        font-size: 0.78rem;
-        font-weight: 700;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        pointer-events: auto;
-      }
-      .gs-objective {
-        background: rgba(15, 23, 42, 0.84);
-        border: 1px solid rgba(56, 189, 248, 0.4);
-        backdrop-filter: blur(10px);
-        padding: 7px 14px;
-        border-radius: 999px;
-        font-size: 0.8rem;
-        font-weight: 700;
-        color: #e0f2fe;
-        text-align: center;
-        max-width: 60%;
-      }
-
-      .gs-crosshair {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        width: 7px;
-        height: 7px;
-        margin: -3.5px 0 0 -3.5px;
-        border-radius: 50%;
-        background: rgba(255, 255, 255, 0.8);
-        box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
-        z-index: 4;
-        pointer-events: none;
-      }
-
-      .gs-toast {
-        position: absolute;
-        top: calc(58px + env(safe-area-inset-top, 0px));
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 15;
-        background: rgba(15, 23, 42, 0.94);
-        border: 1px solid rgba(56, 189, 248, 0.55);
-        color: #f8fafc;
-        padding: 8px 16px;
-        border-radius: 999px;
-        font-size: 0.82rem;
-        font-weight: 700;
-        opacity: 0;
-        transition: opacity 0.25s ease;
-        pointer-events: none;
-        white-space: nowrap;
-        max-width: 92vw;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-      .gs-toast.show { opacity: 1; }
-
-      .gs-joy-zone {
-        position: absolute;
-        left: 18px;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        width: 118px;
-        height: 118px;
-        border-radius: 50%;
-        background: rgba(15, 23, 42, 0.42);
-        border: 2px solid rgba(255, 255, 255, 0.2);
-        z-index: 6;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: auto !important;
-        touch-action: none;
-      }
-      .gs-joy-knob {
-        width: 48px;
-        height: 48px;
-        border-radius: 50%;
-        background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
-        border: 2px solid rgba(255, 255, 255, 0.7);
-        box-shadow: 0 4px 14px rgba(2, 132, 199, 0.45);
-        pointer-events: none;
-        transform: translate(0, 0);
-      }
-
-      .gs-action-wrap {
-        position: absolute;
-        right: 18px;
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
-        z-index: 8;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 8px;
-        pointer-events: none;
-      }
-      .gs-interact-btn {
-        display: none;
-        background: linear-gradient(135deg, #38bdf8, #0284c7);
-        color: #020617;
-        border: 2px solid rgba(255, 255, 255, 0.65);
-        padding: 12px 18px;
-        border-radius: 14px;
-        font-size: 0.88rem;
-        font-weight: 800;
-        box-shadow: 0 8px 24px rgba(14, 165, 233, 0.45);
-        cursor: pointer;
-        pointer-events: auto !important;
-        animation: gsPulse 1.4s infinite;
-      }
-      .gs-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
-      .gs-interact-btn.danger {
-        background: linear-gradient(135deg, #ef4444, #b91c1c);
-        color: #ffffff;
-        box-shadow: 0 8px 24px rgba(239, 68, 68, 0.55);
-      }
-      .gs-interact-btn.success {
-        background: linear-gradient(135deg, #22c55e, #15803d);
-        color: #022c22;
-        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.5);
-      }
-      @keyframes gsPulse {
-        0%, 100% { transform: scale(1); }
-        50% { transform: scale(1.04); }
-      }
-
-      .gs-skip-mini {
-        display: none;
-        position: absolute;
-        left: 16px;
-        bottom: calc(22px + env(safe-area-inset-bottom, 0px));
-        z-index: 8;
-        background: rgba(15, 23, 42, 0.78);
-        border: 1px solid rgba(148, 163, 184, 0.35);
-        color: #cbd5e1;
-        padding: 8px 13px;
-        border-radius: 10px;
-        font-size: 0.76rem;
-        font-weight: 700;
-        cursor: pointer;
-        pointer-events: auto !important;
-      }
-      .gs-skip-mini.show { display: inline-flex; align-items: center; gap: 5px; }
-
-      .gs-modal {
-        position: absolute;
-        inset: 0;
-        z-index: 12;
-        background: rgba(2, 6, 23, 0.72);
-        backdrop-filter: blur(8px);
-        display: none;
-        align-items: center;
-        justify-content: center;
-        padding: 16px;
-        pointer-events: auto !important;
-      }
-      .gs-modal.open { display: flex; }
-      .gs-atm-card {
-        width: min(390px, 94vw);
-        background: linear-gradient(155deg, #18080c, #0f172a);
-        border: 1px solid rgba(239, 68, 68, 0.55);
-        border-radius: 20px;
-        padding: 18px;
-        box-shadow: 0 22px 52px rgba(0, 0, 0, 0.7);
-      }
-      .gs-atm-head {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding-bottom: 10px;
-        margin-bottom: 12px;
-        border-bottom: 1px solid rgba(255,255,255,0.12);
-      }
-      .gs-atm-row {
-        display: flex;
-        justify-content: space-between;
-        padding: 7px 10px;
-        background: rgba(15, 23, 42, 0.7);
-        border-radius: 10px;
-        margin-bottom: 8px;
-        font-size: 0.84rem;
-      }
-      .gs-scan-btn {
-        width: 100%;
-        padding: 12px;
-        border-radius: 12px;
-        border: none;
-        background: #dc2626;
-        color: #fff;
-        font-size: 0.9rem;
-        font-weight: 800;
-        cursor: pointer;
-      }
-    `;
-    document.head.appendChild(s);
+  _later(fn, ms) {
+    const id = setTimeout(() => {
+      const idx = this._pendingTimers.indexOf(id);
+      if (idx !== -1) this._pendingTimers.splice(idx, 1);
+      if (this._active) fn();
+    }, ms);
+    this._pendingTimers.push(id);
+    return id;
   }
 
-  _setObjective(txt) {
-    const el = this.root?.querySelector('#gs-objective');
-    if (el && el.textContent !== txt) el.textContent = txt;
+  _trackTex(t) {
+    if (t && !this._textures.includes(t)) this._textures.push(t);
+    return t;
   }
 
-  _mount() {
-    this._injectStyles();
-    const isRtl = this._lang() === 'ar';
-    const destLabel =
-      this.destination === 'work'
-        ? this._tr('شركة TechNova IT', 'TechNova IT-Park', 'TechNova IT')
-        : this._tr('المدرسة المهنية (Berufsschule)', 'Berufsschule IT', 'Vocational School');
+  _geo(geo) {
+    if (geo) this._geometries.add(geo);
+    return geo;
+  }
 
-    const objText =
-      this.mode === 'return'
-        ? this._tr('🚌 انزل من الباص 42 وارجع لبنايتك (رقم 14)', '🚌 Steig aus Bus 42 aus & geh nach Hause (Nr. 14)', '🚌 Step off Bus 42 & walk home (Nr. 14)')
-        : this.mode === 'freewalk'
-          ? this._tr('🚶 جولة حرة بالشارع — أنهيت دوامك اليوم!', '🚶 Freier Spaziergang — Schicht erledigt!', '🚶 Free Street Walk — Shift done!')
-          : this._tr(`🚌 امشِ لموقف الباص 42 واصعد إليه (${destLabel})`, `🚌 Geh zu Bus 42 & steig ein (${destLabel})`, `🚌 Walk to Bus 42 & board (${destLabel})`);
-
-    this.root = document.createElement('div');
-    this.root.className = 'gs-root';
-    this.root.innerHTML = `
-      <div class="gs-canvas-wrap" id="gs-canvas-wrap"></div>
-      <div class="gs-crosshair" id="gs-crosshair"></div>
-
-      <div class="gs-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}" id="gs-hud-top">
-        <div class="gs-chip">
-          <span id="gs-clock">🕒 ${timeSystem.getFormattedTime()}</span>
-          <span>·</span>
-          <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
-        </div>
-        <div class="gs-objective" id="gs-objective">${objText}</div>
-      </div>
-
-      <div class="gs-toast" id="gs-toast"></div>
-
-      <div class="gs-joy-zone" id="gs-joy-zone">
-        <div class="gs-joy-knob" id="gs-joy-knob"></div>
-      </div>
-
-      <button type="button" class="gs-skip-mini" id="gs-skip-ride">
-        ⏭ ${this._tr('تخطي الطريق', 'Überspringen', 'Skip')}
-      </button>
-
-      <div class="gs-action-wrap">
-        <button type="button" class="gs-interact-btn" id="gs-interact-btn"></button>
-      </div>
-
-      <div class="gs-modal" id="gs-atm-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="gs-atm-card">
-          <div class="gs-atm-head">
-            <strong style="color:#f87171; font-size:1.05rem;">🏦 Sparkasse · Geldautomat</strong>
-            <span style="font-size:0.72rem; color:#94a3b8;">24h Girokonto</span>
-          </div>
-          <div id="gs-atm-body"></div>
-          <button type="button" class="gs-scan-btn" id="gs-atm-close" style="margin-top:8px;">
-            ${this._tr('إخراج البطاقة وإغلاق', 'Karte entnehmen', 'Take Card & Close')}
-          </button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(this.root);
-
-    this._init3D();
-    this._bindControls();
-    this._unsubHud = eventBus.on('hud:refresh', () => this._updateHudStats());
-
-    if (this.mode === 'morning') {
-      this._busState = 'approaching';
-      this._busX = -46;
-      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
-    } else if (this.mode === 'return') {
-      this._busState = 'returnUnload';
-      this._busX = HOME_BUS_STOP_X;
-      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
-      this._busRig.setDoors(true, true);
-      this._busRig.updateRouteDisplay('Lindenstraße (Ausstieg)', 'Feierabend', 1, false);
-      this._drawDepartureBoard(0);
-      setTimeout(() => {
-        if (this._active) {
-          this._toast(this._tr('🚌 وصلت محطة Lindenstraße — امشِ وانزل من باب الباص!', '🚌 Haltestelle Lindenstraße — bitte aussteigen!', '🚌 Arrived at Lindenstraße — walk off the bus!'));
-        }
-      }, 450);
-    } else {
-      this._busState = 'departing';
-      this._busX = HOME_BUS_STOP_X;
-      this._bus.position.set(this._busX, 0, BUS_LANE_Z);
+  _matKey(kind, opts) {
+    const parts = [kind];
+    const keys = Object.keys(opts).sort();
+    for (const k of keys) {
+      const v = opts[k];
+      parts.push(`${k}:${v && v.isTexture ? v.uuid : v}`);
     }
-
-    this._clock.start();
-    this._loop();
+    return parts.join('|');
   }
 
-  _toast(msg) {
-    const el = this.root?.querySelector('#gs-toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2900);
-  }
-
-  _updateHudStats() {
-    const c = this.root?.querySelector('#gs-clock');
-    const m = this.root?.querySelector('#gs-money');
-    if (c) c.textContent = `🕒 ${timeSystem.getFormattedTime()}`;
-    if (m) {
-      const val = Number(gameState.state.player.money || 0);
-      m.textContent = `💶 ${val.toFixed(2).replace('.00', '')} €`;
+  _mat(opts, cache = true) {
+    if (cache) {
+      const key = this._matKey('std', opts);
+      const hit = this._matCache.get(key);
+      if (hit) return hit;
+      const m = new THREE.MeshStandardMaterial(opts);
+      this._materials.add(m);
+      this._matCache.set(key, m);
+      return m;
     }
+    const m = new THREE.MeshStandardMaterial(opts);
+    this._materials.add(m);
+    return m;
   }
 
-  _setHandsVisible(v) {
-    if (this._handsPivot) this._handsPivot.visible = v;
-    else if (this._handsRoot) this._handsRoot.visible = v;
-  }
-
-  _addEmptyPfandBottle(qty = 1) {
-    if (!gameState.state.player.inventory) gameState.state.player.inventory = [];
-    const inv = gameState.state.player.inventory;
-    const existing = inv.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
-    if (existing) {
-      existing.qty += qty;
-    } else {
-      inv.push({ id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty });
+  _basicMat(opts, cache = true) {
+    if (cache) {
+      const key = this._matKey('bas', opts);
+      const hit = this._matCache.get(key);
+      if (hit) return hit;
+      const m = new THREE.MeshBasicMaterial(opts);
+      this._materials.add(m);
+      this._matCache.set(key, m);
+      return m;
     }
-    eventBus.emit('hud:refresh');
+    const m = new THREE.MeshBasicMaterial(opts);
+    this._materials.add(m);
+    return m;
   }
 
-  _addBoxCollider(minX, maxX, minZ, maxZ) {
-    this._colliders.push({ type: 'box', minX, maxX, minZ, maxZ });
-  }
-
-  _addCircleCollider(x, z, r) {
-    this._colliders.push({ type: 'circle', x, z, r });
-  }
-
-  _canMoveTo(x, z, r = 0.28) {
-    if (this._bus && this._bus.visible) {
-      if (!this._busRig.canMoveAt(x, z, 0.2)) return false;
-      if (this._busRig.isPointInsideBus(x, z)) return true;
-    }
-
-    if (this._busState === 'arrivedDest') {
-      const inPlazaX = x >= 138 && x <= 176;
-      const inPlazaZ = z >= 1.6 && z <= 5.85;
-      const inDoorVestibule = Math.abs(x - DEST_DOOR_X) < 1.35 && z >= 5.5 && z <= 8.2 && this._destDoorOpen > 0.4;
-      if (!((inPlazaX && inPlazaZ) || inDoorVestibule)) return false;
-      for (const c of this._colliders) {
-        if (c.type === 'box') {
-          if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
-        } else if (Math.hypot(x - c.x, z - c.z) < c.r + r) {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    if (x < -28.5 || x > 24.5 || z < -9.85 || z > 5.55) return false;
-
-    for (const c of this._colliders) {
-      if (c.type === 'box') {
-        if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
-      } else if (Math.hypot(x - c.x, z - c.z) < c.r + r) {
-        return false;
-      }
-    }
-
-    if (this._traffic?.isBlocked(x, z, r)) return false;
-    return true;
-  }
-
-  _canvasTex(w, h, draw, repeatX = 1, repeatY = 1) {
+  _canvasTex(w, h, draw, repX = 1, repY = 1) {
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     draw(c.getContext('2d'), w, h);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    if (repeatX > 1 || repeatY > 1) {
+    if (repX > 1 || repY > 1) {
       t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(repeatX, repeatY);
+      t.repeat.set(repX, repY);
     }
-    this._textures.push(t);
+    const maxAniso = this._renderer?.capabilities?.getMaxAnisotropy?.() || 1;
+    t.anisotropy = Math.min(4, maxAniso);
+    return this._trackTex(t);
+  }
+
+  _signTex(title, sub, bg, fg, border = '#facc15', w = 512, h = 128) {
+    const key = `sign|${title}|${sub}|${bg}|${fg}|${border}|${w}|${h}`;
+    const hit = this._texCache.get(key);
+    if (hit) return hit;
+    const t = this._canvasTex(w, h, (g) => {
+      g.fillStyle = bg;
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = border;
+      g.lineWidth = 7;
+      g.strokeRect(4, 4, w - 8, h - 8);
+      g.fillStyle = fg;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = `bold ${sub ? 40 : 48}px sans-serif`;
+      g.fillText(title, w / 2, sub ? h * 0.4 : h * 0.52);
+      if (sub) {
+        g.fillStyle = '#fef9c3';
+        g.font = 'bold 23px sans-serif';
+        g.fillText(sub, w / 2, h * 0.76);
+      }
+    });
+    this._texCache.set(key, t);
     return t;
   }
 
-  _makeBakeryWindowTex() {
-    return this._canvasTex(512, 256, (ctx, w, h) => {
-      const bg = ctx.createLinearGradient(0, 0, 0, h);
-      bg.addColorStop(0, '#3a2210');
-      bg.addColorStop(1, '#1d1007');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, w, h);
-
-      ctx.fillStyle = '#fef3c7';
-      ctx.fillRect(16, 18, w * 0.65, h - 36);
-      ctx.fillStyle = '#78350f';
-      for (let r = 0; r < 3; r++) {
-        const y = 70 + r * 54;
-        ctx.fillRect(24, y, w * 0.62, 7);
-        for (let i = 0; i < 6; i++) {
-          ctx.fillStyle = i % 2 === 0 ? '#b45309' : '#d97706';
-          ctx.beginPath();
-          ctx.ellipse(54 + i * 48, y - 10, 17, 10, 0, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.fillStyle = '#78350f';
+  _instanced(geo, mat, items, parent = this._world) {
+    if (!items.length) return null;
+    const im = new THREE.InstancedMesh(this._geo(geo), mat, items.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    let hasColor = false;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx || 0, it.ry || 0, it.rz || 0);
+      dummy.scale.set(it.sx ?? 1, it.sy ?? 1, it.sz ?? 1);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+      if (it.color) {
+        col.set(it.color);
+        im.setColorAt(i, col);
+        hasColor = true;
       }
-
-      const dx = w * 0.72;
-      ctx.fillStyle = '#1e293b';
-      ctx.fillRect(dx, 14, w - dx - 16, h - 18);
-      ctx.fillStyle = '#475569';
-      ctx.fillRect(dx + 10, 26, w - dx - 36, h * 0.56);
-      ctx.fillStyle = '#4ade80';
-      ctx.fillRect(dx + 24, 58, 56, 20);
-      ctx.fillStyle = '#052e16';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('OFFEN', dx + 52, 73);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(dx + 14, h * 0.54, 6, 36);
-
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.beginPath();
-      ctx.moveTo(40, 0);
-      ctx.lineTo(130, 0);
-      ctx.lineTo(60, h);
-      ctx.lineTo(-10, h);
-      ctx.closePath();
-      ctx.fill();
-    });
+    }
+    im.instanceMatrix.needsUpdate = true;
+    if (hasColor && im.instanceColor) im.instanceColor.needsUpdate = true;
+    parent.add(im);
+    return im;
   }
 
+  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._world, shadow = false) {
+    const m = new THREE.Mesh(this._geo(geo), mat);
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, 0);
+    if (shadow) {
+      m.castShadow = false;
+      m.receiveShadow = false;
+    }
+    parent.add(m);
+    return m;
+  }
+
+  _addCollider(minX, maxX, minZ, maxZ) {
+    this._colliders.push({ minX, maxX, minZ, maxZ });
+  }
+
+  /* ---------------- HUD & Styles ---------------- */
+
+  _injectStyles() {
+    document.getElementById('edeka-shop-styles')?.remove();
+    const s = document.createElement('style');
+    s.id = 'edeka-shop-styles';
+    s.textContent = `
+      .ed-root {
+        position: fixed; inset: 0; z-index: 9580;
+        background: #0f172a; overflow: hidden;
+        pointer-events: auto !important;
+        user-select: none; -webkit-user-select: none;
+        touch-action: none;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        color: #f8fafc;
+      }
+      .ed-root * { box-sizing: border-box; }
+      .ed-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
+      .ed-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
+
+      .ed-hud-top {
+        position: absolute;
+        top: calc(10px + env(safe-area-inset-top, 0px));
+        left: 12px; right: 12px; z-index: 5;
+        display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+        pointer-events: none;
+      }
+      .ed-chip {
+        background: rgba(15, 23, 42, 0.88);
+        border: 1px solid rgba(250, 204, 21, 0.55);
+        backdrop-filter: blur(10px);
+        padding: 7px 12px; border-radius: 12px;
+        font-size: 0.76rem; font-weight: 800;
+        display: inline-flex; align-items: center; gap: 7px;
+        pointer-events: auto;
+      }
+      .ed-cart-pill {
+        background: rgba(15, 23, 42, 0.9);
+        border: 1.5px solid rgba(56, 189, 248, 0.55);
+        backdrop-filter: blur(10px);
+        padding: 7px 12px; border-radius: 12px;
+        font-size: 0.76rem; font-weight: 800;
+        display: inline-flex; align-items: center; gap: 8px;
+        pointer-events: auto;
+      }
+      .ed-clear-btn {
+        background: rgba(239, 68, 68, 0.25); color: #fecaca;
+        border: 1px solid rgba(239, 68, 68, 0.5);
+        border-radius: 7px; padding: 2px 7px; font-size: 0.7rem;
+        font-weight: 800; cursor: pointer;
+      }
+
+      .ed-toast {
+        position: absolute; top: calc(58px + env(safe-area-inset-top, 0px));
+        left: 50%; transform: translateX(-50%);
+        z-index: 16;
+        background: rgba(15, 23, 42, 0.94);
+        border: 1px solid rgba(250, 204, 21, 0.65);
+        color: #f8fafc; padding: 8px 16px; border-radius: 999px;
+        font-size: 0.8rem; font-weight: 700;
+        opacity: 0; transition: opacity 0.22s ease;
+        pointer-events: none; white-space: nowrap;
+        max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
+      }
+      .ed-toast.show { opacity: 1; }
+
+      .ed-joy-zone {
+        position: absolute; left: 18px;
+        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+        width: 118px; height: 118px; border-radius: 50%;
+        background: rgba(15, 23, 42, 0.45);
+        border: 2px solid rgba(255, 255, 255, 0.26);
+        z-index: 6; display: flex; align-items: center; justify-content: center;
+        pointer-events: auto !important; touch-action: none;
+      }
+      .ed-joy-knob {
+        width: 48px; height: 48px; border-radius: 50%;
+        background: radial-gradient(circle at 35% 35%, #fde047, #eab308);
+        border: 2px solid rgba(255, 255, 255, 0.78);
+        box-shadow: 0 4px 14px rgba(234, 179, 8, 0.45);
+        pointer-events: none;
+      }
+
+      .ed-action-wrap {
+        position: absolute; right: 18px;
+        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+        z-index: 7; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+        pointer-events: none;
+      }
+      .ed-interact-btn {
+        display: none;
+        background: linear-gradient(135deg, #facc15, #eab308);
+        color: #1e293b;
+        border: 2px solid rgba(255, 255, 255, 0.82);
+        padding: 12px 17px; border-radius: 14px;
+        font-size: 0.85rem; font-weight: 900;
+        box-shadow: 0 8px 24px rgba(234, 179, 8, 0.45);
+        cursor: pointer; pointer-events: auto !important;
+        animation: edPulse 1.4s infinite;
+      }
+      .ed-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
+      .ed-interact-btn.pay {
+        background: linear-gradient(135deg, #4ade80, #16a34a);
+        color: #022c22;
+        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.5);
+      }
+      .ed-interact-btn.pfand {
+        background: linear-gradient(135deg, #38bdf8, #0284c7);
+        color: #020617;
+        box-shadow: 0 8px 24px rgba(56, 189, 248, 0.5);
+      }
+      @keyframes edPulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.04); }
+      }
+    `;
+    document.head.appendChild(s);
+  }
+
+  _mount() {
+    this._injectStyles();
+    this.root = document.createElement('div');
+    this.root.className = 'ed-root';
+    this.root.innerHTML = `
+      <div class="ed-canvas-wrap" id="ed-canvas-wrap"></div>
+
+      <div class="ed-hud-top" dir="rtl">
+        <div class="ed-chip" id="ed-wallet-chip">
+          <span style="color:#facc15;">🛒 EDEKA</span>
+          <span>·</span>
+          <span id="ed-money" style="color:#4ade80;"></span>
+          <span>·</span>
+          <span id="ed-fridge" style="color:#38bdf8;"></span>
+        </div>
+
+        <div class="ed-cart-pill" id="ed-cart-pill">
+          <span id="ed-cart-txt">🛍️ السلة: فارغة</span>
+          <button type="button" class="ed-clear-btn" id="ed-clear-cart" style="display:none;">تفريغ</button>
+        </div>
+      </div>
+
+      <div class="ed-toast" id="ed-toast"></div>
+
+      <div class="ed-joy-zone" id="ed-joy-zone">
+        <div class="ed-joy-knob" id="ed-joy-knob"></div>
+      </div>
+
+      <div class="ed-action-wrap">
+        <button type="button" class="ed-interact-btn" id="ed-interact-btn"></button>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+
+    this._crosshairHud = createCrosshairHUD({ parent: this.root, zIndex: 12 });
+
+    this._init3D();
+    this._bindControls();
+    this._updateHud();
+
+    setTimeout(() => {
+      if (!this._active) return;
+      this._toast('🛒 وجّه النقطة على أي رف أو ماكينة Pfand للتفاعل — وادفع عند Kasse 1');
+    }, 300);
+
+    this._clock.start();
+    this._loop();
+  }
+
+  _toast(msg) {
+    const el = this.root?.querySelector('#ed-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
+  }
+
+  _cartTotal() {
+    return roundEuro(this._cart.reduce((sum, item) => sum + item.price, 0));
+  }
+
+  _updateHud() {
+    const money = roundEuro(gameState.state.player?.money || 0);
+    const meals = getFridgeMeals();
+    const total = this._cartTotal();
+
+    const mEl = this.root?.querySelector('#ed-money');
+    const fEl = this.root?.querySelector('#ed-fridge');
+    const cEl = this.root?.querySelector('#ed-cart-txt');
+    const clrEl = this.root?.querySelector('#ed-clear-cart');
+
+    if (mEl) mEl.textContent = `${fmtEuro(money)} €`;
+    if (fEl) fEl.textContent = `🧊 ${meals}`;
+    if (cEl) {
+      cEl.textContent = this._cart.length
+        ? `🛍️ السلة (${this._cart.length}): ${fmtEuro(total)} €`
+        : '🛍️ السلة: فارغة';
+    }
+    if (clrEl) clrEl.style.display = this._cart.length && !this._checkingOut ? 'inline-block' : 'none';
+
+    if (this._kasseBeacon) {
+      this._kasseBeacon.visible = this._cart.length > 0 && !this._checkingOut;
+    }
+    this._refreshKasseScreen(this._cart.length ? `SUMME: ${fmtEuro(total)} €` : 'KASSE 1 · GEÖFFNET');
+  }
+
+  /* ---------------- 3D Supermarket Construction ---------------- */
+
   _init3D() {
-    const wrap = this.root.querySelector('#gs-canvas-wrap');
+    const wrap = this.root.querySelector('#ed-canvas-wrap');
     const w = Math.max(window.innerWidth, 320);
     const h = Math.max(window.innerHeight, 240);
 
     this._scene = new THREE.Scene();
-    const dp = this._dayPhase();
-    const skyColors = {
-      morning: '#d9ecfb',
-      noon: '#cce3f8',
-      sunset: '#f59c5b',
-      night: '#0e1a33'
-    };
-    const skyCol = new THREE.Color(skyColors[dp]);
-    this._scene.background = skyCol;
-    const fogDensities = { morning: 0.010, noon: 0.0075, sunset: 0.0115, night: 0.014 };
-    this._scene.fog = new THREE.FogExp2(skyCol, fogDensities[dp] ?? 0.009);
+    this._scene.background = new THREE.Color('#c7ddf5');
+    this._scene.fog = new THREE.Fog('#d8dde6', 24, 52);
 
-    this._camera = new THREE.PerspectiveCamera(62, w / h, 0.08, 120);
+    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 55);
     this._camera.rotation.order = 'YXZ';
     this._scene.add(this._camera);
 
     this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = dp === 'night' ? 1.0 : 1.1;
+    this._renderer.toneMappingExposure = 0.98;
+    this._renderer.shadowMap.enabled = false;
     wrap.appendChild(this._renderer.domElement);
 
     const camBefore = new Set(this._camera.children);
-    const sceneBefore = new Set(this._scene.children);
     this._hands = new FPSHandsModule(this._camera, this._scene);
-    this._handsRoot =
-      this._camera.children.find((c) => !camBefore.has(c)) ||
-      this._scene.children.find((c) => !sceneBefore.has(c)) ||
-      null;
-    if (this._handsRoot && this._handsRoot.parent === this._camera) {
+    const handsRoot = this._camera.children.find((c) => !camBefore.has(c)) || null;
+    if (handsRoot) {
       const pivot = new THREE.Group();
       pivot.position.set(0, -0.09, 0.08);
-      this._camera.remove(this._handsRoot);
-      pivot.add(this._handsRoot);
+      this._camera.remove(handsRoot);
+      pivot.add(handsRoot);
       this._camera.add(pivot);
       this._handsPivot = pivot;
     }
+    this._heldItem = new HeldItemRig(this._camera);
 
-    const isNight = dp === 'night';
-    const isSunset = dp === 'sunset';
-    const isMorning = dp === 'morning';
-    const hemi = new THREE.HemisphereLight(
-      isNight ? '#2e3c5c' : isSunset ? '#f5c09e' : isMorning ? '#cfe1f5' : '#deecfc',
-      isNight ? '#14161d' : isSunset ? '#4f403b' : '#5e5a50',
-      isNight ? 0.42 : isSunset ? 0.74 : 0.96
-    );
-    this._scene.add(hemi);
+    const amb = new THREE.AmbientLight('#f1f5f9', 0.48);
+    const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.56);
+    const keyLight = new THREE.DirectionalLight('#fffaf0', 0.92);
+    keyLight.position.set(2.8, 6.8, 2.4);
+    this._scene.add(amb, hemi, keyLight);
 
-    const sun = new THREE.DirectionalLight(
-      isNight ? '#93b0e0' : isSunset ? '#ff9e4a' : isMorning ? '#ffe8bd' : '#fffaf0',
-      isNight ? 0.42 : isSunset ? 0.98 : 1.32
-    );
-    sun.position.set(16, 22, 12);
-    this._scene.add(sun);
+    this._world = new THREE.Group();
+    this._scene.add(this._world);
+    this._shadows = createContactShadowHelper(this._world);
 
-    this._streetGroup = new THREE.Group();
-    this._scene.add(this._streetGroup);
+    this._disposed = false;
+    preloadModels(EDEKA_PRELOAD_LIST);
 
-    this._buildRoadAndSidewalks();
-    this._buildGermanBuildings(true);
-    this._buildBriefkastenAndHomeDoor();
-    this._buildBaeckerei();
-    this._buildTrafficLight();
-    this._buildBusStop();
-    this._buildStreetFurniture(isNight || isSunset);
-    this._buildWalkableBus();
-    this._buildTransitBoulevardAndDestination(isNight || isSunset);
-
-    this._traffic = new StreetLivingTraffic(this._streetGroup, this._textures);
-    this._pedestrians = new StreetPedestrians(this._streetGroup);
-
-    this._addBoxCollider(-1.62, -0.38, 5.02, 6.0);
-
-    AtmosphereModule.tryAttach(this._scene);
+    this._buildShell();
+    this._buildProduceAndMealIsland();
+    this._buildDrinksAisle();
+    this._buildChilledWall();
+    this._buildBackshopCounter();
+    this._buildInStorePfandautomat();
+    this._buildKasseCheckout();
+    this._buildEntranceDetails();
   }
 
-  _buildRoadAndSidewalks() {
-    const roadLen = 280;
-    const roadCenterX = 75;
+  _buildShell() {
+    const W = ROOM_HALF_W * 2;
+    const D = ROOM_MAX_Z - ROOM_MIN_Z;
+    const zC = (ROOM_MIN_Z + ROOM_MAX_Z) / 2;
 
-    const asphaltTex = createAsphaltTexture(48, 2);
-    const paveTex = createSidewalkTexture(70, 2);
-    const bikeTex = createBikeLaneTexture(1, 70);
-    const curbTex = createCurbTexture(84, 1);
-    this._textures.push(asphaltTex, paveTex, bikeTex, curbTex);
-
-    this._asphaltMat = new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      roughness: 0.88,
-      metalness: 0.03
-    });
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(roadLen, 8.2), this._asphaltMat);
-    road.rotation.x = -Math.PI / 2;
-    road.position.set(roadCenterX, 0, -2.1);
-    this._streetGroup.add(road);
-
-    const dashMat = new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.72 });
-    const dashGeo = new THREE.PlaneGeometry(2.4, 0.14);
-    const dashCount = 44;
-    const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashCount);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < dashCount; i++) {
-      dummy.position.set(-58 + i * 6.0, 0.008, -2.1);
-      dummy.rotation.set(-Math.PI / 2, 0, 0);
-      dummy.updateMatrix();
-      dashes.setMatrixAt(i, dummy.matrix);
-    }
-    dashes.instanceMatrix.needsUpdate = true;
-    this._streetGroup.add(dashes);
-
-    const stopEast = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.8), dashMat);
-    stopEast.rotation.x = -Math.PI / 2;
-    stopEast.position.set(-0.45, 0.014, -0.1);
-    const stopWest = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 3.8), dashMat);
-    stopWest.rotation.x = -Math.PI / 2;
-    stopWest.position.set(4.45, 0.014, -4.1);
-    this._streetGroup.add(stopEast, stopWest);
-
-    this._sidewalkMat = new THREE.MeshStandardMaterial({
-      map: paveTex,
-      roughness: 0.86,
-      metalness: 0.02
-    });
-    const curbMat = new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.8 });
-
-    const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
-    nearWalk.position.set(roadCenterX, 0.07, 4.2);
-    const nearCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
-    nearCurb.position.set(roadCenterX, 0.08, 2.02);
-
-    const farWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);
-    farWalk.position.set(roadCenterX, 0.07, -8.4);
-    const farCurb = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.16, 0.18), curbMat);
-    farCurb.position.set(roadCenterX, 0.08, -6.22);
-
-    this._streetGroup.add(nearWalk, nearCurb, farWalk, farCurb);
-
-    this._radMat = new THREE.MeshStandardMaterial({
-      map: bikeTex,
-      roughness: 0.84,
-      metalness: 0.02
-    });
-    const radweg = new THREE.Mesh(new THREE.PlaneGeometry(0.95, roadLen), this._radMat);
-    radweg.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-    radweg.position.set(roadCenterX, 0.146, 2.58);
-    this._streetGroup.add(radweg);
-
-    const stripeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
-    [2.0, 143.0].forEach((cx) => {
-      for (let i = -3; i <= 3; i++) {
-        const stripe = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.52), stripeMat);
-        stripe.rotation.x = -Math.PI / 2;
-        stripe.position.set(cx, 0.015, -2.1 + i * 1.02);
-        this._streetGroup.add(stripe);
-      }
-    });
-  }
-
-  _buildGermanBuildings(litWindows) {
-    buildGermanStreetBuildingsV2(this._streetGroup, litWindows, this._textures, {
-      autoAttachAtmosphere: false
-    });
-  }
-
-  _buildBriefkastenAndHomeDoor() {
-    const g = new THREE.Group();
-    g.position.set(-15.5, 0.14, 6.35);
-
-    const doorFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.5, 2.55, 0.22),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
-    );
-    doorFrame.position.set(0, 1.275, 0);
-
-    this._homeDoorPivot = new THREE.Group();
-    this._homeDoorPivot.position.set(-0.575, 1.25, 0);
-    const homeGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 2.25, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.2, metalness: 0.3 })
-    );
-    homeGlass.position.set(0.575, 0, 0);
-    const homeHandle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.42, 0.06),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.4, roughness: 0.25 })
-    );
-    homeHandle.position.set(1.02, -0.05, -0.09);
-    const homeBar = new THREE.Mesh(
-      new THREE.BoxGeometry(1.0, 0.06, 0.08),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.35, roughness: 0.3 })
-    );
-    homeBar.position.set(0.575, -0.88, -0.06);
-    this._homeDoorPivot.add(homeGlass, homeHandle, homeBar);
-
-    const nrTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(8, 8, w - 16, h - 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 64px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('14', w / 2, h / 2 + 4);
-    });
-    const nrPlate = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.38, 0.38),
-      new THREE.MeshBasicMaterial({ map: nrTex })
-    );
-    nrPlate.rotation.y = Math.PI;
-    nrPlate.position.set(1.15, 2.2, -0.12);
-
-    const mailBox = new THREE.Mesh(
-      new THREE.BoxGeometry(1.05, 0.85, 0.18),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.35, roughness: 0.4 })
-    );
-    mailBox.position.set(-1.35, 1.35, -0.05);
-
-    const mailTex = this._canvasTex(256, 192, (ctx, w, h) => {
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(0, 0, w, h);
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 2; c++) {
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillRect(10 + c * 120, 10 + r * 58, 112, 50);
-          ctx.fillStyle = '#1e293b';
-          ctx.fillRect(20 + c * 120, 20 + r * 58, 92, 6);
-          ctx.fillStyle = '#f8fafc';
-          ctx.fillRect(24 + c * 120, 34 + r * 58, 60, 16);
+    const tileFloorTex = this._canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#5f6875';
+      g.fillRect(0, 0, w, h);
+      const drawTile = (tx, ty, tw, th, base) => {
+        g.fillStyle = base;
+        g.fillRect(tx, ty, tw, th);
+        g.fillStyle = 'rgba(255,255,255,0.06)';
+        for (let i = 0; i < 45; i++) {
+          g.fillRect(tx + ((i * 29) % tw), ty + ((i * 43) % th), 3, 2);
         }
-      }
-    });
-    const mailFace = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.0, 0.8),
-      new THREE.MeshBasicMaterial({ map: mailTex })
-    );
-    mailFace.rotation.y = Math.PI;
-    mailFace.position.set(-1.35, 1.35, -0.15);
+        g.fillStyle = 'rgba(15,23,42,0.07)';
+        for (let i = 0; i < 35; i++) {
+          g.fillRect(tx + ((i * 37) % tw), ty + ((i * 19) % th), 2, 2);
+        }
+      };
+      drawTile(3, 3, 122, 122, '#7d8794');
+      drawTile(131, 131, 122, 122, '#7a8491');
+      drawTile(131, 3, 122, 122, '#838d9a');
+      drawTile(3, 131, 122, 122, '#76808d');
+    }, 9, 9);
 
-    g.add(doorFrame, this._homeDoorPivot, nrPlate, mailBox, mailFace);
-    this._streetGroup.add(g);
+    const ceilTex = this._canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#dfe5ec';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#b4c0ce';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(w / 2, 0); g.lineTo(w / 2, h);
+      g.moveTo(0, h / 2); g.lineTo(w, h / 2);
+      g.stroke();
+    }, 7, 7);
+
+    const mFloor = this._mat({ map: tileFloorTex, roughness: 0.42, metalness: 0.06 });
+    const mCeil = this._mat({ map: ceilTex, color: '#eef2f6', emissive: '#cbd5e1', emissiveIntensity: 0.14, roughness: 0.92 });
+    const mWall = this._mat({ color: '#dddad2', roughness: 0.88 });
+    const mKick = this._mat({ color: '#273240', roughness: 0.65 });
+    const mEdekaBlue = this._mat({ color: '#1d4ed8', roughness: 0.52 });
+    const mEdekaYel = this._mat({ color: '#eab308', roughness: 0.48 });
+    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.28, metalness: 0.72 });
+    const mLed = this._mat({ color: '#ffffff', emissive: '#f8fafc', emissiveIntensity: 1.4 });
+    const mGlass = this._mat({ color: '#93c5fd', transparent: true, opacity: 0.26, roughness: 0.08, metalness: 0.28 });
+
+    this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
+    this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
+
+    const railBoxGeo = new THREE.BoxGeometry(0.36, 0.06, D - 1.8);
+    const ledPlaneGeo = new THREE.PlaneGeometry(0.24, D - 2.0);
+    this._instanced(railBoxGeo, mKick, [-3.6, 0, 3.6].map((lx) => ({ x: lx, y: ROOM_H - 0.03, z: zC })));
+    this._instanced(ledPlaneGeo, mLed, [-3.6, 0, 3.6].map((lx) => ({ x: lx, y: ROOM_H - 0.064, z: zC, rx: Math.PI / 2 })));
+
+    this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
+    const sideWallGeo = new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3);
+    this._put(sideWallGeo, mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
+    this._put(sideWallGeo, mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
+
+    this._put(new THREE.BoxGeometry(W, 0.16, 0.04), mKick, 0, 0.08, ROOM_MIN_Z + 0.02);
+    const sideKickGeo = new THREE.BoxGeometry(0.04, 0.16, D);
+    this._put(sideKickGeo, mKick, -ROOM_HALF_W + 0.02, 0.08, zC);
+    this._put(sideKickGeo, mKick, ROOM_HALF_W - 0.02, 0.08, zC);
+
+    this._put(new THREE.BoxGeometry(W, 0.22, 0.04), mEdekaYel, 0, ROOM_H - 0.34, ROOM_MIN_Z + 0.02);
+    this._put(new THREE.BoxGeometry(W, 0.12, 0.04), mEdekaBlue, 0, ROOM_H - 0.51, ROOM_MIN_Z + 0.02);
+    const sideYelGeo = new THREE.BoxGeometry(0.04, 0.22, D);
+    const sideBlueGeo = new THREE.BoxGeometry(0.04, 0.1, D);
+    this._put(sideYelGeo, mEdekaYel, -ROOM_HALF_W + 0.02, ROOM_H - 0.34, zC);
+    this._put(sideBlueGeo, mEdekaBlue, -ROOM_HALF_W + 0.02, ROOM_H - 0.5, zC);
+    this._put(sideYelGeo, mEdekaYel, ROOM_HALF_W - 0.02, ROOM_H - 0.34, zC);
+    this._put(sideBlueGeo, mEdekaBlue, ROOM_HALF_W - 0.02, ROOM_H - 0.5, zC);
+
+    const frontWallGeo = new THREE.BoxGeometry(4.6, ROOM_H, 0.16);
+    this._put(frontWallGeo, mWall, -3.9, ROOM_H / 2, ROOM_MAX_Z);
+    this._put(frontWallGeo, mWall, 3.9, ROOM_H / 2, ROOM_MAX_Z);
+    this._put(new THREE.BoxGeometry(3.2, 0.62, 0.16), mEdekaBlue, 0, ROOM_H - 0.31, ROOM_MAX_Z);
+
+    const doorFrameGeo = new THREE.BoxGeometry(0.12, 2.74, 0.22);
+    const doorGlassGeo = new THREE.BoxGeometry(1.52, 2.66, 0.05);
+    this._put(doorFrameGeo, mAlu, -1.6, 1.37, DOOR_Z);
+    this._put(doorFrameGeo, mAlu, 1.6, 1.37, DOOR_Z);
+    this._slideDoorL = this._put(doorGlassGeo, mGlass, -0.76, 1.33, DOOR_Z);
+    this._slideDoorR = this._put(doorGlassGeo, mGlass, 0.76, 1.33, DOOR_Z);
+
+    this._put(new THREE.BoxGeometry(2.8, 0.015, 1.25), mKick, 0, 0.008, 4.9);
+
+    const exitTex = this._signTex('AUSGANG · EXIT', 'Lindenstraße', '#15803d', '#ffffff', '#86efac');
+    this._put(new THREE.PlaneGeometry(1.5, 0.34), this._basicMat({ map: exitTex }), 0, 2.98, DOOR_Z - 0.09, Math.PI);
+
+    this._put(new THREE.BoxGeometry(12, 0.1, 4), this._mat({ color: '#64748b', roughness: 0.9 }), 0, -0.05, DOOR_Z + 2.1);
+
+    const heroTex = this._signTex('EDEKA', 'Wir lieben Lebensmittel · Frische & Sparangebote', '#1d4ed8', '#facc15', '#facc15', 1024, 192);
+    this._put(new THREE.PlaneGeometry(4.4, 0.8), this._basicMat({ map: heroTex }), 0, 2.72, ROOM_MIN_Z + 0.05);
   }
 
-  _buildBaeckerei() {
+  _buildProduceAndMealIsland() {
+    const woodTex = this._canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#9c6f44';
+      g.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 32) {
+        g.fillStyle = y % 64 === 0 ? '#8c6139' : '#a97b4f';
+        g.fillRect(0, y, w, 28);
+        g.fillStyle = '#5c3c1e';
+        g.fillRect(0, y + 28, w, 4);
+      }
+    }, 2, 1);
+
+    const mWood = this._mat({ map: woodTex, roughness: 0.68 });
+    const mDark = this._mat({ color: '#1e293b', roughness: 0.52 });
+    const mProduce = this._mat({ color: '#ffffff', roughness: 0.44 });
+    const mBox = this._mat({ color: '#ffffff', roughness: 0.5 });
+    const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
+
     const g = new THREE.Group();
-    g.position.set(-5.2, 0.14, 6.32);
+    g.position.set(-2.2, 0, -1.1);
 
-    const surround = new THREE.Mesh(
-      new THREE.BoxGeometry(4.5, 2.38, 0.24),
-      new THREE.MeshStandardMaterial({ color: '#291709', roughness: 0.6 })
-    );
-    surround.position.set(0, 1.25, 0);
+    this._put(new RoundedBoxGeometry(1.55, 0.86, 2.75, 2, 0.03), mWood, 0, 0.43, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(1.62, 0.07, 2.82), mDark, 0, 0.88, 0, 0, 0, g);
 
-    const bakeryTex = this._makeBakeryWindowTex();
-    const shopWin = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.24, 2.12),
-      new THREE.MeshStandardMaterial({
-        map: bakeryTex,
-        emissive: '#ffedd5',
-        emissiveMap: bakeryTex,
-        emissiveIntensity: 0.35,
-        roughness: 0.2
-      })
-    );
-    shopWin.rotation.y = Math.PI;
-    shopWin.position.set(0, 1.25, -0.13);
-
-    const awningTex = this._canvasTex(256, 64, (ctx, w, h) => {
-      for (let i = 0; i < 8; i++) {
-        ctx.fillStyle = i % 2 === 0 ? '#b91c1c' : '#fef3c7';
-        ctx.fillRect(i * 32, 0, 32, h);
-      }
-    });
-    const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(4.6, 0.14, 1.15),
-      new THREE.MeshStandardMaterial({ map: awningTex, roughness: 0.85 })
-    );
-    awning.position.set(0, 2.55, -0.52);
-    awning.rotation.x = 0.24;
-
-    const signTex = this._canvasTex(512, 96, (ctx, w, h) => {
-      ctx.fillStyle = '#451a03';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(6, 6, w - 12, h - 12);
-      ctx.fillStyle = '#fef3c7';
-      ctx.font = 'bold 44px serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('🥨 BÄCKEREI MÜLLER', w / 2, h / 2 + 2);
-    });
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.4, 0.72),
-      new THREE.MeshBasicMaterial({ map: signTex })
-    );
-    sign.rotation.y = Math.PI;
-    sign.position.set(0, 3.1, -0.14);
-
-    g.add(surround, shopWin, awning, sign);
-    this._streetGroup.add(g);
-  }
-
-  _makeAmpelmaennchenTex(color, walking) {
-    return this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#090d14';
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = color;
-      ctx.fillRect(46, 20, 36, 7);
-      ctx.beginPath();
-      ctx.arc(64, 35, 11, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillRect(54, 48, 20, 32);
-      ctx.lineWidth = 9;
-      ctx.strokeStyle = color;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      if (walking) {
-        ctx.moveTo(54, 54); ctx.lineTo(34, 68);
-        ctx.moveTo(74, 54); ctx.lineTo(94, 66);
-        ctx.moveTo(58, 78); ctx.lineTo(42, 108);
-        ctx.moveTo(70, 78); ctx.lineTo(88, 108);
-      } else {
-        ctx.moveTo(54, 56); ctx.lineTo(30, 56);
-        ctx.moveTo(74, 56); ctx.lineTo(98, 56);
-        ctx.moveTo(58, 78); ctx.lineTo(54, 108);
-        ctx.moveTo(70, 78); ctx.lineTo(74, 108);
-      }
-      ctx.stroke();
-    });
-  }
-
-  _buildTrafficLight() {
-    const g = new THREE.Group();
-    g.position.set(3.6, 0.14, 2.05);
-    this._addCircleCollider(3.6, 2.05, 0.24);
-
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.4, roughness: 0.45 });
-    const housingMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5 });
-
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 3.65, 12), poleMat);
-    pole.position.y = 1.825;
-
-    const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.64, 0.24), housingMat);
-    pedBox.position.set(0, 2.65, 0.12);
-
-    const redManTex = this._makeAmpelmaennchenTex('#ef4444', false);
-    const grnManTex = this._makeAmpelmaennchenTex('#22c55e', true);
-    this._ampelRedMat = new THREE.MeshStandardMaterial({
-      map: redManTex,
-      emissive: '#ef4444',
-      emissiveMap: redManTex,
-      emissiveIntensity: 0.08
-    });
-    this._ampelGreenMat = new THREE.MeshStandardMaterial({
-      map: grnManTex,
-      emissive: '#22c55e',
-      emissiveMap: grnManTex,
-      emissiveIntensity: 1.8
-    });
-
-    const pedRedFace = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), this._ampelRedMat);
-    pedRedFace.position.set(0, 2.8, 0.245);
-    const pedGrnFace = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 0.2), this._ampelGreenMat);
-    pedGrnFace.position.set(0, 2.5, 0.245);
-
-    const carBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.92, 0.28), housingMat);
-    carBox.position.set(-0.18, 3.25, -0.05);
-
-    this._carRedMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.8 });
-    this._carYelMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#fb923c', emissiveIntensity: 0.05 });
-    this._carGrnMat = new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 0.05 });
-
-    const carRed = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carRedMat);
-    carRed.position.set(-0.3, 3.52, -0.05);
-    const carYel = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carYelMat);
-    carYel.position.set(-0.3, 3.25, -0.05);
-    const carGrn = new THREE.Mesh(new THREE.SphereGeometry(0.085, 10, 8), this._carGrnMat);
-    carGrn.position.set(-0.3, 2.98, -0.05);
-
-    const pushBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.15, 0.24, 0.13),
-      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.42 })
-    );
-    pushBox.position.set(0, 1.15, 0.1);
-    this._waitLightMat = new THREE.MeshStandardMaterial({
-      color: '#fef08a',
-      emissive: '#fb923c',
-      emissiveIntensity: 0.05
-    });
-    const waitStrip = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 0.02), this._waitLightMat);
-    waitStrip.position.set(0, 1.2, 0.17);
-
-    g.add(pole, pedBox, pedRedFace, pedGrnFace, carBox, carRed, carYel, carGrn, pushBox, waitStrip);
-    this._streetGroup.add(g);
-  }
-
-  _updateAmpel(dt) {
-    this._ampelTimer += dt;
-    const durations = {
-      pedGreen: 7.5,
-      redYellow: 1.4,
-      carGreen: this._ampelRequested ? 1.8 : 8.0,
-      carYellow: 1.5
-    };
-
-    if (this._ampelTimer >= durations[this._ampelPhase]) {
-      this._ampelTimer = 0;
-      if (this._ampelPhase === 'pedGreen') this._ampelPhase = 'redYellow';
-      else if (this._ampelPhase === 'redYellow') this._ampelPhase = 'carGreen';
-      else if (this._ampelPhase === 'carGreen') this._ampelPhase = 'carYellow';
-      else {
-        this._ampelPhase = 'pedGreen';
-        this._ampelRequested = false;
+    const crates = [];
+    const produce = [];
+    const boxes = [];
+    for (let rz = -0.95; rz <= 0.95; rz += 0.63) {
+      crates.push({ x: -0.36, y: 0.96, z: rz }, { x: 0.36, y: 0.96, z: rz });
+      for (let i = 0; i < 4; i++) {
+        const ox = i % 2 ? 0.13 : -0.13;
+        const oz = i < 2 ? -0.1 : 0.1;
+        produce.push({ x: -0.36 + ox, y: 1.06, z: rz + oz, color: rz < 0 ? '#dc2626' : '#16a34a' });
+        boxes.push({ x: 0.36 + ox, y: 1.09, z: rz + oz, color: rz < 0 ? '#eab308' : '#f97316' });
       }
     }
+    this._instanced(new THREE.BoxGeometry(0.62, 0.14, 0.52), mDark, crates, g);
+    this._instanced(new THREE.SphereGeometry(0.085, 8, 6), mProduce, produce, g);
+    this._instanced(new RoundedBoxGeometry(0.18, 0.18, 0.13, 1, 0.015), mBox, boxes, g);
 
-    const p = this._ampelPhase;
-    this._ampelGreen = p === 'pedGreen';
-
-    if (this._ampelRedMat && this._ampelGreenMat) {
-      this._ampelRedMat.emissiveIntensity = this._ampelGreen ? 0.08 : 1.9;
-      this._ampelGreenMat.emissiveIntensity = this._ampelGreen ? 1.9 : 0.08;
-    }
-    if (this._carRedMat && this._carYelMat && this._carGrnMat) {
-      this._carRedMat.emissiveIntensity = (p === 'pedGreen' || p === 'redYellow') ? 1.9 : 0.05;
-      this._carYelMat.emissiveIntensity = (p === 'redYellow' || p === 'carYellow') ? 1.9 : 0.05;
-      this._carGrnMat.emissiveIntensity = p === 'carGreen' ? 1.9 : 0.05;
-    }
-    if (this._waitLightMat) {
-      this._waitLightMat.emissiveIntensity = this._ampelRequested ? 2.2 : 0.05;
-    }
-  }
-
-  _buildBusStop() {
-    const g = new THREE.Group();
-    g.position.set(11.2, 0.14, 4.95);
-    this._addBoxCollider(9.45, 12.95, 5.15, 5.65);
-    this._addCircleCollider(8.9, 3.35, 0.25);
-
-    const metal = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.45 });
-    const glass = new THREE.MeshStandardMaterial({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.1 });
-
-    [-1.7, 1.7].forEach((px) => {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.45, 0.1), metal);
-      post.position.set(px, 1.225, 0.5);
-      g.add(post);
-    });
-    const backGlass = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.1, 0.06), glass);
-    backGlass.position.set(0, 1.25, 0.5);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 1.65), metal);
-    roof.position.set(0, 2.48, -0.1);
-    const bench = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2, 0.08, 0.42),
-      new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.75 })
+    this._instanced(
+      new THREE.CylinderGeometry(0.01, 0.01, 1.0, 6),
+      mCable,
+      [{ x: -0.58, y: 2.84, z: 0 }, { x: 0.58, y: 2.84, z: 0 }],
+      g
     );
-    bench.position.set(0, 0.52, 0.18);
+    const pTex = this._signTex('WOCHENEINKAUF · 13 €', '4 وجبات ثلاجة + 2 Pfand', '#facc15', '#0f172a', '#1d4ed8');
+    const signPlaneGeo = new THREE.PlaneGeometry(1.48, 0.38);
+    const signMat = this._basicMat({ map: pTex });
+    this._put(new THREE.BoxGeometry(1.52, 0.41, 0.03), mDark, 0, 2.15, 0, 0, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.15, 0.018, 0, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.15, -0.018, Math.PI, 0, g);
 
-    const hPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 12), metal);
-    hPole.position.set(-2.3, 1.6, -1.6);
+    this._world.add(g);
+    this._shadows.add(-2.2, -1.1, 2.2, 3.35, 0.58);
+    this._addCollider(-3.08, -1.32, -2.56, 0.36);
 
-    const hTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      ctx.arc(64, 64, 60, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#15803d';
-      ctx.lineWidth = 10;
-      ctx.stroke();
-      ctx.fillStyle = '#15803d';
-      ctx.font = 'bold 74px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('H', 64, 68);
-    });
-    const hSign = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.32, 0.06, 24),
-      [metal, new THREE.MeshBasicMaterial({ map: hTex }), new THREE.MeshBasicMaterial({ map: hTex })]
-    );
-    hSign.rotation.x = Math.PI / 2;
-    hSign.position.set(-2.3, 3.05, -1.6);
-
-    this._boardCanvas = document.createElement('canvas');
-    this._boardCanvas.width = 512;
-    this._boardCanvas.height = 128;
-    this._boardCtx = this._boardCanvas.getContext('2d');
-    this._boardTex = new THREE.CanvasTexture(this._boardCanvas);
-    this._boardTex.colorSpace = THREE.SRGBColorSpace;
-    this._textures.push(this._boardTex);
-    this._drawDepartureBoard(1);
-
-    const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.48, 0.12), metal);
-    boardFrame.position.set(-2.3, 2.32, -1.6);
-    const boardScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.64, 0.38),
-      new THREE.MeshBasicMaterial({ map: this._boardTex })
-    );
-    boardScreen.rotation.y = Math.PI;
-    boardScreen.position.set(-2.3, 2.32, -1.67);
-    const boardScreenFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.64, 0.38),
-      new THREE.MeshBasicMaterial({ map: this._boardTex })
-    );
-    boardScreenFront.position.set(-2.3, 2.32, -1.53);
-
-    g.add(backGlass, roof, bench, hPole, hSign, boardFrame, boardScreen, boardScreenFront);
-    this._streetGroup.add(g);
-  }
-
-  _drawDepartureBoard(mins) {
-    const ctx = this._boardCtx;
-    if (!ctx) return;
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(0, 0, 512, 128);
-    ctx.fillStyle = '#f59e0b';
-    ctx.font = 'bold 28px monospace';
-    const dest = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    ctx.fillText(`42  ${dest}`, 18, 48);
-    ctx.fillStyle = mins <= 0 ? '#4ade80' : '#fbbf24';
-    ctx.fillText(mins <= 0 ? 'SOFORT' : `${mins} Min`, 390, 48);
-    ctx.fillStyle = '#fb923c';
-    ctx.font = '22px monospace';
-    ctx.fillText('18  Hauptbahnhof (+2)', 18, 96);
-    ctx.fillText('7 Min', 415, 96);
-    this._boardTex.needsUpdate = true;
-  }
-
-  _buildStreetFurniture(lampsOn) {
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.35, roughness: 0.45 });
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: '#fef9c3',
-      emissive: '#fde047',
-      emissiveIntensity: lampsOn ? 1.8 : 0.1
-    });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: '#2f6f3e', roughness: 0.85 });
-
-    const glowTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-      g.addColorStop(0, 'rgba(255, 224, 150, 0.85)');
-      g.addColorStop(0.45, 'rgba(255, 200, 110, 0.32)');
-      g.addColorStop(1, 'rgba(255, 190, 90, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-    });
-
-    [-32, -20, -9, 1, 17, 27, 38].forEach((x) => {
-      const lamp = new THREE.Group();
-      lamp.position.set(x, 0.14, 2.15);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 10), poleMat);
-      pole.position.y = 2.3;
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), poleMat);
-      arm.position.set(0, 4.55, -0.42);
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.42), bulbMat);
-      head.position.set(0, 4.48, -0.82);
-      lamp.add(pole, arm, head);
-      this._streetGroup.add(lamp);
-      this._addCircleCollider(x, 2.15, 0.22);
-
-      const poolMat = new THREE.MeshBasicMaterial({
-        map: glowTex,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
+    // Lightweight hero GLB showcase on the produce island top lip (1 material each)
+    loadNormalizedClone('food_apple.glb', { targetHeight: 0.13, maxEnvIntensity: 0.38 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[-0.36, -0.95], [-0.22, -0.95], [-0.36, 0.32], [-0.22, 0.32]].forEach(([ax, az]) => {
+        const a = proto.clone(true);
+        a.position.set(ax, 1.03, az);
+        g.add(a);
       });
-      this._lampGlowMats.push(poolMat);
-      const pool = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), poolMat);
-      pool.rotation.x = -Math.PI / 2;
-      pool.position.set(x, 0.018, 0.95);
-      this._streetGroup.add(pool);
-
-      const tree = new THREE.Group();
-      tree.position.set(x + 3.5, 0.14, -6.8);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 10), trunkMat);
-      trunk.position.y = 1.1;
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(1.35, 12, 10), leafMat);
-      crown.position.y = 2.8;
-      tree.add(trunk, crown);
-      this._streetGroup.add(tree);
-      this._addCircleCollider(x + 3.5, -6.8, 0.38);
     });
-
-    const parkedRig = createEuropeanCarRig('sedan', EUROPEAN_PAINT_PALETTE.steel, {
-      dynamicLights: false,
-      includeBeam: false
+    loadNormalizedClone('food_bag.glb', { targetHeight: 0.28, maxEnvIntensity: 0.32 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[0.36, -0.95, 0.18], [0.36, 0.95, -0.22]].forEach(([bx, bz, ry]) => {
+        const b = proto.clone(true);
+        b.position.set(bx, 1.02, bz);
+        b.rotation.y = ry;
+        g.add(b);
+      });
     });
-    parkedRig.group.position.set(-12, 0, -5.25);
-    this._streetGroup.add(parkedRig.group);
-    this._addBoxCollider(-14.0, -10.0, -6.12, -4.38);
   }
 
-  _buildWalkableBus() {
-    this._busRig = new WalkableGermanBus({
-      destination: this.destination,
-      texturesSink: this._textures
-    });
-    this._bus = this._busRig.group;
-    this._bus.position.set(-46, 0, BUS_LANE_Z);
-    this._streetGroup.add(this._bus);
-  }
+  _buildDrinksAisle() {
+    const mAnth = this._mat({ color: '#273240', roughness: 0.45, metalness: 0.42 });
+    const mRail = this._mat({ color: '#eab308', roughness: 0.45 });
+    const mBottle = this._mat({ color: '#ffffff', roughness: 0.24, metalness: 0.12 });
+    const mCap = this._mat({ color: '#f8fafc', roughness: 0.4 });
+    const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
 
-  _buildTransitBoulevardAndDestination(isDark) {
     const g = new THREE.Group();
-    g.name = 'transit-and-destination';
-    g.userData._newTree = true;
-    this._streetGroup.add(g);
+    g.position.set(2.1, 0, -1.1);
 
-    const wallColors = ['#d9c39b', '#c8b898', '#cbd5e1', '#d4a585', '#b8c4cf'];
-    const putzMats = wallColors.map((hex) => {
-      const t = createPutzTexture(hex, 2, 2);
-      this._textures.push(t);
-      return new THREE.MeshStandardMaterial({ map: t, roughness: 0.88 });
+    this._put(new THREE.BoxGeometry(0.16, 1.98, 2.86), mAnth, 0, 0.99, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(1.06, 0.26, 2.9), mAnth, 0, 0.13, 0, 0, 0, g);
+
+    const shelves = [];
+    const rails = [];
+    const bottles = [];
+    const caps = [];
+    const bottleColors = ['#0284c7', '#16a34a', '#b91c1c', '#ea580c'];
+
+    [0.36, 0.86, 1.36, 1.84].forEach((sy, si) => {
+      shelves.push({ x: 0, y: sy, z: 0 });
+      rails.push({ x: -0.545, y: sy, z: 0 }, { x: 0.545, y: sy, z: 0 });
+      for (let rz = -1.2; rz <= 1.2; rz += 0.3) {
+        const col = bottleColors[(si + Math.abs(Math.round(rz * 4))) % 4];
+        [-0.32, 0.32].forEach((bx) => {
+          bottles.push({ x: bx, y: sy + 0.145, z: rz, color: col });
+          caps.push({ x: bx, y: sy + 0.285, z: rz });
+        });
+      }
     });
-    const roofTex = createRoofTileTexture(4, 2);
-    this._textures.push(roofTex);
-    const roofMat = new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.85 });
-    const winDark = new THREE.MeshStandardMaterial({ color: '#1b2838', roughness: 0.16, metalness: 0.28 });
-    const winLit = new THREE.MeshStandardMaterial({
-      color: '#fef3c7',
-      emissive: '#f59e0b',
-      emissiveIntensity: isDark ? 0.85 : 0.12
+
+    this._instanced(new THREE.BoxGeometry(1.08, 0.045, 2.92), mAnth, shelves, g);
+    this._instanced(new THREE.BoxGeometry(0.02, 0.032, 2.9), mRail, rails, g);
+    this._instanced(new THREE.CylinderGeometry(0.058, 0.058, 0.24, 8), mBottle, bottles, g);
+    this._instanced(new THREE.CylinderGeometry(0.024, 0.024, 0.045, 6), mCap, caps, g);
+
+    this._instanced(
+      new THREE.CylinderGeometry(0.01, 0.01, 0.8, 6),
+      mCable,
+      [{ x: -0.58, y: 2.96, z: 0 }, { x: 0.58, y: 2.96, z: 0 }],
+      g
+    );
+    const pTex = this._signTex('GETRÄNKE 6er · 6 €', 'مشروبات + 4 قناني Pfand', '#1d4ed8', '#facc15', '#ffffff');
+    const signPlaneGeo = new THREE.PlaneGeometry(1.48, 0.38);
+    const signMat = this._basicMat({ map: pTex });
+    this._put(new THREE.BoxGeometry(1.52, 0.41, 0.03), mAnth, 0, 2.38, 0, 0, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.38, 0.018, 0, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.38, -0.018, Math.PI, 0, g);
+
+    this._world.add(g);
+    this._shadows.add(2.1, -1.1, 1.75, 3.45, 0.56);
+    this._addCollider(1.48, 2.72, -2.6, 0.4);
+
+    // Lightweight hero GLB drinks showcase on top shelf (shared 1-material geometries)
+    loadNormalizedClone('food_soda_bottle.glb', { targetHeight: 0.28, maxEnvIntensity: 0.42 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[-0.28, -1.05], [-0.28, -0.45], [0.28, -0.75], [0.28, 0.45]].forEach(([bx, bz]) => {
+        const b = proto.clone(true);
+        b.position.set(bx, 1.862, bz);
+        g.add(b);
+      });
     });
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45, metalness: 0.35 });
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: '#fef9c3',
-      emissive: '#fde047',
-      emissiveIntensity: isDark ? 1.8 : 0.15
+    loadNormalizedClone('food_carton.glb', { targetHeight: 0.25, maxEnvIntensity: 0.34 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[-0.28, 0.15, 0.12], [-0.28, 0.85, -0.08], [0.28, 0.05, 0.1]].forEach(([cx, cz, ry]) => {
+        const c = proto.clone(true);
+        c.position.set(cx, 1.862, cz);
+        c.rotation.y = ry;
+        g.add(c);
+      });
     });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#4a3520', roughness: 0.92 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: isDark ? '#1e4620' : '#3a7535', roughness: 0.86 });
 
-    for (let i = 0; i < 8; i++) {
-      const bx = 60 + i * 10.6;
-      const hNear = 10.0 + (i % 3) * 1.5;
-      const hFar = 9.8 + ((i + 1) % 3) * 1.6;
+    const eg = new THREE.Group();
+    eg.position.set(5.78, 0, -2.4);
+    const mPack = this._mat({ color: '#ffffff', roughness: 0.48, metalness: 0.12 });
 
-      [
-        { z: 9.5, h: hNear, sign: -1, colIdx: i },
-        { z: -13.8, h: hFar, sign: 1, colIdx: i + 2 }
-      ].forEach(({ z, h, sign, colIdx }) => {
-        const body = new THREE.Mesh(new THREE.BoxGeometry(10.0, h, 6.2), putzMats[colIdx % putzMats.length]);
-        body.position.set(bx, h / 2, z);
-        g.add(body);
+    this._put(new THREE.BoxGeometry(0.65, 2.08, 2.26), mAnth, 0, 1.04, 0, 0, 0, eg);
+    const endShelves = [];
+    const endRails = [];
+    const endPacks = [];
+    [0.48, 0.98, 1.48].forEach((sy, row) => {
+      endShelves.push({ x: -0.04, y: sy, z: 0 });
+      endRails.push({ x: -0.39, y: sy, z: 0 });
+      const col = row === 2 ? '#d97706' : row === 1 ? '#6b2f10' : '#6d28d9';
+      for (let rz = -0.84; rz <= 0.84; rz += 0.33) {
+        endPacks.push({ x: -0.22, y: sy + 0.155, z: rz, color: col });
+      }
+    });
+    this._instanced(new THREE.BoxGeometry(0.7, 0.04, 2.22), mAnth, endShelves, eg);
+    this._instanced(new THREE.BoxGeometry(0.02, 0.03, 2.2), mRail, endRails, eg);
+    this._instanced(new RoundedBoxGeometry(0.24, 0.27, 0.2, 1, 0.012), mPack, endPacks, eg);
 
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(10.3, 0.55, 6.5), roofMat);
-        roof.position.set(bx, h + 0.27, z);
-        g.add(roof);
+    const kTex = this._signTex('KAFFEE & SCHOKO · 7 €', '+28 طاقة · +18 تركيز', '#78350f', '#fef3c7', '#facc15');
+    this._put(new THREE.PlaneGeometry(1.58, 0.38), this._basicMat({ map: kTex }), -0.36, 2.34, 0, -Math.PI / 2, 0, eg);
+    this._world.add(eg);
+    this._shadows.add(5.65, -2.4, 1.15, 2.65, 0.52);
+    this._addCollider(5.3, 6.2, -3.55, -1.25);
+  }
 
-        for (let r = 0; r < 3; r++) {
-          for (let c = -1; c <= 1; c++) {
-            const wm = new THREE.Mesh(
-              new THREE.PlaneGeometry(1.15, 1.5),
-              (i + r + c) % 2 === 0 ? winLit : winDark
-            );
-            wm.position.set(bx + c * 2.7, 2.3 + r * 2.7, z + sign * 3.13);
-            wm.rotation.y = sign < 0 ? Math.PI : 0;
-            g.add(wm);
+  _buildChilledWall() {
+    const mFrame = this._mat({ color: '#1e293b', roughness: 0.42, metalness: 0.45 });
+    const mBack = this._mat({ color: '#dbeafe', emissive: '#93c5fd', emissiveIntensity: 0.28, roughness: 0.5 });
+    const mShelf = this._mat({ color: '#cbd5e1', roughness: 0.35, metalness: 0.5 });
+    const mGlass = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.2, roughness: 0.06, metalness: 0.25 });
+    const mPack = this._mat({ color: '#ffffff', roughness: 0.46 });
+
+    const g = new THREE.Group();
+    g.position.set(-5.78, 0, -1.5);
+
+    this._put(new THREE.BoxGeometry(0.78, 2.2, 3.3), mFrame, 0, 1.1, 0, 0, 0, g);
+    this._put(new THREE.PlaneGeometry(3.04, 1.62), mBack, 0.395, 1.24, 0, Math.PI / 2, 0, g);
+
+    const shelves = [];
+    const items = [];
+    [0.62, 1.14, 1.64].forEach((sy, row) => {
+      shelves.push({ x: 0.24, y: sy, z: 0 });
+      for (let rz = -1.24; rz <= 1.24; rz += 0.41) {
+        const col = row === 2 ? '#f8fafc' : row === 1 ? (rz > 0 ? '#16a34a' : '#dc2626') : '#eab308';
+        items.push({ x: 0.28, y: sy + 0.135, z: rz, color: col });
+      }
+    });
+    this._instanced(new THREE.BoxGeometry(0.32, 0.03, 3.04), mShelf, shelves, g);
+    this._instanced(new RoundedBoxGeometry(0.22, 0.24, 0.28, 1, 0.014), mPack, items, g);
+
+    this._instanced(
+      new THREE.BoxGeometry(0.06, 1.72, 0.06),
+      mFrame,
+      [-1.52, -0.5, 0.5, 1.52].map((dz) => ({ x: 0.42, y: 1.24, z: dz })),
+      g
+    );
+    this._put(new THREE.PlaneGeometry(3.04, 1.66), mGlass, 0.425, 1.24, 0, Math.PI / 2, 0, g);
+
+    const sign = this._signTex('GROSSEINKAUF · 19 €', '7 وجبات ثلاجة + 3 Pfand', '#15803d', '#ffffff', '#facc15');
+    this._put(new THREE.PlaneGeometry(1.85, 0.42), this._basicMat({ map: sign }), 0.41, 2.46, 0, Math.PI / 2, 0, g);
+    this._world.add(g);
+    this._shadows.add(-5.65, -1.5, 1.25, 3.65, 0.56);
+    this._addCollider(-6.2, -5.25, -3.15, 0.15);
+  }
+
+  _buildBackshopCounter() {
+    const mSlate = this._mat({ color: '#273240', roughness: 0.52 });
+    const mWarm = this._mat({ color: '#9a5b2c', roughness: 0.65 });
+    const mWood = this._mat({ color: '#c28546', roughness: 0.6 });
+    const mGlass = this._mat({ color: '#fef9c3', transparent: true, opacity: 0.26, roughness: 0.08, metalness: 0.2 });
+    const mBread = this._mat({ color: '#b46927', roughness: 0.82 });
+    const mAlu = this._mat({ color: '#cbd5e1', roughness: 0.3, metalness: 0.7 });
+
+    const g = new THREE.Group();
+    g.position.set(0, 0, -6.1);
+
+    this._put(new RoundedBoxGeometry(4.2, 0.96, 1.0, 2, 0.03), mWarm, 0, 0.48, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(4.24, 0.14, 1.02), mSlate, 0, 0.07, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(4.24, 0.06, 1.04), mSlate, 0, 0.98, 0, 0, 0, g);
+
+    this._put(new THREE.BoxGeometry(4.1, 0.56, 0.88), mGlass, 0, 1.29, 0.04, 0, 0, g);
+    this._instanced(
+      new THREE.BoxGeometry(0.05, 0.58, 0.05),
+      mAlu,
+      [-2.04, 0, 2.04].map((fx) => ({ x: fx, y: 1.29, z: 0.48 })),
+      g
+    );
+    this._put(new THREE.BoxGeometry(4.14, 0.045, 0.92), mAlu, 0, 1.58, 0.04, 0, 0, g);
+
+    const trays = [];
+    const loaves = [];
+    for (let bx = -1.5; bx <= 1.5; bx += 0.6) {
+      trays.push({ x: bx, y: 1.04, z: 0.04 });
+      loaves.push({ x: bx - 0.09, y: 1.13, z: 0.06 }, { x: bx + 0.1, y: 1.13, z: 0.06 });
+    }
+    this._instanced(new THREE.BoxGeometry(0.44, 0.05, 0.56), mWood, trays, g);
+    const breadFallbackCount = loaves.length;
+    const prevChildren = g.children.length;
+    this._instanced(new THREE.SphereGeometry(0.11, 8, 6), mBread, loaves, g);
+    const loafMesh = g.children.length > prevChildren ? g.children[g.children.length - 1] : null;
+    if (breadFallbackCount > 0) {
+      loadNormalizedClone('food_bread.glb', { targetLength: 0.34, maxEnvIntensity: 0.28 }).then((proto) => {
+        if (!proto || this._disposed || !this._active) return;
+        if (loafMesh) loafMesh.visible = false;
+        for (let i = 0; i < loaves.length; i++) {
+          const l = proto.clone(true);
+          l.position.set(loaves[i].x, 1.065, loaves[i].z);
+          l.rotation.y = Math.PI / 2 + ((i % 2 === 0 ? 1 : -1) * 0.08);
+          g.add(l);
+        }
+      });
+    }
+
+    const sign = this._signTex('BACKSHOP · 4,50 €', 'ساندويش طازج + عصير (أكل فوري)', '#78350f', '#fef3c7', '#facc15');
+    this._put(new THREE.PlaneGeometry(2.15, 0.44), this._basicMat({ map: sign }), 0, 2.04, 0.48, 0, 0, g);
+    this._world.add(g);
+    this._shadows.add(0, -6.05, 4.7, 1.65, 0.56);
+    this._addCollider(-2.2, 2.2, -6.7, -5.48);
+  }
+
+  _buildInStorePfandautomat() {
+    const mGreen = this._mat({ color: '#15803d', roughness: 0.42 });
+    const mDark = this._mat({ color: '#0b1220', roughness: 0.55 });
+    const mSteel = this._mat({ color: '#94a3b8', roughness: 0.3, metalness: 0.72 });
+    const mScreen = this._mat({ color: '#064e3b', emissive: '#10b981', emissiveIntensity: 0.55 });
+    this._pfandRingMat = this._mat({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.35 }, false);
+
+    const g = new THREE.Group();
+    g.position.set(-5.78, 0, 3.15);
+
+    this._put(new RoundedBoxGeometry(0.76, 2.1, 1.28, 2, 0.04), mGreen, 0, 1.05, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.78, 0.14, 1.3), mDark, 0, 0.07, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.03, 0.92, 0.92), mSteel, 0.38, 1.22, 0, 0, 0, g);
+
+    const tunnel = new THREE.Mesh(this._geo(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 18)), mDark);
+    tunnel.position.set(0.37, 1.22, -0.14);
+    tunnel.rotation.z = Math.PI / 2;
+    g.add(tunnel);
+
+    const darkHole = new THREE.Mesh(this._geo(new THREE.CircleGeometry(0.155, 18)), mDark);
+    darkHole.position.set(0.412, 1.22, -0.14);
+    darkHole.rotation.y = Math.PI / 2;
+    g.add(darkHole);
+
+    const ring = new THREE.Mesh(this._geo(new THREE.TorusGeometry(0.165, 0.022, 8, 20)), this._pfandRingMat);
+    ring.position.set(0.414, 1.22, -0.14);
+    ring.rotation.y = Math.PI / 2;
+    g.add(ring);
+
+    this._put(new THREE.PlaneGeometry(0.32, 0.24), mScreen, 0.402, 1.32, 0.25, Math.PI / 2, 0, g);
+    this._put(new THREE.BoxGeometry(0.03, 0.06, 0.22), mDark, 0.402, 1.05, 0.25, 0, 0, g);
+
+    const sign = this._signTex('PFANDAUTOMAT', '0,25 € / Flasche · إرجاع فوري', '#064e3b', '#4ade80', '#4ade80', 384, 112);
+    this._put(new THREE.PlaneGeometry(1.14, 0.34), this._basicMat({ map: sign }), 0.402, 1.84, 0, Math.PI / 2, 0, g);
+
+    this._world.add(g);
+    this._shadows.add(-5.68, 3.15, 1.25, 1.75, 0.56);
+    this._addCollider(-6.2, -5.25, 2.45, 3.85);
+  }
+
+  _refreshKasseScreen(text) {
+    if (!this._kasseScreenMat || text === this._lastKasseText) return;
+    this._lastKasseText = text;
+    if (!this._kasseCanvas) {
+      this._kasseCanvas = document.createElement('canvas');
+      this._kasseCanvas.width = 256;
+      this._kasseCanvas.height = 96;
+      this._kasseCtx = this._kasseCanvas.getContext('2d');
+      this._kasseTex = new THREE.CanvasTexture(this._kasseCanvas);
+      this._kasseTex.colorSpace = THREE.SRGBColorSpace;
+      this._trackTex(this._kasseTex);
+      this._kasseScreenMat.map = this._kasseTex;
+      this._kasseScreenMat.needsUpdate = true;
+    }
+    const g = this._kasseCtx;
+    const w = this._kasseCanvas.width;
+    const h = this._kasseCanvas.height;
+    g.fillStyle = '#06281c';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#22c55e';
+    g.lineWidth = 4;
+    g.strokeRect(2, 2, w - 4, h - 4);
+    g.fillStyle = '#4ade80';
+    g.font = 'bold 21px monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, w / 2, h / 2);
+    this._kasseTex.needsUpdate = true;
+  }
+
+  _buildKasseCheckout() {
+    const mBlue = this._mat({ color: '#1e3a8a', roughness: 0.46 });
+    const mDark = this._mat({ color: '#111827', roughness: 0.58 });
+    const mSteel = this._mat({ color: '#cbd5e1', roughness: 0.22, metalness: 0.78 });
+    const mLaser = this._mat({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.6 });
+    const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
+
+    const g = new THREE.Group();
+    g.position.set(3.45, 0, 2.55);
+
+    this._put(new RoundedBoxGeometry(1.15, 0.88, 2.75, 2, 0.03), mBlue, 0, 0.44, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(1.18, 0.12, 2.78), mDark, 0, 0.06, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.62, 0.04, 1.85), mDark, -0.18, 0.9, -0.35, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.32, 0.02, 0.26), mSteel, -0.18, 0.91, 0.72, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.24, 0.015, 0.025), mLaser, -0.18, 0.925, 0.72, 0, 0, g);
+
+    this._put(new THREE.CylinderGeometry(0.022, 0.026, 0.44, 10), mSteel, 0.22, 1.1, 0.72, 0, 0, g);
+    this._put(new RoundedBoxGeometry(0.055, 0.25, 0.58, 2, 0.01), mDark, 0.22, 1.44, 0.72, 0, 0, g);
+    this._kasseScreenMat = this._basicMat({ color: '#ffffff' }, false);
+    this._put(new THREE.PlaneGeometry(0.53, 0.2), this._kasseScreenMat, 0.19, 1.44, 0.72, -Math.PI / 2, 0, g);
+    this._refreshKasseScreen('KASSE 1 · GEÖFFNET');
+
+    this._instanced(
+      new THREE.CylinderGeometry(0.01, 0.01, 0.75, 6),
+      mCable,
+      [{ x: 0, y: 2.98, z: -0.45 }, { x: 0, y: 2.98, z: 0.45 }],
+      g
+    );
+    const sign = this._signTex('KASSE 1', 'الدفع هنا · EC-Karte & Bar', '#1d4ed8', '#facc15', '#4ade80');
+    this._put(new THREE.BoxGeometry(0.04, 0.39, 1.38), mDark, 0, 2.45, 0, 0, 0, g);
+    this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: sign }), -0.024, 2.45, 0, -Math.PI / 2, 0, g);
+
+    const npc = new THREE.Group();
+    npc.position.set(0.68, 0, 0.75);
+    npc.rotation.y = -Math.PI / 2;
+    const mSkin = this._mat({ color: '#ebc3a1', roughness: 0.7 });
+    const mPolo = this._mat({ color: '#1d4ed8', roughness: 0.72 });
+    const mCollar = this._mat({ color: '#facc15', roughness: 0.7 });
+    const mHair = this._mat({ color: '#5c3a21', roughness: 0.82 });
+    const mEye = this._mat({ color: '#0f172a', roughness: 0.35 });
+    this._cashierTorso = this._put(new RoundedBoxGeometry(0.36, 0.54, 0.2, 2, 0.06), mPolo, 0, 1.08, 0, 0, 0, npc);
+    this._put(new THREE.CylinderGeometry(0.068, 0.082, 0.065, 10), mCollar, 0, 1.36, 0, 0, 0, npc);
+    this._put(new THREE.CylinderGeometry(0.05, 0.055, 0.09, 8), mSkin, 0, 1.4, 0, 0, 0, npc);
+    const head = new THREE.Group();
+    head.position.set(0, 1.52, 0);
+    this._put(new THREE.SphereGeometry(0.138, 12, 10), mSkin, 0, 0, 0, 0, 0, head);
+    this._put(new THREE.SphereGeometry(0.145, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), mHair, 0, 0.02, -0.015, 0, 0, head);
+    const eyeGeo = new THREE.SphereGeometry(0.014, 6, 5);
+    [-0.045, 0.045].forEach((ex) => this._put(eyeGeo, mEye, ex, 0.012, 0.13, 0, 0, head));
+    npc.add(head);
+    this._cashierHead = head;
+    g.add(npc);
+
+    this._world.add(g);
+    this._shadows.add(3.55, 2.55, 2.1, 3.35, 0.6);
+    this._addCollider(2.75, 4.45, 1.1, 4.0);
+
+    const bg = new THREE.Group();
+    bg.position.set(1.95, 0.025, 2.55);
+    bg.visible = false;
+    const ring = new THREE.Mesh(
+      this._geo(new THREE.RingGeometry(0.42, 0.54, 24)),
+      this._basicMat({ color: '#4ade80', transparent: true, opacity: 0.88, side: THREE.DoubleSide })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    bg.add(ring);
+    this._world.add(bg);
+    this._kasseBeacon = bg;
+  }
+
+  _buildEntranceDetails() {
+    const mYel = this._mat({ color: '#facc15', roughness: 0.48 });
+    const mBlue = this._mat({ color: '#1d4ed8', roughness: 0.5 });
+    const mSteel = this._mat({ color: '#cbd5e1', roughness: 0.25, metalness: 0.78 });
+
+    this._instanced(
+      new RoundedBoxGeometry(0.42, 0.18, 0.3, 1, 0.02),
+      mYel,
+      [0, 1, 2, 3].map((i) => ({ x: -2.55, y: 0.12 + i * 0.11, z: 5.15, ry: 0.06 * i }))
+    );
+    this._put(new THREE.BoxGeometry(0.44, 0.03, 0.04), mBlue, -2.55, 0.56, 5.15);
+    this._shadows.add(-2.55, 5.15, 0.72, 0.62, 0.45);
+
+    this._instanced(
+      new THREE.CylinderGeometry(0.025, 0.025, 0.92, 8),
+      mSteel,
+      [{ x: -1.9, y: 0.46, z: 3.85 }, { x: -1.9, y: 0.46, z: 2.75 }]
+    );
+    const bar = new THREE.Mesh(this._geo(new THREE.CylinderGeometry(0.022, 0.022, 1.15, 8)), mSteel);
+    bar.position.set(-1.9, 0.88, 3.3);
+    bar.rotation.x = Math.PI / 2;
+    this._world.add(bar);
+  }
+
+  /* ---------------- 3D Actions ---------------- */
+
+  _addToCart(station) {
+    if (this._checkingOut) return;
+    if (this._cart.length >= 8) {
+      this._sfx('warn');
+      this._toast('🛍️ السلّة ممتلئة (الحد الأقصى 8 أغراض) — توجّه إلى Kasse 1 للدفع!');
+      return;
+    }
+    this._cart.push(station);
+    this._sfx('pickup');
+    this._heldItem?.setItem('edeka_bag');
+    this._heldItem?.playAction('raise', 0.45);
+    this._updateHud();
+    this._toast(`➕ أضفت ${station.icon} ${station.shortAr} — اذهب لـ Kasse 1`);
+  }
+
+  _run3DCheckout() {
+    if (this._checkingOut || this._cart.length === 0) return;
+    const total = this._cartTotal();
+    const p = gameState.state.player;
+
+    if ((p.money || 0) < total) {
+      this._sfx('warn');
+      this._toast(`💸 رصيدك لا يكفي (${fmtEuro(total)} €) — فرّغ جزء من السلة بالأعلى`);
+      return;
+    }
+
+    this._checkingOut = true;
+    this._joyVec = { x: 0, y: 0 };
+    this._setInteractBtn(null);
+    this._crosshairHud?.setTarget('');
+    this._updateHud();
+
+    const itemsToScan = [...this._cart];
+    this._refreshKasseScreen('SCANNEN...');
+
+    itemsToScan.forEach((it, idx) => {
+      this._later(() => {
+        if (this._disposed || !this._world) return;
+        this._sfx('beep');
+        const spec = EDEKA_BELT_GLBS[it.id];
+        let beltObj = spec
+          ? getCachedNormalizedClone(spec.file, {
+              targetHeight: spec.targetHeight,
+              targetLength: spec.targetLength,
+              alignBottom: true,
+              maxEnvIntensity: 0.38
+            })
+          : null;
+        if (beltObj) {
+          beltObj.position.set(3.27, 0.92, 1.45);
+          if (it.id === 'backshop') beltObj.rotation.y = Math.PI / 2;
+        } else {
+          if (!this._beltGeo) {
+            this._beltGeo = this._geo(new RoundedBoxGeometry(0.18, 0.14, 0.22, 1, 0.015));
           }
+          beltObj = new THREE.Mesh(
+            this._beltGeo,
+            this._mat({ color: it.boxCol || '#facc15', roughness: 0.52 })
+          );
+          beltObj.position.set(3.27, 0.99, 1.45);
         }
-      });
+        this._world.add(beltObj);
+        this._beltItems.push({ mesh: beltObj, zEnd: 3.32 });
+      }, idx * 240);
+    });
 
-      const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 8), poleMat);
-      lp.position.set(bx, 2.44, 2.15);
-      const lhead = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.5), bulbMat);
-      lhead.position.set(bx, 4.68, 1.75);
-      g.add(lp, lhead);
+    const waitMs = itemsToScan.length * 240 + 420;
+    this._later(() => {
+      p.money = roundEuro((p.money || 0) - total);
 
-      const tr = new THREE.Group();
-      tr.userData._newTree = true;
-      tr.position.set(bx + 4.0, 0.14, -6.8);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.21, 2.3, 8), trunkMat);
-      trunk.position.y = 1.15;
-      const foliage = new THREE.Mesh(new THREE.DodecahedronGeometry(1.3, 1), leafMat);
-      foliage.position.y = 3.1;
-      tr.add(trunk, foliage);
-      g.add(tr);
+      let totalMeals = 0;
+      let totalPfand = 0;
+      const needs = p.needs;
+
+      for (const it of itemsToScan) {
+        if (it.meals) totalMeals += it.meals;
+        if (it.pfand) totalPfand += it.pfand;
+        if (needs) {
+          const clamp = (v, d) => Math.max(0, Math.min(100, (v ?? 70) + d));
+          if (it.hunger) needs.hunger = clamp(needs.hunger, it.hunger);
+          if (it.energy) needs.energy = clamp(needs.energy, it.energy);
+          if (it.focus) needs.focus = clamp(needs.focus, it.focus);
+          if (it.mood) needs.mood = clamp(needs.mood, it.mood);
+        }
+      }
+
+      if (totalMeals > 0) addFridgeMeals(totalMeals);
+      if (totalPfand > 0) addPfandBottles(totalPfand);
+
+      ausbildungSystem.addTransaction(`🛒 EDEKA Kasse (${itemsToScan.length} أغراض)`, -total);
+      eventBus.emit('hud:refresh');
+
+      this._cart = [];
+      this._paidAnything = true;
+      this._checkingOut = false;
+      this._sfx('cash');
+      this._refreshKasseScreen('DANKE! ZAHLUNG OK');
+      this._updateHud();
+
+      const parts = [`-${fmtEuro(total)} €`];
+      if (totalMeals) parts.push(`+${totalMeals} وجبات للثلاجة`);
+      if (totalPfand) parts.push(`+${totalPfand} Pfand`);
+      this._toast(`🧾 تم الدفع بنجاح (${parts.join(' · ')}) — اخرج من الباب الزجاجي!`);
+    }, waitMs);
+  }
+
+  _run3DPfandDeposit() {
+    if (this._pfandBusy) return;
+    const count = getPfandCount();
+    if (count <= 0) {
+      this._sfx('warn');
+      this._toast('🍾 لا توجد قناني فارغة بحقيبتك — اشترِ مشروبات أو سلة طعام أولاً!');
+      return;
     }
 
-    const hbfPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8), poleMat);
-    hbfPole.position.set(84, 1.74, 3.2);
-    const hbfTex = createShopSignTexture('H HAUPTBAHNHOF', 'Linie 42 • 18', '#facc15', '#0f172a', '#15803d');
-    this._textures.push(hbfTex);
-    const hbfBoard = new THREE.Mesh(new THREE.PlaneGeometry(1.7, 0.46), new THREE.MeshBasicMaterial({ map: hbfTex, side: THREE.DoubleSide }));
-    hbfBoard.position.set(84, 2.95, 3.2);
-    g.add(hbfPole, hbfBoard);
+    this._pfandBusy = true;
+    const prevHeld = this._heldItem?.getItem();
+    this._heldItem?.setItem('pfand');
 
-    const isWork = this.destination === 'work';
-    const concreteMat = new THREE.MeshStandardMaterial({ color: isWork ? '#cbd5e1' : '#e2e8f0', roughness: 0.72 });
-    const accentSteel = new THREE.MeshStandardMaterial({ color: isWork ? '#0f172a' : '#1e3a8a', roughness: 0.4, metalness: 0.45 });
-    const facadeGlass = new THREE.MeshStandardMaterial({ color: '#1e3a5f', roughness: 0.12, metalness: 0.55 });
-    const lobbyWall = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.7 });
-    const lobbyFloor = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.45 });
-    const doorGlassMat = new THREE.MeshStandardMaterial({
-      color: '#bae6fd',
-      transparent: true,
-      opacity: 0.42,
-      roughness: 0.08,
-      metalness: 0.35
-    });
-
-    const hqW = 24;
-    const hqH = 14.5;
-    const hqD = 10;
-    const hqLeft = new THREE.Mesh(new THREE.BoxGeometry(10.2, hqH, hqD), concreteMat);
-    hqLeft.position.set(DEST_DOOR_X - 6.9, hqH / 2, 11.4);
-    const hqRight = new THREE.Mesh(new THREE.BoxGeometry(10.2, hqH, hqD), concreteMat);
-    hqRight.position.set(DEST_DOOR_X + 6.9, hqH / 2, 11.4);
-    const hqUpper = new THREE.Mesh(new THREE.BoxGeometry(3.8, hqH - 3.0, hqD), concreteMat);
-    hqUpper.position.set(DEST_DOOR_X, 3.0 + (hqH - 3.0) / 2, 11.4);
-    g.add(hqLeft, hqRight, hqUpper);
-
-    for (let fl = 1; fl <= 3; fl++) {
-      const band = new THREE.Mesh(new THREE.BoxGeometry(hqW - 1.2, 2.0, 0.14), facadeGlass);
-      band.position.set(DEST_DOOR_X, 1.6 + fl * 3.2, 6.38);
-      g.add(band);
+    const pulses = Math.min(count, 4);
+    for (let i = 0; i < pulses; i++) {
+      this._later(() => {
+        this._heldItem?.playAction('deposit', 0.34);
+        this._sfx('bottle');
+      }, i * 300);
     }
 
-    const canopy = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.18, 2.4), accentSteel);
-    canopy.position.set(DEST_DOOR_X, 3.15, 5.4);
-    const signTex = createShopSignTexture(
-      isWork ? 'TECHNOVA IT GmbH' : 'BERUFSSCHULE IT',
-      isWork ? 'Software • Cloud • Ausbildung' : 'Fachinformatik & Technik',
-      isWork ? '#0f172a' : '#1e3a8a',
-      isWork ? '#38bdf8' : '#ffffff',
-      isWork ? '#22d3ee' : '#facc15'
-    );
-    this._textures.push(signTex);
-    const signBoard = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 1.35), new THREE.MeshBasicMaterial({ map: signTex }));
-    signBoard.rotation.y = Math.PI;
-    signBoard.position.set(DEST_DOOR_X, 4.1, 6.3);
-    g.add(canopy, signBoard);
+    this._later(() => {
+      const cash = roundEuro(count * 0.25);
+      addPfandBottles(-count);
+      const p = gameState.state.player;
+      p.money = roundEuro((p.money || 0) + cash);
+      ausbildungSystem.addTransaction(`♻️ EDEKA Pfandbon (${count}×0,25 €)`, cash);
 
-    const lobbyBack = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.2, 0.14), lobbyWall);
-    lobbyBack.position.set(DEST_DOOR_X, 1.7, 9.6);
-    const lobbyDeck = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.14, 3.6), lobbyFloor);
-    lobbyDeck.position.set(DEST_DOOR_X, 0.08, 7.9);
-    const receptionDesk = new THREE.Mesh(new RoundedBoxGeometry(2.1, 1.0, 0.65, 2, 0.04), accentSteel);
-    receptionDesk.position.set(DEST_DOOR_X, 0.65, 8.75);
-    const lobbyLight = new THREE.PointLight('#e0f2fe', 1.4, 9);
-    lobbyLight.position.set(DEST_DOOR_X, 2.7, 7.8);
-    g.add(lobbyBack, lobbyDeck, receptionDesk, lobbyLight);
+      const c = ausbildungSystem.ensure();
+      const xpGain = Math.min(10, count * 2);
+      c.xp += xpGain;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
 
-    const dFrameL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.0, 0.2), accentSteel);
-    dFrameL.position.set(DEST_DOOR_X - 1.55, 1.64, DEST_DOOR_Z);
-    const dFrameR = new THREE.Mesh(new THREE.BoxGeometry(0.14, 3.0, 0.2), accentSteel);
-    dFrameR.position.set(DEST_DOOR_X + 1.55, 1.64, DEST_DOOR_Z);
-    this._destDoorL = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.75, 0.06), doorGlassMat);
-    this._destDoorL.position.set(DEST_DOOR_X - 0.72, 1.52, DEST_DOOR_Z);
-    this._destDoorR = new THREE.Mesh(new THREE.BoxGeometry(1.42, 2.75, 0.06), doorGlassMat);
-    this._destDoorR.position.set(DEST_DOOR_X + 0.72, 1.52, DEST_DOOR_Z);
-    g.add(dFrameL, dFrameR, this._destDoorL, this._destDoorR);
+      this._sfx('cash');
+      if (prevHeld === 'edeka_bag') this._heldItem?.setItem('edeka_bag');
+      else this._heldItem?.clear();
+      this._pfandBusy = false;
 
-    const dstPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8), accentSteel);
-    dstPole.position.set(DEST_BUS_STOP_X - 3.0, 1.74, 3.2);
-    const dstSignTex = createShopSignTexture(
-      isWork ? 'H TECHNOVA IT-PARK' : 'H BERUFSSCHULE IT',
-      'Linie 42 · Endhaltestelle',
-      '#facc15', '#0f172a', '#15803d'
-    );
-    this._textures.push(dstSignTex);
-    const dstSign = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.85, 0.48),
-      new THREE.MeshBasicMaterial({ map: dstSignTex, side: THREE.DoubleSide })
-    );
-    dstSign.position.set(DEST_BUS_STOP_X - 3.0, 2.95, 3.2);
-    g.add(dstPole, dstSign);
-    this._addCircleCollider(DEST_BUS_STOP_X - 3.0, 3.2, 0.25);
+      eventBus.emit('hud:refresh');
+      this._updateHud();
+      this._toast(`♻️ أرجعت ${count} قنينة واستلمت +${fmtEuro(cash)} € (+${xpGain} XP)!`);
+    }, pulses * 300 + 180);
+  }
 
-    [146, 174, 188].forEach((ox, idx) => {
-      const fBody = new THREE.Mesh(new THREE.BoxGeometry(11.5, 11.5 + idx, 6.5), putzMats[(idx + 2) % putzMats.length]);
-      fBody.position.set(ox, (11.5 + idx) / 2, -13.8);
-      g.add(fBody);
-    });
-    const sideOffice = new THREE.Mesh(new THREE.BoxGeometry(14, 12.5, 8), concreteMat);
-    sideOffice.position.set(182, 6.25, 10.6);
-    g.add(sideOffice);
+  /* ---------------- Controls & 3D Crosshair Targeting ---------------- */
 
-    const transitSpecs = [
-      { type: 'sedan', color: EUROPEAN_PAINT_PALETTE.navy },
-      { type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.silver },
-      { type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.burgundy },
-      { type: 'sedan', color: EUROPEAN_PAINT_PALETTE.anthracite }
-    ];
-    transitSpecs.forEach((sp, i) => {
-      const rig = createEuropeanCarRig(sp.type, sp.color, {
-        dynamicLights: false,
-        includeBeam: false
-      });
-      const startX = 55 + i * 38;
-      rig.group.position.set(startX, 0, -3.15);
-      rig.group.rotation.y = Math.PI;
-      g.add(rig.group);
-      this._transitCars.push({ group: rig.group, wheels: rig.wheels, x: startX, speed: 9.5 + (i % 2) * 2.2 });
-    });
+  _canMoveTo(x, z, r = 0.28) {
+    if (x < -ROOM_HALF_W + 0.42 || x > ROOM_HALF_W - 0.42 || z < ROOM_MIN_Z + 0.45) return false;
+    const inExitZone = Math.abs(x) < 1.32 && z >= ROOM_MAX_Z - 0.45 && z <= DOOR_Z + 0.6 && this._cart.length === 0;
+    if (!inExitZone && z > ROOM_MAX_Z - 0.45) return false;
+    for (const c of this._colliders) {
+      if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
+    }
+    return true;
   }
 
   _bindControls() {
-    const joyZone = this.root.querySelector('#gs-joy-zone');
-    const joyKnob = this.root.querySelector('#gs-joy-knob');
-    const canvasWrap = this.root.querySelector('#gs-canvas-wrap');
+    const joyZone = this.root.querySelector('#ed-joy-zone');
+    const joyKnob = this.root.querySelector('#ed-joy-knob');
+    const canvasWrap = this.root.querySelector('#ed-canvas-wrap');
 
     const onJoyDown = (e) => {
-      if (this.phase !== 'street' || this._homeDoorOpening || this._enteringDest) return;
+      if (this._exiting || this._checkingOut) return;
       e.stopPropagation();
       this._joyPointerId = e.pointerId;
       const r = joyZone.getBoundingClientRect();
       this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
       this._updateJoy(e.clientX, e.clientY, joyKnob);
     };
-    const onPointerMove = (e) => {
-      if (this.phase === 'street') {
-        if (e.pointerId === this._joyPointerId) {
-          this._updateJoy(e.clientX, e.clientY, joyKnob);
-        } else if (e.pointerId === this._lookPointerId) {
-          const dx = e.clientX - this._lastLook.x;
-          const dy = e.clientY - this._lastLook.y;
-          this._lastLook = { x: e.clientX, y: e.clientY };
-          this._yaw -= dx * 0.0045;
-          this._pitch = Math.max(-0.55, Math.min(0.45, this._pitch - dy * 0.0038));
-        }
-      } else if (this.phase === 'busRide' && e.pointerId === this._lookPointerId) {
+    const onMove = (e) => {
+      if (this._exiting) return;
+      if (e.pointerId === this._joyPointerId) {
+        this._updateJoy(e.clientX, e.clientY, joyKnob);
+      } else if (e.pointerId === this._lookPointerId) {
         const dx = e.clientX - this._lastLook.x;
         const dy = e.clientY - this._lastLook.y;
         this._lastLook = { x: e.clientX, y: e.clientY };
-        this._busYaw -= dx * 0.0042;
-        this._busPitch = THREE.MathUtils.clamp(this._busPitch - dy * 0.0035, -0.45, 0.45);
+        this._yaw -= dx * 0.0046;
+        this._pitch = Math.max(-0.6, Math.min(0.52, this._pitch - dy * 0.0038));
       }
     };
-    const onPointerUp = (e) => {
+    const onUp = (e) => {
       if (e.pointerId === this._joyPointerId) {
         this._joyPointerId = null;
         this._joyVec = { x: 0, y: 0 };
         joyKnob.style.transform = 'translate(0px, 0px)';
       }
-      if (e.pointerId === this._lookPointerId) {
-        this._lookPointerId = null;
-      }
+      if (e.pointerId === this._lookPointerId) this._lookPointerId = null;
     };
     const onLookDown = (e) => {
-      if (this.phase !== 'street' && this.phase !== 'busRide') return;
-      if (e.target.closest('button') || e.target.closest('#gs-joy-zone')) return;
+      if (this._exiting) return;
+      if (e.target.closest('button') || e.target.closest('#ed-joy-zone')) return;
       this._lookPointerId = e.pointerId;
       this._lastLook = { x: e.clientX, y: e.clientY };
     };
 
     joyZone.addEventListener('pointerdown', onJoyDown);
     canvasWrap.addEventListener('pointerdown', onLookDown);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
 
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract) {
-        this._triggerInteract(this._currentInteract);
-      }
+      if (e.code === 'KeyE' && this._currentInteract) this._triggerInteract(this._currentInteract);
     };
-    const onKeyUp = (e) => {
-      this._keys[e.code] = false;
-    };
+    const onKeyUp = (e) => { this._keys[e.code] = false; };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
 
@@ -1625,31 +1436,25 @@ export class GermanStreetScene {
     };
     window.addEventListener('resize', onResize);
 
-    this.root.querySelector('#gs-interact-btn').addEventListener('click', () => {
+    this.root.querySelector('#ed-interact-btn').addEventListener('click', () => {
       if (this._currentInteract) this._triggerInteract(this._currentInteract);
     });
 
-    this.root.querySelector('#gs-atm-close').addEventListener('click', () => {
-      this.root.querySelector('#gs-atm-modal')?.classList.remove('open');
-      this.phase = 'street';
-      this._setHandsVisible(true);
-    });
-
-    this.root.querySelector('#gs-skip-ride').addEventListener('click', () => {
-      if (this.phase !== 'busRide') return;
-      this._busX = DEST_BUS_STOP_X - 4;
-      this._bus.position.x = this._busX;
-      this._stopRequested = true;
-      const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-      this._busRig.updateRouteDisplay('Ankunft', destName, 0.96, true);
+    this.root.querySelector('#ed-clear-cart').addEventListener('click', () => {
+      if (this._checkingOut) return;
+      this._cart = [];
+      if (!this._paidAnything) this._heldItem?.clear();
+      this._sfx('pickup');
+      this._updateHud();
+      this._toast('🗑️ تم تفريغ السلة');
     });
 
     this._unbind = () => {
       joyZone.removeEventListener('pointerdown', onJoyDown);
       canvasWrap.removeEventListener('pointerdown', onLookDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('resize', onResize);
@@ -1669,56 +1474,14 @@ export class GermanStreetScene {
     knob.style.transform = `translate(${dx}px, ${dy}px)`;
   }
 
-  _openSparkasseAtm() {
-    this.phase = 'modal';
-    this._joyVec = { x: 0, y: 0 };
-    this._setHandsVisible(false);
-
-    const p = gameState.state.player;
-    const meta = gameState.state.meta || {};
-    const money = Number(p.money || 0).toFixed(2).replace('.', ',');
-    const xp = meta.ausbildungXp || 0;
-    const bottles = (p.inventory || []).find((i) => i.id === 'bottle' || i.id === 'pfand_bottle')?.qty || 0;
-
-    if (!this._checkedBank) {
-      this._checkedBank = true;
-      if (p.needs) p.needs.stress = Math.max(0, (p.needs.stress || 20) - 6);
-    }
-    this._sfx('scan');
-
-    const body = this.root.querySelector('#gs-atm-body');
-    if (body) {
-      body.innerHTML = `
-        <div class="gs-atm-row">
-          <span>${this._tr('صاحب الحساب', 'Kontoinhaber', 'Account Holder')}</span>
-          <strong>${p.name || 'Azubi'}</strong>
-        </div>
-        <div class="gs-atm-row">
-          <span>${this._tr('الرصيد الحالي (Girokonto)', 'Aktueller Kontostand', 'Current Balance')}</span>
-          <strong style="color:#4ade80;">${money} €</strong>
-        </div>
-        <div class="gs-atm-row">
-          <span>${this._tr('تقدّم الأوسبيلدونغ (XP)', 'Ausbildung-Fortschritt', 'Ausbildung XP')}</span>
-          <strong style="color:#38bdf8;">${xp} XP</strong>
-        </div>
-        <div class="gs-atm-row">
-          <span>${this._tr('رصيد قناني Pfand', 'Leergut (Pfand)', 'Pfand Bottles')}</span>
-          <strong>${bottles} × 0,25 €</strong>
-        </div>
-      `;
-    }
-    this.root.querySelector('#gs-atm-modal')?.classList.add('open');
-  }
-
-  _setInteractButton(found) {
+  _setInteractBtn(found) {
     this._currentInteract = found;
-    const btn = this.root?.querySelector('#gs-interact-btn');
+    const btn = this.root?.querySelector('#ed-interact-btn');
     if (!btn) return;
-    btn.classList.remove('danger', 'success');
+    btn.classList.remove('pay', 'pfand');
     if (found) {
       btn.textContent = found.label;
-      if (found.style === 'danger') btn.classList.add('danger');
-      if (found.style === 'success') btn.classList.add('success');
+      if (found.cls) btn.classList.add(found.cls);
       btn.classList.add('visible');
     } else {
       btn.classList.remove('visible');
@@ -1726,561 +1489,137 @@ export class GermanStreetScene {
   }
 
   _checkInteractables() {
-    if (this._homeDoorOpening || this._enteringDest) {
-      this._setInteractButton(null);
+    if (this._exiting || this._checkingOut || this._pfandBusy) {
+      this._setInteractBtn(null);
+      this._crosshairHud?.setTarget('');
       return;
     }
 
-    const p = this._playerPos;
+    const candidates = [];
 
-    if (this.phase === 'busRide') {
-      if (this._busState === 'arrivedDest') {
-        this._setInteractButton({
-          id: 'standUpBus',
-          style: 'success',
-          label: this._tr('🚶 قم من المقعد وانزل من الباص', '🚶 Aufstehen & Aussteigen', '🚶 Stand Up & Exit Bus')
-        });
-        return;
-      }
-      if (this._busRig?.getInspectorState() === 'waiting' && !this._inspectorCleared) {
-        this._setInteractButton({
-          id: 'showInspectorTicket',
-          style: 'success',
-          label: this._tr('🎫 عرض Deutschlandticket للمفتّش', '🎫 Ticket dem Kontrolleur zeigen', '🎫 Show Ticket to Inspector')
-        });
-        return;
-      }
-      if (!this._stopRequested && this._busX >= 92) {
-        this._setInteractButton({
-          id: 'pressBusStop',
-          style: 'danger',
-          label: this._tr('🔴 اضغط زر STOP (Wagen hält)', '🔴 STOP drücken (Wagen hält)', '🔴 Press STOP Button')
-        });
-        return;
-      }
-      this._setInteractButton(null);
-      return;
+    // 1. Kasse 1 Checkout Counter (only when cart has items)
+    if (this._cart.length > 0) {
+      candidates.push({
+        id: 'checkout',
+        cls: 'pay',
+        x: 3.25,
+        y: 1.15,
+        z: 2.55,
+        maxDist: 3.35,
+        hitRadius: 1.25,
+        minDot: 0.82,
+        priority: 0.08,
+        accent: '#4ade80',
+        aimTag: `💳 Kasse 1 (${fmtEuro(this._cartTotal())} €)`,
+        label: `💳 الدفع عند Kasse 1 (${fmtEuro(this._cartTotal())} €)`
+      });
     }
 
-    if (this._busRig && this._busRig.isPointInsideBus(p.x, p.z) && this._busState === 'boarding') {
-      const scanWorldX = this._busX + 3.2;
-      const scanWorldZ = BUS_LANE_Z + 0.48;
-      if (!this._ticketScanned && Math.hypot(p.x - scanWorldX, p.z - scanWorldZ) < 1.85) {
-        this._setInteractButton({
-          id: 'busScan3D',
-          style: 'success',
-          label: this._tr('📲 مسح بطاقة Deutschlandticket', '📲 Deutschlandticket scannen', '📲 Scan Deutschlandticket')
-        });
-        return;
-      }
+    // 2. In-Store 3D Pfandautomat (aim directly at the green machine / intake slot!)
+    const cnt = getPfandCount();
+    candidates.push({
+      id: 'pfand',
+      cls: 'pfand',
+      x: -5.4,
+      y: 1.25,
+      z: 3.15,
+      maxDist: 3.1,
+      hitRadius: 0.95,
+      minDot: 0.85,
+      priority: 0.05,
+      accent: '#4ade80',
+      aimTag: cnt > 0 ? `♻️ Pfandautomat (${cnt} 🍾 · +${fmtEuro(cnt * 0.25)} €)` : '♻️ Pfandautomat',
+      label: cnt > 0
+        ? `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`
+        : '♻️ ماكينة Pfand (لا توجد قناني بحقيبتك)'
+    });
 
-      let nearSeat = null;
-      let bestDist = 1.45;
-      for (const s of this._busRig.getAvailableSeats()) {
-        const sx = this._busX + s.lx;
-        const sz = BUS_LANE_Z + s.lz;
-        const d = Math.hypot(p.x - sx, p.z - sz);
-        if (d < bestDist) {
-          bestDist = d;
-          nearSeat = s;
-        }
-      }
-      if (nearSeat) {
-        this._setInteractButton({
-          id: 'sitBusSeat',
-          seat: nearSeat,
-          label: this._ticketScanned
-            ? this._tr('💺 الجلوس على هذا المقعد', '💺 Auf diesem Platz sitzen', '💺 Sit in this Seat')
-            : this._tr('📲 امسح البطاقة عند السائق أولاً', '📲 Erst Ticket vorne scannen', '📲 Scan Ticket at Front First')
-        });
-        return;
-      }
-      this._setInteractButton(null);
-      return;
+    // 3. Sliding Glass Exit Door (only when cart is empty)
+    if (this._cart.length === 0) {
+      candidates.push({
+        id: 'exit',
+        cls: 'pay',
+        x: 0,
+        y: 1.35,
+        z: DOOR_Z,
+        maxDist: 3.1,
+        hitRadius: 1.3,
+        minDot: 0.84,
+        accent: '#4ade80',
+        aimTag: '🚪 AUSGANG · Lindenstraße',
+        label: '🚪 الخروج إلى الشارع (Lindenstraße)'
+      });
     }
 
-    if (this._busState === 'arrivedDest') {
-      const distDoor = Math.hypot(p.x - DEST_DOOR_X, p.z - DEST_DOOR_Z);
-      if (distDoor < 3.2) {
-        const lbl = this.destination === 'work'
-          ? this._tr('🏢 دخول شركة TechNova IT', '🏢 TechNova IT betreten', '🏢 Enter TechNova IT')
-          : this._tr('🏫 دخول المدرسة المهنية', '🏫 Berufsschule betreten', '🏫 Enter Berufsschule');
-        this._setInteractButton({ id: 'enterDestination', style: 'success', label: lbl });
-        return;
-      }
-      this._setInteractButton(null);
-      return;
+    // 4. All 5 Grocery Shelves & Counters
+    for (const st of Object.values(SHOP_STATIONS)) {
+      candidates.push({
+        id: 'shelf',
+        station: st,
+        x: st.x,
+        y: st.y,
+        z: st.z,
+        maxDist: st.maxDist,
+        hitRadius: st.hitRadius,
+        minDot: st.minDot,
+        accent: '#facc15',
+        aimTag: `${st.icon} ${st.shortAr}`,
+        label: `➕ ${st.icon} ${st.nameAr} (${fmtEuro(st.price)} €)`
+      });
     }
 
-    const spots = [
-      {
-        id: 'homeDoor',
-        x: -15.5, z: 5.4, r: 2.3,
-        label: this._tr('🚪 افتح باب العمارة (رقم 14)', '🚪 Haustür Nr. 14 öffnen', '🚪 Open Building Door Nr. 14')
-      },
-      {
-        id: 'mailbox',
-        x: -16.8, z: 5.4, r: 1.9,
-        label: this._tr('📬 تفقد صندوق البريد', '📬 Briefkasten prüfen', '📬 Check Mailbox')
-      },
-      {
-        id: 'bakery',
-        x: -5.2, z: 5.3, r: 2.6,
-        label: this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)')
-      },
-      {
-        id: 'spaeti',
-        x: -25.5, z: 5.3, r: 2.6,
-        label: this._tr('🥤 Späti: مشروب بارد (-2 € + قنينة Pfand)', '🥤 Späti: Getränk (-2 € + Pfandflasche)', '🥤 Späti: Cold Drink (-2 € + Pfand)')
-      },
-      {
-        id: 'ampelBtn',
-        x: 3.6, z: 2.35, r: 1.8,
-        label: this._ampelGreen
-          ? this._tr('🟢 الإشارة خضراء — يمكنك العبور', '🟢 Ampel ist Grün!', '🟢 Green Light — Walk!')
-          : this._tr('🟡 اضغط زر عبور المشاة (Bitte warten)', '🟡 Ampel drücken (Bitte warten)', '🟡 Press Crosswalk Button')
-      },
-      {
-        id: 'apotheke',
-        x: 7.5, z: 5.3, r: 2.3,
-        label: this._tr('💊 صيدلية Apotheke: فيتامينات (-5 €)', '💊 Apotheke: Vitamine (-5 €)', '💊 Pharmacy: Vitamins (-5 €)')
-      },
-      {
-        id: 'doener',
-        x: 19.2, z: 5.3, r: 2.6,
-        label: this._tr('🥙 دونر كباب Döner (-6 €)', '🥙 Döner Kebab (-6 €)', '🥙 Döner Kebab (-6 €)')
-      },
-      {
-        id: 'sparkasse',
-        x: -19.8, z: -9.5, r: 2.8,
-        label: this._tr('🏦 صراف Sparkasse (كشف حساب)', '🏦 Sparkasse Geldautomat', '🏦 Sparkasse ATM')
-      },
-      {
-        id: 'cafe',
-        x: 0.6, z: -9.5, r: 2.7,
-        label: this._tr('☕ مقهى Café: إسبريسو وكيك (-4,50 €)', '☕ Café am Markt: Espresso & Kuchen (-4,50 €)', '☕ Café: Espresso & Cake (-4.50 €)')
-      },
-      {
-        id: 'edeka',
-        x: 10.8, z: -9.5, r: 2.9,
-        label: this._tr('🛒 سوبرماركت EDEKA: وجبة وبقالة (-7 € + Pfand)', '🛒 EDEKA: Einkauf & Snack (-7 € + Pfand)', '🛒 EDEKA: Groceries (-7 € + Pfand)')
-      }
-    ];
-
-    let found = null;
-    for (const sp of spots) {
-      if (Math.hypot(p.x - sp.x, p.z - sp.z) <= sp.r) {
-        found = sp;
-        break;
-      }
-    }
-
-    if (!found && this._busState === 'approaching' && Math.hypot(p.x - 11.2, p.z - 3.6) < 3.0) {
-      found = {
-        id: 'waitBusHint',
-        label: this._tr('⏳ الباص 42 عم يقرب عالموقف...', '⏳ Bus 42 kommt gleich...', '⏳ Bus 42 is pulling in...')
-      };
-    }
-
-    if (!found && this._pedestrians) {
-      const npc = this._pedestrians.getNearbyNpc(p, 2.35);
-      if (npc) {
-        found = {
-          id: 'npcGreet',
-          npc,
-          label: this._tr(`👋 تحية ${npc.name} (Hallo!)`, `👋 ${npc.name} grüßen`, `👋 Greet ${npc.name}`)
-        };
-      }
-    }
-
-    this._setInteractButton(found);
-  }
-
-  _beginSeated3DBusRide(seat) {
-    this._seatedSeat = seat;
-    this.phase = 'busRide';
-    this._busState = 'driving';
-    this._joyVec = { x: 0, y: 0 };
-    this._busYaw = -Math.PI * 0.5 + (seat.lz > 0 ? 0.35 : -0.35);
-    this._busPitch = -0.04;
-
-    this.root.querySelector('#gs-joy-zone').style.display = 'none';
-    this.root.querySelector('#gs-skip-ride')?.classList.add('show');
-    this._setHandsVisible(false);
-
-    this._busRig.setDoors(false, false);
-    this._sfx('door');
-    this._setEngineSound(true, 1);
-
-    const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    this._busRig.updateRouteDisplay('Lindenstraße', 'Hauptbahnhof', 0.12, false);
-    this._setObjective(this._tr(`🚌 على متن الباص 42 — متجه إلى ${destName}`, `🚌 Im Bus 42 — Richtung ${destName}`, `🚌 On Bus 42 — Heading to ${destName}`));
-    this._toast(this._tr('🚌 السائق: "Bitte festhalten, es geht los!"', '🚌 Fahrer: "Bitte festhalten, es geht los!"', '🚌 Driver: "Hold on, departing!"'));
-  }
-
-  _standUpFromBus() {
-    if (!this._seatedSeat) return;
-    const seat = this._seatedSeat;
-    this._seatedSeat = null;
-    this.phase = 'street';
-
-    this._playerPos.set(this._busX + seat.lx, 1.65 + 0.34, BUS_LANE_Z);
-    this._groundY = 0.34;
-    this._yaw = Math.PI;
-    this._pitch = -0.05;
-
-    this.root.querySelector('#gs-joy-zone').style.display = 'flex';
-    this.root.querySelector('#gs-skip-ride')?.classList.remove('show');
-    this._setHandsVisible(true);
-    this._setEngineSound(false, 0);
-
-    const destLabel = this.destination === 'work'
-      ? this._tr('شركة TechNova IT', 'TechNova IT', 'TechNova IT')
-      : this._tr('المدرسة المهنية', 'Berufsschule IT', 'Vocational School');
-    this._setObjective(this._tr(`🚶 انزل من الباص وامشِ لمدخل ${destLabel}`, `🚶 Aussteigen & zu ${destLabel} gehen`, `🚶 Exit bus & walk to ${destLabel}`));
-  }
-
-  _enterDestinationBuilding() {
-    if (this._enteringDest) return;
-    this._enteringDest = true;
-    this._joyVec = { x: 0, y: 0 };
-    this._sfx('door');
-    timeSystem.advanceMinutes(22);
-
-    const destName = this.destination === 'work' ? 'TechNova IT GmbH' : 'Berufsschule IT';
-    this._toast(this._tr(`🚪 جاري الدخول إلى ${destName}...`, `🚪 Betrete ${destName}...`, `🚪 Entering ${destName}...`));
-
-    setTimeout(() => {
-      if (!this._active) return;
-      const dest = this.destination;
-      this.destroy();
-      this.onArrive(dest);
-    }, 650);
+    const hit = pickCrosshairTarget(this._camera, candidates);
+    this._setInteractBtn(hit);
+    this._crosshairHud?.setTarget(hit ? hit.aimTag : '', hit?.accent || '#facc15');
   }
 
   _triggerInteract(target) {
-    if (this._homeDoorOpening || this._enteringDest || !target) return;
-    const id = target.id;
-    const n = gameState.state.player.needs;
-
-    if (id === 'busScan3D') {
-      this._ticketScanned = true;
-      this._busRig.setTicketScanned(true);
-      this._sfx('scan');
-      this._setObjective(this._tr('💺 امشِ بالممر واختر مقعداً فارغاً للجلوس', '💺 Such dir einen freien Sitzplatz', '💺 Walk down the aisle & pick an empty seat'));
-      this._toast(this._tr('✅ السائق: "Guten Morgen! التذكرة صالحة، تفضل اجلس"', '✅ Fahrer: "Guten Morgen! Gültig, bitte Platz nehmen!"', '✅ Driver: "Valid ticket! Have a seat!"'));
-      return;
-    }
-
-    if (id === 'sitBusSeat') {
-      if (!this._ticketScanned) {
-        this._sfx('warn');
-        this._toast(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق أولاً!', '📲 Bitte erst vorne das Ticket scannen!', '📲 Please scan your ticket at the front scanner first!'));
-        return;
-      }
-      this._beginSeated3DBusRide(target.seat);
-      return;
-    }
-
-    if (id === 'showInspectorTicket') {
-      this._inspectorCleared = true;
-      this._sfx('scan');
-      this._busRig.finishInspectorWalk();
-      const meta = (gameState.state.meta = gameState.state.meta || {});
-      meta.ausbildungXp = (meta.ausbildungXp || 0) + 10;
-      if (n) n.mood = Math.min(100, (n.mood || 70) + 6);
-      this._toast(this._tr('✅ المفتّش: "Danke! Alles in Ordnung!" (+10 XP)', '✅ Kontrolleur: "Danke, gute Weiterfahrt!" (+10 XP)', '✅ Inspector: "All good, thanks!" (+10 XP)'));
-      return;
-    }
-
-    if (id === 'pressBusStop') {
-      this._stopRequested = true;
-      this._sfx('stop');
-      const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-      this._busRig.updateRouteDisplay('Nächster Halt', destName, 0.85, true);
-      this._toast(this._tr('🔔 WAGEN HÄLT — الباص رح يوقف بالمحطة القادمة!', '🔔 WAGEN HÄLT — Bus hält an der nächsten Haltestelle!', '🔔 STOP requested — Bus stopping ahead!'));
-      return;
-    }
-
-    if (id === 'standUpBus') {
-      this._standUpFromBus();
-      return;
-    }
-
-    if (id === 'enterDestination') {
-      this._enterDestinationBuilding();
-      return;
-    }
-
-    if (id === 'waitBusHint') {
-      this._busX = Math.max(this._busX, 2);
-      this._toast(this._tr('🚌 الباص 42 عم يقرب! اول ما ينفتح الباب اطلع لجوا', '🚌 Bus 42 kommt! Steig einfach ein!', '🚌 Bus 42 is pulling in — walk right in!'));
-      return;
-    }
-
-    if (id === 'homeDoor') {
-      this._homeDoorOpening = true;
-      this._homeDoorTarget = 1.25;
-      this._sfx('door');
-      this._toast(this._tr('🚪 جاري فتح باب العمارة (Nr. 14)...', '🚪 Haustür Nr. 14 wird geöffnet...', '🚪 Opening Building Nr. 14 door...'));
-      setTimeout(() => {
-        if (!this._active) return;
-        this.destroy();
-        this.onReturnHome();
-      }, 700);
-      return;
-    }
-
-    if (id === 'ampelBtn') {
-      if (this._ampelGreen) {
-        this._toast(this._tr('🟢 الإشارة خضراء بالفعل — تفضل بالعبور!', '🟢 Es ist schon Grün!', '🟢 Already green!'));
-      } else {
-        this._ampelRequested = true;
-        this._sfx('buy');
-        this._toast(this._tr('🟡 Bitte warten — الإشارة رح تصير خضراء خلال لحظات', '🟡 Bitte warten — Signal kommt gleich!', '🟡 Signal requested — green coming up!'));
-      }
-      return;
-    }
-
-    if (id === 'npcGreet' && target.npc) {
-      const hour = timeSystem.getNormalizedDayTime() * 24;
-      const rain = this._scene?.userData?._weatherParams?.rain || 0;
-      const line = this._pedestrians.getGreetingLine(target.npc, { hour, rain, lang: this._lang() });
-      this._sfx('greet');
-      if (!target.npc.greeted) {
-        target.npc.greeted = true;
-        if (n) n.mood = Math.min(100, (n.mood || 70) + 4);
-      }
-      this._toast(line);
-      return;
-    }
-
-    if (id === 'sparkasse') {
-      this._openSparkasseAtm();
-      return;
-    }
-
-    if (id === 'mailbox') {
-      if (this._checkedMail) {
-        this._toast(this._tr('📬 صندوق البريد فارغ اليوم', '📬 Heute keine neue Post', '📬 No new mail today'));
-      } else {
-        this._checkedMail = true;
-        this._sfx('buy');
-        this._toast(this._tr('✉️ رسالة من الشركة: "لا تنسَ دفتر التقارير Berichtsheft!"', '✉️ Brief von der Firma: "Berichtsheft nicht vergessen!"', '✉️ Mail: "Don\'t forget your Berichtsheft!"'));
-      }
-    } else if (id === 'bakery') {
-      if (this._boughtCoffee) {
-        this._toast(this._tr('☕ اشتريت فطورك الصباحي بالفعل!', '☕ Du hast schon gefrühstückt!', '☕ Already grabbed breakfast!'));
-        return;
-      }
-      if (gameState.state.player.money < 4) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 4 €)', '💸 Nicht genug Geld (4 €)', '💸 Not enough money (4 €)'));
-        return;
-      }
-      this._boughtCoffee = true;
-      gameState.state.player.money -= 4;
-      n.hunger = Math.min(100, (n.hunger || 50) + 22);
-      n.energy = Math.min(100, (n.energy || 50) + 15);
-      n.mood = Math.min(100, (n.mood || 60) + 10);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
-    } else if (id === 'spaeti') {
-      if (gameState.state.player.money < 2) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 2 €)', '💸 Nicht genug Geld (2 €)', '💸 Not enough money (2 €)'));
-        return;
-      }
-      gameState.state.player.money -= 2;
-      n.energy = Math.min(100, (n.energy || 50) + 12);
-      n.mood = Math.min(100, (n.mood || 60) + 6);
-      this._addEmptyPfandBottle(1);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥤 انتعاش! حصلت على قنينة فارغة للـ Pfand (+0,25€)', '🥤 Erfrischend! +1 Pfandflasche im Inventar', '🥤 Refreshing! +1 Pfand bottle added'));
-    } else if (id === 'apotheke') {
-      if (this._boughtMed) {
-        this._toast(this._tr('💊 اشتريت فيتاميناتك اليوم بالفعل', '💊 Du hast heute schon Vitamine geholt', '💊 Already bought vitamins today'));
-        return;
-      }
-      if (gameState.state.player.money < 5) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 5 €)', '💸 Nicht genug Geld (5 €)', '💸 Not enough money (5 €)'));
-        return;
-      }
-      this._boughtMed = true;
-      gameState.state.player.money -= 5;
-      n.stress = Math.max(0, (n.stress || 20) - 22);
-      n.energy = Math.min(100, (n.energy || 50) + 18);
-      n.focus = Math.min(100, (n.focus || 60) + 15);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
-    } else if (id === 'doener') {
-      if (this._boughtDoener) {
-        this._toast(this._tr('🥙 أكلت دونر اليوم — صحتين!', '🥙 Du hast heute schon Döner gegessen!', '🥙 Already had Döner today!'));
-        return;
-      }
-      if (gameState.state.player.money < 6) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 6 €)', '💸 Nicht genug Geld (6 €)', '💸 Not enough money (6 €)'));
-        return;
-      }
-      this._boughtDoener = true;
-      gameState.state.player.money -= 6;
-      n.hunger = Math.min(100, (n.hunger || 40) + 38);
-      n.mood = Math.min(100, (n.mood || 60) + 14);
-      n.stress = Math.max(0, (n.stress || 20) - 8);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -6 €)', '🥙 Lecker Döner! (+Satt +Laune · -6 €)', '🥙 Best Döner in town! (+Hunger +Mood)'));
-    } else if (id === 'cafe') {
-      if (this._boughtCafe) {
-        this._toast(this._tr('☕ شربت قهوتك بالمقهى اليوم بالفعل', '☕ Du warst heute schon im Café', '☕ Already visited the café today'));
-        return;
-      }
-      if (gameState.state.player.money < 4.5) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 4,50 €)', '💸 Nicht genug Geld (4,50 €)', '💸 Not enough money (4.50 €)'));
-        return;
-      }
-      this._boughtCafe = true;
-      gameState.state.player.money = Math.round((gameState.state.player.money - 4.5) * 100) / 100;
-      n.energy = Math.min(100, (n.energy || 50) + 25);
-      n.focus = Math.min(100, (n.focus || 60) + 18);
-      n.mood = Math.min(100, (n.mood || 60) + 12);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('☕🍰 إسبريسو وكيك رائع! (+طاقة +تركيز · -4,50 €)', '☕🍰 Perfekter Espresso! (+Energie +Fokus)', '☕🍰 Great espresso & cake! (+Energy +Focus)'));
-    } else if (id === 'edeka') {
-      if (this._boughtEdeka) {
-        this._toast(this._tr('🛒 تسوّقت من EDEKA اليوم بالفعل', '🛒 Du hast heute schon bei EDEKA eingekauft', '🛒 Already shopped at EDEKA today'));
-        return;
-      }
-      if (gameState.state.player.money < 7) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 7 €)', '💸 Nicht genug Geld (7 €)', '💸 Not enough money (7 €)'));
-        return;
-      }
-      this._boughtEdeka = true;
-      gameState.state.player.money -= 7;
-      n.hunger = Math.min(100, (n.hunger || 40) + 42);
-      n.energy = Math.min(100, (n.energy || 50) + 12);
-      n.mood = Math.min(100, (n.mood || 60) + 8);
-      this._addEmptyPfandBottle(1);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🛒 مشتريات EDEKA! (+شبع +قنينة Pfand · -7 €)', '🛒 EDEKA Einkauf erledigt! (+Satt +1 Pfand)', '🛒 EDEKA groceries done! (+Hunger +1 Pfand)'));
-    }
+    if (!target || this._exiting || this._checkingOut) return;
+    if (target.id === 'shelf' && target.station) this._addToCart(target.station);
+    else if (target.id === 'checkout') this._run3DCheckout();
+    else if (target.id === 'pfand') this._run3DPfandDeposit();
+    else if (target.id === 'exit') this._exitShop();
   }
 
-  _updateWetnessAndSkyFollow() {
-    const rain = this._scene?.userData?._weatherParams?.rain || 0;
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const isNight = hour < 6.2 || hour > 18.8 ? 1 : 0;
-    const duskFactor = hour >= 17.5 && hour <= 19.5 ? (hour - 17.5) / 2 : isNight;
+  _exitShop() {
+    if (this._exiting) return;
+    this._exiting = true;
+    this._joyVec = { x: 0, y: 0 };
+    this._crosshairHud?.setTarget('');
+    this._sfx('door');
+    const paid = this._paidAnything;
+    const cb = this.onExit;
 
-    if (this._asphaltMat) {
-      this._asphaltMat.roughness = THREE.MathUtils.lerp(0.88, 0.24, rain);
-      this._asphaltMat.metalness = THREE.MathUtils.lerp(0.03, 0.26, rain);
-      this._asphaltMat.color.copy(this._wetColorDry).lerp(this._wetColorRoad, rain * 0.72);
-    }
-    if (this._sidewalkMat) {
-      this._sidewalkMat.roughness = THREE.MathUtils.lerp(0.86, 0.36, rain);
-      this._sidewalkMat.color.copy(this._wetColorDry).lerp(this._wetColorWalk, rain * 0.55);
-    }
-    if (this._radMat) {
-      this._radMat.roughness = THREE.MathUtils.lerp(0.84, 0.32, rain);
-    }
-
-    const poolOpacity = duskFactor * (0.24 + rain * 0.22);
-    for (const m of this._lampGlowMats) {
-      m.opacity = poolOpacity;
-    }
-
-    const atm = this._scene?.userData?._atmosphere;
-    if (atm) {
-      const cx = this._camera.position.x;
-      if (atm._skyMesh) atm._skyMesh.position.x = cx;
-      if (atm._stars) atm._stars.position.x = cx;
-      if (atm._skyline) atm._skyline.position.x = cx;
-    }
-
-    if (this._busRig && this._bus?.visible) {
-      const wb = this._busRig.getWorldBox();
-      this._scene.userData._busBounds = {
-        minX: wb.minX,
-        maxX: wb.maxX,
-        minZ: wb.minZ,
-        maxZ: wb.maxZ,
-        maxY: 3.15,
-        riding: this._busState === 'driving',
-        speedX: this._busSpeed
-      };
-    }
+    const veil = document.createElement('div');
+    veil.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b0e13;opacity:0;pointer-events:none;transition:opacity 0.14s ease;';
+    document.body.appendChild(veil);
+    requestAnimationFrame(() => { veil.style.opacity = '0.7'; });
+    setTimeout(() => {
+      this.destroy();
+      cb({ bought: paid });
+      veil.style.opacity = '0';
+      setTimeout(() => veil.remove(), 180);
+    }, 150);
   }
 
-  _updateTransitCars(dt) {
-    for (let i = 0; i < this._transitCars.length; i++) {
-      const tc = this._transitCars[i];
-      const dx = tc.speed * dt;
-      tc.x -= dx;
-      if (tc.x < 38) tc.x = 204;
-      tc.group.position.x = tc.x;
-      if (tc.wheels) {
-        const rot = dx / 0.315;
-        for (let w = 0; w < tc.wheels.length; w++) tc.wheels[w].rotation.z -= rot;
-      }
-    }
-  }
-
-  _updateDestinationDoors(dt) {
-    if (!this._destDoorL || !this._destDoorR) return;
-    const dist = Math.hypot(this._playerPos.x - DEST_DOOR_X, this._playerPos.z - DEST_DOOR_Z);
-    const targetOpen = dist < 3.6 ? 1 : 0;
-    const prevOpen = this._destDoorOpen;
-    this._destDoorOpen += (targetOpen - this._destDoorOpen) * Math.min(1, dt * 6);
-    if (prevOpen < 0.08 && this._destDoorOpen >= 0.08) this._sfx('door');
-
-    this._destDoorL.position.x = DEST_DOOR_X - 0.72 - this._destDoorOpen * 1.05;
-    this._destDoorR.position.x = DEST_DOOR_X + 0.72 + this._destDoorOpen * 1.05;
-
-    if (this._busState === 'arrivedDest' && !this._enteringDest && Math.abs(this._playerPos.x - DEST_DOOR_X) < 1.3 && this._playerPos.z > 6.75) {
-      this._enterDestinationBuilding();
-    }
-  }
+  /* ---------------- Main Loop ---------------- */
 
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
+    if (document.hidden) return;
     const dt = Math.min(this._clock.getDelta(), 0.05);
+    const t = performance.now() * 0.001;
 
-    if (document.hidden || document.querySelector('.ed-root')) return;
-
-    this._updateTransitCars(dt);
-
-    if (this.phase === 'street') {
-      this._updateStreet(dt);
-    } else if (this.phase === 'busRide') {
-      this._updateSeatedBusRide(dt);
-    }
-
-    this._updateDestinationDoors(dt);
-    this._updateWetnessAndSkyFollow();
+    this._updateWalk(dt);
+    this._updateWorldAnimations(dt, t);
     this._renderer.render(this._scene, this._camera);
   }
 
-  _updateStreet(dt) {
-    if (this._homeDoorPivot) {
-      const k = Math.min(1, dt * 6.5);
-      this._homeDoorAngle += (this._homeDoorTarget - this._homeDoorAngle) * k;
-      this._homeDoorPivot.rotation.y = this._homeDoorAngle;
-    }
-
-    let moveZ = (this._homeDoorOpening || this._enteringDest) ? 0 : this._joyVec.y;
-    let moveX = (this._homeDoorOpening || this._enteringDest) ? 0 : this._joyVec.x;
-    if (!this._homeDoorOpening && !this._enteringDest) {
+  _updateWalk(dt) {
+    let moveZ = (this._exiting || this._checkingOut) ? 0 : this._joyVec.y;
+    let moveX = (this._exiting || this._checkingOut) ? 0 : this._joyVec.x;
+    if (!this._exiting && !this._checkingOut) {
       if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
       if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
       if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
@@ -2288,299 +1627,155 @@ export class GermanStreetScene {
     }
 
     const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08 && !this._homeDoorOpening && !this._enteringDest) {
-      const normX = moveX / Math.max(1, len);
-      const normZ = moveZ / Math.max(1, len);
-      const insideBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-      const speed = (insideBus ? 2.5 : 4.3) * dt;
-
+    const moving = len > 0.08 && !this._exiting && !this._checkingOut;
+    if (moving) {
+      const nX = moveX / Math.max(1, len);
+      const nZ = moveZ / Math.max(1, len);
+      const speed = 3.15 * dt;
       const sin = Math.sin(this._yaw);
       const cos = Math.cos(this._yaw);
-      const dx = (-sin * -normZ + cos * normX) * speed;
-      const dz = (-cos * -normZ - sin * normX) * speed;
+      const dx = (-sin * -nZ + cos * nX) * speed;
+      const dz = (-cos * -nZ - sin * nX) * speed;
 
       const tryX = this._playerPos.x + dx;
       if (this._canMoveTo(tryX, this._playerPos.z)) this._playerPos.x = tryX;
       const tryZ = this._playerPos.z + dz;
       if (this._canMoveTo(this._playerPos.x, tryZ)) this._playerPos.z = tryZ;
 
-      this._walkBob += dt * (insideBus ? 7.5 : 9.5);
+      this._walkBob += dt * 9.0 * Math.min(1, len);
+      const phase = Math.floor(this._walkBob / Math.PI);
+      if (phase !== this._lastStepPhase) {
+        this._lastStepPhase = phase;
+        this._sfx('step');
+      }
     } else {
       this._walkBob = 0;
     }
 
-    const inBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-    const onSidewalk = this._playerPos.z > 2.02 || this._playerPos.z < -6.22;
-    const targetGround = inBus ? 0.34 : onSidewalk ? 0.14 : 0.0;
-    this._groundY += (targetGround - this._groundY) * Math.min(1, dt * 14);
-    this._playerPos.y = 1.65 + this._groundY;
-
-    if (this._busState === 'boarding') {
-      if (inBus) {
-        if (!this._ticketScanned) {
-          this._setObjective(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق', '📲 Scanne dein Ticket am Gerät vorne', '📲 Scan your ticket at the validator'));
-        } else {
-          this._setObjective(this._tr('💺 امشِ بالممر واختر مقعداً فارغاً للجلوس', '💺 Such dir einen freien Sitzplatz', '💺 Walk down the aisle & pick an empty seat'));
-        }
-      } else {
-        const destLabel =
-          this.destination === 'work'
-            ? this._tr('شركة TechNova IT', 'TechNova IT-Park', 'TechNova IT')
-            : this._tr('المدرسة المهنية (Berufsschule)', 'Berufsschule IT', 'Vocational School');
-        this._setObjective(this._tr(`🚌 امشِ لموقف الباص 42 واصعد إليه (${destLabel})`, `🚌 Geh zu Bus 42 & steig ein (${destLabel})`, `🚌 Walk to Bus 42 & board (${destLabel})`));
-      }
-    } else if (this._busState === 'returnUnload' && !inBus && (this._playerPos.z > 2.25 || this._playerPos.z < -0.75 || Math.abs(this._playerPos.x - this._busX) > 6.0)) {
-      this._busState = 'departing';
-      this._busRig.setDoors(false, false);
-      this._sfx('door');
-      this._setObjective(this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh nach Hause (Haus Nr. 14)', '🏠 Walk home to Building Nr. 14'));
-    } else if (!inBus && (this._busState === 'departing' || this._busState === 'hidden')) {
-      if (this.mode === 'freewalk') {
-        this._setObjective(this._tr('🚶 جولة حرة بالشارع — أنهيت دوامك اليوم!', '🚶 Freier Spaziergang — Schicht erledigt!', '🚶 Free Street Walk — Shift done!'));
-      } else if (this.mode === 'return') {
-        this._setObjective(this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh nach Hause (Haus Nr. 14)', '🏠 Walk home to Building Nr. 14'));
-      }
-    } else if (this._busState === 'arrivedDest' && !inBus) {
-      const destLabel = this.destination === 'work'
-        ? this._tr('شركة TechNova IT', 'TechNova IT', 'TechNova IT')
-        : this._tr('المدرسة المهنية', 'Berufsschule IT', 'Vocational School');
-      this._setObjective(this._tr(`🚶 امشِ لمدخل ${destLabel}`, `🚶 Geh zum Eingang von ${destLabel}`, `🚶 Walk to ${destLabel} entrance`));
+    if (!this._exiting && this._cart.length === 0 && this._playerPos.z > DOOR_Z - 0.14 && Math.abs(this._playerPos.x) < 1.32) {
+      this._exitShop();
+      return;
     }
 
-    this._updateAmpel(dt);
-
-    const atCrosswalk = Math.abs(this._playerPos.x - 2.0) < 4.5 && this._playerPos.z < 1.8 && this._playerPos.z > -6.0;
-    if (!this._ampelGreen && atCrosswalk && !this._jaywalkWarned) {
-      this._jaywalkWarned = true;
+    if (this._exitWarnCooldown > 0) this._exitWarnCooldown -= dt;
+    if (this._cart.length > 0 && this._playerPos.z > ROOM_MAX_Z - 0.56 && Math.abs(this._playerPos.x) < 1.4 && this._exitWarnCooldown <= 0) {
+      this._exitWarnCooldown = 3.5;
       this._sfx('warn');
-      this._toast(this._tr('🚦 بألمانيا ما منقطع الإشارة عالأحمر! (Bei Rot stehen!)', '🚦 Bei Rot stehen, bei Grün gehen!', '🚦 Red light! Don\'t jaywalk in Germany!'));
-      setTimeout(() => { this._jaywalkWarned = false; }, 5000);
+      this._toast('💳 معك أغراض بالسلة! ادفع عند Kasse 1 أو فرّغ السلة قبل الخروج');
     }
 
-    const rain = this._scene?.userData?._weatherParams?.rain || 0;
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const night = hour < 6.2 || hour > 19.0 ? 1 : hour > 17.5 ? (hour - 17.5) / 1.5 : 0;
-
-    let busDeltaX = 0;
-    if (this._busState === 'approaching') {
-      const dist = HOME_BUS_STOP_X - this._busX;
-      const spd = Math.max(1.8, Math.min(10.5, dist * 0.7));
-      this._busSpeed = spd;
-      busDeltaX = spd * dt;
-      this._busX += busDeltaX;
-      this._bus.position.x = this._busX;
-
-      if (this._busX >= HOME_BUS_STOP_X - 0.1) {
-        this._busX = HOME_BUS_STOP_X;
-        this._bus.position.x = HOME_BUS_STOP_X;
-        this._busSpeed = 0;
-        this._busState = 'boarding';
-        this._drawDepartureBoard(0);
-        this._sfx('door');
-        this._busRig.setDoors(true, false);
-        this._toast(this._tr('🚌 وصل الباص 42! ادخل من الباب الأمامي وامسح بطاقتك', '🚌 Bus 42 ist da! Vorne einsteigen & Ticket scannen!', '🚌 Bus 42 arrived! Walk in through the front door!'));
-      }
-    } else if (this._busState === 'departing') {
-      this._busSpeed = 7.5;
-      busDeltaX = this._busSpeed * dt;
-      this._busX += busDeltaX;
-      this._bus.position.x = this._busX;
-      if (this._busX > 48) {
-        this._busState = 'hidden';
-        this._busSpeed = 0;
-        this._bus.visible = false;
-      }
-    } else {
-      this._busSpeed = 0;
-    }
-
-    this._busRig.update(busDeltaX, dt, {
-      braking: this._busState === 'boarding' || this._busState === 'returnUnload' || this._busState === 'arrivedDest' || (this._busState === 'approaching' && this._busX > 2),
-      hazards: this._busState === 'boarding' || this._busState === 'returnUnload' || this._busState === 'arrivedDest' || (this._busState === 'approaching' && this._busX > 4),
-      night,
-      speed: this._busSpeed
-    });
-
-    const carLight =
-      this._ampelPhase === 'pedGreen' ? 'red'
-        : this._ampelPhase === 'redYellow' ? 'redYellow'
-          : this._ampelPhase === 'carYellow' ? 'yellow'
-            : 'green';
-
-    this._traffic?.update(dt, {
-      carLight,
-      playerPos: this._playerPos,
-      busX: this._busX,
-      busVisible: Boolean(this._bus && this._bus.visible),
-      rain,
-      night,
-      onHorn: () => {
-        this._sfx('horn');
-        this._toast(this._tr('🚗 بيب! انتبه عم تعبر قدّام السيارة!', '🚗 Hup! Vorsicht auf der Straße!', '🚗 Honk! Watch out for traffic!'));
-      },
-      onBell: () => {
-        this._sfx('bell');
-        this._toast(this._tr('🚲 ترن ترن! "Achtung, Radweg!" (هاد مسار بسكليت!)', '🚲 Klingeling! "Achtung, Radweg!"', '🚲 Ring-ring! "Watch out, bike lane!"'));
-      }
-    });
-
-    this._pedestrians?.update(dt, {
-      pedGreen: this._ampelGreen,
-      rain,
-      busState: this._busState,
-      playerPos: this._playerPos
-    });
-
-    const bobY = len > 0.08 && !this._homeDoorOpening && !this._enteringDest ? Math.sin(this._walkBob) * 0.038 : 0;
-    this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
+    const bob = moving ? Math.sin(this._walkBob) * 0.034 : 0;
+    this._camera.position.set(this._playerPos.x, EYE_H + bob, this._playerPos.z);
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
+    this._camera.updateMatrixWorld();
 
     this._checkInteractables();
 
-    this._hands?.update(dt, {
-      moving: len > 0.08 && !this._homeDoorOpening && !this._enteringDest,
-      speed: len * 4.2,
-      bobTime: this._walkBob
-    });
+    this._hands?.update(dt, { moving, speed: len * 3.15, bobTime: this._walkBob });
+    this._heldItem?.update(dt, { moving, bobTime: this._walkBob });
   }
 
-  _updateSeatedBusRide(dt) {
-    const destName = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const night = hour < 6.2 || hour > 19.0 ? 1 : hour > 17.5 ? (hour - 17.5) / 1.5 : 0;
+  _updateWorldAnimations(dt, t) {
+    if (this._slideDoorL && this._slideDoorR) {
+      const near = Math.hypot(this._playerPos.x, this._playerPos.z - DOOR_Z) < 2.9;
+      this._doorOpen += ((near ? 1 : 0) - this._doorOpen) * Math.min(1, dt * 6);
+      this._slideDoorL.position.x = -0.76 - this._doorOpen * 1.15;
+      this._slideDoorR.position.x = 0.76 + this._doorOpen * 1.15;
+    }
 
-    let busDeltaX = 0;
-    let braking = false;
-
-    if (this._busState === 'driving') {
-      const distLeft = DEST_BUS_STOP_X - this._busX;
-
-      if (distLeft <= 0.12) {
-        this._busX = DEST_BUS_STOP_X;
-        this._bus.position.x = DEST_BUS_STOP_X;
-        this._busSpeed = 0;
-        this._busState = 'arrivedDest';
-        this._busRig.setDoors(true, true);
-        this._busRig.updateRouteDisplay('Endhaltestelle', destName, 1, false);
-        this._setEngineSound(false, 0);
-        this._sfx('door');
-        this.root.querySelector('#gs-skip-ride')?.classList.remove('show');
-        this._setObjective(this._tr(`📍 وصلت ${destName}! قم من مقعدك وانزل من الباص`, `📍 ${destName} erreicht! Bitte aussteigen`, `📍 Arrived at ${destName}! Stand up & exit`));
-        this._toast(this._tr(`🚌 السائق: "Endhaltestelle ${destName} — schönen Tag!"`, `🚌 Fahrer: "Endhaltestelle ${destName}!"`, `🚌 Driver: "Final stop ${destName}!"`));
-      } else {
-        const targetSpeed = distLeft < 24 ? Math.max(1.6, distLeft * 0.56) : 13.5;
-        braking = targetSpeed < this._busSpeed - 0.25;
-        const accel = braking ? 4.5 : 2.6;
-        this._busSpeed += (targetSpeed - this._busSpeed) * Math.min(1, dt * accel);
-        busDeltaX = this._busSpeed * dt;
-        this._busX += busDeltaX;
-        this._bus.position.x = this._busX;
-        this._setEngineSound(true, this._busSpeed);
-
-        const progress = Math.min(1, Math.max(0, (this._busX - HOME_BUS_STOP_X) / (DEST_BUS_STOP_X - HOME_BUS_STOP_X)));
-
-        if (!this._passedHbf && this._busX >= 72) {
-          this._passedHbf = true;
-          this._busRig.updateRouteDisplay('Hauptbahnhof', destName, progress, this._stopRequested);
-        }
-
-        if (!this._inspectorStarted && this._busX >= 48 && this._seatedSeat) {
-          this._inspectorStarted = true;
-          this._busRig.startInspectorWalk(this._seatedSeat.lx);
-          this._toast(this._tr('👮 مفتّش التذاكر قادم بالممر: "Fahrkartenkontrolle, bitte!"', '👮 Kontrolleur kommt: "Die Fahrscheine, bitte!"', '👮 Inspector approaching: "Tickets please!"'));
-        }
-
-        if (!this._stopHintShown && this._busX >= 100) {
-          this._stopHintShown = true;
-          this._busRig.updateRouteDisplay('Nächster Halt', destName, progress, this._stopRequested);
-          this._toast(this._tr(`🔔 المحطة القادمة: ${destName} — اضغط زر STOP!`, `🔔 Nächster Halt: ${destName} — STOP drücken!`, `🔔 Next stop: ${destName} — press STOP!`));
-        }
-
-        if (!this._stopRequested && this._busX >= 134) {
-          this._stopRequested = true;
-          this._busRig.updateRouteDisplay('Nächster Halt', destName, progress, true);
-        }
+    for (let i = this._beltItems.length - 1; i >= 0; i--) {
+      const b = this._beltItems[i];
+      b.mesh.position.z += dt * 1.35;
+      if (b.mesh.position.z >= b.zEnd) {
+        this._world.remove(b.mesh);
+        this._beltItems.splice(i, 1);
       }
     }
 
-    this._busRig.update(busDeltaX, dt, {
-      braking: braking || this._busState === 'arrivedDest',
-      hazards: this._busState === 'arrivedDest' || (DEST_BUS_STOP_X - this._busX < 18),
-      night,
-      speed: this._busSpeed,
-      playerSeatLz: this._seatedSeat ? this._seatedSeat.lz : 0
-    });
-
-    if (this._seatedSeat) {
-      const t = performance.now() * 0.001;
-      const vib = this._busSpeed > 0.5 ? Math.sin(t * 16) * 0.005 : 0;
-      const sx = this._busX + this._seatedSeat.lx + 0.08;
-      const sz = BUS_LANE_Z + this._seatedSeat.lz;
-      this._playerPos.set(sx, 0.34 + 1.24 + vib, sz);
-      this._camera.position.copy(this._playerPos);
-      this._camera.rotation.y = this._busYaw;
-      this._camera.rotation.x = this._busPitch;
+    if (this._cashierTorso) {
+      this._cashierTorso.position.y = 1.08 + Math.sin(t * 2.1) * 0.01;
+    }
+    if (this._cashierHead) {
+      this._cashierHead.rotation.y = Math.sin(t * 0.9) * 0.18;
     }
 
-    this._checkInteractables();
+    if (this._kasseBeacon?.visible) {
+      const s = 0.92 + Math.sin(t * 4.5) * 0.08;
+      this._kasseBeacon.scale.set(s, 1, s);
+    }
+    if (this._pfandRingMat) {
+      this._pfandRingMat.emissiveIntensity = 1.0 + Math.sin(t * 4.0) * 0.4;
+    }
   }
 
   destroy() {
     this._active = false;
+    this._disposed = true;
     if (this._rafId) {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
-    if (this._unsubHud) {
-      this._unsubHud();
-      this._unsubHud = null;
-    }
+    clearTimeout(this._toastTimer);
+    this._toastTimer = null;
+    this._pendingTimers.forEach((id) => clearTimeout(id));
+    this._pendingTimers = [];
     if (this._unbind) {
       this._unbind();
       this._unbind = null;
-    }
-    if (this._engineOsc) {
-      try { this._engineOsc.stop(); } catch {}
-      try { this._engineOsc.disconnect(); } catch {}
-      this._engineOsc = null;
-    }
-    if (this._engineGain) {
-      try { this._engineGain.disconnect(); } catch {}
-      this._engineGain = null;
     }
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
-    this._busRig?.dispose();
-    this._busRig = null;
-    this._traffic?.dispose();
-    this._traffic = null;
-    this._pedestrians?.dispose();
-    this._pedestrians = null;
-
-    if (this._scene?.userData?._weather) {
-      try { this._scene.userData._weather.dispose(); } catch {}
-    }
-    if (this._scene?.userData?._atmosphere) {
-      try { this._scene.userData._atmosphere.dispose(); } catch {}
-    }
+    this._crosshairHud?.destroy();
+    this._crosshairHud = null;
+    this._shadows?.dispose();
+    this._heldItem?.dispose();
     this._hands?.dispose();
+
+    const geos = new Set(this._geometries);
+    const mats = new Set(this._materials);
+    const texs = new Set(this._textures);
     if (this._scene) {
       this._scene.traverse((obj) => {
-        safeDisposeGeo(obj.geometry);
+        if (obj.geometry) geos.add(obj.geometry);
         if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => safeDisposeMat(m, true));
+          const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+          list.forEach((m) => {
+            if (!m) return;
+            mats.add(m);
+            ['map', 'bumpMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach((k) => {
+              if (m[k]) texs.add(m[k]);
+            });
+          });
         }
       });
       this._scene = null;
     }
-    this._textures.forEach((t) => safeDisposeTex(t));
+    geos.forEach((g) => safeDisposeGeo(g));
+    mats.forEach((m) => safeDisposeMat(m, false));
+    texs.forEach((t) => safeDisposeTex(t));
+
+    this._geometries.clear();
+    this._materials.clear();
+    this._matCache.clear();
+    this._texCache.clear();
     this._textures = [];
-    this._lampGlowMats = [];
-    this._transitCars = [];
+    this._beltItems = [];
+    this._beltGeo = null;
+    this._kasseCanvas = null;
+    this._kasseCtx = null;
+    this._kasseTex = null;
+    this._kasseScreenMat = null;
+    this._pfandRingMat = null;
+    this._kasseBeacon = null;
+    this._slideDoorL = null;
+    this._slideDoorR = null;
+    this._cashierHead = null;
+    this._cashierTorso = null;
+    this._world = null;
+    this._handsPivot = null;
     if (this._renderer) {
       disposeRendererPMREM(this._renderer);
       this._renderer.dispose();
@@ -2588,7 +1783,7 @@ export class GermanStreetScene {
       this._renderer = null;
     }
     this.root?.remove();
-    document.getElementById('gs-commute-styles')?.remove();
+    document.getElementById('edeka-shop-styles')?.remove();
   }
 }
 

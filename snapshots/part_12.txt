@@ -1,1762 +1,904 @@
 ==========================================
-=== FILE: src/systems/AusbildungSystem.js ===
+=== FILE: src/systems/AudioAndPhone.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
-import { timeSystem } from './TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
-import { dailyEventsSystem } from './DailyEventsSystem.js';
-
-export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
-
-export const UPGRADES_CATALOG = [
-  {
-    id: 'espresso',
-    icon: '☕',
-    nameAr: 'ماكينة إسبريسو للشقة',
-    nameDe: 'Espresso-Maschine',
-    descAr: 'تقلّل تعب الدوام بنسبة 25% وتزيد نشاطك اليومي',
-    price: 140
-  },
-  {
-    id: 'dual_monitor',
-    icon: '🖥️',
-    nameAr: 'شاشة ثانية للبرمجة',
-    nameDe: 'Zweiter Monitor (27")',
-    descAr: '+20% خبرة IT-XP إضافية في كل يوم عمل أو مدرسة',
-    price: 190
-  },
-  {
-    id: 'deutsch_b2',
-    icon: '📘',
-    nameAr: 'دورة ألماني B2 (Goethe)',
-    nameDe: 'Deutschkurs B2 Zertifikat',
-    descAr: '+12 ثقة الشركة فوراً + زيادة دائمة 10% على الراتب الشهري',
-    price: 240
-  },
-  {
-    id: 'thinkpad',
-    icon: '💻',
-    nameAr: 'لابتوب ThinkPad احترافي',
-    nameDe: 'Pro Developer Laptop',
-    descAr: '+35% خبرة IT-XP + يفتح مشاريع Freelance جانبية من الهاتف',
-    price: 460
-  },
-  {
-    id: 'driver_license',
-    icon: '🪪',
-    nameAr: 'شهادة السواقة الألمانية (Führerschein)',
-    nameDe: 'Deutscher Führerschein (Klasse B)',
-    descAr: 'إنجاز حياة كبير (+25 مزاج) ويفتح هدف شراء السيارة',
-    price: 1450
-  },
-  {
-    id: 'first_car',
-    icon: '🚗',
-    nameAr: 'أول سيارة خاصة بألمانيا',
-    nameDe: 'Erstes eigenes Auto',
-    descAr: 'هدف الحلم — راحة وحرية تنقل كاملة',
-    price: 3800,
-    requires: 'driver_license'
-  }
-];
-
-const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-const WEEKDAYS_DE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
-
-export function createDefaultCareer() {
-  return {
-    monthCount: 1,
-    trust: 65,             // 0..100 Firma-Vertrauen
-    warnings: 0,           // Abmahnungen (max 3)
-    xp: 0,
-    totalShifts: 0,
-    overdueBills: 0,
-    berichtsheftWeek: 0,
-    lastFreelanceDay: 0,
-    upgrades: [],
-    seenEvents: [],
-    transactions: [
-      { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
-    ],
-    messages: [
-      {
-        id: 'init_chef',
-        from: '🏢 Herr Schneider (TechNova IT)',
-        text: 'أهلاً بك في فترة التجربة (Probezeit)! دوام الشركة: ثلاثاء، خميس، جمعة — والمدرسة: إثنين وأربعاء. لا تنسَ تسليم Berichtsheft كل جمعة.',
-        day: 1,
-        answered: false,
-        choices: [
-          {
-            label: 'حاضر Herr Schneider، رح ألتزم بالكامل (+5 ثقة)',
-            trust: 5,
-            mood: 4,
-            money: 0,
-            resultText: '👍 Herr Schneider: "Sehr gut! بالتوفيق بأول أسبوع."'
-          },
-          {
-            label: 'تمام، رح حاول ألحّق (+2 ثقة)',
-            trust: 2,
-            mood: 0,
-            money: 0,
-            resultText: '📩 تم تأكيد استلام جدول الدوام.'
-          }
-        ]
-      },
-      {
-        id: 'init_mama',
-        from: '❤️ Mama',
-        text: 'الله يوفّقك بأول أسبوع أوسبيلدونغ يا ابني! انتبه لأكلك وصحّتك ووفّر شوية من الراتب.',
-        day: 1,
-        answered: false,
-        choices: [
-          {
-            label: 'لا تقلقي يا أمي، عم أطبخ وأوفّر (+8 مزاج)',
-            trust: 0,
-            mood: 8,
-            money: 0,
-            resultText: '❤️ الله يرضى عليك يا ابني ويفتحها بوشك!'
-          },
-          {
-            label: 'بعتلك هدية بسيطة (-15 €، +14 مزاج)',
-            trust: 0,
-            mood: 14,
-            money: -15,
-            resultText: '❤️ وصلت الهدية وفرحت أمك كتير!'
-          }
-        ]
-      },
-      {
-        id: 'init_lukas',
-        from: '💻 Lukas (Azubi-Kollege)',
-        text: 'عندي مشروع صغير بـ C++، إذا بتساعدني شوي فيه بشاركك المكافأة!',
-        day: 1,
-        answered: false,
-        choices: [
-          {
-            label: 'يلا! مساعدة سريعة (+25 €، +15 XP)',
-            trust: 2,
-            mood: 4,
-            money: 25,
-            xp: 15,
-            resultText: '💻 خلّصتوا التمرين سوا ونزلتلك حصّتك (+25 € · +15 XP)!'
-          },
-          {
-            label: 'مشغول هلق، المرة الجاية',
-            trust: 0,
-            mood: 0,
-            money: 0,
-            resultText: '👍 Lukas: "Kein Problem، المرة الجاية!"'
-          }
-        ]
-      }
-    ]
-  };
-}
-
-class AusbildungSystem {
-  constructor() {
-    this._bound = false;
-    this._bindEvents();
-  }
-
-  _bindEvents() {
-    if (this._bound) return;
-    this._bound = true;
-
-    eventBus.on('time:newDay', ({ prevDay, day, dayRoll }) => {
-      this._handleDayRollover(prevDay, day, dayRoll);
-    });
-
-    eventBus.on('state:loaded', () => {
-      this.ensure();
-      eventBus.emit('phone:badge');
-    });
-
-    eventBus.on('state:reset', () => {
-      this.ensure();
-      eventBus.emit('phone:badge');
-    });
-  }
-
-  ensure() {
-    const st = gameState.state;
-    const def = createDefaultCareer();
-    if (!st.career || typeof st.career !== 'object') {
-      st.career = def;
-    } else {
-      st.career = {
-        ...def,
-        ...st.career,
-        upgrades: Array.isArray(st.career.upgrades) ? st.career.upgrades : [],
-        seenEvents: Array.isArray(st.career.seenEvents) ? st.career.seenEvents : [],
-        transactions: Array.isArray(st.career.transactions) ? st.career.transactions : def.transactions,
-        messages: Array.isArray(st.career.messages) && st.career.messages.length ? st.career.messages : def.messages
-      };
-    }
-
-    // Ensure fridgeMeals starts with a couple of starter meals for Step 2 integration
-    if (st.player && !Number.isFinite(Number(st.player.fridgeMeals))) {
-      st.player.fridgeMeals = 2;
-    }
-
-    const legacyXp = Number(st.meta?.ausbildungXp) || 0;
-    if (legacyXp > st.career.xp) {
-      st.career.xp = legacyXp;
-    } else if (st.meta) {
-      st.meta.ausbildungXp = st.career.xp;
-    }
-    return st.career;
-  }
-
-  getCurrentWeek(dayOverride = null) {
-    const day = Number.isFinite(dayOverride) ? dayOverride : (Number(gameState.state.time?.day) || 1);
-    return Math.floor((day - 1) / CYCLE_DAYS) + 1;
-  }
-
-  getTodaySchedule(dayOverride = null) {
-    const day = Number.isFinite(dayOverride) ? dayOverride : (Number(gameState.state.time?.day) || 1);
-    const weekday = timeSystem.getDayOfWeek(day); // 0 Sun .. 6 Sat
-    const dayNameAr = WEEKDAYS_AR[weekday] || 'اليوم';
-    const dayNameDe = WEEKDAYS_DE[weekday] || 'Heute';
-
-    let type = 'work';
-    let labelAr = '🏢 دوام شركة TechNova IT';
-    let labelDe = '🏢 Betrieb (TechNova IT)';
-
-    if (weekday === 0 || weekday === 6) {
-      type = 'weekend';
-      labelAr = '🌿 عطلة نهاية الأسبوع (Wochenende)';
-      labelDe = '🌿 Wochenende (Frei)';
-    } else if (weekday === 1 || weekday === 3) {
-      type = 'school';
-      labelAr = '🏫 مدرسة مهنية (Berufsschule IT)';
-      labelDe = '🏫 Berufsschule IT';
-    } else if (weekday === 5) {
-      type = 'work';
-      labelAr = '🏢 دوام شركة + موعد Berichtsheft';
-      labelDe = '🏢 Betrieb + Berichtsheft-Abgabe';
-    }
-
-    return {
-      day,
-      weekday,
-      dayNameAr,
-      dayNameDe,
-      type,
-      isFriday: weekday === 5,
-      isWeekend: type === 'weekend',
-      labelAr,
-      labelDe
-    };
-  }
-
-  hasUpgrade(id) {
-    const c = this.ensure();
-    return c.upgrades.includes(id);
-  }
-
-  getRankInfo() {
-    const c = this.ensure();
-    const m = c.monthCount;
-    const b2Bonus = this.hasUpgrade('deutsch_b2') ? 1.1 : 1.0;
-
-    let stageKey = 'probezeit';
-    let titleAr = 'فترة التجربة (Probezeit)';
-    let titleDe = 'Probezeit';
-    let baseSalary = 920;
-    let nextMonthTarget = 3;
-
-    if (m >= 10 && c.xp >= 600) {
-      stageKey = 'ihk';
-      titleAr = 'خريج IHK معتمد (Fachinformatiker)';
-      titleDe = 'IHK-Abschluss (Ausgelernt)';
-      baseSalary = 2400;
-      nextMonthTarget = null;
-    } else if (m >= 7) {
-      stageKey = 'year3';
-      titleAr = 'السنة الثالثة (3. Lehrjahr)';
-      titleDe = '3. Lehrjahr';
-      baseSalary = 1180;
-      nextMonthTarget = 10;
-    } else if (m >= 4) {
-      stageKey = 'year2';
-      titleAr = 'السنة الثانية (2. Lehrjahr)';
-      titleDe = '2. Lehrjahr';
-      baseSalary = 1040;
-      nextMonthTarget = 7;
-    } else if (m >= 2) {
-      stageKey = 'year1';
-      titleAr = 'السنة الأولى (1. Lehrjahr)';
-      titleDe = '1. Lehrjahr';
-      baseSalary = 950;
-      nextMonthTarget = 4;
-    }
-
-    const monthlySalary = Math.round(baseSalary * b2Bonus);
-    return {
-      stageKey,
-      titleAr,
-      titleDe,
-      monthCount: m,
-      monthlySalary,
-      nextMonthTarget,
-      trust: c.trust,
-      warnings: c.warnings,
-      xp: c.xp
-    };
-  }
-
-  getMonthlyBillSummary() {
-    const c = this.ensure();
-    const rank = this.getRankInfo();
-    const day = Number(gameState.state.time?.day) || 1;
-    const dayInCycle = ((day - 1) % CYCLE_DAYS) + 1;
-    const daysUntilPayday = CYCLE_DAYS - dayInCycle + 1;
-
-    const rent = 420;
-    const ticket = 49;
-    const utilities = 55;
-    const totalBills = rent + ticket + utilities;
-    const net = rank.monthlySalary - totalBills;
-
-    return {
-      salary: rank.monthlySalary,
-      rent,
-      ticket,
-      utilities,
-      totalBills,
-      net,
-      daysUntilPayday,
-      overdueBills: Math.round((c.overdueBills || 0) * 100) / 100
-    };
-  }
-
-  addTransaction(title, amount) {
-    const c = this.ensure();
-    const day = Number(gameState.state.time?.day) || 1;
-    c.transactions.unshift({
-      day,
-      title,
-      amount: Math.round(amount * 100) / 100
-    });
-    if (c.transactions.length > 16) c.transactions.length = 16;
-  }
-
-  pushMessage(msg) {
-    const c = this.ensure();
-    const day = Number(gameState.state.time?.day) || 1;
-    c.messages.unshift({
-      id: `m_${Date.now()}_${Math.floor(Math.random() * 999)}`,
-      day,
-      answered: false,
-      ...msg
-    });
-    if (c.messages.length > 20) c.messages.length = 20;
-    eventBus.emit('phone:badge');
-  }
-
-  getUnreadCount() {
-    const c = this.ensure();
-    const unreadMsgs = c.messages.filter((m) => !m.answered).length;
-    const week = this.getCurrentWeek();
-    const reportDue = c.berichtsheftWeek < week ? 1 : 0;
-    const overdue = (c.overdueBills || 0) > 0 ? 1 : 0;
-    return unreadMsgs + reportDue + overdue;
-  }
-
-  isBerichtsheftDoneThisWeek() {
-    const c = this.ensure();
-    return c.berichtsheftWeek >= this.getCurrentWeek();
-  }
-
-  submitBerichtsheft() {
-    const c = this.ensure();
-    const week = this.getCurrentWeek();
-    if (c.berichtsheftWeek >= week) {
-      return { ok: false, msg: '✅ سلّمت دفتر التقارير (Berichtsheft) لهذا الأسبوع بالفعل!' };
-    }
-
-    const needs = gameState.state.player?.needs;
-    if (needs && (needs.energy ?? 80) < 15) {
-      return { ok: false, msg: '😴 طاقتك منخفضة جداً للكتابة — ارتح أو اشرب قهوة أولاً.' };
-    }
-
-    c.berichtsheftWeek = week;
-    c.trust = Math.min(100, c.trust + 6);
-    c.xp += 18;
-    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-
-    if (needs) {
-      needs.energy = Math.max(5, (needs.energy ?? 80) - 10);
-      needs.focus = Math.max(10, (needs.focus ?? 70) - 6);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 5);
-    }
-
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    return { ok: true, msg: '📝 تم تسليم Berichtsheft للأسبوع! (+6 ثقة الشركة · +18 XP)' };
-  }
-
-  doFreelanceGig() {
-    const c = this.ensure();
-    const day = Number(gameState.state.time?.day) || 1;
-    const sched = this.getTodaySchedule();
-
-    if (!this.hasUpgrade('thinkpad') && !sched.isWeekend) {
-      return { ok: false, msg: '💻 مشاريع الـ Freelance متاحة بعطلة نهاية الأسبوع أو بعد شراء ThinkPad.' };
-    }
-    if (c.lastFreelanceDay === day) {
-      return { ok: false, msg: '⏳ أنجزت مشروعاً جانبياً اليوم بالفعل — جرب غداً!' };
-    }
-
-    const needs = gameState.state.player?.needs;
-    if (needs && ((needs.energy ?? 80) < 28 || (needs.focus ?? 70) < 22)) {
-      return { ok: false, msg: '😴 تحتاج طاقة وتركيز أعلى لإنجاز مشروع برمجي.' };
-    }
-
-    const pay = this.hasUpgrade('thinkpad') ? 75 : 48;
-    const xp = this.hasUpgrade('thinkpad') ? 28 : 16;
-
-    c.lastFreelanceDay = day;
-    c.xp += xp;
-    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-    gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + pay) * 100) / 100;
-    this.addTransaction('💻 مشروع برمجي جانبي (Freelance)', pay);
-
-    if (needs) {
-      needs.energy = Math.max(5, (needs.energy ?? 80) - 22);
-      needs.focus = Math.max(10, (needs.focus ?? 70) - 16);
-      needs.stress = Math.min(100, (needs.stress ?? 15) + 8);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
-    }
-    timeSystem.advanceMinutes(90);
-
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    return { ok: true, msg: `💻 أنجزت المهمة الجانبية! (+${pay} € · +${xp} XP)` };
-  }
-
-  buyUpgrade(id) {
-    const c = this.ensure();
-    const item = UPGRADES_CATALOG.find((u) => u.id === id);
-    if (!item) return { ok: false, msg: 'العنصر غير موجود' };
-    if (c.upgrades.includes(id)) return { ok: false, msg: 'تم الشراء بالفعل' };
-    if (item.requires && !c.upgrades.includes(item.requires)) {
-      return { ok: false, msg: '🔒 تحتاج شراء شهادة السواقة أولاً!' };
-    }
-
-    const p = gameState.state.player;
-    if ((p.money || 0) < item.price) {
-      return { ok: false, msg: `💸 رصيدك لا يكفي (تحتاج ${item.price} €)` };
-    }
-
-    p.money = Math.round((p.money - item.price) * 100) / 100;
-    c.upgrades.push(id);
-    this.addTransaction(`${item.icon} ${item.nameAr}`, -item.price);
-
-    if (id === 'deutsch_b2') {
-      c.trust = Math.min(100, c.trust + 12);
-    }
-    if (id === 'driver_license' && p.needs) {
-      p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 25);
-    }
-    if (id === 'first_car' && p.needs) {
-      p.needs.mood = 100;
-      p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 30);
-    }
-
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    return { ok: true, msg: `🎉 مبروك! اشتريت ${item.nameAr}` };
-  }
-
-  payOverdueBills() {
-    const c = this.ensure();
-    const due = Math.round((c.overdueBills || 0) * 100) / 100;
-    if (due <= 0) return { ok: false, msg: 'لا توجد فواتير متأخرة' };
-    const p = gameState.state.player;
-    if ((p.money || 0) < due) {
-      return { ok: false, msg: `💸 تحتاج ${due} € لتسديد المتأخرات` };
-    }
-    p.money = Math.round((p.money - due) * 100) / 100;
-    c.overdueBills = 0;
-    this.addTransaction('🏠 تسديد إيجار وفواتير متأخرة', -due);
-    if (p.needs) p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 15);
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    return { ok: true, msg: `✅ تم تسديد المتأخرات (-${due} €)` };
-  }
-
-  _addPfandBottles(qty) {
-    const p = gameState.state.player;
-    if (!p || !qty) return;
-    if (!Array.isArray(p.inventory)) p.inventory = [];
-    const existing = p.inventory.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
-    if (existing) {
-      existing.qty += qty;
-    } else {
-      p.inventory.push({ id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty });
-    }
-  }
-
-  answerMessage(msgId, choiceIdx) {
-    const c = this.ensure();
-    const msg = c.messages.find((m) => m.id === msgId);
-    const ch = msg?.choices?.[choiceIdx];
-    if (!msg || !ch || msg.answered) return null;
-
-    const p = gameState.state.player;
-    const curMoney = Number(p.money) || 0;
-
-    // Protect player from selecting an unaffordable optional expense
-    if (ch.money && ch.money < 0 && !ch.allowDebt && curMoney < Math.abs(ch.money)) {
-      eventBus.emit('ui:toast', `💸 رصيدك لا يكفي لهذا الخيار (تحتاج ${Math.abs(ch.money)} €)`);
-      return null;
-    }
-
-    msg.answered = true;
-
-    if (ch.money) {
-      p.money = Math.round((curMoney + ch.money) * 100) / 100;
-      this.addTransaction(msg.from, ch.money);
-    }
-    if (ch.addOverdue) {
-      c.overdueBills = Math.round(((c.overdueBills || 0) + ch.addOverdue) * 100) / 100;
-    }
-    if (ch.trust) {
-      c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
-    }
-    if (ch.xp) {
-      c.xp += ch.xp;
-      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-    }
-    if (ch.addPfand) {
-      this._addPfandBottles(ch.addPfand);
-    }
-    if (ch.addMeals) {
-      p.fridgeMeals = (Number(p.fridgeMeals) || 0) + ch.addMeals;
-    }
-    if (ch.excuseToday) {
-      const today = Number(gameState.state.time?.day) || 1;
-      const meta = (gameState.state.meta = gameState.state.meta || {});
-      meta.workedDay = today;
-      meta.excusedDay = today;
-    }
-
-    if (p.needs) {
-      const clamp = (val, delta) => Math.max(0, Math.min(100, (val ?? 70) + delta));
-      if (ch.mood) p.needs.mood = clamp(p.needs.mood, ch.mood);
-      if (ch.energy) p.needs.energy = clamp(p.needs.energy, ch.energy);
-      if (ch.hunger) p.needs.hunger = clamp(p.needs.hunger, ch.hunger);
-      if (ch.stress) p.needs.stress = clamp(p.needs.stress, ch.stress);
-      if (ch.focus) p.needs.focus = clamp(p.needs.focus, ch.focus);
-      if (ch.hygiene) p.needs.hygiene = clamp(p.needs.hygiene, ch.hygiene);
-    }
-
-    if (ch.advanceMins) {
-      timeSystem.advanceMinutes(ch.advanceMins);
-    }
-
-    if (ch.resultText) {
-      msg.outcome = ch.resultText;
-      setTimeout(() => eventBus.emit('ui:toast', ch.resultText), 60);
-    }
-
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    return ch;
-  }
-
-  recordShiftResult({ destination, score, baseMoney, baseXp }) {
-    const c = this.ensure();
-    const day = Number(gameState.state.time?.day) || 1;
-    const isWork = destination === 'work';
-
-    let xpMult = 1.0;
-    if (this.hasUpgrade('dual_monitor')) xpMult += 0.2;
-    if (this.hasUpgrade('thinkpad')) xpMult += 0.35;
-
-    const earnedXp = Math.round(baseXp * xpMult);
-    const earnedMoney = Math.round(baseMoney);
-    const trustDelta = score === 3 ? 6 : score === 2 ? 3 : -4;
-
-    c.xp += earnedXp;
-    c.trust = Math.max(0, Math.min(100, c.trust + trustDelta));
-    c.totalShifts += 1;
-
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-    meta.ausbildungXp = c.xp;
-    meta.workedDay = day;
-
-    const p = gameState.state.player;
-    p.money = Math.round(((p.money || 0) + earnedMoney) * 100) / 100;
-
-    const label = isWork ? '🏢 بدل دوام TechNova IT' : '🏫 مكافأة حصة Berufsschule';
-    this.addTransaction(label, earnedMoney);
-
-    const fatigueFactor = this.hasUpgrade('espresso') ? 0.75 : 1.0;
-    const needs = p.needs;
-    if (needs) {
-      const stressDelta = score === 3 ? 6 : 15;
-      needs.energy = Math.max(8, (needs.energy ?? 80) - Math.round(32 * fatigueFactor));
-      needs.hunger = Math.max(10, (needs.hunger ?? 75) - 24);
-      needs.stress = Math.min(100, (needs.stress ?? 15) + Math.round(stressDelta * fatigueFactor));
-      needs.focus = Math.max(15, (needs.focus ?? 70) - Math.round(18 * fatigueFactor));
-      needs.mood = Math.min(100, Math.max(20, (needs.mood ?? 75) + (score >= 2 ? 8 : -5)));
-    }
-
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    return { earnedMoney, earnedXp, trustDelta, xpMult };
-  }
-
-  _handleDayRollover(prevDay, newDay, dayRoll) {
-    const c = this.ensure();
-    const p = gameState.state.player;
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-
-    const steps = Math.max(1, Math.min(7, Number(dayRoll) || 1));
-    for (let i = 0; i < steps; i++) {
-      const finishedDay = prevDay + i;
-      const sched = this.getTodaySchedule(finishedDay);
-
-      // 1. Check skipped mandatory workday/school
-      if (!sched.isWeekend && meta.workedDay !== finishedDay) {
-        c.trust = Math.max(0, c.trust - 7);
-        this.pushMessage({
-          from: '🏢 Herr Schneider (TechNova IT)',
-          text: `غياب غير مبرّر يوم ${sched.dayNameAr}! الالتزام بالدوام ضروري لتجاوز فترة التجربة.`,
-          choices: [
-            {
-              label: 'أعتذر، لن يتكرر (+2 ثقة)',
-              trust: 2,
-              mood: -4,
-              money: 0,
-              resultText: '📩 Herr Schneider قبل اعتذارك — انتبه للأيام الجاية!'
-            },
-            {
-              label: 'كنت مريضاً ونسيت أبعث الـ AU',
-              trust: 0,
-              mood: -2,
-              money: 0,
-              resultText: '📌 تذكير: المرة الجاية ابعت إجازة مرضية من الهاتف قبل الدوام.'
-            }
-          ]
-        });
-        if (c.trust <= 30 && c.warnings < 3) {
-          c.warnings += 1;
-          eventBus.emit('ui:toast', `⚠️ تلقّيت إنذاراً رسمياً (Abmahnung ${c.warnings}/3)!`);
-        }
-      }
-
-      // 2. Check Friday Berichtsheft deadline
-      const finishedWeek = this.getCurrentWeek(finishedDay);
-      if (sched.isFriday && c.berichtsheftWeek < finishedWeek) {
-        c.trust = Math.max(0, c.trust - 9);
-        this.pushMessage({
-          from: '📝 Herr Schneider (Berichtsheft)',
-          text: 'انتهى يوم الجمعة ولم يصلني تقرير الـ Berichtsheft الأسبوعي! افتح الهاتف وسلّمه بانتظام.',
-          choices: [
-            {
-              label: 'سألتزم به الأسبوع القادم (-4 مزاج)',
-              trust: 1,
-              mood: -4,
-              money: 0,
-              resultText: '📝 سجّلت تذكير لنفسك لتسليم التقرير مبكراً.'
-            }
-          ]
-        });
-      }
-
-      // 3. Monthly Payday & Bills every CYCLE_DAYS
-      if (finishedDay % CYCLE_DAYS === 0) {
-        const bills = this.getMonthlyBillSummary();
-        p.money = Math.round(((p.money || 0) + bills.salary) * 100) / 100;
-        this.addTransaction(`💶 راتب الشهر ${c.monthCount} (Ausbildungsvergütung)`, bills.salary);
-
-        if (p.money >= bills.totalBills) {
-          p.money = Math.round((p.money - bills.totalBills) * 100) / 100;
-          this.addTransaction('🏠 فواتير الشهر (إيجار + تذكرة + إنترنت)', -bills.totalBills);
-          this.pushMessage({
-            from: '💶 TechNova & Vermieter',
-            text: `تم تحويل راتبك (+${bills.salary} €) وخصم الإيجار والفواتير (-${bills.totalBills} €). الصافي: +${bills.net} €!`,
-            choices: [
-              {
-                label: 'ممتاز! (+6 مزاج)',
-                trust: 0,
-                mood: 6,
-                money: 0,
-                resultText: `💶 تم تحديث رصيدك البنكي — صافي الشهر +${bills.net} €!`
-              }
-            ]
-          });
-        } else {
-          c.overdueBills = Math.round(((c.overdueBills || 0) + bills.totalBills) * 100) / 100;
-          this.pushMessage({
-            from: '🏠 Vermieter (Haus Nr. 14)',
-            text: `تنبيه: لم يكفِ رصيدك لخصم فواتير الشهر (${bills.totalBills} €). يرجى التسديد من تبويب الميزانية.`,
-            choices: [
-              {
-                label: 'سأسدّدها قريباً (-6 مزاج)',
-                trust: 0,
-                mood: -6,
-                money: 0,
-                resultText: '⚠️ افتح تبويب الميزانية فور توفر الرصيد لتسديد المتأخرات.'
-              }
-            ]
-          });
-        }
-
-        c.monthCount += 1;
-        if (c.monthCount === 2) {
-          if (c.trust >= 50) {
-            this.pushMessage({
-              from: '🎉 Herr Schneider (Probezeit)',
-              text: 'مبروك! أداؤك ممتاز وتجاوزت فترة التجربة بنجاح — أهلاً بك رسمياً في السنة الأولى!',
-              choices: [
-                {
-                  label: 'شكراً جزيلاً! (+12 مزاج · +50 € مكافأة)',
-                  trust: 5,
-                  mood: 12,
-                  money: 50,
-                  resultText: '🎓 مبروك تجاوز الـ Probezeit ونزلت مكافأة +50 €!'
-                }
-              ]
-            });
-          } else {
-            c.warnings = Math.min(3, c.warnings + 1);
-            this.pushMessage({
-              from: '⚠️ Herr Schneider (Probezeit)',
-              text: 'ثقة الشركة بك منخفضة بنهاية فترة التجربة! حسّن التزامك ودفتر التقارير حتى لا تخسر التدريب.',
-              choices: [
-                {
-                  label: 'سأثبت نفسي هذا الشهر',
-                  trust: 3,
-                  mood: -5,
-                  money: 0,
-                  resultText: '💪 بداية جديدة — التزم بالدوام والـ Berichtsheft!'
-                }
-              ]
-            });
-          }
-        }
-      }
-    }
-
-    // 4. Generate 1–2 fresh contextual German daily life events for the new morning!
-    const today = this.getTodaySchedule(newDay);
-    const freshEvents = dailyEventsSystem.generateForDay({
-      day: newDay,
-      sched: today,
-      state: gameState.state,
-      career: c,
-      hasUpgrade: (id) => this.hasUpgrade(id)
-    });
-    freshEvents.forEach((ev) => this.pushMessage(ev));
-
-    // Refresh daily routine tasks for the new morning
-    meta.dailyTasks = {
-      wake: true,
-      shower: false,
-      breakfast: false,
-      work: false,
-      dinner: false,
-      sleep: false
-    };
-
-    const evHint = freshEvents.length ? ' · 📩 رسالة جديدة!' : '';
-    eventBus.emit('ui:toast', `📅 ${today.dayNameAr} (اليوم ${newDay}) — ${today.labelAr}${evHint}`);
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-  }
-}
-
-export const ausbildungSystem = new AusbildungSystem();
-
-==========================================
-=== FILE: src/systems/CinematicPostFX.js ===
-==========================================
-import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
-
-/* ============================================================================
- * CinematicPostFX.js
- * Lightweight mobile-optimized Post-Processing pipeline:
- *  - Selective HDR UnrealBloom (only bright LEDs, screens & street lamps glow)
- *  - ACES Filmic tone mapping + subtle contrast & saturation grade
- *  - Soft cinematic Vignette + accurate Linear-to-sRGB output
- *  - Non-invasive hook on renderer.render (zero edits to existing scenes!)
- * ============================================================================ */
-
-const PRESET_TUNING = {
-  street:   { bloomStrength: 0.30, bloomRadius: 0.52, bloomThreshold: 0.90, saturation: 1.07, contrast: 1.05, vignette: 0.24 },
-  shop:     { bloomStrength: 0.22, bloomRadius: 0.42, bloomThreshold: 0.92, saturation: 1.06, contrast: 1.04, vignette: 0.18 },
-  office:   { bloomStrength: 0.25, bloomRadius: 0.45, bloomThreshold: 0.90, saturation: 1.05, contrast: 1.05, vignette: 0.20 },
-  interior: { bloomStrength: 0.24, bloomRadius: 0.44, bloomThreshold: 0.90, saturation: 1.05, contrast: 1.04, vignette: 0.22 }
-};
-
-const CinematicGradeShader = {
-  uniforms: {
-    tDiffuse:    { value: null },
-    uExposure:   { value: 0.96 },
-    uSaturation: { value: 1.06 },
-    uContrast:   { value: 1.05 },
-    uVignette:   { value: 0.20 }
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uExposure;
-    uniform float uSaturation;
-    uniform float uContrast;
-    uniform float uVignette;
-    varying vec2 vUv;
-
-    vec3 acesFilm(vec3 x) {
-      const float a = 2.51;
-      const float b = 0.03;
-      const float c = 2.43;
-      const float d = 0.59;
-      const float e = 0.14;
-      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-    }
-
-    vec3 linearToSRGB(vec3 c) {
-      vec3 lo = c * 12.92;
-      vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
-      return mix(lo, hi, step(vec3(0.0031308), c));
-    }
-
-    void main() {
-      vec4 texel = texture2D(tDiffuse, vUv);
-      vec3 col = texel.rgb * (uExposure * 0.92);
-
-      // Filmic tone mapping
-      col = acesFilm(col);
-
-      // Subtle saturation boost
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(luma), col, uSaturation);
-
-      // Gentle S-curve contrast
-      col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
-
-      // Soft cinematic lens vignette
-      vec2 distVec = (vUv - 0.5) * vec2(1.15, 1.0);
-      float distSq = dot(distVec, distVec);
-      float vig = smoothstep(0.78, 0.16, distSq);
-      col *= mix(1.0 - uVignette, 1.0, vig);
-
-      // Accurate sRGB encoding for display
-      col = linearToSRGB(clamp(col, 0.0, 1.0));
-      gl_FragColor = vec4(col, texel.a);
-    }
-  `
-};
-
-/**
- * Fallback lightweight CSS vignette for scenes that don't expose their renderer
- * (e.g., BedroomScene uses main app renderer externally).
- */
-function attachCssVignette(strength = 0.26) {
-  const id = `azubi-cinematic-vig-${Math.floor(Math.random() * 1e6)}`;
-  const el = document.createElement('div');
-  el.id = id;
-  el.style.cssText = `
-    position: fixed; inset: 0; z-index: 2;
-    pointer-events: none;
-    background: radial-gradient(circle at 50% 50%,
-      rgba(0,0,0,0) 58%,
-      rgba(2,6,23,${(strength * 0.75).toFixed(2)}) 100%);
-  `;
-  document.body.appendChild(el);
-  return {
-    setWeatherMood() {},
-    dispose() {
-      el.remove();
-    }
-  };
-}
-
-/**
- * Attaches mobile-friendly Bloom + ACES + Vignette post-processing directly onto
- * an existing Three.js renderer without modifying the scene's own render loop.
- */
-export function attachCinematicPostFX(scene, renderer, { preset = 'interior' } = {}) {
-  if (!scene) return { setWeatherMood() {}, dispose() {} };
-  const cfg = PRESET_TUNING[preset] || PRESET_TUNING.interior;
-
-  // If no dedicated renderer reference was passed, provide subtle lens framing
-  if (!renderer || typeof renderer.render !== 'function' || !renderer.domElement) {
-    return attachCssVignette(cfg.vignette);
-  }
-
-  // Avoid double-hooking the same renderer
-  if (renderer.__azubiPostFXActive) {
-    return { setWeatherMood() {}, dispose() {} };
-  }
-
-  let composer = null;
-  let renderTarget = null;
-  let renderPass = null;
-  let bloomPass = null;
-  let gradePass = null;
-  let origRender = null;
-  let disposed = false;
-
-  try {
-    const dom = renderer.domElement;
-    const initW = Math.max(dom.clientWidth || window.innerWidth || 320, 64);
-    const initH = Math.max(dom.clientHeight || window.innerHeight || 240, 64);
-    const isWebGL2 = Boolean(renderer.capabilities?.isWebGL2);
-
-    // Use HalfFloatType on WebGL2 so only true HDR emissives (>0.9) bloom cleanly
-    const rtType = isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
-    renderTarget = new THREE.WebGLRenderTarget(initW, initH, {
-      type: rtType,
-      samples: 0
-    });
-
-    composer = new EffectComposer(renderer, renderTarget);
-    const cappedPR = Math.min(renderer.getPixelRatio ? renderer.getPixelRatio() : 1, 1.5);
-    composer.setPixelRatio(cappedPR);
-    composer.setSize(initW, initH);
-
-    // Dummy camera replaced dynamically on every render call
-    renderPass = new RenderPass(scene, new THREE.PerspectiveCamera());
-    composer.addPass(renderPass);
-
-    bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.floor(initW * 0.5), Math.floor(initH * 0.5)),
-      cfg.bloomStrength,
-      cfg.bloomRadius,
-      isWebGL2 ? cfg.bloomThreshold : 0.84
-    );
-    composer.addPass(bloomPass);
-
-    gradePass = new ShaderPass(CinematicGradeShader);
-    gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
-    gradePass.uniforms.uSaturation.value = cfg.saturation;
-    gradePass.uniforms.uContrast.value = cfg.contrast;
-    gradePass.uniforms.uVignette.value = cfg.vignette;
-    composer.addPass(gradePass);
-
-    origRender = renderer.render.bind(renderer);
-    let insideComposer = false;
-    let lastW = initW;
-    let lastH = initH;
-
-    renderer.__azubiPostFXActive = true;
-    renderer.render = function (targetScene, targetCamera) {
-      if (disposed || insideComposer || targetScene !== scene || !targetCamera) {
-        return origRender(targetScene, targetCamera);
-      }
-
-      try {
-        const curW = Math.max(dom.clientWidth || window.innerWidth || 320, 64);
-        const curH = Math.max(dom.clientHeight || window.innerHeight || 240, 64);
-        if (curW !== lastW || curH !== lastH) {
-          lastW = curW;
-          lastH = curH;
-          composer.setSize(curW, curH);
-        }
-
-        renderPass.scene = targetScene;
-        renderPass.camera = targetCamera;
-        gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
-
-        insideComposer = true;
-        composer.render();
-        insideComposer = false;
-      } catch {
-        insideComposer = false;
-        origRender(targetScene, targetCamera);
-      }
-    };
-  } catch {
-    // Safe fallback if GPU doesn't support float targets
-    return attachCssVignette(cfg.vignette);
-  }
-
-  return {
-    setWeatherMood({ rainy = false } = {}) {
-      if (!gradePass || !bloomPass || disposed) return;
-      gradePass.uniforms.uSaturation.value = rainy ? 0.94 : cfg.saturation;
-      gradePass.uniforms.uVignette.value = rainy ? cfg.vignette + 0.08 : cfg.vignette;
-      bloomPass.strength = rainy ? cfg.bloomStrength + 0.09 : cfg.bloomStrength;
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (origRender) {
-        renderer.render = origRender;
-      }
-      renderer.__azubiPostFXActive = false;
-      bloomPass?.dispose?.();
-      composer?.dispose?.();
-      renderTarget?.dispose?.();
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/CrosshairAimSystem.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * CrosshairAimSystem.js
- * True 3D crosshair gaze targeting (yaw + pitch ray-to-volume test)
- * + lightweight reactive reticle HUD (glowing ring + subtle aim label).
- * Zero per-frame allocations — mobile 120fps friendly.
- * ============================================================================ */
-
-const _camPos = new THREE.Vector3();
-const _camDir = new THREE.Vector3();
-
-/**
- * Picks the single best interactable target that the center crosshair ray is
- * actively aimed at in 3D space.
- *
- * Each target should define:
- *   { id, x, y, z, maxDist?, radius?, hitRadius?, minDot?, priority? }
- */
-export function pickCrosshairTarget(camera, targets) {
-  if (!camera || !Array.isArray(targets) || targets.length === 0) return null;
-
-  camera.getWorldPosition(_camPos);
-  camera.getWorldDirection(_camDir);
-
-  let best = null;
-  let bestScore = Infinity;
-
-  for (let i = 0; i < targets.length; i++) {
-    const t = targets[i];
-    if (!t) continue;
-
-    const tx = Number(t.x);
-    const ty = Number.isFinite(Number(t.y)) ? Number(t.y) : 1.1;
-    const tz = Number(t.z);
-    if (!Number.isFinite(tx) || !Number.isFinite(tz)) continue;
-
-    const dx = tx - _camPos.x;
-    const dy = ty - _camPos.y;
-    const dz = tz - _camPos.z;
-
-    const horizDist = Math.hypot(dx, dz);
-    const maxDist = Number(t.maxDist ?? t.radius ?? 2.8);
-    if (horizDist > maxDist) continue;
-
-    const dist3D = Math.hypot(dx, dy, dz);
-    const invD = dist3D > 0.0001 ? 1 / dist3D : 0;
-    const dot = dist3D > 0.0001 ? (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) * invD : 1;
-
-    // Must be clearly in front of the player's gaze
-    if (dot < 0.72) continue;
-
-    // Perpendicular distance from the center crosshair ray to the target's 3D center
-    const proj = dx * _camDir.x + dy * _camDir.y + dz * _camDir.z;
-    const perpDist = Math.sqrt(Math.max(0, dist3D * dist3D - proj * proj));
-
-    const hitRadius = Number(t.hitRadius ?? 0.78);
-    const minDot = Number(t.minDot ?? 0.9);
-
-    // Hit if tightly centered by angle OR ray passes inside the object's physical 3D volume
-    const aimed = dot >= minDot || (dot >= 0.76 && perpDist <= hitRadius);
-    if (!aimed) continue;
-
-    // Tightest angle & closest perpendicular alignment to the crosshair center wins
-    const priorityBonus = Number(t.priority) || 0;
-    const score = (1 - dot) * 4.5 + (perpDist / Math.max(0.25, hitRadius)) * 0.45 + dist3D * 0.05 - priorityBonus;
-
-    if (score < bestScore) {
-      bestScore = score;
-      best = t;
-    }
-  }
-
-  return best;
-}
-
-/**
- * Checks whether the player's camera is aimed at a single 3D point/volume.
- */
-export function isAimedAtPoint(camera, { x, y = 1.15, z, maxDist = 3.0, hitRadius = 0.85, minDot = 0.88 }) {
-  return Boolean(pickCrosshairTarget(camera, [{ id: '_pt', x, y, z, maxDist, hitRadius, minDot }]));
-}
-
-/* ---------------- Reactive Crosshair & Floating Target Label ---------------- */
-
-function injectCrosshairStyles() {
-  if (document.getElementById('azubi-aim-hud-styles')) return;
+import { settingsSystem } from './SettingsSystem.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
+import { getFridgeMeals, getPfandCount, addPfandBottles } from './LifeEconomyModule.js';
+import {
+  IHK_REQ_MONTH,
+  IHK_REQ_XP,
+  isOfficialIHKUnlocked,
+  openIHKExamModal,
+  openCrisisRescueModal,
+  openIHKCertificateModal,
+  closeIHKModals
+} from './IHKExamModule.js';
+
+function injectGtaPhoneStyles() {
+  document.getElementById('azubi-gtaphone-styles')?.remove();
   const s = document.createElement('style');
-  s.id = 'azubi-aim-hud-styles';
+  s.id = 'azubi-gtaphone-styles';
   s.textContent = `
-    .aim-reticle {
+    .gtap-shell {
       position: fixed;
-      top: 50%;
-      left: 50%;
-      width: 7px;
-      height: 7px;
-      margin: -3.5px 0 0 -3.5px;
-      border-radius: 50%;
-      background: rgba(255, 255, 255, 0.86);
-      border: 1.5px solid transparent;
-      box-shadow: 0 0 6px rgba(0, 0, 0, 0.65);
-      pointer-events: none;
-      z-index: 48;
-      transition: width 0.12s ease, height 0.12s ease, margin 0.12s ease,
-                  background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
-    }
-    .aim-reticle.locked {
-      width: 15px;
-      height: 15px;
-      margin: -7.5px 0 0 -7.5px;
-      background: rgba(56, 189, 248, 0.18);
-      border-color: var(--aim-accent, #38bdf8);
-      box-shadow: 0 0 12px var(--aim-accent, #38bdf8), inset 0 0 4px rgba(255, 255, 255, 0.45);
-    }
-    .aim-label {
-      position: fixed;
-      top: calc(50% + 17px);
-      left: 50%;
-      transform: translateX(-50%) translateY(3px);
-      padding: 4px 11px;
-      border-radius: 999px;
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid var(--aim-accent, rgba(56, 189, 248, 0.55));
+      left: 12px;
+      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+      z-index: 82;
+      width: min(312px, 42vw);
+      height: min(510px, calc(100dvh - 112px));
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(175deg, rgba(11, 18, 32, 0.96) 0%, rgba(17, 28, 51, 0.96) 100%);
+      border: 2.5px solid #334155;
+      border-radius: 26px;
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(56, 189, 248, 0.35);
+      overflow: hidden;
       color: #f8fafc;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.72rem;
-      font-weight: 800;
-      white-space: nowrap;
-      max-width: 72vw;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      pointer-events: none;
+      pointer-events: auto !important;
+      transform: translateY(20px) scale(0.96);
       opacity: 0;
-      z-index: 48;
-      backdrop-filter: blur(6px);
-      transition: opacity 0.12s ease, transform 0.12s ease;
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
     }
-    .aim-label.show {
+    .gtap-shell.open {
+      transform: translateY(0) scale(1);
       opacity: 1;
-      transform: translateX(-50%) translateY(0);
+    }
+    .gtap-shell * { box-sizing: border-box; }
+    .gtap-status {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 12px 4px;
+      background: #060b16;
+      font-size: 0.66rem;
+      font-weight: 800;
+      color: #cbd5e1;
+      direction: ltr;
+    }
+    .gtap-notch {
+      width: 48px;
+      height: 9px;
+      border-radius: 999px;
+      background: #020617;
+      border: 1px solid #1e293b;
+    }
+    .gtap-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      background: rgba(15, 23, 42, 0.92);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .gtap-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 9px 5px;
+    }
+    .gtap-dock {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 3px;
+      padding: 5px 6px 6px;
+      background: #060b16;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .gtap-tab {
+      position: relative;
+      border: none;
+      border-radius: 9px;
+      padding: 5px 2px;
+      font-size: 0.64rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1px;
+      background: transparent;
+      color: #94a3b8;
+      touch-action: manipulation;
+    }
+    .gtap-tab.active {
+      background: rgba(2, 132, 199, 0.28);
+      color: #38bdf8;
+    }
+    .gtap-homebar {
+      width: 82px;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.42);
+      margin: 0 auto 5px;
+    }
+
+    /* Compact mobile landscape mode: sits cleanly on far-left without colliding with center alerts */
+    @media (max-height: 520px) {
+      .gtap-shell {
+        left: 8px;
+        bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+        width: min(266px, 34vw);
+        height: calc(100dvh - 118px);
+        border-radius: 20px;
+      }
+      .gtap-status { padding: 4px 10px 3px; font-size: 0.62rem; }
+      .gtap-head { padding: 5px 9px; }
+      .gtap-body { padding: 7px 8px 4px; }
+      .gtap-dock { padding: 4px 5px; }
+      .gtap-tab { padding: 3px 1px; font-size: 0.6rem; }
+      .gtap-homebar { margin: 0 auto 3px; }
     }
   `;
   document.head.appendChild(s);
 }
 
-/**
- * Mounts a sleek reactive crosshair + floating aim tag into a parent container
- * (or attaches onto an existing crosshair element cleanly).
- */
-export function createCrosshairHUD({ parent = document.body, existingDot = null, zIndex = 48 } = {}) {
-  injectCrosshairStyles();
-
-  let dot = existingDot;
-  let ownsDot = false;
-  if (!dot) {
-    dot = document.createElement('div');
-    dot.className = 'aim-reticle';
-    dot.style.zIndex = String(zIndex);
-    parent.appendChild(dot);
-    ownsDot = true;
-  } else {
-    dot.classList.add('aim-reticle');
-    dot.style.zIndex = String(zIndex);
+class AudioAndPhoneSystem {
+  constructor() {
+    this._ctx = null;
+    this._sfxBus = null;
+    this._ambientGain = null;
+    this._noiseBuffer = null;
+    this._initialized = false;
+    this._unsubs = [];
+    this._unlockHandler = null;
+    this._phoneBtn = null;
+    this._badgeEl = null;
+    this._phoneShell = null;
+    this._activeTab = 'career';
   }
 
-  const label = document.createElement('div');
-  label.className = 'aim-label';
-  label.dir = 'rtl';
-  label.style.zIndex = String(zIndex);
-  parent.appendChild(label);
+  /* ---------------- volumes ---------------- */
 
-  let lastText = '';
-  let lastAccent = '';
-  let lastLocked = false;
-
-  return {
-    setTarget(text = '', accent = '#38bdf8') {
-      const locked = Boolean(text);
-      if (locked === lastLocked && text === lastText && accent === lastAccent) return;
-      lastLocked = locked;
-      lastText = text;
-      lastAccent = accent;
-
-      dot.style.setProperty('--aim-accent', accent);
-      label.style.setProperty('--aim-accent', accent);
-
-      if (locked) {
-        dot.classList.add('locked');
-        label.textContent = text;
-        label.classList.add('show');
-      } else {
-        dot.classList.remove('locked');
-        label.classList.remove('show');
-      }
-    },
-    setVisible(v) {
-      const disp = v ? '' : 'none';
-      dot.style.display = disp;
-      label.style.display = disp;
-    },
-    destroy() {
-      label.remove();
-      if (ownsDot) dot.remove();
-      else dot.classList.remove('aim-reticle', 'locked');
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/DailyEventsSystem.js ===
-==========================================
-/* ============================================================================
- * DailyEventsSystem.js
- * Dynamic, context-aware German life & IT Ausbildung events engine.
- * Zero circular imports — receives current state snapshot and returns events.
- * ============================================================================ */
-
-const EVENT_POOL = [
-  /* -------------------- 1. Health & Survival (Contextual) -------------------- */
-  {
-    id: 'krankmeldung',
-    priority: 100,
-    condition: ({ sched, needs }) =>
-      !sched.isWeekend && ((needs.energy ?? 80) <= 45 || (needs.stress ?? 15) >= 65),
-    build: ({ sched }) => ({
-      from: '🏥 نصيحة صحية (Krankmeldung)',
-      text: `طاقتك منخفضة أو توترك عالي صباح ${sched.dayNameAr}. بألمانيا فيك تروح للطبيب (Hausarzt) وتبعت إجازة مرضية رسمية (AU) للشركة وترتاح اليوم بدون خسارة ثقة.`,
-      choices: [
-        {
-          label: '🏥 إجازة مرضية رسمية اليوم (إعفاء دوام · +35 طاقة · -22 توتر)',
-          excuseToday: true,
-          energy: 35,
-          stress: -22,
-          mood: 10,
-          advanceMins: 45,
-          resultText: '🏥 تم إرسال الـ AU للشركة — يومك معفى رسمياً، ارتح واستعد طاقتك!'
-        },
-        {
-          label: '💪 رح أتحمّل وأداوم اليوم (+4 ثقة · -8 طاقة)',
-          trust: 4,
-          energy: -8,
-          stress: 5,
-          resultText: '💪 عزيمة قوية! Herr Schneider لاحظ التزامك (+4 ثقة).'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 2. Haus Nr. 14 & Nachbarn -------------------- */
-  {
-    id: 'dhl_neighbor_parcel',
-    priority: 10,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '📦 الجارة Frau Müller (3. OG)',
-      text: 'مرحباً يا جار! عامل DHL وصل وطردي ثقيل وأنا بالشغل — ممكن تستلمه عندك لالمسا؟',
-      choices: [
-        {
-          label: '📦 أكيد، بستلمه بكل سرور (+10 مزاج · +15 شبع هدية كيك)',
-          mood: 10,
-          hunger: 15,
-          stress: -4,
-          resultText: '🍰 استلمت الطرد وFrau Müller جابتلك قطعة كيك ألماني شكراً لك!'
-        },
-        {
-          label: '🚪 آسف، طالع مستعجل هلق (-3 مزاج)',
-          mood: -3,
-          resultText: '📦 الجارة رح تضطر تجيب الطرد بكرا من Paketshop.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'kehrwoche_stairs',
-    priority: 15,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '🧹 لوحة العمارة (Kehrwoche)',
-      text: 'دور شقة رقم 14 هالأسبوع بتنظيف بيت الدرج (Treppenhaus putzen)! شو بتعمل؟',
-      choices: [
-        {
-          label: '🧹 بنضّفه بنفسي (-14 طاقة · 40 د · +8 مزاج · +3 ثقة)',
-          energy: -14,
-          hygiene: -6,
-          mood: 8,
-          trust: 3,
-          advanceMins: 40,
-          resultText: '✨ بيت الدرج صار يلمع! الجيران وصاحب البيت مبسوطين منك.'
-        },
-        {
-          label: '💶 أدفع لجار يعملها عني (-12 € · بدون تعب)',
-          money: -12,
-          mood: 2,
-          resultText: '🧹 اتفقت مع جارك وخلصت موضوع الـ Kehrwoche بهدوء (-12 €).'
-        },
-        {
-          label: '🙈 بتجاهل الورقة (مخالفة من صاحب البيت -20 € · -8 مزاج)',
-          money: -20,
-          allowDebt: true,
-          mood: -8,
-          stress: 8,
-          resultText: '⚠️ صاحب البيت حطّ غرامة خدمة تنظيف (-20 €) على الشقة!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'muelltrennung_notice',
-    priority: 8,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '♻️ إدارة العمارة (Mülltrennung)',
-      text: 'تنبيه جديد على الـ Schwarzes Brett: البلدية شدّدت على فرز البلاستيك (Gelber Sack) والورق (Altpapier) قبل الثلاثاء.',
-      choices: [
-        {
-          label: '♻️ أفرز نفايات الشقة صح (-6 طاقة · +10 XP · +6 مزاج)',
-          energy: -6,
-          xp: 10,
-          mood: 6,
-          hygiene: 5,
-          resultText: '♻️ فرزت الكل صح — اندماج ألماني 100%!'
-        },
-        {
-          label: '⏳ بأجّلها لبعدين (-4 مزاج · +4 توتر)',
-          mood: -4,
-          stress: 4,
-          resultText: '♻️ أجّلت الفرز بس الورقة لسا عالباب.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'heizung_check',
-    priority: 7,
-    condition: ({ day }) => day >= 5,
-    build: () => ({
-      from: '🔧 فني التدفئة (Heizungsablesung)',
-      text: 'موعد فحص عدّاد التدفئة السنوي بالشقة — الفني محتاج 20 دقيقة بس.',
-      choices: [
-        {
-          label: '🔑 أستقبله وأرتّب الأمور (20 د · +28 € توفير تدفئة)',
-          money: 28,
-          advanceMins: 20,
-          mood: 7,
-          resultText: '🔥 استهلاكك للتدفئة كان اقتصادي ورجعلك فرق (+28 €)!'
-        },
-        {
-          label: '📅 أطلب موعد تاني برسوم بسيطة (-10 €)',
-          money: -10,
-          stress: 3,
-          resultText: '📅 تم تأجيل فحص العداد مقابل رسوم موعد بديل (-10 €).'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 3. TechNova IT & Berufsschule -------------------- */
-  {
-    id: 'overtime_migration',
-    priority: 22,
-    condition: ({ sched, day }) => sched.type === 'work' && day >= 2,
-    build: () => ({
-      from: '🏢 Herr Schneider (TechNova IT)',
-      text: 'عندنا نقل قاعدة بيانات عاجل لعميل كبير اليوم — تقدر تشتغل ساعتين إضافيتين (Überstunden) بمكافأة فورية؟',
-      choices: [
-        {
-          label: '⚡ موافق! (+55 € · +24 XP · +7 ثقة · -22 طاقة · +10 توتر)',
-          money: 55,
-          xp: 24,
-          trust: 7,
-          energy: -22,
-          stress: 10,
-          advanceMins: 60,
-          resultText: '🔥 نقلت القاعدة بدون ولا خطأ! المدير مبسوط وحوّل المكافأة (+55 €).'
-        },
-        {
-          label: '🕒 آسف، عندي دراسة ألماني المساء (+5 تركيز · -2 ثقة)',
-          focus: 5,
-          trust: -2,
-          mood: 3,
-          resultText: '📚 حافظت على وقت دراستك وتوازن يومك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'team_lunch_doener',
-    priority: 12,
-    condition: ({ sched }) => !sched.isWeekend,
-    build: () => ({
-      from: '🥙 Lukas & فريق TechNova',
-      text: 'الشباب طالعين استراحة غداء على محل الدونر الجديد — بتيجي معنا؟',
-      choices: [
-        {
-          label: '🥙 أكيد! (-9 € · +32 شبع · +12 مزاج · +4 ثقة فريق)',
-          money: -9,
-          hunger: 32,
-          mood: 12,
-          stress: -8,
-          trust: 4,
-          resultText: '🥙 أحلى غداء مع الفريق وتعرّفت عليهم أكتر!'
-        },
-        {
-          label: '🥪 بوفر المصاري وبآكل أكل البيت (+4 تركيز)',
-          focus: 4,
-          mood: 1,
-          resultText: '💶 وفّرت 9 € لهدفك الشهري.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'weekend_hotfix',
-    priority: 25,
-    condition: ({ sched, career }) => sched.isWeekend && (career.trust ?? 60) >= 55,
-    build: () => ({
-      from: '🚨 طوارئ TechNova (Wochenende)',
-      text: 'سيرفر عميل وقف بالعطلة! تقدر تعمل إصلاح سريع (Remote Hotfix) من البيت مقابل مكافأة عطلة؟',
-      choices: [
-        {
-          label: '💻 أدخل SSH وأصلّحه (+65 € · +30 XP · +8 ثقة · -18 طاقة)',
-          money: 65,
-          xp: 30,
-          trust: 8,
-          energy: -18,
-          stress: 9,
-          advanceMins: 50,
-          resultText: '🚀 أنقذت السيرفر خلال نص ساعة — مكافأة العطلة (+65 €) نزلت بحسابك!'
-        },
-        {
-          label: '🌿 العطلة للراحة (Feierabend ist heilig) (+10 مزاج · -8 توتر)',
-          mood: 10,
-          stress: -8,
-          resultText: '🌿 بألمانيا حقك بالراحة بالعطلة محفوظ — المدير تفهّم!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'berufsschule_study_group',
-    priority: 16,
-    condition: ({ sched }) => sched.type === 'school' || sched.isWeekend,
-    build: () => ({
-      from: '📚 Mia & Youssef (Berufsschule)',
-      text: 'عملنا جلسة مراجعة شبكات وC++ قبل الاختبار القادم (Klassenarbeit)، بتفوت معنا؟',
-      choices: [
-        {
-          label: '💻 يلا نراجع سوا (+28 XP · +12 تركيز · -12 طاقة · 45 د)',
-          xp: 28,
-          focus: 12,
-          energy: -12,
-          mood: 6,
-          advanceMins: 45,
-          resultText: '📘 راجعتوا الـ Subnetting والمؤشرات وصرت جاهز للاختبار (+28 XP)!'
-        },
-        {
-          label: '☕ براجع لحالي بعدين (+5 طاقة)',
-          energy: 5,
-          resultText: '☕ أخدت نفس وقررت تراجع على مهلك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'github_open_source',
-    priority: 11,
-    condition: ({ hasUpgrade }) => hasUpgrade('dual_monitor') || hasUpgrade('thinkpad'),
-    build: () => ({
-      from: '🐙 GitHub Notification',
-      text: 'مطور ألماني شاف كودك وعرض عليك تصلّح Bug صغير بمكتبة مفتوحة المصدر مقابل رعاية (Sponsor)!',
-      choices: [
-        {
-          label: '⚡ أصلّح الـ Bug وأرفع PR (+45 € · +32 XP · -14 طاقة)',
-          money: 45,
-          xp: 32,
-          energy: -14,
-          mood: 10,
-          advanceMins: 45,
-          resultText: '🎉 الـ Pull Request انقبل ونزلك دعم (+45 € · +32 XP)!'
-        },
-        {
-          label: '⏳ ما في وقت هالأسبوع',
-          mood: 0,
-          resultText: '📌 حفظت المشروع للمستقبل.'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 4. German Bureaucracy & Money -------------------- */
-  {
-    id: 'rundfunkbeitrag_gez',
-    priority: 24,
-    condition: ({ day }) => day >= 4 && day % 5 === 0,
-    build: () => ({
-      from: '🏛️ Rundfunkbeitrag (ARD/ZDF)',
-      text: 'وصلت الرسالة الألمانية الشهيرة بالبريد! مساهمة البث (GEZ) بقيمة 18,36 € للشقة.',
-      choices: [
-        {
-          label: '🤝 أقسمها مع شركاء السكن (WG) (-9 € · +5 مزاج)',
-          money: -9,
-          mood: 5,
-          resultText: '✅ دفعت نصيبك فقط (-9 €) وسجّلت رقم الـ Beitragsnummer!'
-        },
-        {
-          label: '💶 أدفعها كاملة فوراً (-18,36 €)',
-          money: -18.36,
-          stress: -3,
-          resultText: '✅ تم تسديد الـ Rundfunkbeitrag بدون أي وجع راس.'
-        },
-        {
-          label: '📥 أؤجلها مع فواتير الشهر (+18,36 € متأخرات)',
-          addOverdue: 18.36,
-          stress: 6,
-          resultText: '⚠️ أضيفت 18,36 € لقسم الفواتير المتأخرة بالميزانية.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'edeka_weekly_deal',
-    priority: 18,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '🛒 عروض EDEKA الأسبوعية',
-      text: 'تخفيض 40% اليوم على سلة طبخ أسبوعية + قنينتين عصير بـ Pfand بسعر 13 € فقط!',
-      choices: [
-        {
-          label: '🛒 اشتري سلة التوفير (-13 € · +3 وجبات بالثلاجة · +2 قنينة Pfand)',
-          money: -13,
-          addMeals: 3,
-          addPfand: 2,
-          mood: 7,
-          resultText: '🧊 ثلاجتك اتعبّت (+3 وجبات بيتية) ومعك +2 قنينة للـ Pfand!'
-        },
-        {
-          label: '❌ ما بحتاج مشتريات هلق',
-          mood: 0,
-          resultText: '🛒 تخطّيت عرض اليوم.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'bus42_delay',
-    priority: 12,
-    condition: ({ sched }) => !sched.isWeekend,
-    build: () => ({
-      from: '🚌 تطبيق المواصلات (VVS / Bus 42)',
-      text: 'تنبيه: خط الباص 42 متأخر 12 دقيقة بسبب أعمال صيانة بوسط المدينة!',
-      choices: [
-        {
-          label: '🥨 أستغل الوقت بفطور سريع بـ Bäckerei (-3,50 € · +18 شبع · +10 طاقة)',
-          money: -3.5,
-          hunger: 18,
-          energy: 10,
-          mood: 7,
-          resultText: '🥨 قهوة وبريتزل سخن خففوا عليك ضغط التأخير!'
-        },
-        {
-          label: '🎧 أسمع بودكاست ألماني أثناء الانتظار (+12 XP · +5 تركيز)',
-          xp: 12,
-          focus: 5,
-          mood: 4,
-          resultText: '🇩🇪 استغليت وقت الانتظار وحسّنت ألمانيتك (+12 XP)!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'strom_refund',
-    priority: 10,
-    condition: ({ day }) => day >= 6,
-    build: () => ({
-      from: '⚡ شركة الكهرباء (Stadtwerke)',
-      text: 'خبر حلو! مراجعة عدادك أظهرت توفير ممتاز بالكهرباء وإلك رصيد مسترد (Guthaben).',
-      choices: [
-        {
-          label: '💶 تحويل المبلغ لحسابي (+34 € · +10 مزاج)',
-          money: 34,
-          mood: 10,
-          stress: -6,
-          resultText: '🎉 نزل +34 € بحسابك البنكي!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'flohmarkt_book',
-    priority: 9,
-    condition: ({ sched }) => sched.isWeekend,
-    build: () => ({
-      from: '📚 سوق المستعمل (Flohmarkt)',
-      text: 'لقيت كتاب تحضير لامتحان IHK Fachinformatiker بحالة ممتازة بـ 14 € بس!',
-      choices: [
-        {
-          label: '📘 أشتريه فوراً (-14 € · +30 XP · +10 تركيز)',
-          money: -14,
-          xp: 30,
-          focus: 10,
-          mood: 8,
-          resultText: '📘 صفقة ممتازة! رح يفيدك كتير بامتحان الـ IHK (+30 XP).'
-        },
-        {
-          label: '🚶 بتفرّج بس وبكمّل مشي (+6 مزاج)',
-          mood: 6,
-          stress: -5,
-          resultText: '☀️ جولة حلوة بالسوق بدون مصاريف.'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 5. Family & Social -------------------- */
-  {
-    id: 'mama_video_call',
-    priority: 13,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '❤️ Mama (مكالمة فيديو)',
-      text: 'يا روحي صارلك يومين ما اتصلت! طمّني عنك وعن شغلك وأكلك بألمانيا.',
-      choices: [
-        {
-          label: '📞 نحكي نص ساعة رواق (30 د · +18 مزاج · -15 توتر)',
-          mood: 18,
-          stress: -15,
-          advanceMins: 30,
-          resultText: '❤️ مكالمة الأهل رجّعتلك روحك ومعنوياتك فوق!'
-        },
-        {
-          label: '🎁 أبعتلها حوالة هدية صغيرة (-30 € · +24 مزاج · -18 توتر)',
-          money: -30,
-          mood: 24,
-          stress: -18,
-          resultText: '❤️ فرحت أمك كتير ودعتلك بالتوفيق بألمانيا!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'wg_cooking_night',
-    priority: 11,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '🍝 زملاء السكن (WG-Küche)',
-      text: 'عم نعمل طبخة معكرونة وسلطة جماعية بالمطبخ — تشاركنا بالتكلفة ونأكل سوا؟',
-      choices: [
-        {
-          label: '🍝 أكيد! (-7 € · +35 شبع · +14 مزاج · -10 توتر)',
-          money: -7,
-          hunger: 35,
-          mood: 14,
-          stress: -10,
-          addPfand: 1,
-          resultText: '🍝 سهرة طبخ وضحك مع زملاء الـ WG (+قنينة Pfand)!'
-        },
-        {
-          label: '💻 عندي شغل عاللابتوب اليوم (+8 تركيز)',
-          focus: 8,
-          resultText: '💻 استغليت المساء بهدوء بغرفتك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'rain_umbrella',
-    priority: 9,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '🌧️ نشرة الطقس (Wetterwarnung)',
-      text: 'الجو الألماني قلب فجأة ومطر قوي نازل اليوم! ما معك شمسية بالشنطة.',
-      choices: [
-        {
-          label: '☂️ أشتري شمسية جيب من المحطة (-9 € · +5 مزاج)',
-          money: -9,
-          mood: 5,
-          hygiene: 4,
-          resultText: '☂️ شمسية خفيفة أنقذتك من المطر!'
-        },
-        {
-          label: '🏃 أركض تحت المطر (-8 طاقة · -6 نظافة · +4 مزاج مغامرة)',
-          energy: -8,
-          hygiene: -6,
-          mood: 4,
-          resultText: '🌧️ وصلت مبلول شوي بس وفّرت 9 €!'
-        }
-      ]
-    })
+  _norm(v) {
+    if (typeof v !== 'number' || Number.isNaN(v)) return undefined;
+    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
   }
-];
 
-class DailyEventsSystem {
-  /**
-   * Generates 1–2 fresh, non-repeating contextual events for a newly started day.
-   * Mutates career.seenEvents to prevent repeating recent events.
-   */
-  generateForDay({ day, sched, state, career, hasUpgrade }) {
-    const needs = state?.player?.needs || {};
-    const money = Number(state?.player?.money) || 0;
-    const seen = Array.isArray(career.seenEvents) ? career.seenEvents : (career.seenEvents = []);
+  _getVolumes() {
+    const a = gameState.state?.settings || {};
+    const b = settingsSystem?.settings || {};
+    const s = { ...a, ...b };
 
-    const ctx = { day, sched, state, career, needs, money, hasUpgrade };
-    const results = [];
+    const master = this._norm(s.masterVolume ?? s.master ?? s.volumeMaster ?? s.volume) ?? 0.8;
+    const sfx = this._norm(s.sfxVolume ?? s.sfx ?? s.volumeSfx) ?? 0.8;
+    const music = this._norm(s.musicVolume ?? s.music ?? s.volumeMusic) ?? 0.5;
+    const muted = Boolean(s.muted);
 
-    // 1. Always check high-priority contextual health event (Krankmeldung)
-    const krank = EVENT_POOL.find((e) => e.id === 'krankmeldung');
-    if (krank && krank.condition(ctx) && !seen.slice(-2).includes('krankmeldung')) {
-      results.push({ eventId: krank.id, ...krank.build(ctx) });
-      seen.push(krank.id);
+    return {
+      sfx: muted ? 0 : master * sfx,
+      music: muted ? 0 : master * music
+    };
+  }
+
+  /* ---------------- audio context ---------------- */
+
+  _ensureContext() {
+    if (this._initialized) return this._ctx;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    try {
+      this._ctx = new AudioCtx();
+    } catch {
+      return null;
     }
+    const ctx = this._ctx;
 
-    // 2. Pick 1 fresh general German life / career event avoiding recent 6 events
-    const recent = new Set(seen.slice(-6));
-    let candidates = EVENT_POOL.filter(
-      (e) => e.id !== 'krankmeldung' && !recent.has(e.id) && e.condition(ctx)
+    this._sfxBus = ctx.createGain();
+    this._sfxBus.gain.value = 1;
+    this._sfxBus.connect(ctx.destination);
+
+    this._ambientGain = ctx.createGain();
+    this._ambientGain.gain.value = 0;
+    this._ambientGain.connect(ctx.destination);
+
+    const len = Math.floor(ctx.sampleRate * 2);
+    this._noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = this._noiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+
+    this._initialized = true;
+    this._startAmbient();
+    return ctx;
+  }
+
+  _resume() {
+    const ctx = this._ensureContext();
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx;
+  }
+
+  _startAmbient() {
+    const ctx = this._ctx;
+    if (!ctx) return;
+
+    const street = ctx.createBufferSource();
+    street.buffer = this._noiseBuffer;
+    street.loop = true;
+    const streetFilter = ctx.createBiquadFilter();
+    streetFilter.type = 'lowpass';
+    streetFilter.frequency.value = 520;
+    const streetGain = ctx.createGain();
+    streetGain.gain.value = 0.5;
+    street.connect(streetFilter);
+    streetFilter.connect(streetGain);
+    streetGain.connect(this._ambientGain);
+    street.start();
+
+    const hum = ctx.createOscillator();
+    hum.type = 'sawtooth';
+    hum.frequency.value = 120;
+    const humFilter = ctx.createBiquadFilter();
+    humFilter.type = 'lowpass';
+    humFilter.frequency.value = 260;
+    const humGain = ctx.createGain();
+    humGain.gain.value = 0.12;
+    hum.connect(humFilter);
+    humFilter.connect(humGain);
+    humGain.connect(this._ambientGain);
+    hum.start();
+
+    this.syncVolumes();
+  }
+
+  syncVolumes() {
+    if (!this._ctx || !this._ambientGain) return;
+    const { music } = this._getVolumes();
+    this._ambientGain.gain.setTargetAtTime(music * 0.16, this._ctx.currentTime, 0.15);
+  }
+
+  /* ---------------- sound helpers ---------------- */
+
+  _noise(ctx, { when = 0, dur = 0.1, type = 'bandpass', freq = 800, q = 1, gain = 0.3, attack = 0.005, freqEnd = null }) {
+    const t0 = ctx.currentTime + when;
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.setValueAtTime(freq, t0);
+    if (freqEnd) filter.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
+    filter.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this._sfxBus);
+    src.start(t0, Math.random() * 1.5);
+    src.stop(t0 + dur + 0.05);
+  }
+
+  _tone(ctx, { when = 0, dur = 0.1, freq = 880, freqEnd = null, type = 'sine', gain = 0.2 }) {
+    const t0 = ctx.currentTime + when;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.0002, gain), t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(this._sfxBus);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  playTone(type = 'click') {
+    const { sfx } = this._getVolumes();
+    if (sfx <= 0) return;
+    const ctx = this._resume();
+    if (!ctx || !this._noiseBuffer) return;
+
+    const v = Math.min(1, sfx);
+
+    switch (type) {
+      case 'step':
+        this._noise(ctx, { dur: 0.09, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.55 * v, attack: 0.004 });
+        this._noise(ctx, { dur: 0.05, freq: 1400, q: 1.2, gain: 0.12 * v, attack: 0.002 });
+        break;
+      case 'typing':
+        for (let i = 0; i < 14; i++) {
+          this._noise(ctx, {
+            when: i * 0.07 + Math.random() * 0.04,
+            dur: 0.03,
+            freq: 2200 + Math.random() * 900,
+            q: 2,
+            gain: 0.22 * v,
+            attack: 0.002
+          });
+        }
+        break;
+      case 'shower':
+        this._noise(ctx, { dur: 1.4, type: 'bandpass', freq: 2200, q: 0.5, gain: 0.35 * v, attack: 0.15 });
+        break;
+      case 'flush':
+        this._noise(ctx, { dur: 1.8, type: 'lowpass', freq: 1800, freqEnd: 300, q: 0.7, gain: 0.5 * v, attack: 0.2 });
+        break;
+      case 'fridge':
+        this._noise(ctx, { dur: 0.12, type: 'lowpass', freq: 500, q: 0.8, gain: 0.6 * v, attack: 0.003 });
+        this._noise(ctx, { when: 0.1, dur: 0.05, type: 'highpass', freq: 3000, q: 1, gain: 0.15 * v, attack: 0.002 });
+        break;
+      case 'fridgeOpen':
+        // Soft rubber gasket suction release + gentle air sigh
+        this._noise(ctx, { dur: 0.11, type: 'bandpass', freq: 620, freqEnd: 1180, q: 1.4, gain: 0.34 * v, attack: 0.008 });
+        this._tone(ctx, { when: 0.015, dur: 0.09, freq: 165, freqEnd: 240, type: 'sine', gain: 0.09 * v });
+        break;
+      case 'fridgeClose':
+        // Soft muffled pneumatic thud as the rubber seal compresses
+        this._tone(ctx, { when: 0, dur: 0.14, freq: 135, freqEnd: 52, type: 'sine', gain: 0.24 * v });
+        this._noise(ctx, { dur: 0.09, type: 'lowpass', freq: 420, q: 0.9, gain: 0.42 * v, attack: 0.004 });
+        break;
+      case 'door':
+        this._noise(ctx, { dur: 0.18, type: 'lowpass', freq: 700, q: 0.8, gain: 0.7 * v, attack: 0.004 });
+        this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
+        break;
+      case 'cash':
+        this._tone(ctx, { when: 0, dur: 0.09, freq: 784, type: 'triangle', gain: 0.22 * v });
+        this._tone(ctx, { when: 0.08, dur: 0.14, freq: 1046, type: 'triangle', gain: 0.22 * v });
+        break;
+      default:
+        this._tone(ctx, { dur: 0.09, freq: 880, freqEnd: 760, type: 'sine', gain: 0.22 * v });
+        break;
+    }
+  }
+
+  /* ---------------- mount / unmount ---------------- */
+
+  mount() {
+    this.unmount();
+    ausbildungSystem.ensure();
+    this._mountButton();
+
+    this._unlockHandler = () => this._resume();
+    ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
+      window.addEventListener(ev, this._unlockHandler, { passive: true })
     );
 
-    if (candidates.length === 0) {
-      // Fallback if player played many days: allow older events
-      candidates = EVENT_POOL.filter((e) => e.id !== 'krankmeldung' && e.condition(ctx));
-    }
-
-    if (candidates.length > 0) {
-      // Weighted pick using priority + subtle randomness
-      const totalW = candidates.reduce((acc, e) => acc + (e.priority || 10), 0);
-      let roll = Math.random() * totalW;
-      let picked = candidates[0];
-      for (const c of candidates) {
-        roll -= c.priority || 10;
-        if (roll <= 0) {
-          picked = c;
-          break;
+    let lastStepAt = 0;
+    this._unsubs.push(
+      eventBus.on('input:move', ({ x, y }) => {
+        if (Math.hypot(x || 0, y || 0) > 0.25) {
+          const now = performance.now();
+          if (now - lastStepAt > 420) {
+            lastStepAt = now;
+            this.playTone('step');
+          }
         }
+      }),
+      eventBus.on('laptop:open', () => this.playTone('typing')),
+      eventBus.on('interaction:trigger', (t) => {
+        if (!t) return;
+        if (t.id === 'laptop' || t.id === 'fridge') return;
+        const map = { shower: 'shower', sink: 'shower', toilet: 'flush', door: 'door' };
+        this.playTone(map[t.id] || 'click');
+      }),
+      eventBus.on('settings:changed', () => this.syncVolumes()),
+      eventBus.on('phone:badge', () => this._updateBadge()),
+      eventBus.on('hud:refresh', () => {
+        this._updateBadge();
+        if (this._phoneShell) this._renderPhone();
+      })
+    );
+
+    this._updateBadge();
+    this._resume();
+  }
+
+  _mountButton() {
+    const btn = document.createElement('button');
+    btn.id = 'azubi-phone-btn';
+    btn.style.cssText = `
+      position: fixed;
+      top: 72px;
+      left: 14px;
+      z-index: 42;
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      background: rgba(15, 23, 42, 0.88);
+      color: #f8fafc;
+      font-weight: 700;
+      font-size: 0.78rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      backdrop-filter: blur(8px);
+    `;
+    btn.innerHTML = `
+      <span>📱 الهاتف</span>
+      <span id="azubi-phone-badge" style="
+        display: none; min-width: 18px; height: 18px; padding: 0 5px;
+        border-radius: 999px; background: #ef4444; color: #fff;
+        font-size: 0.68rem; font-weight: 800; align-items: center; justify-content: center;
+      ">0</span>
+    `;
+    btn.addEventListener('click', () => {
+      this.playTone('click');
+      if (this._phoneShell) this.closeModal();
+      else this.openModal();
+    });
+    document.body.appendChild(btn);
+    this._phoneBtn = btn;
+    this._badgeEl = btn.querySelector('#azubi-phone-badge');
+  }
+
+  _updateBadge() {
+    if (!this._badgeEl) return;
+    const career = ausbildungSystem.ensure();
+    const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
+    const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
+    const count = ausbildungSystem.getUnreadCount() + crisisUrgent + ihkReady;
+    if (count > 0) {
+      this._badgeEl.textContent = crisisUrgent ? '!' : String(count);
+      this._badgeEl.style.display = 'inline-flex';
+    } else {
+      this._badgeEl.style.display = 'none';
+    }
+  }
+
+  /* ---------------- GTA V Corner Floating Smartphone ---------------- */
+
+  openModal(tab = null) {
+    if (tab) this._activeTab = tab;
+    if (this._phoneShell) {
+      this._renderPhone();
+      return;
+    }
+
+    injectGtaPhoneStyles();
+    const shell = document.createElement('div');
+    shell.className = 'gtap-shell';
+    shell.id = 'azubi-gta-phone';
+    shell.dir = 'rtl';
+    shell.addEventListener('pointerdown', (e) => e.stopPropagation());
+    shell.addEventListener('pointermove', (e) => e.stopPropagation());
+
+    document.body.appendChild(shell);
+    this._phoneShell = shell;
+    this._renderPhone();
+    requestAnimationFrame(() => shell.classList.add('open'));
+  }
+
+  _renderPhone() {
+    if (!this._phoneShell) return;
+
+    const career = ausbildungSystem.ensure();
+    const sched = ausbildungSystem.getTodaySchedule();
+    const rank = ausbildungSystem.getRankInfo();
+    const bills = ausbildungSystem.getMonthlyBillSummary();
+    const money = Number(gameState.state.player?.money ?? 850);
+    const moneyStr = money.toFixed(2).replace('.00', '');
+    const unreadMsgs = career.messages.filter((m) => !m.answered).length;
+    const reportDone = ausbildungSystem.isBerichtsheftDoneThisWeek();
+    const inCrisis = (career.warnings || 0) >= 3;
+    const ihkUnlocked = isOfficialIHKUnlocked();
+
+    const tabs = [
+      { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
+      { id: 'budget', icon: '💶', label: 'الميزانية', dot: bills.overdueBills > 0 },
+      { id: 'shop', icon: '🛒', label: 'التطويرات', dot: false },
+      { id: 'messages', icon: '📩', label: unreadMsgs ? `رسائل (${unreadMsgs})` : 'الرسائل', dot: unreadMsgs > 0 }
+    ];
+
+    let bodyHtml = '';
+
+    if (this._activeTab === 'career') {
+      const trustColor = rank.trust >= 65 ? '#4ade80' : rank.trust >= 40 ? '#fbbf24' : '#f87171';
+      const weekNum = ausbildungSystem.getCurrentWeek();
+      const canFreelanceNow = ausbildungSystem.hasUpgrade('thinkpad') || sched.isWeekend;
+      const doneFreelanceToday = career.lastFreelanceDay === sched.day;
+
+      const crisisHtml = inCrisis
+        ? `
+          <div style="background:rgba(127,29,29,0.5); border:1.5px solid #ef4444; border-radius:10px; padding:8px; margin-bottom:7px;">
+            <div style="font-weight:900; color:#fecaca; font-size:0.76rem; margin-bottom:4px;">🚨 Abmahnung 3/3 — عقدك بخطر!</div>
+            <button data-act="crisisRescue" style="width:100%; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.74rem;">
+              ⚡ دخول جلسة الإنقاذ الآن
+            </button>
+          </div>
+        `
+        : '';
+
+      let ihkHtml = '';
+      if (career.ihkPassed) {
+        ihkHtml = `
+          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.71rem;">
+              <strong style="color:#fde68a;">🏆 خريج IHK (${career.ihkGrade || '1,7'})</strong><br>
+              <span style="color:#bbf7d0;">راتب: ${rank.monthlySalary} €/شهر</span>
+            </div>
+            <button data-act="viewCert" style="padding:5px 8px; border-radius:7px; border:none; cursor:pointer; background:#eab308; color:#1e293b; font-weight:800; font-size:0.7rem;">📜 الشهادة</button>
+          </div>
+        `;
+      } else if (ihkUnlocked) {
+        ihkHtml = `
+          <button data-act="ihkOfficial" style="width:100%; margin-bottom:7px; padding:8px; border-radius:9px; border:none; cursor:pointer; background:linear-gradient(135deg,#facc15,#eab308); color:#1e293b; font-weight:900; font-size:0.75rem;">
+            🏆 بدء امتحان IHK الرسمي (2400 €/شهر)
+          </button>
+        `;
+      } else {
+        const mPct = Math.min(100, Math.round((rank.monthCount / IHK_REQ_MONTH) * 100));
+        const xPct = Math.min(100, Math.round((rank.xp / IHK_REQ_XP) * 100));
+        ihkHtml = `
+          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; margin-bottom:7px;">
+            <div style="display:flex; justify-content:space-between; font-size:0.69rem; margin-bottom:4px;">
+              <strong style="color:#fde68a;">🎓 هدف IHK</strong>
+              <span style="color:#94a3b8;">شهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:6px;">
+              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${mPct}%; height:100%; background:#38bdf8;"></div></div>
+              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${xPct}%; height:100%; background:#4ade80;"></div></div>
+            </div>
+            <button data-act="ihkPractice" style="width:100%; padding:6px; border-radius:7px; border:1px solid rgba(250,204,21,0.4); background:rgba(250,204,21,0.12); color:#fde68a; font-weight:800; font-size:0.7rem; cursor:pointer;">
+              🧪 امتحان IHK التجريبي (+20 XP)
+            </button>
+          </div>
+        `;
       }
-      results.push({ eventId: picked.id, ...picked.build(ctx) });
-      seen.push(picked.id);
+
+      bodyHtml = `
+        ${crisisHtml}
+        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.26); border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="font-size:0.66rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
+          <div style="font-weight:800; font-size:0.79rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
+        </div>
+
+        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.75rem;">
+            <strong>${rank.titleAr}</strong>
+            <span style="color:#4ade80; font-weight:800;">${rank.monthlySalary} €</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:0.68rem; color:#cbd5e1; margin-bottom:3px;">
+            <span>ثقة TechNova IT</span><strong style="color:${trustColor};">${rank.trust}%</strong>
+          </div>
+          <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:7px;">
+            <div style="width:${rank.trust}%; height:100%; background:${trustColor};"></div>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px; text-align:center;">
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:#38bdf8; font-weight:800; font-size:0.76rem;">${rank.xp}</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">XP</div>
+            </div>
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.76rem;">${rank.warnings}/3</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">إنذارات</div>
+            </div>
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:#fbbf24; font-weight:800; font-size:0.76rem;">${career.totalShifts}</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">أيام</div>
+            </div>
+          </div>
+        </div>
+
+        ${ihkHtml}
+
+        <div style="display:flex; flex-direction:column; gap:5px;">
+          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.72rem;">
+            ${reportDone ? '✅ تم تسليم Berichtsheft للأسبوع' : '📝 تسليم Berichtsheft (+6 ثقة · +18 XP)'}
+          </button>
+          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.71rem;">
+            ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
+          </button>
+        </div>
+      `;
+    } else if (this._activeTab === 'budget') {
+      const meals = getFridgeMeals();
+      const pfandCount = getPfandCount();
+      const pfandVal = (pfandCount * 0.25).toFixed(2).replace('.', ',');
+
+      const txHtml = (career.transactions || [])
+        .map((tx) => {
+          const pos = tx.amount >= 0;
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 6px; background:#0f172a; border-radius:6px; font-size:0.69rem; gap:6px;">
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><span style="color:#64748b;">[ي${tx.day}]</span> ${tx.title}</span>
+              <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr; white-space:nowrap;">${pos ? '+' : ''}${tx.amount} €</strong>
+            </div>
+          `;
+        })
+        .join('');
+
+      bodyHtml = `
+        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(74,222,128,0.3); border-radius:10px; padding:9px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <div>
+              <div style="font-size:0.65rem; color:#94a3b8;">الرصيد الحالي</div>
+              <div style="font-size:1.12rem; font-weight:900; color:#4ade80;">${moneyStr} €</div>
+            </div>
+            <div style="text-align:left;">
+              <div style="font-size:0.64rem; color:#94a3b8;">الراتب بعد</div>
+              <div style="font-size:0.82rem; font-weight:800; color:#fbbf24;">${bills.daysUntilPayday} يوم</div>
+            </div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:7px; font-size:0.68rem;">
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">الراتب: <strong style="color:#4ade80;">+${bills.salary}€</strong></div>
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">الإيجار: <strong style="color:#f87171;">-${bills.rent}€</strong></div>
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">التذكرة: <strong style="color:#f87171;">-${bills.ticket}€</strong></div>
+            <div style="background:#162032; padding:4px 6px; border-radius:6px;">فواتير: <strong style="color:#f87171;">-${bills.utilities}€</strong></div>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
+          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
+            <div style="color:#94a3b8; font-size:0.62rem;">🧊 وجبات الثلاجة</div>
+            <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} وجبات</strong>
+          </div>
+          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
+            <div style="color:#94a3b8; font-size:0.62rem;">♻️ قناني Pfand</div>
+            <strong style="color:#fbbf24;">${pfandCount} 🍾 (${pfandVal}€)</strong>
+          </div>
+        </div>
+
+        ${
+          bills.overdueBills > 0
+            ? `<button data-act="payOverdue" style="width:100%; margin-bottom:7px; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.73rem;">⚠️ تسديد متأخرات (-${bills.overdueBills} €)</button>`
+            : ''
+        }
+
+        <div style="font-size:0.68rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">كشف الحساب</div>
+        <div style="display:flex; flex-direction:column; gap:4px;">${txHtml}</div>
+      `;
+    } else if (this._activeTab === 'shop') {
+      const needs = gameState.state.player?.needs || {};
+      const isFull = (needs.hunger ?? 80) > 88;
+      const canOrder = money >= 12 && !isFull;
+      const lieferandoHtml = `
+        <div style="background:rgba(234,88,12,0.14); border:1px solid rgba(251,146,60,0.48); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div>
+            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 Lieferando — توصيل طعام</div>
+            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">وجبة ساخنة فورية (+42 شبع · +12 طاقة · +1 Pfand)</div>
+          </div>
+          <button data-act="lieferando" ${canOrder ? '' : 'disabled'} style="
+            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+            cursor:${canOrder ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
+            background:${canOrder ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
+            color:#fff;
+          ">
+            ${isFull ? 'شبعان' : '12 €'}
+          </button>
+        </div>
+        <div style="font-size:0.66rem; font-weight:800; color:#94a3b8; margin:2px 0 5px;">🛒 متجر التطويرات</div>
+      `;
+      bodyHtml = lieferandoHtml + UPGRADES_CATALOG.map((u) => {
+        const owned = ausbildungSystem.hasUpgrade(u.id);
+        const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
+        const canAfford = money >= u.price;
+        return `
+          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:9px; padding:7px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div>
+              <div style="font-weight:800; font-size:0.74rem;">${u.icon} ${u.nameAr}</div>
+              <div style="font-size:0.65rem; color:#94a3b8; margin-top:2px; line-height:1.3;">${u.descAr}</div>
+            </div>
+            <button data-buy="${u.id}" ${(owned || locked) ? 'disabled' : ''} style="
+              padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+              cursor:${(owned || locked) ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
+              background:${owned ? '#14532d' : locked ? '#334155' : canAfford ? '#0284c7' : '#475569'};
+              color:${owned ? '#86efac' : '#fff'};
+            ">
+              ${owned ? '✓ مملوك' : locked ? '🔒' : `${u.price}€`}
+            </button>
+          </div>
+        `;
+      }).join('');
+    } else {
+      bodyHtml = career.messages
+        .map(
+          (m) => `
+          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:9px; padding:7px; margin-bottom:6px;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
+              <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
+            </div>
+            <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.42; white-space:pre-line;">${m.text}</div>
+            ${
+              m.answered
+                ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
+                : `<div style="display:flex; flex-direction:column; gap:4px;">
+                    ${(m.choices || [])
+                      .map(
+                        (c, idx) => `
+                      <button data-mid="${m.id}" data-cidx="${idx}" style="
+                        width:100%; text-align:start; padding:5px 7px; border-radius:6px; border:none; cursor:pointer;
+                        background:#0284c7; color:#fff; font-size:0.68rem; font-weight:700; line-height:1.35;
+                      ">${c.label}</button>
+                    `
+                      )
+                      .join('')}
+                  </div>`
+            }
+          </div>
+        `
+        )
+        .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد رسائل</div>';
     }
 
-    // Keep history compact
-    if (seen.length > 24) {
-      career.seenEvents = seen.slice(-16);
-    }
+    this._phoneShell.innerHTML = `
+      <div class="gtap-status">
+        <span>${timeSystem.getFormattedTime()}</span>
+        <span class="gtap-notch"></span>
+        <span>5G DE 🔋92%</span>
+      </div>
+      <div class="gtap-head">
+        <strong style="font-size:0.78rem; color:#38bdf8; white-space:nowrap;">MeinWeg · <span style="color:#4ade80; direction:ltr; display:inline-block;">${moneyStr} €</span></strong>
+        <button id="phone-close" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.45); border-radius:7px; padding:2px 8px; font-weight:800; font-size:0.72rem; cursor:pointer;">✕</button>
+      </div>
+      <div class="gtap-body">${bodyHtml}</div>
+      <div class="gtap-dock">
+        ${tabs
+          .map(
+            (t) => `
+          <button data-tab="${t.id}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}">
+            <span style="font-size:0.92rem;">${t.icon}</span>
+            <span>${t.label}</span>
+            ${t.dot ? '<span style="position:absolute; top:2px; left:5px; width:6px; height:6px; border-radius:50%; background:#ef4444;"></span>' : ''}
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+      <div class="gtap-homebar"></div>
+    `;
 
-    return results;
+    this._phoneShell.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
+
+    this._phoneShell.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._activeTab = btn.dataset.tab;
+        this.playTone('click');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="crisisRescue"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openCrisisRescueModal({
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="ihkOfficial"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKExamModal({
+        mode: 'official',
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="ihkPractice"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKExamModal({
+        mode: 'practice',
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="viewCert"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKCertificateModal({ onClose: () => this.openModal('career') });
+    });
+
+    this._phoneShell.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.submitBerichtsheft();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.doFreelanceGig();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="lieferando"]')?.addEventListener('click', () => {
+      const p = gameState.state.player;
+      const needs = p?.needs || {};
+      if ((needs.hunger ?? 80) > 88) {
+        eventBus.emit('ui:toast', '😌 لست جائعاً الآن');
+        return;
+      }
+      if ((p.money || 0) < 12) {
+        this.playTone('click');
+        eventBus.emit('ui:toast', '💸 لا يوجد رصيد كافٍ للطلب (12 €)');
+        return;
+      }
+      p.money = Math.round(((p.money || 0) - 12) * 100) / 100;
+      ausbildungSystem.addTransaction('🛵 طلب طعام Lieferando', -12);
+      addPfandBottles(1);
+      if (p.needs) {
+        p.needs.hunger = Math.min(100, (p.needs.hunger ?? 70) + 42);
+        p.needs.energy = Math.min(100, (p.needs.energy ?? 80) + 12);
+        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 10);
+      }
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      if (meta.dailyTasks) {
+        if (timeSystem.getNormalizedDayTime() * 24 < 12) meta.dailyTasks.breakfast = true;
+        else meta.dailyTasks.dinner = true;
+      }
+      this.playTone('cash');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '🛵 وصل طلب Lieferando (-12 € · +42 شبع · +1 قنينة Pfand)');
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.payOverdueBills();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-buy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = ausbildungSystem.buyUpgrade(btn.dataset.buy);
+        this.playTone(res.ok ? 'cash' : 'click');
+        eventBus.emit('ui:toast', res.msg);
+        eventBus.emit('upgrades:changed');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-mid]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ch = ausbildungSystem.answerMessage(btn.dataset.mid, Number(btn.dataset.cidx));
+        if (!ch) return;
+        this.playTone(ch.money ? 'cash' : 'click');
+        if (!ch.resultText) eventBus.emit('ui:toast', '📩 تم إرسال الرد');
+        this._renderPhone();
+      });
+    });
+
+    this._updateBadge();
+  }
+
+  closeModal() {
+    if (this._phoneShell) {
+      const el = this._phoneShell;
+      this._phoneShell = null;
+      el.classList.remove('open');
+      setTimeout(() => el.remove(), 180);
+    }
+  }
+
+  unmount() {
+    closeIHKModals();
+    this._unsubs.forEach((u) => u && u());
+    this._unsubs = [];
+    if (this._unlockHandler) {
+      ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
+        window.removeEventListener(ev, this._unlockHandler)
+      );
+      this._unlockHandler = null;
+    }
+    this.closeModal();
+    this._phoneBtn?.remove();
+    this._phoneBtn = null;
+    this._badgeEl = null;
+    if (this._ambientGain && this._ctx) {
+      this._ambientGain.gain.setTargetAtTime(0, this._ctx.currentTime, 0.05);
+    }
   }
 }
 
-export const dailyEventsSystem = new DailyEventsSystem();
+export const audioAndPhone = new AudioAndPhoneSystem();
 

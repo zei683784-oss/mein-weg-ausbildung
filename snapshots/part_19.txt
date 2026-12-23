@@ -1,1164 +1,751 @@
 ==========================================
-=== FILE: src/systems/LifeEconomyModule.js ===
+=== FILE: src/systems/KitchenCookBench.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
-import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
+import { getFridgeMeals, addFridgeMeals } from './LifeEconomyModule.js';
 
-let activeModalEl = null;
-let sharedAudioCtx = null;
+/* ============================================================================
+ * KitchenCookBench.js
+ * Tactile Interactive German WG Stove Cooking Mini-Game:
+ *  - Pick a dish (Pasta Pesto, Käse-Omelett, Hähnchen-Pfanne) using 1 fridge meal
+ *  - Turn on the electric stove -> procedural sizzle sound + rising steam
+ *  - Flip/stir to keep heat steady and lift the pan right in the Golden Zone!
+ *  - Perfect timing = Chef Meal (+55 Hunger, +20 Energy, +14 Mood, +10 XP)
+ * Zero edits to ApartmentModule.js or BedroomScene.js.
+ * ============================================================================ */
 
-function getAudioCtx() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
-    if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
-    return sharedAudioCtx;
-  } catch {
-    return null;
-  }
-}
+let activeCookEl = null;
 
-function playEcoSfx(type) {
-  const ctx = getAudioCtx();
-  if (!ctx) return;
-  const now = ctx.currentTime;
+const RECIPES = [
+  { id: 'pasta',  icon: '🍝', nameAr: 'باستا بيستو ألمانية',   speed: 24, sweetMin: 64, sweetMax: 84 },
+  { id: 'omelet', icon: '🍳', nameAr: 'أومليت بالجبنة والأعشاب', speed: 29, sweetMin: 68, sweetMax: 85 },
+  { id: 'pfanne', icon: '🥘', nameAr: 'مقلاة دجاج وخضار (Pfanne)', speed: 33, sweetMin: 70, sweetMax: 86 }
+];
 
-  const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, now + delay);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-    g.gain.setValueAtTime(0.0001, now + delay);
-    g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-    osc.connect(g).connect(ctx.destination);
-    osc.start(now + delay);
-    osc.stop(now + delay + dur + 0.02);
-  };
-
-  try {
-    if (type === 'bottle') {
-      tone(1480, 0.07, 0.08, 'triangle', 0, 1120);
-      tone(1980, 0.05, 0.05, 'sine', 0.04, 1650);
-      tone(135, 0.16, 0.045, 'sawtooth', 0.05, 110);
-    } else if (type === 'receipt') {
-      tone(880, 0.09, 0.09, 'triangle', 0);
-      tone(1174, 0.11, 0.09, 'triangle', 0.08);
-      tone(1568, 0.18, 0.1, 'triangle', 0.17);
-    } else if (type === 'beep') {
-      tone(2150, 0.09, 0.09, 'square', 0);
-    } else if (type === 'cook') {
-      tone(523, 0.09, 0.08, 'sine', 0);
-      tone(659, 0.1, 0.08, 'sine', 0.08);
-      tone(784, 0.16, 0.09, 'sine', 0.16);
-    } else if (type === 'coffee') {
-      tone(440, 0.14, 0.06, 'triangle', 0, 620);
-      tone(784, 0.16, 0.08, 'sine', 0.12);
-    } else if (type === 'warn') {
-      tone(240, 0.14, 0.09, 'sawtooth', 0, 180);
-    }
-  } catch {
-    // Ignore Web Audio errors
-  }
-}
-
-function roundEuro(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function fmtEuro(n) {
-  return roundEuro(n).toFixed(2).replace('.', ',');
-}
-
-export function getPfandCount() {
-  const inv = gameState.state.player?.inventory;
-  if (!Array.isArray(inv)) return 0;
-  return inv.reduce((sum, it) => {
-    if (it && (it.id === 'bottle' || it.id === 'pfand_bottle')) {
-      return sum + (Number(it.qty) || 0);
-    }
-    return sum;
-  }, 0);
-}
-
-export function addPfandBottles(delta) {
-  const p = gameState.state.player;
-  if (!p || !delta) return getPfandCount();
-  if (!Array.isArray(p.inventory)) p.inventory = [];
-
-  let entry = p.inventory.find((it) => it && (it.id === 'bottle' || it.id === 'pfand_bottle'));
-  if (!entry && delta > 0) {
-    entry = { id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty: 0 };
-    p.inventory.push(entry);
-  }
-  if (entry) {
-    entry.qty = Math.max(0, (Number(entry.qty) || 0) + delta);
-    if (entry.qty === 0) {
-      p.inventory = p.inventory.filter((it) => it !== entry);
-    }
-  }
-  eventBus.emit('hud:refresh');
-  return getPfandCount();
-}
-
-export function getFridgeMeals() {
-  ausbildungSystem.ensure();
-  return Math.max(0, Math.floor(Number(gameState.state.player?.fridgeMeals) || 0));
-}
-
-export function addFridgeMeals(delta) {
-  ausbildungSystem.ensure();
-  const p = gameState.state.player;
-  p.fridgeMeals = Math.max(0, Math.floor((Number(p.fridgeMeals) || 0) + delta));
-  eventBus.emit('hud:refresh');
-  return p.fridgeMeals;
-}
-
-function injectEcoStyles() {
-  if (document.getElementById('azubi-life-eco-styles')) return;
+function injectCookStyles() {
+  if (document.getElementById('azubi-cookbench-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-life-eco-styles';
+  s.id = 'azubi-cookbench-styles';
   s.textContent = `
-    .le-backdrop {
-      position: fixed; inset: 0; z-index: 9700;
-      background: rgba(2, 6, 23, 0.52);
-      display: flex; align-items: flex-end; justify-content: center;
-      padding: 14px;
+    .kc-btn {
+      position: fixed;
+      left: 14px;
+      top: 198px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(251, 146, 60, 0.58);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #ffedd5;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
+    }
+    body.azubi-clean-hud .kc-btn {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
+    }
+
+    .kc-backdrop {
+      position: fixed; inset: 0; z-index: 9735;
+      background: rgba(2, 6, 23, 0.86);
+      backdrop-filter: blur(9px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
       pointer-events: auto !important;
       user-select: none; -webkit-user-select: none;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc;
     }
-    .le-backdrop * { box-sizing: border-box; }
-    .le-card {
-      width: min(460px, 95vw);
-      max-height: 78dvh; overflow-y: auto;
-      background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(22, 34, 58, 0.96) 100%);
-      border: 1px solid rgba(56, 189, 248, 0.42);
-      border-radius: 20px; padding: 14px 16px;
-      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72);
+    .kc-backdrop * { box-sizing: border-box; }
+    .kc-card {
+      width: min(480px, 96vw);
+      background: linear-gradient(155deg, #0b1120 0%, #1c1917 100%);
+      border: 1.5px solid rgba(251, 146, 60, 0.52);
+      border-radius: 18px;
+      padding: 14px 16px;
+      box-shadow: 0 26px 66px rgba(0, 0, 0, 0.84);
     }
-    .le-head {
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      margin-bottom: 10px; padding-bottom: 8px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    }
-    .le-title { margin: 0; font-size: 0.98rem; font-weight: 800; }
-    .le-close {
-      background: rgba(239, 68, 68, 0.22); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.45);
-      border-radius: 9px; padding: 4px 10px;
-      font-weight: 800; font-size: 0.82rem;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .le-stats {
+    .kc-recipes {
       display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
       margin-bottom: 10px;
     }
-    .le-stat {
-      background: rgba(2, 6, 23, 0.56);
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      border-radius: 10px; padding: 7px 6px; text-align: center;
+    .kc-rec {
+      background: rgba(15, 23, 42, 0.82);
+      border: 1.5px solid #334155;
+      border-radius: 11px; padding: 7px 5px;
+      color: #e2e8f0; text-align: center;
+      font-size: 0.69rem; font-weight: 800;
+      cursor: pointer; touch-action: manipulation;
     }
-    .le-stat-v { font-size: 0.9rem; font-weight: 900; color: #38bdf8; }
-    .le-stat-l { font-size: 0.66rem; color: #94a3b8; margin-top: 2px; }
-    .le-list { display: flex; flex-direction: column; gap: 7px; }
-    .le-item {
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid rgba(148, 163, 184, 0.26);
-      border-radius: 12px; padding: 9px 11px;
-      display: flex; justify-content: space-between; align-items: center; gap: 9px;
+    .kc-rec.on {
+      border-color: #fb923c;
+      background: rgba(154, 52, 18, 0.32);
+      color: #ffedd5;
     }
-    .le-item.highlight {
-      border-color: rgba(74, 222, 128, 0.55);
-      background: rgba(20, 83, 45, 0.22);
+
+    /* Interactive Frying Pan Visual */
+    .kc-stove {
+      position: relative;
+      height: 158px;
+      background: radial-gradient(circle at 50% 58%, #292524 0%, #0c0a09 75%);
+      border: 2px solid #44403c;
+      border-radius: 14px;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      margin-bottom: 10px;
     }
-    .le-item-t { font-weight: 800; font-size: 0.83rem; color: #f8fafc; }
-    .le-item-d { font-size: 0.72rem; color: #94a3b8; margin-top: 2px; line-height: 1.35; }
-    .le-btn {
-      border: none; border-radius: 10px; padding: 8px 12px;
-      font-weight: 800; font-size: 0.78rem;
-      cursor: pointer; white-space: nowrap;
-      touch-action: manipulation; pointer-events: auto !important;
+    .kc-burner {
+      width: 124px; height: 124px; border-radius: 50%;
+      background: radial-gradient(circle, #1c1917 30%, #44403c 68%, #1c1917 100%);
+      border: 3px solid #57534e;
+      display: flex; align-items: center; justify-content: center;
+      transition: box-shadow 0.25s ease, border-color 0.25s ease;
     }
-    .le-btn:disabled { opacity: 0.48; cursor: default; }
-    .le-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
-    .le-btn-yel { background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b; }
-    .le-btn-sec {
-      background: rgba(30, 41, 59, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      color: #e2e8f0;
+    .kc-burner.hot {
+      border-color: #f97316;
+      box-shadow: 0 0 32px rgba(249, 115, 22, 0.72), inset 0 0 24px rgba(239, 68, 68, 0.55);
     }
-    .le-note {
-      margin-top: 8px; font-size: 0.75rem; text-align: center;
-      color: #7dd3fc; min-height: 16px; font-weight: 700;
+    .kc-pan {
+      width: 96px; height: 96px; border-radius: 50%;
+      background: radial-gradient(circle at 38% 35%, #334155 0%, #0f172a 78%);
+      border: 4px solid #64748b;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 2.3rem;
+      position: relative;
+      transition: transform 0.14s ease;
     }
+    .kc-pan.flip { transform: scale(1.12) rotate(-14deg); }
+    .kc-steam {
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+      font-size: 1.25rem; opacity: 0; pointer-events: none;
+    }
+    .kc-stove.cooking .kc-steam {
+      animation: kcSteam 1.1s ease-out infinite;
+    }
+    @keyframes kcSteam {
+      0%   { opacity: 0; transform: translate(-50%, 16px) scale(0.7); }
+      45%  { opacity: 0.85; }
+      100% { opacity: 0; transform: translate(-50%, -26px) scale(1.35); }
+    }
+
+    /* Doneness Progress Bar with Golden Sweet Spot */
+    .kc-bar-wrap {
+      position: relative;
+      height: 22px;
+      background: #0f172a;
+      border: 1.5px solid #475569;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .kc-sweet {
+      position: absolute; top: 0; bottom: 0;
+      background: rgba(34, 197, 94, 0.34);
+      border-left: 2px solid #4ade80;
+      border-right: 2px solid #4ade80;
+      z-index: 2;
+    }
+    .kc-burn {
+      position: absolute; top: 0; bottom: 0; right: 0;
+      background: rgba(239, 68, 68, 0.28);
+      z-index: 1;
+    }
+    .kc-fill {
+      position: absolute; top: 0; bottom: 0; left: 0;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #fbbf24, #f97316);
+      z-index: 3;
+      transition: width 0.04s linear;
+    }
+
+    .kc-actions { display: flex; gap: 8px; }
+    .kc-act-btn {
+      flex: 1; border: none; border-radius: 11px;
+      padding: 10px 12px; font-weight: 900; font-size: 0.82rem;
+      cursor: pointer; touch-action: manipulation;
+    }
+    .kc-act-btn:disabled { opacity: 0.45; cursor: default; }
   `;
   document.head.appendChild(s);
 }
 
-export function closeLifeEconomyModals() {
-  if (activeModalEl) {
-    activeModalEl.remove();
-    activeModalEl = null;
+export function closeKitchenCookModal() {
+  if (activeCookEl) {
+    activeCookEl._cleanup?.();
+    activeCookEl.remove();
+    activeCookEl = null;
   }
 }
 
-function createModalHost(onBackdropClose) {
-  closeLifeEconomyModals();
-  injectEcoStyles();
+export function openKitchenCookModal() {
+  closeKitchenCookModal();
+  injectCookStyles();
+  ausbildungSystem.ensure();
+
+  let selectedIdx = 0;
+  let cooking = false;
+  let finished = false;
+  let progress = 0; // 0..100
+  let rafId = null;
+  let lastNow = 0;
+  let resultMsg = '';
+
+  let audioCtx = null;
+  let sizzleSrc = null;
+  let sizzleGain = null;
+
+  const stopSizzle = () => {
+    if (sizzleSrc) {
+      try { sizzleSrc.stop(); } catch { /* ignore */ }
+      sizzleSrc = null;
+    }
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+  };
+
+  const startSizzle = () => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audioCtx = new Ctx();
+      const len = Math.floor(audioCtx.sampleRate * 2);
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.25;
+
+      sizzleSrc = audioCtx.createBufferSource();
+      sizzleSrc.buffer = buf;
+      sizzleSrc.loop = true;
+
+      const hp = audioCtx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 2600;
+
+      sizzleGain = audioCtx.createGain();
+      sizzleGain.gain.value = 0.08;
+
+      sizzleSrc.connect(hp).connect(sizzleGain).connect(audioCtx.destination);
+      sizzleSrc.start();
+    } catch {
+      // Ignore audio errors
+    }
+  };
+
+  const playChime = (ok) => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const c = new Ctx();
+      const now = c.currentTime;
+      const o = c.createOscillator();
+      const g = c.createGain();
+      o.type = ok ? 'triangle' : 'sawtooth';
+      o.frequency.setValueAtTime(ok ? 660 : 200, now);
+      o.frequency.exponentialRampToValueAtTime(ok ? 1046 : 130, now + 0.2);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      o.connect(g).connect(c.destination);
+      o.start(now);
+      o.stop(now + 0.24);
+      setTimeout(() => c.close().catch(() => {}), 300);
+    } catch {
+      // Ignore
+    }
+  };
 
   const backdrop = document.createElement('div');
-  backdrop.className = 'le-backdrop';
+  backdrop.className = 'kc-backdrop';
+  backdrop._cleanup = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    stopSizzle();
+  };
   backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
   backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
   backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop && typeof onBackdropClose === 'function') {
-      onBackdropClose();
-    }
+    if (e.target === backdrop && !cooking) closeKitchenCookModal();
   });
 
   const card = document.createElement('div');
-  card.className = 'le-card';
+  card.className = 'kc-card';
   card.dir = 'rtl';
   backdrop.appendChild(card);
   document.body.appendChild(backdrop);
-  activeModalEl = backdrop;
-  return { backdrop, card };
-}
+  activeCookEl = backdrop;
 
-
-const SHOP_TX_LABELS = {
-  bakery: '🥨 Bäckerei Müller (فطور)',
-  spaeti: '🥤 Späti (مشروب + Pfand)',
-  apotheke: '💊 Apotheke (فيتامينات)',
-  doener: '🥙 Döner Kebab',
-  cafe: '☕ Café am Markt'
-};
-
-export function enhanceStreetScene(street, deps = {}) {
-  if (!street || street._ecoEnhanced) return street;
-  street._ecoEnhanced = true;
-
-  const { EdekaShopScene = null, HeldItemRig = null, applyVisualUpgrade = null } = deps;
-
-  let activeShop = null;
-  let activeShopVisual = null;
-  let pfandBusy = false;
-  let heldClearTimer = null;
-
-  const streetVisual =
-    applyVisualUpgrade && street._scene
-      ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
-      : null;
-
-  const streetDot = street.root?.querySelector('.gs-crosshair') || null;
-  const crosshairHud = createCrosshairHUD({
-    parent: street.root || document.body,
-    existingDot: streetDot,
-    zIndex: 48
-  });
-
-  const heldRig = HeldItemRig && street._camera ? new HeldItemRig(street._camera) : null;
-  let rigRaf = null;
-  let rigLast = performance.now();
-  let rigBob = 0;
-
-  if (heldRig) {
-    const tickRig = (now) => {
-      if (!street._active) return;
-      rigRaf = requestAnimationFrame(tickRig);
-      const dt = Math.min((now - rigLast) / 1000, 0.05);
-      rigLast = now;
-      const j = street._joyVec || { x: 0, y: 0 };
-      const moving = street.phase === 'street' && Math.hypot(j.x, j.y) > 0.12;
-      if (moving) rigBob += dt * 9.0;
-      else rigBob = 0;
-      heldRig.update(dt, { moving, bobTime: rigBob });
-    };
-    rigRaf = requestAnimationFrame(tickRig);
-  }
-
-  const holdTemporaryItem = (type, action = 'drink', clearAfterMs = 6500) => {
-    if (!heldRig) return;
-    clearTimeout(heldClearTimer);
-    heldRig.setItem(type);
-    if (action) heldRig.playAction(action, 0.72);
-    if (clearAfterMs > 0) {
-      heldClearTimer = setTimeout(() => {
-        if (heldRig.getItem() === type) heldRig.clear();
-      }, clearAfterMs);
+  const finishDish = (burnt = false) => {
+    cooking = false;
+    finished = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
     }
-  };
+    stopSizzle();
 
-  const runStreet3DPfand = () => {
-    if (pfandBusy) return;
-    const count = getPfandCount();
-    if (count <= 0) {
-      playEcoSfx('warn');
-      street._toast?.('🍾 لا توجد قناني فارغة — اشترِ مشروباً من Späti أو EDEKA أولاً!');
-      return;
-    }
+    const rec = RECIPES[selectedIdx];
+    const p = gameState.state.player;
+    const needs = p.needs || {};
+    const c = ausbildungSystem.ensure();
 
-    pfandBusy = true;
-    clearTimeout(heldClearTimer);
-    const prevHeld = heldRig?.getItem();
-    heldRig?.setItem('pfand');
-
-    const pulses = Math.min(count, 4);
-    for (let i = 0; i < pulses; i++) {
-      setTimeout(() => {
-        if (!street._active) return;
-        heldRig?.playAction('deposit', 0.34);
-        playEcoSfx('bottle');
-      }, i * 290);
-    }
-
-    setTimeout(() => {
-      if (!street._active) return;
-      const cash = roundEuro(count * 0.25);
-      addPfandBottles(-count);
-      const p = gameState.state.player;
-      p.money = roundEuro((p.money || 0) + cash);
-      ausbildungSystem.addTransaction(`♻️ Pfandbon الشارع (${count}×0,25 €)`, cash);
-
-      const c = ausbildungSystem.ensure();
-      const xpGain = Math.min(10, count * 2);
-      c.xp += xpGain;
+    if (burnt || progress >= 98) {
+      playChime(false);
+      needs.mood = Math.max(0, (needs.mood ?? 75) - 6);
+      resultMsg = '🔥 احترقت الوجبة! راحت وجبة من الثلاجة — انتبه للتوقيت بالمرة الجاية.';
+    } else if (progress >= rec.sweetMin && progress <= rec.sweetMax) {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 55);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 20);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 14);
+      needs.stress = Math.max(0, (needs.stress ?? 15) - 8);
+      c.xp += 10;
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
+      resultMsg = `👨‍🍳 وجبة شيف ممتازة! (+55 شبع · +20 طاقة · +14 مزاج · +10 XP)`;
+    } else if (progress < rec.sweetMin) {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 28);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 8);
+      resultMsg = '🍽️ استوت نص استواء — مقبولة (+28 شبع · +8 طاقة).';
+    } else {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 34);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 10);
+      resultMsg = '🍳 تحمّصت شوي زيادة بس طيبة (+34 شبع · +10 طاقة).';
+    }
 
-      playEcoSfx('receipt');
-      if (prevHeld === 'edeka_bag') heldRig?.setItem('edeka_bag');
-      else heldRig?.clear();
-      pfandBusy = false;
-
-      street._updateHudStats?.();
-      eventBus.emit('hud:refresh');
-      street._toast?.(`♻️ أرجعت ${count} قناني واستلمت +${fmtEuro(cash)} € (+${xpGain} XP)!`);
-    }, pulses * 290 + 180);
+    timeSystem.advanceMinutes(18);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('ui:toast', resultMsg);
+    render();
   };
 
-  // Prevent 60fps DOM thrashing on #gs-interact-btn (fixes dropped mobile taps!)
-  const gsBtn = street.root?.querySelector('#gs-interact-btn');
-  if (gsBtn) {
-    gsBtn.style.touchAction = 'manipulation';
-    gsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  }
-
-  let lastStreetBtnKey = '';
-  let suppressRawBtnUpdate = false;
-  const origSetBtn = street._setInteractButton.bind(street);
-
-  const applyStreetBtn = (found) => {
-    street._currentInteract = found || null;
-    const key = found ? `${found.id}|${found.style || ''}|${found.label || ''}` : '';
-    if (key === lastStreetBtnKey) return;
-    lastStreetBtnKey = key;
-    origSetBtn(found);
-  };
-
-  street._setInteractButton = function (found) {
-    if (suppressRawBtnUpdate) {
-      this._currentInteract = found || null;
-      return;
-    }
-    applyStreetBtn(found);
-  };
-
-  const origCheck = street._checkInteractables.bind(street);
-  const origTrigger = street._triggerInteract.bind(street);
-  const origDestroy = street.destroy.bind(street);
-
-  street._checkInteractables = function () {
-    suppressRawBtnUpdate = true;
-    origCheck();
-    suppressRawBtnUpdate = false;
-
-    crosshairHud.setTarget('');
-
-    let target = this._currentInteract;
-
-    const inActiveStreet =
-      this.phase === 'street' &&
-      !pfandBusy &&
-      !this._homeDoorOpening &&
-      !this._enteringDest &&
-      this._busState !== 'arrivedDest' &&
-      !this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-
-    if (inActiveStreet) {
-      const distPfand = Math.hypot(this._playerPos.x - -1.0, this._playerPos.z - 5.5);
-      const aimedAtPfand =
-        distPfand < 2.8 &&
-        this._camera &&
-        isAimedAtPoint(this._camera, {
-          x: -1.0,
-          y: 1.15,
-          z: 5.5,
-          maxDist: 3.1,
-          hitRadius: 1.15,
-          minDot: 0.72
-        });
-
-      if (aimedAtPfand) {
-        const cnt = getPfandCount();
-        const label = cnt > 0
-          ? this._tr(
-              `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
-            )
-          : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)');
-
-        target = {
-          id: 'pfandautomat',
-          style: cnt > 0 ? 'success' : undefined,
-          label
-        };
-      } else if (target?.id === 'edeka') {
-        const lbl = this._tr(
-          `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-          `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-          `🚪 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
-        );
-        target = { ...target, style: 'success', label: lbl };
-      }
-    }
-
-    applyStreetBtn(target);
-  };
-
-  street._triggerInteract = function (target) {
-    if (!target || pfandBusy || this._homeDoorOpening || this._enteringDest) return;
-
-    if (target.id === 'pfandautomat') {
-      runStreet3DPfand();
-      return;
-    }
-
-    if (target.id === 'edeka' && EdekaShopScene) {
-      this.phase = 'modal';
-      this._joyVec = { x: 0, y: 0 };
-      this._setHandsVisible?.(false);
-      applyStreetBtn(null);
-      crosshairHud.setTarget('');
-      crosshairHud.setVisible(false);
-
-      activeShop = new EdekaShopScene({
-        onExit: ({ bought = false } = {}) => {
-          activeShopVisual?.dispose?.();
-          activeShopVisual = null;
-          activeShop = null;
-          if (!this._active) return;
-          this.phase = 'street';
-          crosshairHud.setVisible(true);
-          this._setHandsVisible?.(true);
-          this._updateHudStats?.();
-          if (bought) {
-            holdTemporaryItem('edeka_bag', 'raise', 0);
-            this._toast?.('🛍️ معك كيس EDEKA — ارجع لشقتك لتطبخ من الثلاجة!');
-          }
-        }
-      });
-
-      // Prevent 60fps DOM thrashing on EDEKA's interact button as well
-      const origShopSetBtn = activeShop._setInteractBtn?.bind(activeShop);
-      if (origShopSetBtn) {
-        const edBtn = activeShop.root?.querySelector('#ed-interact-btn');
-        if (edBtn) {
-          edBtn.style.touchAction = 'manipulation';
-          edBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-        }
-        let lastShopBtnKey = '';
-        activeShop._setInteractBtn = function (found) {
-          this._currentInteract = found || null;
-          const key = found ? `${found.id}|${found.cls || ''}|${found.label || ''}` : '';
-          if (key === lastShopBtnKey) return;
-          lastShopBtnKey = key;
-          origShopSetBtn(found);
-        };
-      }
-
-      if (applyVisualUpgrade && activeShop._scene) {
-        activeShopVisual = applyVisualUpgrade(activeShop._scene, activeShop._renderer || null, { preset: 'shop' });
-      }
-      return;
-    }
-
-    const beforeMoney = roundEuro(gameState.state.player?.money || 0);
-    origTrigger(target);
-    const afterMoney = roundEuro(gameState.state.player?.money || 0);
-    const diff = roundEuro(afterMoney - beforeMoney);
-
-    if (diff !== 0 && SHOP_TX_LABELS[target.id]) {
-      ausbildungSystem.addTransaction(SHOP_TX_LABELS[target.id], diff);
-      eventBus.emit('hud:refresh');
-
-      if (target.id === 'bakery' || target.id === 'cafe') {
-        holdTemporaryItem('coffee', 'drink', 7000);
-      } else if (target.id === 'doener') {
-        holdTemporaryItem('doener', 'drink', 7000);
-      } else if (target.id === 'spaeti') {
-        holdTemporaryItem('pfand', 'drink', 5500);
-      }
-    }
-  };
-
-  street.destroy = function () {
-    clearTimeout(heldClearTimer);
-    if (rigRaf) {
-      cancelAnimationFrame(rigRaf);
-      rigRaf = null;
-    }
-    if (activeShopVisual) {
-      activeShopVisual.dispose();
-      activeShopVisual = null;
-    }
-    if (activeShop) {
-      activeShop.destroy();
-      activeShop = null;
-    }
-    crosshairHud.destroy();
-    heldRig?.dispose();
-    streetVisual?.dispose();
-    closeLifeEconomyModals();
-    origDestroy();
-  };
-
-  return street;
-}
-
-==========================================
-=== FILE: src/systems/LivingWorldEnhancer.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
-import {
-  getSharedContactShadowTexture,
-  safeDisposeGeo,
-  safeDisposeMat,
-  safeDisposeTex
-} from '../core/GraphicsCache.js';
-
-/* ============================================================================
- * LivingWorldEnhancer.js
- * Brings every 3D scene to life with ZERO edits to existing scene files:
- *  - EDEKA ('shop'): Roaming German shoppers carrying yellow baskets,
- *    pausing to inspect shelves, animated walking limbs & moving shadows
- *  - TechNova / Berufsschule ('office'): Roaming colleague carrying a tablet
- *    along the collision-free central walkway + delicate light dust motes
- *  - Apartment ('interior'): Warm sunlit drifting dust motes in the room
- *  - Street ('street'): Circling animated sky birds + slow drifting clouds
- * ============================================================================ */
-
-function makeGlowMoteTex() {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const g = c.getContext('2d');
-  const r = g.createRadialGradient(16, 16, 1, 16, 16, 15);
-  r.addColorStop(0, 'rgba(255, 252, 235, 0.95)');
-  r.addColorStop(0.5, 'rgba(255, 248, 220, 0.42)');
-  r.addColorStop(1, 'rgba(255, 248, 220, 0.0)');
-  g.fillStyle = r;
-  g.fillRect(0, 0, 32, 32);
-  return new THREE.CanvasTexture(c);
-}
-
-function createRoamingNPC(
-  { jacketCol, pantsCol, hairCol, skinCol = '#ebc3a1', prop = 'basket' },
-  pool
-) {
-  const rig = buildStylizedNPC({
-    shirtCol: jacketCol,
-    pantsCol,
-    hairCol,
-    skinCol,
-    hasTablet: prop === 'tablet',
-    hasLaptopBag: prop === 'tablet',
-    hairStyle: prop === 'tablet' ? 1 : 2,
-    includeShadow: true
-  });
-
-  if (prop === 'basket') {
-    const mYel = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.48 });
-    const mBlue = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.5 });
-    const mVeg = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.72 });
-    const gTub = new RoundedBoxGeometry(0.22, 0.18, 0.32, 2, 0.02);
-    const gHandle = new THREE.BoxGeometry(0.24, 0.025, 0.03);
-    const gItem = new THREE.BoxGeometry(0.12, 0.14, 0.14);
-    pool.mats.push(mYel, mBlue, mVeg);
-    pool.geos.push(gTub, gHandle, gItem);
-    const basket = new THREE.Group();
-    basket.position.set(0, -0.56, 0.06);
-    const tub = new THREE.Mesh(gTub, mYel);
-    const handle = new THREE.Mesh(gHandle, mBlue);
-    handle.position.y = 0.11;
-    const item = new THREE.Mesh(gItem, mVeg);
-    item.position.set(0, 0.05, -0.04);
-    basket.add(tub, handle, item);
-    rig.armR.add(basket);
-  }
-
-  return {
-    root: rig.group,
-    body: rig.torso,
-    legL: rig.legL,
-    legR: rig.legR,
-    armL: rig.armL,
-    armR: rig.armR,
-    headPivot: rig.headPivot,
-    baseTorsoY: rig.baseY,
-    hasProp: prop
-  };
-}
-
-/* ---------------- Floating Sunbeam / Ambient Dust Motes ---------------- */
-
-function createAmbientMotes(scene, bounds, count, colorHex, opacity, pool) {
-  const positions = new Float32Array(count * 3);
-  const phases = new Float32Array(count);
-
-  for (let i = 0; i < count; i++) {
-    positions[i * 3 + 0] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
-    positions[i * 3 + 1] = bounds.minY + Math.random() * (bounds.maxY - bounds.minY);
-    positions[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
-    phases[i] = Math.random() * Math.PI * 2;
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  pool.geos.push(geo);
-
-  const tex = makeGlowMoteTex();
-  pool.texs.push(tex);
-  const mat = new THREE.PointsMaterial({
-    map: tex,
-    color: colorHex,
-    size: 0.055,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending
-  });
-  pool.mats.push(mat);
-
-  const points = new THREE.Points(geo, mat);
-  points.frustumCulled = false;
-  scene.add(points);
-
-  return {
-    points,
-    update(dt, t) {
-      const attr = geo.attributes.position;
-      const arr = attr.array;
-      for (let i = 0; i < count; i++) {
-        const idx = i * 3;
-        const ph = phases[i];
-        arr[idx + 0] += Math.sin(t * 0.45 + ph) * 0.045 * dt;
-        arr[idx + 1] += Math.cos(t * 0.38 + ph * 1.3) * 0.03 * dt;
-        arr[idx + 2] += Math.sin(t * 0.32 + ph * 0.7) * 0.045 * dt;
-      }
-      attr.needsUpdate = true;
-    }
-  };
-}
-
-/* ---------------- Street Sky Birds & Drifting Clouds ---------------- */
-
-function createStreetSkyLife(scene, pool) {
-  const group = new THREE.Group();
-  scene.add(group);
-
-  // 1. Soft low-poly drifting German daytime clouds
-  const cloudMat = new THREE.MeshBasicMaterial({
-    color: '#ffffff',
-    transparent: true,
-    opacity: 0.58,
-    depthWrite: false
-  });
-  pool.mats.push(cloudMat);
-  const puffGeo = new THREE.SphereGeometry(1, 10, 8);
-  pool.geos.push(puffGeo);
-
-  const clouds = [];
-  for (let i = 0; i < 6; i++) {
-    const cg = new THREE.Group();
-    const cx = -34 + i * 13.5;
-    const cy = 23 + (i % 3) * 2.8;
-    const cz = -22 + (i % 2) * 32;
-    cg.position.set(cx, cy, cz);
-
-    const offsets = [
-      [-1.8, 0, 0, 2.2, 0.9, 1.5],
-      [0, 0.4, 0.2, 2.9, 1.25, 1.9],
-      [2.0, -0.05, -0.1, 2.1, 0.85, 1.4]
-    ];
-    for (const [ox, oy, oz, sx, sy, sz] of offsets) {
-      const m = new THREE.Mesh(puffGeo, cloudMat);
-      m.position.set(ox, oy, oz);
-      m.scale.set(sx, sy, sz);
-      cg.add(m);
-    }
-    group.add(cg);
-    clouds.push({ mesh: cg, speed: 0.45 + (i % 3) * 0.16 });
-  }
-
-  // 2. Circling animated birds high above Lindenstraße
-  const birdMat = new THREE.MeshBasicMaterial({ color: '#1e293b', side: THREE.DoubleSide });
-  pool.mats.push(birdMat);
-  const wingGeo = new THREE.PlaneGeometry(0.42, 0.14);
-  wingGeo.translate(0.21, 0, 0);
-  pool.geos.push(wingGeo);
-
-  const birds = [];
-  for (let i = 0; i < 5; i++) {
-    const bg = new THREE.Group();
-    const wR = new THREE.Mesh(wingGeo, birdMat);
-    wR.rotation.x = -Math.PI / 2;
-    const wL = new THREE.Mesh(wingGeo, birdMat);
-    wL.rotation.x = -Math.PI / 2;
-    wL.scale.x = -1;
-    bg.add(wL, wR);
-    group.add(bg);
-
-    birds.push({
-      mesh: bg,
-      wL,
-      wR,
-      angle: i * 1.25,
-      radius: 13 + (i % 3) * 4.5,
-      height: 14.5 + (i % 3) * 1.8,
-      speed: 0.26 + (i % 2) * 0.08,
-      flapPhase: i * 1.4
-    });
-  }
-
-  return {
-    group,
-    update(dt, t) {
-      for (const c of clouds) {
-        c.mesh.position.x += c.speed * dt;
-        if (c.mesh.position.x > 42) c.mesh.position.x = -42;
-      }
-      for (const b of birds) {
-        b.angle += b.speed * dt;
-        const nx = Math.cos(b.angle) * b.radius;
-        const nz = Math.sin(b.angle) * b.radius * 0.72 + 2;
-        const heading = Math.atan2(-Math.sin(b.angle) * b.radius, Math.cos(b.angle) * b.radius * 0.72);
-        b.mesh.position.set(nx, b.height + Math.sin(t * 1.3 + b.flapPhase) * 0.35, nz);
-        b.mesh.rotation.y = heading;
-
-        const flap = Math.sin(t * 7.5 + b.flapPhase) * 0.58;
-        b.wR.rotation.z = flap;
-        b.wL.rotation.z = -flap;
-      }
-    }
-  };
-}
-
-/* ---------------- Main Entrypoint ---------------- */
-
-export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  let disposed = false;
-  let rafId = null;
-  let lastNow = performance.now();
-  let elapsed = 0;
-
-  const pool = {
-    geos: [],
-    mats: [],
-    texs: [],
-    shadowTex: getSharedContactShadowTexture()
-  };
-
-  const rootGroup = new THREE.Group();
-  rootGroup.name = `azubi-living-world-${preset}`;
-  scene.add(rootGroup);
-
-  const walkers = [];
-  let motes = null;
-  let skyLife = null;
-
-  const addWalker = (appearance, waypoints, speed = 1.05) => {
-    const npc = createRoamingNPC(appearance, pool);
-    const start = waypoints[0];
-    npc.root.position.set(start.x, 0, start.z);
-    rootGroup.add(npc.root);
-    walkers.push({
-      npc,
-      waypoints,
-      wpIdx: 1 % waypoints.length,
-      speed,
-      waitTimer: Math.random() * 1.8,
-      stride: Math.random() * Math.PI * 2,
-      curYaw: 0
-    });
-  };
-
-  if (preset === 'shop') {
-    // 2 Collision-free German EDEKA Shoppers patrolling aisles & inspecting shelves!
-    addWalker(
-      { jacketCol: '#0f766e', pantsCol: '#1e293b', hairCol: '#5c3a21', prop: 'basket' },
-      [
-        { x: -0.1, z: 1.5, pause: 1.2, lookYaw: -1.5 },
-        { x: -0.1, z: -3.7, pause: 3.4, lookYaw: 0.0 },    // inspects Backshop
-        { x: -4.15, z: -3.7, pause: 2.2, lookYaw: -1.57 },
-        { x: -4.15, z: -1.5, pause: 3.6, lookYaw: -1.57 }, // inspects Chilled Wall
-        { x: -4.15, z: 1.45, pause: 2.6, lookYaw: 1.4 }    // inspects Produce
-      ],
-      1.02
-    );
-
-    addWalker(
-      { jacketCol: '#9a3412', pantsCol: '#334155', hairCol: '#1f2937', prop: 'basket' },
-      [
-        { x: 4.05, z: -3.85, pause: 2.4, lookYaw: 1.57 },
-        { x: 4.05, z: -2.2, pause: 3.8, lookYaw: 1.57 },   // inspects Kaffee & Schoko
-        { x: 4.05, z: -0.15, pause: 2.8, lookYaw: -1.57 }, // inspects Drinks Aisle
-        { x: 0.35, z: 0.95, pause: 2.2, lookYaw: -1.57 },
-        { x: 0.35, z: -3.85, pause: 3.2, lookYaw: 0.0 }    // inspects Backshop
-      ],
-      0.96
-    );
-  } else if (preset === 'office') {
-    // Collision-free central aisle colleague (works cleanly in BOTH TechNova IT & Berufsschule!)
-    addWalker(
-      { jacketCol: '#334155', pantsCol: '#0f172a', hairCol: '#451a03', prop: 'tablet' },
-      [
-        { x: 0.25, z: 2.85, pause: 3.2, lookYaw: Math.PI },
-        { x: 0.25, z: -0.4, pause: 2.8, lookYaw: 1.57 },
-        { x: 0.25, z: -2.45, pause: 3.6, lookYaw: 0.0 },
-        { x: -0.75, z: -2.45, pause: 2.4, lookYaw: -1.57 },
-        { x: -0.75, z: 1.55, pause: 3.0, lookYaw: 1.57 }
-      ],
-      0.95
-    );
-    motes = createAmbientMotes(
-      rootGroup,
-      { minX: -5.5, maxX: 5.5, minY: 0.5, maxY: 2.8, minZ: -6.0, maxZ: 4.8 },
-      36,
-      '#e0f2fe',
-      0.26,
-      pool
-    );
-  } else if (preset === 'interior') {
-    // Cozy warm sunlit dust motes floating in the apartment
-    motes = createAmbientMotes(
-      rootGroup,
-      { minX: -2.8, maxX: 2.8, minY: 0.45, maxY: 2.45, minZ: -2.8, maxZ: 2.8 },
-      44,
-      '#fff4cc',
-      0.42,
-      pool
-    );
-  } else if (preset === 'street') {
-    skyLife = createStreetSkyLife(rootGroup, pool);
-  }
-
-  const updateWalkers = (dt, t) => {
-    for (let i = 0; i < walkers.length; i++) {
-      const w = walkers[i];
-      const n = w.npc;
-
-      if (w.waitTimer > 0) {
-        w.waitTimer -= dt;
-        const prevWp = w.waypoints[(w.wpIdx - 1 + w.waypoints.length) % w.waypoints.length];
-        if (typeof prevWp.lookYaw === 'number') {
-          const dAng = Math.atan2(Math.sin(prevWp.lookYaw - w.curYaw), Math.cos(prevWp.lookYaw - w.curYaw));
-          w.curYaw += dAng * Math.min(1, dt * 3.5);
-          n.root.rotation.y = w.curYaw;
-        }
-        // Smooth return to standing pose + gentle curious head look
-        const relax = Math.min(1, dt * 7);
-        n.legL.rotation.x *= 1 - relax;
-        n.legR.rotation.x *= 1 - relax;
-        n.armL.rotation.x *= 1 - relax;
-        n.armR.rotation.x += ((n.hasProp === 'tablet' ? -0.55 : 0) - n.armR.rotation.x) * relax;
-        n.body.position.y = n.baseTorsoY + Math.sin(t * 1.9 + i) * 0.008;
-        n.headPivot.rotation.y = Math.sin(t * 1.1 + i * 2.0) * 0.28;
-        continue;
-      }
-
-      const target = w.waypoints[w.wpIdx];
-      const dx = target.x - n.root.position.x;
-      const dz = target.z - n.root.position.z;
-      const dist = Math.hypot(dx, dz);
-
-      if (dist < 0.14) {
-        w.waitTimer = target.pause || 2.5;
-        w.wpIdx = (w.wpIdx + 1) % w.waypoints.length;
-        continue;
-      }
-
-      const step = Math.min(dist, w.speed * dt);
-      n.root.position.x += (dx / dist) * step;
-      n.root.position.z += (dz / dist) * step;
-
-      const targetYaw = Math.atan2(dx, dz);
-      const dAng = Math.atan2(Math.sin(targetYaw - w.curYaw), Math.cos(targetYaw - w.curYaw));
-      w.curYaw += dAng * Math.min(1, dt * 6.5);
-      n.root.rotation.y = w.curYaw;
-
-      // Walking limb swing & stride bounce
-      w.stride += dt * w.speed * 5.6;
-      const swing = Math.sin(w.stride);
-      const bob = Math.abs(Math.cos(w.stride)) * 0.024;
-      n.legL.rotation.x = swing * 0.44;
-      n.legR.rotation.x = -swing * 0.44;
-      n.armL.rotation.x = -swing * 0.34;
-      n.armR.rotation.x = n.hasProp === 'tablet' ? -0.55 + swing * 0.06 : swing * 0.22;
-      n.body.position.y = n.baseTorsoY + bob;
-      n.headPivot.rotation.y *= Math.max(0, 1 - dt * 5);
-    }
-  };
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-    if (document.hidden || (preset === 'street' && document.querySelector('.ed-root'))) {
-      lastNow = now;
-      return;
-    }
-    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
+  const loop = (now) => {
+    if (!cooking) return;
+    rafId = requestAnimationFrame(loop);
+    const dt = Math.min((now - lastNow) / 1000, 0.05);
     lastNow = now;
-    elapsed += dt;
 
-    if (walkers.length) updateWalkers(dt, elapsed);
-    if (motes) motes.update(dt, elapsed);
-    if (skyLife) skyLife.update(dt, elapsed);
+    const rec = RECIPES[selectedIdx];
+    progress = Math.min(100, progress + rec.speed * dt);
+
+    const fillEl = card.querySelector('#kc-fill');
+    if (fillEl) fillEl.style.width = `${progress.toFixed(1)}%`;
+
+    if (progress >= 100) {
+      finishDish(true);
+    }
   };
 
-  rafId = requestAnimationFrame(tick);
+  const render = () => {
+    const rec = RECIPES[selectedIdx];
+    const meals = getFridgeMeals();
+    const burnWidth = Math.max(6, 100 - rec.sweetMax);
+
+    card.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
+        <div>
+          <strong style="font-size:0.94rem; color:#fdba74;">🍳 مطبخ الغاز التفاعلي (WG Küche)</strong>
+          <div style="font-size:0.7rem; color:#94a3b8;">وجبات الثلاجة المتاحة: <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} 🥘</strong></div>
+        </div>
+        <button type="button" id="kc-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+      </div>
+
+      <div class="kc-recipes">
+        ${RECIPES.map(
+          (r, i) => `
+          <button type="button" class="kc-rec ${i === selectedIdx ? 'on' : ''}" data-rec="${i}" ${cooking ? 'disabled' : ''}>
+            <div style="font-size:1.25rem;">${r.icon}</div>
+            <div style="margin-top:2px;">${r.nameAr}</div>
+          </button>
+        `
+        ).join('')}
+      </div>
+
+      <div class="kc-stove ${cooking ? 'cooking' : ''}">
+        <div class="kc-steam">💨 ♨️ 💨</div>
+        <div class="kc-burner ${cooking ? 'hot' : ''}">
+          <div class="kc-pan" id="kc-pan">${rec.icon}</div>
+        </div>
+      </div>
+
+      <div style="font-size:0.7rem; color:#cbd5e1; margin-bottom:4px; display:flex; justify-content:space-between;">
+        <span>مؤشر النضج — ارفع المقلاة عند <strong style="color:#4ade80;">المنطقة الخضراء</strong>!</span>
+        <span style="color:#f87171;">🔥 احتراق</span>
+      </div>
+      <div class="kc-bar-wrap" dir="ltr">
+        <div class="kc-sweet" style="left:${rec.sweetMin}%; width:${rec.sweetMax - rec.sweetMin}%;"></div>
+        <div class="kc-burn" style="width:${burnWidth}%;"></div>
+        <div class="kc-fill" id="kc-fill" style="width:${progress.toFixed(1)}%;"></div>
+      </div>
+
+      <div class="kc-actions">
+        ${
+          !cooking && !finished
+            ? `<button type="button" class="kc-act-btn" id="kc-start" ${meals <= 0 ? 'disabled' : ''} style="background:linear-gradient(135deg,#f97316,#ea580c); color:#fff;">
+                ${meals > 0 ? '🔥 تشغيل الغاز وبدء الطبخ (1 وجبة)' : '🧊 الثلاجة فاضية — تسوّق من EDEKA'}
+              </button>`
+            : cooking
+              ? `<button type="button" class="kc-act-btn" id="kc-flip" style="background:#1e293b; border:1px solid #64748b; color:#f8fafc;">🥄 تقليب المقلاة</button>
+                 <button type="button" class="kc-act-btn" id="kc-serve" style="background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">🍽️ رفع وتقديم الآن!</button>`
+              : `<button type="button" class="kc-act-btn" id="kc-again" style="background:linear-gradient(135deg,#38bdf8,#0284c7); color:#020617;">✅ تمام (إغلاق)</button>`
+        }
+      </div>
+
+      ${resultMsg ? `<div style="margin-top:9px; text-align:center; font-size:0.77rem; font-weight:800; color:#fde047;">${resultMsg}</div>` : ''}
+    `;
+
+    card.querySelector('#kc-close')?.addEventListener('click', closeKitchenCookModal);
+    card.querySelector('#kc-again')?.addEventListener('click', closeKitchenCookModal);
+
+    card.querySelectorAll('[data-rec]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (cooking) return;
+        selectedIdx = Number(btn.dataset.rec);
+        finished = false;
+        progress = 0;
+        resultMsg = '';
+        render();
+      });
+    });
+
+    card.querySelector('#kc-start')?.addEventListener('click', () => {
+      if (getFridgeMeals() <= 0 || cooking) return;
+      addFridgeMeals(-1);
+      cooking = true;
+      finished = false;
+      progress = 0;
+      resultMsg = '';
+      startSizzle();
+      render();
+      lastNow = performance.now();
+      rafId = requestAnimationFrame(loop);
+    });
+
+    card.querySelector('#kc-flip')?.addEventListener('click', () => {
+      if (!cooking) return;
+      const pan = card.querySelector('#kc-pan');
+      pan?.classList.add('flip');
+      setTimeout(() => pan?.classList.remove('flip'), 150);
+      progress = Math.max(0, progress - 6);
+    });
+
+    card.querySelector('#kc-serve')?.addEventListener('click', () => {
+      if (!cooking) return;
+      finishDish(false);
+    });
+  };
+
+  render();
+}
+
+export function attachKitchenCookHUD(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || preset !== 'interior') return { dispose() {} };
+
+  injectCookStyles();
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'kc-btn';
+  btn.dir = 'rtl';
+  btn.textContent = '🍳 طبخ عالغاز';
+  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openKitchenCookModal();
+  });
+  hostParent.appendChild(btn);
 
   return {
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      rootGroup.parent?.remove(rootGroup);
-      pool.geos.forEach((g) => safeDisposeGeo(g));
-      pool.mats.forEach((m) => safeDisposeMat(m));
-      pool.texs.forEach((t) => safeDisposeTex(t));
+      closeKitchenCookModal();
+      btn.remove();
     }
   };
 }
 
 ==========================================
-=== FILE: src/systems/MeinWegJourneySystem.js ===
+=== FILE: src/systems/LaptopHubModule.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
-import { openPCBenchModal, closePCBenchModal } from './PCBenchMiniGame.js';
+import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
+
+let activeLaptopEl = null;
+let sharedCtx = null;
+
+function playLapSfx(type) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!sharedCtx) sharedCtx = new Ctx();
+    if (sharedCtx.state === 'suspended') sharedCtx.resume();
+    const ctx = sharedCtx;
+    const now = ctx.currentTime;
+
+    const tone = (freq, dur, vol = 0.07, wave = 'sine', delay = 0) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = wave;
+      osc.frequency.setValueAtTime(freq, now + delay);
+      g.gain.setValueAtTime(0.0001, now + delay);
+      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    if (type === 'ok') {
+      tone(587, 0.09, 0.08, 'triangle', 0);
+      tone(880, 0.16, 0.08, 'triangle', 0.08);
+    } else if (type === 'cash') {
+      tone(659, 0.08, 0.08, 'triangle', 0);
+      tone(880, 0.09, 0.08, 'triangle', 0.07);
+      tone(1174, 0.18, 0.09, 'triangle', 0.15);
+    } else if (type === 'wrong') {
+      tone(220, 0.16, 0.08, 'sawtooth', 0);
+    } else {
+      tone(740, 0.05, 0.05, 'sine', 0);
+    }
+  } catch {
+    // Ignore audio errors
+  }
+}
 
 /* ============================================================================
- * MeinWegJourneySystem.js
- * The heart & motivation engine of your German IT Ausbildung simulator:
- *  1. "رحلتي بألمانيا (Mein Weg)" — 8 authentic German career milestones with
- *     claimable Euro & XP rewards (Anmeldung -> Probezeit -> Lehrjahre -> IHK)
- *  2. Authentic German "Gehaltsabrechnung" (DATEV-style Payslip) showing
- *     Brutto, Lohnsteuer, Renten-/Kranken-/Pflegeversicherung & Netto pay
- *     across your real progression from 1. Lehrjahr to Fachinformatiker!
- *  3. One-tap workshop shortcut to launch the hands-on PC Repair Bench.
- * Zero edits to existing scene files!
+ * Study & Freelance Content Pools
  * ============================================================================ */
 
-let activeJourneyEl = null;
-
-const MILESTONES = [
+const GERMAN_IT_DRILLS = [
   {
-    id: 'anmeldung',
-    icon: '🏛️',
-    titleAr: 'Anmeldung وبداية عقد الأوسبيلدونغ',
-    descAr: 'سجّلت سكنك بألمانيا واستلمت شقتك وبطاقة TechNova IT.',
-    rewardEuro: 35,
-    rewardXp: 15,
-    check: () => true
+    q: 'المدير قالك: "Schick mir bitte das Protokoll bis Feierabend." — شو المقصود بـ Feierabend؟',
+    opts: [
+      { txt: 'نهاية ساعات الدوام الرسمي', ok: true },
+      { txt: 'استراحة الغداء', ok: false },
+      { txt: 'إجازة مرضية', ok: false }
+    ]
   },
   {
-    id: 'first_shift',
-    icon: '🚌',
-    titleAr: 'أول يوم دوام رسمي (الشركة / المدرسة)',
-    descAr: 'ركبت الباص 42 وأنهيت أول يوم دوام فعلي بنجاح.',
-    rewardEuro: 45,
-    rewardXp: 25,
-    check: ({ career }) => (career.totalShifts || 0) >= 1
+    q: 'شو معنى المصطلح التقني الألماني "Datensicherung"؟',
+    opts: [
+      { txt: 'حذف قاعدة البيانات', ok: false },
+      { txt: 'نسخ احتياطي للبيانات (Backup)', ok: true },
+      { txt: 'سرعة الإنترنت', ok: false }
+    ]
   },
   {
-    id: 'first_pc_repair',
-    icon: '🔧',
-    titleAr: 'أول صيانة هاردوير PC بإيدك',
-    descAr: 'فكّيت كيس كمبيوتر وشخّصت العطل وبدّلت القطعة وشغّلته بنجاح.',
-    rewardEuro: 65,
-    rewardXp: 35,
-    check: ({ meta }) => (Number(meta.pcRepairsDone) || 0) >= 1
+    q: 'مرضت الصبح وما بتقدر تداوم بألمانيا — شو اسم الإجراء الرسمي؟',
+    opts: [
+      { txt: 'Krankmeldung + Arbeitsunfähigkeitsbescheinigung (AU)', ok: true },
+      { txt: 'Kehrwoche', ok: false },
+      { txt: 'Abmahnung', ok: false }
+    ]
   },
   {
-    id: 'first_bericht',
-    icon: '📝',
-    titleAr: 'أول Berichtsheft موقّع من المدير',
-    descAr: 'التزمت بدفتر تقارير الأوسبيلدونغ الأسبوعي ووقّعه Herr Schneider.',
-    rewardEuro: 40,
-    rewardXp: 25,
-    check: ({ career }) => (career.lastBerichtsheftWeek || 0) > 0
+    q: 'شو معنى "Schnittstelle" بمشاريع البرمجة الألمانية؟',
+    opts: [
+      { txt: 'واجهة برمجية / نقطة ربط (Interface / API)', ok: true },
+      { txt: 'كلمة السر', ok: false },
+      { txt: 'شاشة الكمبيوتر', ok: false }
+    ]
   },
   {
-    id: 'first_upgrade',
-    icon: '⚙️',
-    titleAr: 'أول استثمار بعتادك أو لغتك',
-    descAr: 'اشتريت أول تطوير (إسبريسو، شاشة تانية، ThinkPad، أو كورس B2).',
-    rewardEuro: 55,
-    rewardXp: 30,
-    check: ({ career }) => Array.isArray(career.upgrades) && career.upgrades.length >= 1
+    q: 'شو يعني "Probezeit" بعقد الأوسبيلدونغ؟',
+    opts: [
+      { txt: 'فترة التجربة (أول 1–4 أشهر)', ok: true },
+      { txt: 'العطلة السنوية', ok: false },
+      { txt: 'ساعات العمل الإضافية', ok: false }
+    ]
   },
   {
-    id: 'probezeit_pass',
-    icon: '🛡️',
-    titleAr: 'اجتياز فترة التجربة (Probezeit bestanden!)',
-    descAr: 'أثبتّ نفسك بالشركة ووصلت للشهر 2 أو خبرة 120 XP بثقة عالية.',
-    rewardEuro: 90,
-    rewardXp: 45,
-    check: ({ career }) => (career.monthCount || 1) >= 2 || (career.xp || 0) >= 120
+    q: 'لما تقرأ على السيرفر "Wartungsarbeiten" — شو عم يصير؟',
+    opts: [
+      { txt: 'أعمال صيانة وتحديث للنظام', ok: true },
+      { txt: 'هجوم اختراق', ok: false },
+      { txt: 'توظيف جديد', ok: false }
+    ]
   },
   {
-    id: 'year2_promo',
-    icon: '📈',
-    titleAr: 'الترقية للسنة الثانية (2. Lehrjahr)',
-    descAr: 'وصلت للشهر 4 أو خبرة 260 XP وارتفع راتبك الشهري تلقائياً.',
-    rewardEuro: 140,
-    rewardXp: 60,
-    check: ({ career }) => (career.monthCount || 1) >= 4 || (career.xp || 0) >= 260
+    q: 'زميلك قالك "Können wir kurz eine Übergabe machen?" — شو بدو؟',
+    opts: [
+      { txt: 'تسليم واستلام المهام بينكما (Handover)', ok: true },
+      { txt: 'نروح نشرب قهوة', ok: false },
+      { txt: 'نفرمت السيرفر', ok: false }
+    ]
   },
   {
-    id: 'ihk_grad',
-    icon: '🏆',
-    titleAr: 'التخرّج الرسمي — شهادة IHK وعقد Festvertrag',
-    descAr: 'نجحت بامتحان IHK وصرت Fachinformatiker معتمد براتب موظف كامل!',
-    rewardEuro: 300,
-    rewardXp: 120,
-    check: ({ career }) => Boolean(career.ihkPassed)
+    q: 'شو معنى "Verschlüsselung" بأمن المعلومات؟',
+    opts: [
+      { txt: 'التشفير (Encryption)', ok: true },
+      { txt: 'ضغط الملفات', ok: false },
+      { txt: 'تحديث المتصفح', ok: false }
+    ]
   }
 ];
 
-function getClaimedSet() {
-  const meta = (gameState.state.meta = gameState.state.meta || {});
-  if (!Array.isArray(meta.claimedMilestones)) meta.claimedMilestones = [];
-  return new Set(meta.claimedMilestones);
-}
-
-export function getUnclaimedMilestoneCount() {
-  const career = ausbildungSystem.ensure();
-  const meta = gameState.state.meta || {};
-  const claimed = getClaimedSet();
-  return MILESTONES.filter((m) => !claimed.has(m.id) && m.check({ career, meta })).length;
-}
-
-/**
- * Computes realistic German DATEV-style payslip breakdown (Steuerklasse I, illustrative).
- */
-function buildGermanPayslip(career, rank) {
-  let stageLabel = '1. Ausbildungsjahr (Azubi)';
-  let brutto = 1080;
-
-  if (career.ihkPassed) {
-    stageLabel = 'Fachinformatiker (Festvertrag · Einstieg)';
-    brutto = 2980;
-  } else if (rank.monthCount >= 7 || rank.xp >= 400) {
-    stageLabel = '3. Ausbildungsjahr (Azubi · IHK-Vorbereitung)';
-    brutto = 1320;
-  } else if (rank.monthCount >= 4 || rank.xp >= 250) {
-    stageLabel = '2. Ausbildungsjahr (Azubi)';
-    brutto = 1190;
+const IT_TECH_DRILLS = [
+  {
+    q: 'في C++، لما تحجز مصفوفة ديناميكياً عبر int* a = new int[10]; كيف بتحررها صح؟',
+    opts: [
+      { txt: 'delete[] a;', ok: true },
+      { txt: 'delete a;', ok: false },
+      { txt: 'free(a[10]);', ok: false }
+    ]
+  },
+  {
+    q: 'أي منفذ (Port) افتراضي يستخدمه بروتوكول SSH للاتصال الآمن بالسيرفر؟',
+    opts: [
+      { txt: 'Port 22', ok: true },
+      { txt: 'Port 80', ok: false },
+      { txt: 'Port 53', ok: false }
+    ]
+  },
+  {
+    q: 'أي أمر Linux بيعرض المساحة المتبقية على القرص الصلب بشكل مقروء؟',
+    opts: [
+      { txt: 'df -h', ok: true },
+      { txt: 'mkdir -p', ok: false },
+      { txt: 'cat /etc/hosts', ok: false }
+    ]
+  },
+  {
+    q: 'شو وظيفة بروتوكول DHCP بالشبكة المحلية؟',
+    opts: [
+      { txt: 'توزيع عناوين IP تلقائياً للأجهزة', ok: true },
+      { txt: 'تشفير صفحات الويب', ok: false },
+      { txt: 'ترجمة الكود إلى لغة آلة', ok: false }
+    ]
+  },
+  {
+    q: 'كود الحالة HTTP 502 Bad Gateway عادةً بيدل على شو؟',
+    opts: [
+      { txt: 'مشكلة اتصال بين الـ Proxy/Nginx والسيرفر الخلفي', ok: true },
+      { txt: 'كلمة المرور خاطئة', ok: false },
+      { txt: 'تم حفظ الملف بنجاح', ok: false }
+    ]
+  },
+  {
+    q: 'في Git، أي أمر بيورّجيك الفروقات (التعديلات) قبل ما تعمل commit؟',
+    opts: [
+      { txt: 'git diff', ok: true },
+      { txt: 'git clone', ok: false },
+      { txt: 'git init', ok: false }
+    ]
+  },
+  {
+    q: 'شو الفرق الجوهري بين const int* p و int* const p في C++؟',
+    opts: [
+      { txt: 'الأول القيمة ثابتة والمؤشر يتغير، والثاني المؤشر ثابت', ok: true },
+      { txt: 'ما في أي فرق بينهما', ok: false },
+      { txt: 'الاثنين بيمنعوا طباعة القيمة', ok: false }
+    ]
+  },
+  {
+    q: 'لإعادة تشغيل خدمة nginx على خادم Ubuntu Linux شو الأمر الصحيح؟',
+    opts: [
+      { txt: 'sudo systemctl restart nginx', ok: true },
+      { txt: 'ping nginx --restart', ok: false },
+      { txt: 'rm -rf /etc/nginx', ok: false }
+    ]
   }
+];
 
-  // Approximate German social security employee shares (illustrative ~20%) + Lohnsteuer (StKl I)
-  const lohnsteuer = brutto > 1350 ? Math.round((brutto - 1250) * 0.145) : 0;
-  const renten = Math.round(brutto * 0.093);
-  const kranken = Math.round(brutto * 0.081);
-  const pflege = Math.round(brutto * 0.023);
-  const arbeitslosen = Math.round(brutto * 0.013);
-  const totalDeduct = lohnsteuer + renten + kranken + pflege + arbeitslosen;
-  const netto = Math.max(0, brutto - totalDeduct);
+const BERICHT_ENTRIES = [
+  'فحص وإصلاح أعطال الشبكة وتذاكر الدعم الفني (Helpdesk)',
+  'مراقبة سجلات السيرفرات وتطبيق تحديثات Linux الآمنة',
+  'تطوير ومراجعة كود C++ / JavaScript وإدارة Git Pull Requests',
+  'توعية أمن المعلومات وفحص رسائل التصيّد (Phishing)',
+  'حضور حصص Berufsschule: شبكات TCP/IP وأنظمة التشغيل'
+];
 
-  return {
-    stageLabel,
-    brutto,
-    lohnsteuer,
-    renten,
-    kranken,
-    pflege,
-    arbeitslosen,
-    totalDeduct,
-    netto
-  };
-}
+const FREELANCE_CONTRACTS = [
+  {
+    id: 'landing_page',
+    tier: 'مبتدئ',
+    icon: '🌐',
+    title: 'صفحة ويب لمقهى ألماني (Café Landing Page)',
+    client: 'Café am Markt · Lindenstraße',
+    pay: 52,
+    xp: 18,
+    energy: 20,
+    mins: 80,
+    reqText: 'متاح بعطلة نهاية الأسبوع (أو يومياً بعد شراء ThinkPad)',
+    canUnlock: ({ sched, has }) => sched.isWeekend || has('thinkpad'),
+    question: 'صاحب المقهى بدو الموقع يفتح بسرعة عالموبايل والصور ثقيلة (8MB). شو الحل الاحترافي؟',
+    opts: [
+      { txt: 'ضغط الصور لصيغة WebP وتفعيل Lazy Loading', ok: true },
+      { txt: 'حذف كل الصور من الموقع', ok: false },
+      { txt: 'تكبير حجم الخط بس', ok: false }
+    ]
+  },
+  {
+    id: 'shop_speedup',
+    tier: 'متوسط · Dual Monitor',
+    icon: '🖥️',
+    title: 'تسريع قاعدة بيانات متجر إلكتروني',
+    client: 'Bäckerei & Shop Online GmbH',
+    pay: 95,
+    xp: 32,
+    energy: 25,
+    mins: 100,
+    reqText: '🔒 يتطلب شراء الشاشة التانية (Dual Monitor) من المتجر',
+    canUnlock: ({ has }) => has('dual_monitor'),
+    question: 'بحث المنتجات بالمتجر بياخد 4 ثواني لأن جدول الطلبات فيه مليون سطر. شو أول حل هندسي؟',
+    opts: [
+      { txt: 'إضافة Index على أعمدة البحث وتفعيل Caching للاستعلامات المتكررة', ok: true },
+      { txt: 'مسح طلبات الزبائن القديمة كلها', ok: false },
+      { txt: 'تغيير لون خلفية المتجر', ok: false }
+    ]
+  },
+  {
+    id: 'docker_deploy',
+    tier: 'احترافي · ThinkPad + 150 XP',
+    icon: '🚀',
+    title: 'نشر سيرفر Linux + Docker + HTTPS لعميل',
+    client: 'NordCloud Startups Berlin',
+    pay: 145,
+    xp: 48,
+    energy: 28,
+    mins: 120,
+    reqText: '🔒 يتطلب لابتوب ThinkPad + خبرة 150 XP على الأقل',
+    canUnlock: ({ has, xp }) => has('thinkpad') && xp >= 150,
+    question: 'عم ترفع API للشركة على VPS جديد بـ Ubuntu. شو خطوة الأمان الأساسية قبل الفتح للعملاء؟',
+    opts: [
+      { txt: 'تفعيل Firewall (UFW) + شهادة SSL/HTTPS عبر Nginx ومنع دخول root بكلمة سر', ok: true },
+      { txt: 'فتح كل المنافذ 1–65535 للجميع', ok: false },
+      { txt: 'حفظ كلمات المرور بملف نصي عام عالويب', ok: false }
+    ]
+  }
+];
 
-function injectMeinWegStyles() {
-  if (document.getElementById('azubi-meinweg-styles')) return;
+/* ============================================================================
+ * Styles & Helpers
+ * ============================================================================ */
+
+function injectLaptopStyles() {
+  if (document.getElementById('azubi-laptop-hub-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-meinweg-styles';
+  s.id = 'azubi-laptop-hub-styles';
   s.textContent = `
-    .mw-dock {
-      position: fixed;
-      z-index: 44;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      pointer-events: none;
-    }
-    .mw-pill {
-      position: relative;
-      height: 36px;
-      padding: 0 11px;
-      border-radius: 11px;
-      border: 1px solid rgba(56, 189, 248, 0.48);
-      background: rgba(15, 23, 42, 0.8);
-      backdrop-filter: blur(8px);
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.74rem;
-      font-weight: 800;
-      display: inline-flex; align-items: center; gap: 5px;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      white-space: nowrap;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-    }
-    .mw-pill.bench {
-      border-color: rgba(74, 222, 128, 0.55);
-      color: #dcfce7;
-    }
-    .mw-pill-badge {
-      position: absolute; top: -5px; right: -5px;
-      min-width: 17px; height: 17px; padding: 0 4px;
-      border-radius: 999px; background: #ef4444; color: #fff;
-      font-size: 0.64rem; font-weight: 900;
-      display: none; align-items: center; justify-content: center;
-    }
-
-    body.azubi-clean-hud .mw-dock {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-    }
-
-    .mw-backdrop {
-      position: fixed; inset: 0; z-index: 9700;
-      background: rgba(2, 6, 23, 0.85);
+    .lh-backdrop {
+      position: fixed; inset: 0; z-index: 9650;
+      background: rgba(2, 6, 23, 0.84);
       backdrop-filter: blur(10px);
       display: flex; align-items: center; justify-content: center;
       padding: 10px;
@@ -1167,367 +754,658 @@ function injectMeinWegStyles() {
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc;
     }
-    .mw-backdrop * { box-sizing: border-box; }
-    .mw-shell {
-      width: min(640px, 97vw);
+    .lh-backdrop * { box-sizing: border-box; }
+    .lh-shell {
+      width: min(620px, 97vw);
       max-height: 91dvh;
       display: flex; flex-direction: column;
-      background: linear-gradient(155deg, #0b1220 0%, #14223d 100%);
-      border: 1.5px solid rgba(56, 189, 248, 0.45);
+      background: linear-gradient(160deg, #0b1220 0%, #111c33 100%);
+      border: 2px solid rgba(56, 189, 248, 0.42);
       border-radius: 18px;
       overflow: hidden;
-      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.8);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.78);
     }
-    .mw-head {
+    .lh-bar {
       display: flex; justify-content: space-between; align-items: center; gap: 8px;
       padding: 9px 14px;
       background: #060b16;
       border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 0.78rem;
     }
-    .mw-tabs {
-      display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px;
+    .lh-bar-left { display: flex; align-items: center; gap: 8px; font-weight: 800; color: #38bdf8; }
+    .lh-bar-right { display: flex; align-items: center; gap: 8px; color: #cbd5e1; font-weight: 700; }
+    .lh-close {
+      background: rgba(239, 68, 68, 0.24); color: #fecaca;
+      border: 1px solid rgba(239, 68, 68, 0.48);
+      border-radius: 8px; padding: 4px 10px; font-weight: 800; cursor: pointer;
+    }
+    .lh-tabs {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
       padding: 8px 12px;
       background: rgba(15, 23, 42, 0.72);
       border-bottom: 1px solid rgba(148, 163, 184, 0.16);
     }
-    .mw-tab {
-      border: 1px solid rgba(148, 163, 184, 0.24);
+    .lh-tab {
+      position: relative;
+      border: 1px solid rgba(148, 163, 184, 0.22);
       background: #162032; color: #cbd5e1;
-      border-radius: 9px; padding: 7px 6px;
-      font-size: 0.78rem; font-weight: 800; cursor: pointer;
+      border-radius: 9px; padding: 7px 4px;
+      font-size: 0.74rem; font-weight: 800;
+      cursor: pointer; touch-action: manipulation;
     }
-    .mw-tab.active {
+    .lh-tab.active {
       background: linear-gradient(135deg, #0284c7, #0369a1);
       border-color: #38bdf8; color: #fff;
     }
-    .mw-body { padding: 11px 13px 14px; overflow-y: auto; flex: 1; }
-    .mw-ms {
-      display: flex; justify-content: space-between; align-items: center; gap: 9px;
-      padding: 9px 11px; border-radius: 12px; margin-bottom: 7px;
+    .lh-dot {
+      position: absolute; top: 4px; left: 5px;
+      width: 7px; height: 7px; border-radius: 50%; background: #ef4444;
+    }
+    .lh-body {
+      padding: 12px 14px 14px;
+      overflow-y: auto; flex: 1;
+    }
+    .lh-card {
       background: rgba(15, 23, 42, 0.84);
-      border: 1px solid rgba(148, 163, 184, 0.22);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 13px; padding: 11px 12px; margin-bottom: 9px;
     }
-    .mw-ms.ready {
-      border-color: #4ade80;
-      background: rgba(20, 83, 45, 0.28);
+    .lh-card.hl {
+      border-color: rgba(56, 189, 248, 0.5);
+      background: rgba(8, 47, 73, 0.34);
     }
-    .mw-ms.claimed { opacity: 0.65; border-color: rgba(74, 222, 128, 0.3); }
-    .mw-claim-btn {
-      border: none; border-radius: 9px; padding: 7px 11px;
-      font-weight: 900; font-size: 0.74rem; white-space: nowrap;
-      cursor: pointer; touch-action: manipulation;
-      background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22;
+    .lh-card.ok {
+      border-color: rgba(74, 222, 128, 0.5);
+      background: rgba(20, 83, 45, 0.24);
     }
+    .lh-title { font-size: 0.9rem; font-weight: 800; color: #f8fafc; margin-bottom: 4px; }
+    .lh-desc { font-size: 0.76rem; color: #94a3b8; line-height: 1.45; }
+    .lh-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 9px; }
+    .lh-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 9px; }
+    .lh-stat {
+      background: rgba(2, 6, 23, 0.6);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 10px; padding: 8px 6px; text-align: center;
+    }
+    .lh-stat-v { font-size: 0.92rem; font-weight: 900; color: #38bdf8; }
+    .lh-stat-l { font-size: 0.68rem; color: #94a3b8; margin-top: 2px; }
 
-    /* Authentic German Paper Payslip Card */
-    .mw-slip {
-      background: linear-gradient(180deg, #fffdf9 0%, #f1f5f9 100%);
-      color: #0f172a;
-      border: 2px solid #cbd5e1;
-      border-radius: 12px;
-      padding: 13px 14px;
-      font-size: 0.76rem;
-      margin-bottom: 10px;
+    .lh-check {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px; border-radius: 10px; margin-bottom: 6px;
+      background: rgba(2, 6, 23, 0.52);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 0.78rem; cursor: pointer;
     }
-    .mw-slip-row {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: 4px 0; border-bottom: 1px dashed #cbd5e1;
+    .lh-check.on {
+      border-color: #38bdf8; background: rgba(14, 165, 233, 0.18); color: #e0f2fe;
     }
-    .mw-slip-row.total {
-      border-bottom: none; border-top: 2px solid #0f172a;
-      margin-top: 6px; padding-top: 7px;
-      font-size: 0.92rem; font-weight: 900; color: #15803d;
+    .lh-btn {
+      width: 100%; border: none; border-radius: 10px; padding: 10px 12px;
+      font-size: 0.82rem; font-weight: 800; cursor: pointer;
+      touch-action: manipulation; pointer-events: auto !important;
+      transition: transform 0.1s ease, opacity 0.15s ease;
+    }
+    .lh-btn:active { transform: scale(0.98); }
+    .lh-btn:disabled { opacity: 0.48; cursor: default; }
+    .lh-btn-pri { background: linear-gradient(135deg, #38bdf8, #0284c7); color: #020617; }
+    .lh-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
+    .lh-btn-sec {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      color: #e2e8f0;
+    }
+    .lh-opt {
+      width: 100%; text-align: start; margin-bottom: 7px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #f8fafc; padding: 10px 12px; border-radius: 10px;
+      font-size: 0.81rem; font-weight: 700; cursor: pointer;
+    }
+    .lh-opt.correct { background: rgba(22, 163, 74, 0.34); border-color: #4ade80; color: #dcfce7; }
+    .lh-opt.wrong { background: rgba(220, 38, 38, 0.34); border-color: #f87171; color: #fee2e2; }
+    .lh-note {
+      margin-top: 8px; text-align: center; font-size: 0.78rem;
+      font-weight: 700; color: #7dd3fc; min-height: 18px;
     }
   `;
   document.head.appendChild(s);
 }
 
-export function closeMeinWegModal() {
-  if (activeJourneyEl) {
-    activeJourneyEl.remove();
-    activeJourneyEl = null;
+function getXpMultiplier() {
+  let m = 1.0;
+  if (ausbildungSystem.hasUpgrade('dual_monitor')) m += 0.2;
+  if (ausbildungSystem.hasUpgrade('thinkpad')) m += 0.35;
+  return m;
+}
+
+function getStudyStateToday() {
+  const today = Number(gameState.state.time?.day) || 1;
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (meta.laptopStudyDay !== today) {
+    meta.laptopStudyDay = today;
+    meta.laptopStudyCount = 0;
+  }
+  return { today, count: Number(meta.laptopStudyCount) || 0, max: 2 };
+}
+
+export function closeLaptopHubModal() {
+  if (activeLaptopEl) {
+    activeLaptopEl.remove();
+    activeLaptopEl = null;
   }
 }
 
-export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () => {} } = {}) {
-  closeMeinWegModal();
-  injectMeinWegStyles();
+/* ============================================================================
+ * Main AzubiOS Laptop Hub
+ * ============================================================================ */
+
+export function openLaptopHubModal({
+  initialTab = 'study',
+  onTaskCompleted = () => {},
+  onOpenShop = null,
+  onClose = () => {}
+} = {}) {
+  closeLaptopHubModal();
+  injectLaptopStyles();
   ausbildungSystem.ensure();
 
-  let tab = initialTab;
+  let activeTab = initialTab;
+  let selectedReportLines = new Set([0, 2]);
+  let activeQuiz = null; // { mode: 'german'|'tech'|'freelance', contract?, items, idx, score, locked }
+  let noteMsg = '';
+
+  const finishClose = () => {
+    closeLaptopHubModal();
+    onClose();
+  };
 
   const backdrop = document.createElement('div');
-  backdrop.className = 'mw-backdrop';
+  backdrop.className = 'lh-backdrop';
   backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
   backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
   backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) closeMeinWegModal();
+    if (e.target === backdrop) finishClose();
   });
 
   const shell = document.createElement('div');
-  shell.className = 'mw-shell';
+  shell.className = 'lh-shell';
   shell.dir = 'rtl';
   backdrop.appendChild(shell);
   document.body.appendChild(backdrop);
-  activeJourneyEl = backdrop;
+  activeLaptopEl = backdrop;
+
+  const startStudyDrill = (track) => {
+    const study = getStudyStateToday();
+    if (study.count >= study.max) {
+      playLapSfx('wrong');
+      noteMsg = '⏳ أنجزت جلستي الدراسة اليوم (الحد الأقصى 2/يوم) — ارتح أو كمّل بكرا!';
+      render();
+      return;
+    }
+    const needs = gameState.state.player?.needs;
+    if (needs && (needs.energy ?? 80) < 18) {
+      playLapSfx('wrong');
+      noteMsg = '😴 طاقتك منخفضة جداً للدراسة — اشرب قهوة أو نم أولاً.';
+      render();
+      return;
+    }
+
+    const pool = track === 'german' ? GERMAN_IT_DRILLS : IT_TECH_DRILLS;
+    const offset = ((study.today - 1) * 3 + study.count * 2) % pool.length;
+    const items = [0, 1, 2].map((i) => pool[(offset + i) % pool.length]);
+    activeQuiz = { mode: track, items, idx: 0, score: 0, locked: false };
+    noteMsg = '';
+    playLapSfx('click');
+    render();
+  };
+
+  const startFreelanceContract = (contract) => {
+    const c = ausbildungSystem.ensure();
+    const today = Number(gameState.state.time?.day) || 1;
+    if (c.lastFreelanceDay === today) {
+      playLapSfx('wrong');
+      noteMsg = '⏳ أنجزت عقد Freelance اليوم بالفعل — جرّب مجدداً غداً!';
+      render();
+      return;
+    }
+    const needs = gameState.state.player?.needs;
+    if (needs && ((needs.energy ?? 80) < contract.energy || (needs.focus ?? 70) < 20)) {
+      playLapSfx('wrong');
+      noteMsg = `😴 تحتاج طاقة (${contract.energy}%+) وتركيز (20%+) لإنجاز هذا العقد.`;
+      render();
+      return;
+    }
+
+    activeQuiz = {
+      mode: 'freelance',
+      contract,
+      items: [{ q: contract.question, opts: contract.opts }],
+      idx: 0,
+      score: 0,
+      locked: false
+    };
+    noteMsg = '';
+    playLapSfx('click');
+    render();
+  };
+
+  const finishActiveQuiz = () => {
+    const qz = activeQuiz;
+    activeQuiz = null;
+    const c = ausbildungSystem.ensure();
+    const p = gameState.state.player;
+    const needs = p.needs;
+    const mult = getXpMultiplier();
+
+    if (qz.mode === 'freelance') {
+      const ct = qz.contract;
+      const perfect = qz.score >= 1;
+      const pay = perfect ? ct.pay : Math.round(ct.pay * 0.6);
+      const xpGain = Math.round((perfect ? ct.xp : Math.round(ct.xp * 0.5)) * mult);
+
+      c.lastFreelanceDay = Number(gameState.state.time?.day) || 1;
+      c.xp += xpGain;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+      p.money = Math.round(((p.money || 0) + pay) * 100) / 100;
+      ausbildungSystem.addTransaction(`💻 Freelance: ${ct.title.split('(')[0].trim()}`, pay);
+
+      if (needs) {
+        needs.energy = Math.max(5, (needs.energy ?? 80) - ct.energy);
+        needs.focus = Math.max(10, (needs.focus ?? 70) - 14);
+        needs.stress = Math.min(100, (needs.stress ?? 15) + 7);
+        needs.mood = Math.min(100, (needs.mood ?? 75) + (perfect ? 8 : 2));
+      }
+      timeSystem.advanceMinutes(ct.mins);
+      onTaskCompleted();
+      eventBus.emit('hud:refresh');
+      eventBus.emit('phone:badge');
+      playLapSfx('cash');
+      noteMsg = perfect
+        ? `🎉 العميل مبسوط! سلّمت المشروع وحوّل لك +${pay} € (+${xpGain} XP)`
+        : `✅ سلّمت المشروع مع تعديل بسيط (+${pay} € · +${xpGain} XP)`;
+      eventBus.emit('ui:toast', noteMsg);
+      render();
+      return;
+    }
+
+    // Study session completion
+    const study = getStudyStateToday();
+    gameState.state.meta.laptopStudyCount = study.count + 1;
+
+    const baseXp = 10 + qz.score * 9;
+    const b2Extra = qz.mode === 'german' && ausbildungSystem.hasUpgrade('deutsch_b2') ? 1.2 : 1.0;
+    const xpGain = Math.round(baseXp * mult * b2Extra);
+    const trustGain = qz.score === 3 ? 3 : qz.score === 2 ? 1 : 0;
+
+    c.xp += xpGain;
+    c.trust = Math.min(100, c.trust + trustGain);
+    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+
+    if (needs) {
+      needs.energy = Math.max(5, (needs.energy ?? 80) - 12);
+      needs.focus = Math.min(100, (needs.focus ?? 70) + (qz.score >= 2 ? 12 : 4));
+      needs.mood = Math.min(100, (needs.mood ?? 75) + (qz.score >= 2 ? 6 : 1));
+    }
+    timeSystem.advanceMinutes(35);
+    onTaskCompleted();
+    eventBus.emit('hud:refresh');
+    playLapSfx('ok');
+
+    const trTxt = trustGain ? ` · +${trustGain}% ثقة` : '';
+    noteMsg = `🎓 أنهيت جلسة الدراسة (${qz.score}/3)! +${xpGain} XP${trTxt}`;
+    eventBus.emit('ui:toast', noteMsg);
+    render();
+  };
+
+  const renderQuizView = () => {
+    const qz = activeQuiz;
+    const cur = qz.items[qz.idx];
+    const title =
+      qz.mode === 'german'
+        ? '🇩🇪 تدريب الألماني المهني (Deutsch für IT)'
+        : qz.mode === 'tech'
+          ? '💻 تدريب IHK والبرمجة'
+          : `${qz.contract.icon} ${qz.contract.title}`;
+
+    return `
+      <div class="lh-card hl">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <strong style="font-size:0.88rem; color:#38bdf8;">${title}</strong>
+          <span style="font-size:0.74rem; color:#cbd5e1; font-weight:800;">${qz.idx + 1} / ${qz.items.length}</span>
+        </div>
+        <div style="font-size:0.9rem; font-weight:700; line-height:1.5; margin-bottom:12px;">${cur.q}</div>
+        ${cur.opts
+          .map((o, i) => `<button type="button" class="lh-opt" data-qopt="${i}">${o.txt}</button>`)
+          .join('')}
+      </div>
+      <button type="button" class="lh-btn lh-btn-sec" id="lh-cancel-quiz">إلغاء والعودة</button>
+    `;
+  };
+
+  const renderStudyTab = () => {
+    const study = getStudyStateToday();
+    const multPct = Math.round((getXpMultiplier() - 1) * 100);
+    const rank = ausbildungSystem.getRankInfo();
+
+    return `
+      <div class="lh-grid3">
+        <div class="lh-stat">
+          <div class="lh-stat-v">${study.count} / ${study.max}</div>
+          <div class="lh-stat-l">جلسات اليوم</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#4ade80;">${rank.xp} XP</div>
+          <div class="lh-stat-l">خبرتك الكلية</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#fbbf24;">+${multPct}%</div>
+          <div class="lh-stat-l">مضاعف العتاد</div>
+        </div>
+      </div>
+
+      <div class="lh-card hl">
+        <div class="lh-title">🇩🇪 Deutsch für IT & Arbeitsplatz (ألماني مهني)</div>
+        <div class="lh-desc" style="margin-bottom:10px;">
+          3 مواقف ومصطلحات ألمانية تسمعها يومياً بالشركة · 35 دقيقة · +XP +تركيز +ثقة الشركة.
+          ${ausbildungSystem.hasUpgrade('deutsch_b2') ? '<br><strong style="color:#4ade80;">✓ شهادة B2 نشطة (+20% خبرة إضافية)</strong>' : ''}
+        </div>
+        <button type="button" class="lh-btn lh-btn-pri" id="lh-study-de" ${study.count >= study.max ? 'disabled' : ''}>
+          ▶ بدء جلسة الألماني المهني
+        </button>
+      </div>
+
+      <div class="lh-card">
+        <div class="lh-title">💻 IHK Praxis: C++ / Netzwerke / Linux</div>
+        <div class="lh-desc" style="margin-bottom:10px;">
+          3 أسئلة تقنية عملية تحضّرك لامتحان الـ IHK وتقوّي مستواك المهني · 35 دقيقة · +XP +تركيز.
+        </div>
+        <button type="button" class="lh-btn lh-btn-grn" id="lh-study-it" ${study.count >= study.max ? 'disabled' : ''}>
+          ▶ بدء جلسة الـ IT والبرمجة
+        </button>
+      </div>
+    `;
+  };
+
+  const renderBerichtTab = () => {
+    const week = ausbildungSystem.getCurrentWeek();
+    const done = ausbildungSystem.isBerichtsheftDoneThisWeek();
+    const hasDual = ausbildungSystem.hasUpgrade('dual_monitor');
+
+    return `
+      <div class="lh-card ${done ? 'ok' : 'hl'}">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <strong style="font-size:0.9rem;">📝 Ausbildungsnachweis — الأسبوع ${week}</strong>
+          <span style="font-size:0.74rem; font-weight:800; color:${done ? '#4ade80' : '#fbbf24'};">
+            ${done ? '✓ موقّع من Herr Schneider' : '⏳ مطلوب قبل نهاية الجمعة'}
+          </span>
+        </div>
+        <div class="lh-desc">
+          اختر مهمتين أنجزتهما هالأسبوع لإعداد ملف الـ PDF وإرساله للمدير عبر نظام الشركة:
+        </div>
+      </div>
+
+      <div style="margin-bottom:10px;">
+        ${BERICHT_ENTRIES.map((txt, idx) => {
+          const on = selectedReportLines.has(idx);
+          return `
+            <div class="lh-check ${on ? 'on' : ''}" data-bline="${idx}">
+              <span>${on ? '☑️' : '⬜'}</span>
+              <span>${txt}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      <button type="button" class="lh-btn lh-btn-grn" id="lh-submit-bericht" ${done ? 'disabled' : ''}>
+        ${
+          done
+            ? '✅ تم إرسال وتوقيع Berichtsheft لهذا الأسبوع'
+            : `📤 إرسال التقرير لتوقيع المدير (+6% ثقة · +${hasDual ? '24' : '18'} XP)`
+        }
+      </button>
+    `;
+  };
+
+  const renderFreelanceTab = () => {
+    const c = ausbildungSystem.ensure();
+    const sched = ausbildungSystem.getTodaySchedule();
+    const doneToday = c.lastFreelanceDay === sched.day;
+    const has = (id) => ausbildungSystem.hasUpgrade(id);
+
+    const listHtml = FREELANCE_CONTRACTS.map((ct) => {
+      const unlocked = ct.canUnlock({ sched, has, xp: c.xp });
+      return `
+        <div class="lh-card ${unlocked && !doneToday ? 'hl' : ''}">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+            <strong style="font-size:0.86rem;">${ct.icon} ${ct.title}</strong>
+            <span style="color:#4ade80; font-weight:900; font-size:0.85rem; white-space:nowrap;">+${ct.pay} €</span>
+          </div>
+          <div class="lh-desc" style="margin-bottom:8px;">
+            العميل: ${ct.client} · <strong>${ct.tier}</strong> · ⏱️ ${ct.mins} د · +${Math.round(ct.xp * getXpMultiplier())} XP<br>
+            ${unlocked ? '✅ جاهز للتنفيذ' : ct.reqText}
+          </div>
+          <button type="button" class="lh-btn ${unlocked ? 'lh-btn-pri' : 'lh-btn-sec'}" data-ct="${ct.id}" ${(!unlocked || doneToday) ? 'disabled' : ''}>
+            ${doneToday ? '✓ أنجزت مشروعاً اليوم' : unlocked ? `⚡ قبول وتنفيذ العقد (+${ct.pay} €)` : '🔒 مقفل — طوّر عتادك'}
+          </button>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="lh-desc" style="margin-bottom:8px;">
+        اختر مشروعاً جانبياً لتزيد دخلك الشهري (عقد واحد باليوم — التطويرات تفتح عقوداً بأجر أعلى!):
+      </div>
+      ${listHtml}
+    `;
+  };
+
+  const renderSetupTab = () => {
+    const has = (id) => ausbildungSystem.hasUpgrade(id);
+    const multPct = Math.round((getXpMultiplier() - 1) * 100);
+    const ownedCount = UPGRADES_CATALOG.filter((u) => has(u.id)).length;
+
+    const listHtml = UPGRADES_CATALOG.map((u) => {
+      const owned = has(u.id);
+      return `
+        <div class="lh-card ${owned ? 'ok' : ''}" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <div class="lh-title" style="font-size:0.83rem;">${u.icon} ${u.nameAr}</div>
+            <div class="lh-desc">${u.descAr}</div>
+          </div>
+          <span style="font-size:0.74rem; font-weight:800; color:${owned ? '#4ade80' : '#64748b'}; white-space:nowrap;">
+            ${owned ? '✓ مُفعّل' : `${u.price} €`}
+          </span>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="lh-grid3">
+        <div class="lh-stat">
+          <div class="lh-stat-v">${ownedCount} / ${UPGRADES_CATALOG.length}</div>
+          <div class="lh-stat-l">تطويرات مملوكة</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#4ade80;">+${multPct}%</div>
+          <div class="lh-stat-l">بونص الخبرة XP</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#fbbf24;">${has('espresso') ? '-25%' : '0%'}</div>
+          <div class="lh-stat-l">تخفيف تعب الشغل</div>
+        </div>
+      </div>
+
+      ${listHtml}
+
+      ${
+        typeof onOpenShop === 'function'
+          ? `<button type="button" class="lh-btn lh-btn-pri" id="lh-go-shop">🛒 فتح متجر التطويرات للشراء</button>`
+          : ''
+      }
+    `;
+  };
 
   const render = () => {
-    const career = ausbildungSystem.ensure();
-    const meta = gameState.state.meta || {};
-    const rank = ausbildungSystem.getRankInfo();
-    const claimed = getClaimedSet();
-    const doneCount = MILESTONES.filter((m) => m.check({ career, meta })).length;
-    const pct = Math.round((doneCount / MILESTONES.length) * 100);
+    const hasThinkPad = ausbildungSystem.hasUpgrade('thinkpad');
+    const hasDual = ausbildungSystem.hasUpgrade('dual_monitor');
+    const osTitle = hasThinkPad ? 'ThinkPad X1 · AzubiOS Pro' : 'AzubiOS Workstation';
+    const reportPending = !ausbildungSystem.isBerichtsheftDoneThisWeek();
+    const money = Number(gameState.state.player?.money || 0).toFixed(2).replace('.00', '');
+
+    const tabs = [
+      { id: 'study', label: '🎓 الدراسة', dot: false },
+      { id: 'bericht', label: '📝 Berichtsheft', dot: reportPending },
+      { id: 'freelance', label: '💼 Freelance', dot: false },
+      { id: 'setup', label: '⚙️ جهازي', dot: false }
+    ];
 
     let contentHtml = '';
-    if (tab === 'journey') {
-      const listHtml = MILESTONES.map((m) => {
-        const unlocked = m.check({ career, meta });
-        const isClaimed = claimed.has(m.id);
-        const cls = isClaimed ? 'claimed' : unlocked ? 'ready' : '';
-        return `
-          <div class="mw-ms ${cls}">
-            <div style="display:flex; align-items:center; gap:9px;">
-              <span style="font-size:1.25rem;">${m.icon}</span>
-              <div>
-                <div style="font-size:0.81rem; font-weight:800; color:#f8fafc;">${m.titleAr}</div>
-                <div style="font-size:0.7rem; color:#94a3b8; margin-top:2px;">${m.descAr}</div>
-              </div>
-            </div>
-            ${
-              isClaimed
-                ? `<span style="color:#4ade80; font-size:0.72rem; font-weight:800; white-space:nowrap;">✓ مُنجَز</span>`
-                : unlocked
-                  ? `<button type="button" class="mw-claim-btn" data-claim="${m.id}">استلام +${m.rewardEuro}€</button>`
-                  : `<span style="color:#64748b; font-size:0.7rem; font-weight:700; white-space:nowrap;">🔒 +${m.rewardEuro}€</span>`
-            }
-          </div>
-        `;
-      }).join('');
-
-      contentHtml = `
-        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(56,189,248,0.35); border-radius:12px; padding:10px 12px; margin-bottom:9px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.78rem;">
-            <strong style="color:#38bdf8;">🇩🇪 تقدّمك في رحلة الأوسبيلدونغ (${doneCount}/${MILESTONES.length})</strong>
-            <strong style="color:#4ade80;">${pct}%</strong>
-          </div>
-          <div style="height:8px; background:#0f172a; border-radius:999px; overflow:hidden;">
-            <div style="width:${pct}%; height:100%; background:linear-gradient(90deg, #38bdf8, #4ade80);"></div>
-          </div>
-        </div>
-        ${listHtml}
-      `;
+    if (activeQuiz) {
+      contentHtml = renderQuizView();
+    } else if (activeTab === 'study') {
+      contentHtml = renderStudyTab();
+    } else if (activeTab === 'bericht') {
+      contentHtml = renderBerichtTab();
+    } else if (activeTab === 'freelance') {
+      contentHtml = renderFreelanceTab();
     } else {
-      const slip = buildGermanPayslip(career, rank);
-      const pName = gameState.state.player?.name || 'Azubi IT';
-      const ladder = [
-        { lbl: '1. Lehrjahr', val: '1.080 €', active: slip.brutto === 1080 },
-        { lbl: '2. Lehrjahr', val: '1.190 €', active: slip.brutto === 1190 },
-        { lbl: '3. Lehrjahr', val: '1.320 €', active: slip.brutto === 1320 },
-        { lbl: 'Fachinformatiker (IHK)', val: '2.980 €', active: slip.brutto >= 2900 }
-      ];
-
-      contentHtml = `
-        <div class="mw-slip" dir="ltr">
-          <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #1e3a8a; padding-bottom:6px; margin-bottom:7px;">
-            <div>
-              <div style="font-weight:900; color:#1e3a8a; font-size:0.86rem;">ENTGELTABRECHNUNG (GEHALTSZETTEL)</div>
-              <div style="font-size:0.68rem; color:#475569;">Arbeitgeber: TechNova IT GmbH · Steuerklasse I · Krankenkasse: TK</div>
-            </div>
-            <div style="text-align:right; font-size:0.68rem; color:#334155;">
-              <strong>${pName}</strong><br>${timeSystem.getFormattedDate()}
-            </div>
-          </div>
-
-          <div class="mw-slip-row">
-            <span><strong>${slip.stageLabel}</strong> (Gesamt-Brutto)</span>
-            <strong>${slip.brutto.toLocaleString('de-DE')},00 €</strong>
-          </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Lohnsteuer (ضريبة الدخل — فئة 1)</span>
-            <span>-${slip.lohnsteuer},00 €</span>
-          </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Rentenversicherung (التقاعد ~9,3%)</span>
-            <span>-${slip.renten},00 €</span>
-          </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Krankenversicherung TK (التأمين الصحي ~8,1%)</span>
-            <span>-${slip.kranken},00 €</span>
-          </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Pflege- & Arbeitslosenversicherung (~3,6%)</span>
-            <span>-${slip.pflege + slip.arbeitslosen},00 €</span>
-          </div>
-          <div class="mw-slip-row total">
-            <span>Auszahlungsbetrag (صافي الراتب Netto)</span>
-            <span>${slip.netto.toLocaleString('de-DE')},00 €</span>
-          </div>
-        </div>
-
-        <div style="font-size:0.74rem; font-weight:800; color:#cbd5e1; margin-bottom:6px;">
-          🚀 مسار تطوّر راتبك الإجمالي (Brutto) بألمانيا (تقدير تعليمي):
-        </div>
-        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center;">
-          ${ladder
-            .map(
-              (l) => `
-            <div style="
-              background:${l.active ? 'rgba(2,132,199,0.34)' : '#162032'};
-              border:1px solid ${l.active ? '#38bdf8' : '#334155'};
-              border-radius:9px; padding:7px 4px;
-            ">
-              <div style="font-size:0.78rem; font-weight:900; color:${l.active ? '#4ade80' : '#f8fafc'}; direction:ltr;">${l.val}</div>
-              <div style="font-size:0.62rem; color:#94a3b8; margin-top:2px;">${l.lbl}</div>
-            </div>
-          `
-            )
-            .join('')}
-        </div>
-      `;
+      contentHtml = renderSetupTab();
     }
 
     shell.innerHTML = `
-      <div class="mw-head">
-        <strong style="font-size:0.9rem; color:#38bdf8;">🇩🇪 رحلتي بالأوسبيلدونغ (Mein Weg)</strong>
-        <div style="display:flex; gap:6px; align-items:center;">
-          <button type="button" id="mw-open-bench" style="
-            background:rgba(22,163,74,0.28); color:#86efac;
-            border:1px solid rgba(74,222,128,0.55); border-radius:8px;
-            padding:4px 9px; font-size:0.74rem; font-weight:800; cursor:pointer;
-          ">🔧 طاولة صيانة PC</button>
-          <button type="button" id="mw-close" style="
-            background:rgba(239,68,68,0.24); color:#fecaca;
-            border:1px solid rgba(239,68,68,0.48); border-radius:8px;
-            padding:4px 10px; font-weight:800; cursor:pointer;
-          ">✕</button>
+      <div class="lh-bar">
+        <div class="lh-bar-left">
+          <span>💻 ${osTitle}</span>
+          ${hasDual ? '<span style="font-size:0.68rem; background:#0284c7; color:#fff; padding:2px 6px; border-radius:6px;">2×27"</span>' : ''}
+        </div>
+        <div class="lh-bar-right">
+          <span>💶 ${money} €</span>
+          <span>🕒 ${timeSystem.getFormattedTime()}</span>
+          <button type="button" class="lh-close" id="lh-close">✕</button>
         </div>
       </div>
 
-      <div class="mw-tabs">
-        <button type="button" class="mw-tab ${tab === 'journey' ? 'active' : ''}" data-mwtab="journey">🗺️ محطات الرحلة (${doneCount}/${MILESTONES.length})</button>
-        <button type="button" class="mw-tab ${tab === 'payslip' ? 'active' : ''}" data-mwtab="payslip">🧾 كشف الراتب الألماني (Gehalt)</button>
+      <div class="lh-tabs">
+        ${tabs.map((t) => `
+          <button type="button" class="lh-tab ${activeTab === t.id ? 'active' : ''}" data-ltab="${t.id}">
+            ${t.label}
+            ${t.dot ? '<span class="lh-dot"></span>' : ''}
+          </button>
+        `).join('')}
       </div>
 
-      <div class="mw-body">${contentHtml}</div>
+      <div class="lh-body">
+        ${contentHtml}
+        <div class="lh-note">${noteMsg}</div>
+      </div>
     `;
 
-    shell.querySelector('#mw-close')?.addEventListener('click', closeMeinWegModal);
-    shell.querySelector('#mw-open-bench')?.addEventListener('click', () => {
-      closeMeinWegModal();
-      openPCBenchModal({
-        onComplete: () => onBadgeChange()
-      });
-    });
+    shell.querySelector('#lh-close')?.addEventListener('click', finishClose);
 
-    shell.querySelectorAll('[data-mwtab]').forEach((btn) => {
+    shell.querySelectorAll('[data-ltab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        tab = btn.dataset.mwtab;
+        activeQuiz = null;
+        activeTab = btn.dataset.ltab;
+        noteMsg = '';
+        playLapSfx('click');
         render();
       });
     });
 
-    shell.querySelectorAll('[data-claim]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const ms = MILESTONES.find((x) => x.id === btn.dataset.claim);
-        if (!ms) return;
-        const c = ausbildungSystem.ensure();
-        const m = (gameState.state.meta = gameState.state.meta || {});
-        if (!Array.isArray(m.claimedMilestones)) m.claimedMilestones = [];
-        if (m.claimedMilestones.includes(ms.id)) return;
-
-        m.claimedMilestones.push(ms.id);
-        const p = gameState.state.player;
-        p.money = Math.round(((p.money || 0) + ms.rewardEuro) * 100) / 100;
-        c.xp += ms.rewardXp;
-        m.ausbildungXp = c.xp;
-        ausbildungSystem.addTransaction(`🏅 إنجاز Mein Weg: ${ms.titleAr}`, ms.rewardEuro);
-
-        eventBus.emit('hud:refresh');
-        eventBus.emit('phone:badge');
-        eventBus.emit('ui:toast', `🏅 مكافأة إنجاز: +${ms.rewardEuro} € · +${ms.rewardXp} XP!`);
-        onBadgeChange();
+    // Quiz answer handlers
+    if (activeQuiz) {
+      shell.querySelector('#lh-cancel-quiz')?.addEventListener('click', () => {
+        activeQuiz = null;
+        noteMsg = '';
         render();
       });
+      shell.querySelectorAll('[data-qopt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (!activeQuiz || activeQuiz.locked) return;
+          activeQuiz.locked = true;
+          const cur = activeQuiz.items[activeQuiz.idx];
+          const chosen = cur.opts[Number(btn.dataset.qopt)];
+          if (chosen?.ok) {
+            activeQuiz.score++;
+            btn.classList.add('correct');
+            playLapSfx('ok');
+          } else {
+            btn.classList.add('wrong');
+            playLapSfx('wrong');
+            const rightIdx = cur.opts.findIndex((o) => o.ok);
+            shell.querySelector(`[data-qopt="${rightIdx}"]`)?.classList.add('correct');
+          }
+
+          setTimeout(() => {
+            if (!activeLaptopEl || !activeQuiz) return;
+            activeQuiz.idx++;
+            activeQuiz.locked = false;
+            if (activeQuiz.idx >= activeQuiz.items.length) {
+              finishActiveQuiz();
+            } else {
+              render();
+            }
+          }, 780);
+        });
+      });
+      return;
+    }
+
+    // Study buttons
+    shell.querySelector('#lh-study-de')?.addEventListener('click', () => startStudyDrill('german'));
+    shell.querySelector('#lh-study-it')?.addEventListener('click', () => startStudyDrill('tech'));
+
+    // Berichtsheft checklist & submit
+    shell.querySelectorAll('[data-bline]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.dataset.bline);
+        if (selectedReportLines.has(idx)) selectedReportLines.delete(idx);
+        else selectedReportLines.add(idx);
+        playLapSfx('click');
+        render();
+      });
+    });
+
+    shell.querySelector('#lh-submit-bericht')?.addEventListener('click', () => {
+      if (selectedReportLines.size < 2) {
+        playLapSfx('wrong');
+        noteMsg = '📝 اختر مهمتين على الأقل لإكمال تقرير الأسبوع!';
+        render();
+        return;
+      }
+      const res = ausbildungSystem.submitBerichtsheft();
+      if (res.ok) {
+        if (ausbildungSystem.hasUpgrade('dual_monitor')) {
+          const c = ausbildungSystem.ensure();
+          c.xp += 6;
+          if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+        }
+        onTaskCompleted();
+        playLapSfx('cash');
+      } else {
+        playLapSfx('wrong');
+      }
+      noteMsg = res.msg;
+      eventBus.emit('ui:toast', res.msg);
+      render();
+    });
+
+    // Freelance contract buttons
+    shell.querySelectorAll('[data-ct]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ct = FREELANCE_CONTRACTS.find((x) => x.id === btn.dataset.ct);
+        if (ct) startFreelanceContract(ct);
+      });
+    });
+
+    // Direct jump to Phone Upgrade Shop
+    shell.querySelector('#lh-go-shop')?.addEventListener('click', () => {
+      closeLaptopHubModal();
+      if (typeof onOpenShop === 'function') onOpenShop();
     });
   };
 
   render();
-}
-
-/* ---------------- Compact Scene HUD Mount (Apartment & TechNova Office) ---------------- */
-
-export function attachMeinWegHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene || (preset !== 'interior' && preset !== 'office')) {
-    return { dispose() {} };
-  }
-
-  injectMeinWegStyles();
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-
-  const dock = document.createElement('div');
-  dock.className = 'mw-dock';
-  dock.dir = 'rtl';
-
-  if (preset === 'interior') {
-    // Sits cleanly next to CameraFeel's 🔍/👁️ dock on top-left
-    dock.style.left = '98px';
-    dock.style.top = '116px';
-  } else {
-    // Sits cleanly beside CameraFeel's bottom-left buttons in TechNova / School
-    dock.style.left = '230px';
-    dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
-  }
-
-  const journeyBtn = document.createElement('button');
-  journeyBtn.type = 'button';
-  journeyBtn.className = 'mw-pill';
-  journeyBtn.innerHTML = '<span>🇩🇪 رحلتي</span><span class="mw-pill-badge" id="mw-badge">0</span>';
-
-  const benchBtn = document.createElement('button');
-  benchBtn.type = 'button';
-  benchBtn.className = 'mw-pill bench';
-  benchBtn.textContent = '🔧 صيانة PC';
-
-  dock.append(journeyBtn, benchBtn);
-  hostParent.appendChild(dock);
-
-  const badgeEl = journeyBtn.querySelector('#mw-badge');
-  const syncBadge = () => {
-    if (!badgeEl) return;
-    const n = getUnclaimedMilestoneCount();
-    if (n > 0) {
-      badgeEl.textContent = String(n);
-      badgeEl.style.display = 'inline-flex';
-    } else {
-      badgeEl.style.display = 'none';
-    }
-  };
-
-  const stopProp = (e) => e.stopPropagation();
-  journeyBtn.addEventListener('pointerdown', stopProp);
-  benchBtn.addEventListener('pointerdown', stopProp);
-
-  journeyBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openMeinWegModal({ onBadgeChange: syncBadge });
-  });
-
-  benchBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openPCBenchModal({ onComplete: syncBadge });
-  });
-
-  const unsub = eventBus.on('hud:refresh', syncBadge);
-  syncBadge();
-
-  return {
-    dispose() {
-      unsub?.();
-      closeMeinWegModal();
-      closePCBenchModal();
-      dock.remove();
-    }
-  };
 }
 

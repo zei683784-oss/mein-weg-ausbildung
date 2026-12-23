@@ -1,1491 +1,1661 @@
 ==========================================
-=== FILE: src/core/GraphicsCache.js ===
+=== FILE: src/commute/WorkdayMiniGames.js ===
 ==========================================
-import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-
 /* ============================================================================
- * GraphicsCache.js
- * Central low-cost mobile realism & resource-caching utilities:
- *  - Shared disposal-safe tag (`userData._sharedCache = true`)
- *  - Renderer ACES Filmic tone mapping + smart DPR capping
- *  - Per-renderer cached PMREM environment maps (RoomEnvironment / sky gradient)
- *  - ONE shared soft radial contact-shadow CanvasTexture, PlaneGeometry & materials
- *  - ONE shared German EU license plate CanvasTexture
- *  - Keyed CanvasTexture cache for compact procedural PBR maps
+ * WorkdayMiniGames.js
+ * Interactive IT Ausbildung mini-games for TechNova IT & Berufsschule IT.
+ * Zero external deps — mobile touch-first UI + real IT & German skills.
  * ============================================================================ */
 
-export function markShared(obj) {
-  if (!obj) return obj;
-  if (!obj.userData) obj.userData = {};
-  obj.userData._sharedCache = true;
-  return obj;
-}
-
-export function isShared(obj) {
-  return Boolean(obj && obj.userData && obj.userData._sharedCache);
-}
-
-export function safeDisposeGeo(geo) {
-  if (geo && !isShared(geo) && typeof geo.dispose === 'function') {
-    geo.dispose();
-  }
-}
-
-export function safeDisposeTex(tex) {
-  if (tex && !isShared(tex) && typeof tex.dispose === 'function') {
-    tex.dispose();
-  }
-}
-
-export function safeDisposeMat(mat, disposeMaps = false) {
-  if (!mat || isShared(mat)) return;
-  if (disposeMaps) {
-    safeDisposeTex(mat.map);
-    safeDisposeTex(mat.bumpMap);
-    safeDisposeTex(mat.normalMap);
-    safeDisposeTex(mat.roughnessMap);
-    safeDisposeTex(mat.metalnessMap);
-    safeDisposeTex(mat.emissiveMap);
-  }
-  if (typeof mat.dispose === 'function') {
-    mat.dispose();
-  }
-}
-
-/* ---------------- Renderer Configuration (Sharpness + Mobile FPS) ---------------- */
-
-export function getCappedPixelRatio(quality = 'medium') {
-  const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
-  if (quality === 'low') return Math.min(dpr, 1.0);
-  if (quality === 'high') return Math.min(dpr, 1.75);
-  return Math.min(dpr, 1.5);
-}
-
-export function configureRenderer(renderer, { quality = 'medium', exposure = 1.08 } = {}) {
-  if (!renderer) return renderer;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = exposure;
-  renderer.setPixelRatio(getCappedPixelRatio(quality));
-  return renderer;
-}
-
-/* ---------------- Cached CanvasTexture Utility ---------------- */
-
-const _texCache = new Map();
-
-export function createCachedCanvasTex(
-  key,
-  w,
-  h,
-  draw,
-  { repeatX = 1, repeatY = 1, isColor = true, anisotropy = 2 } = {}
-) {
-  const fullKey = `${key}|${w}x${h}|${repeatX}x${repeatY}|${isColor ? 'c' : 'l'}`;
-  const existing = _texCache.get(fullKey);
-  if (existing) return existing;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  draw(ctx, w, h);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  if (repeatX !== 1 || repeatY !== 1) {
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-    tex.repeat.set(repeatX, repeatY);
-  } else {
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-  }
-  tex.anisotropy = Math.min(2, anisotropy || 1);
-  tex.needsUpdate = true;
-  markShared(tex);
-  _texCache.set(fullKey, tex);
-  return tex;
-}
-
-/* ---------------- Shared Soft Radial Contact Shadow Assets ---------------- */
-
-let _contactShadowTex = null;
-let _contactShadowGeo = null;
-const _contactShadowMats = new Map();
-
-export function getSharedContactShadowTexture() {
-  if (_contactShadowTex) return _contactShadowTex;
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  const rad = ctx.createRadialGradient(
-    size * 0.5, size * 0.5, size * 0.1,
-    size * 0.5, size * 0.5, size * 0.49
-  );
-  rad.addColorStop(0.0, 'rgba(8, 12, 24, 0.72)');
-  rad.addColorStop(0.52, 'rgba(8, 12, 24, 0.34)');
-  rad.addColorStop(0.82, 'rgba(8, 12, 24, 0.10)');
-  rad.addColorStop(1.0, 'rgba(8, 12, 24, 0.0)');
-  ctx.fillStyle = rad;
-  ctx.fillRect(0, 0, size, size);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  _contactShadowTex = markShared(tex);
-  return _contactShadowTex;
-}
-
-export function getSharedContactShadowGeo() {
-  if (_contactShadowGeo) return _contactShadowGeo;
-  const geo = new THREE.PlaneGeometry(1, 1);
-  _contactShadowGeo = markShared(geo);
-  return _contactShadowGeo;
-}
-
-export function getSharedContactShadowMaterial(opacity = 0.52) {
-  // Bucket opacities to 0.05 steps so virtually all decals share 1-3 materials
-  const bucket = Math.round(Math.max(0.05, Math.min(1, opacity)) * 20) / 20;
-  const existing = _contactShadowMats.get(bucket);
-  if (existing) return existing;
-
-  const mat = new THREE.MeshBasicMaterial({
-    map: getSharedContactShadowTexture(),
-    transparent: true,
-    opacity: bucket,
-    depthWrite: false
-  });
-  markShared(mat);
-  _contactShadowMats.set(bucket, mat);
-  return mat;
-}
-
-export function createContactShadowMesh(w, d, opacity = 0.52, x = 0, y = 0.01, z = 0) {
-  const mesh = new THREE.Mesh(
-    getSharedContactShadowGeo(),
-    getSharedContactShadowMaterial(opacity)
-  );
-  mesh.rotation.x = -Math.PI / 2;
-  mesh.position.set(x, y, z);
-  mesh.scale.set(w, d, 1);
-  mesh.renderOrder = 1;
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  mesh.userData = mesh.userData || {};
-  mesh.userData.dynamic = true;
-  mesh.userData._isContactShadow = true;
-  return mesh;
-}
-
-/* ---------------- Shared German EU License Plate Texture ---------------- */
-
-let _sharedPlateTex = null;
-
-export function getSharedPlateTexture() {
-  if (_sharedPlateTex) return _sharedPlateTex;
-  const canvas = document.createElement('canvas');
-  canvas.width = 160;
-  canvas.height = 40;
-  const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillRect(0, 0, 160, 40);
-  // EU blue strip
-  ctx.fillStyle = '#1d4ed8';
-  ctx.fillRect(0, 0, 24, 40);
-  ctx.strokeStyle = '#facc15';
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(12, 13, 6.2, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('D', 12, 33);
-  // Outer plate border
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 2.8;
-  ctx.strokeRect(1.4, 1.4, 157.2, 37.2);
-  // Registration sticker dots
-  ctx.fillStyle = '#0284c7';
-  ctx.beginPath();
-  ctx.arc(54, 14, 3.3, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#ef4444';
-  ctx.beginPath();
-  ctx.arc(54, 26, 3.3, 0, Math.PI * 2);
-  ctx.fill();
-  // Text
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 20px monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('B MW 2026', 108, 21);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 2;
-  tex.needsUpdate = true;
-  _sharedPlateTex = markShared(tex);
-  return _sharedPlateTex;
-}
-
-/* ---------------- Per-Renderer Cached PMREM Environment ---------------- */
-
-const _pmremCacheByRenderer = new WeakMap();
-
-function buildStreetEnvScene() {
-  const envScene = new THREE.Scene();
-  const geos = [];
-  const mats = [];
-
-  // Tiny sky/horizon gradient dome (zero textures, immediate disposal after bake)
-  const skyGeo = new THREE.SphereGeometry(18, 16, 12);
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    uniforms: {
-      uTop: { value: new THREE.Color('#4a86d1') },
-      uHorizon: { value: new THREE.Color('#dcebfb') },
-      uGround: { value: new THREE.Color('#424b57') }
-    },
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uTop;
-      uniform vec3 uHorizon;
-      uniform vec3 uGround;
-      varying vec3 vDir;
-      void main() {
-        float h = vDir.y;
-        vec3 col = h >= 0.0
-          ? mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.6))
-          : mix(uHorizon, uGround, pow(clamp(-h, 0.0, 1.0), 0.45));
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `
-  });
-  geos.push(skyGeo);
-  mats.push(skyMat);
-  envScene.add(new THREE.Mesh(skyGeo, skyMat));
-
-  // Soft sun bounce disc for crisp specular glints on car paint & glass
-  const sunGeo = new THREE.CircleGeometry(3.2, 16);
-  const sunMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.2, 1.85) });
-  const sun = new THREE.Mesh(sunGeo, sunMat);
-  sun.position.set(7, 9.5, 5.5);
-  sun.lookAt(0, 0, 0);
-  geos.push(sunGeo);
-  mats.push(sunMat);
-  envScene.add(sun);
-
-  return {
-    scene: envScene,
-    dispose() {
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
+function injectMiniGameStyles() {
+  if (document.getElementById('wi-minigame-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'wi-minigame-styles';
+  s.textContent = `
+    .mg-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      margin-bottom: 10px;
     }
+    .mg-title { font-size: 0.98rem; font-weight: 800; color: #f8fafc; }
+    .mg-badge {
+      font-size: 0.72rem; font-weight: 800; padding: 4px 10px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.42);
+      color: #7dd3fc; white-space: nowrap;
+    }
+    .mg-sub {
+      font-size: 0.79rem; color: #cbd5e1; margin-bottom: 10px; line-height: 1.45;
+    }
+    .mg-box {
+      background: rgba(2, 6, 23, 0.68);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 13px; padding: 11px 12px; margin-bottom: 10px;
+    }
+    .mg-term {
+      background: #050a14;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 12px; padding: 10px 12px; margin-bottom: 10px;
+      font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
+      font-size: 0.76rem; line-height: 1.5; color: #e2e8f0;
+      direction: ltr; text-align: left;
+      max-height: 145px; overflow-y: auto;
+    }
+    .mg-term-err { color: #f87171; font-weight: 700; }
+    .mg-term-ok { color: #4ade80; font-weight: 700; }
+    .mg-term-cmd { color: #38bdf8; font-weight: 700; }
+    .mg-term-dim { color: #94a3b8; }
+
+    .mg-row {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 8px 10px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(148, 163, 184, 0.2);
+      margin-bottom: 7px; font-size: 0.8rem;
+    }
+    .mg-row.ok { border-color: #22c55e; background: rgba(20, 83, 45, 0.28); }
+    .mg-row.err { border-color: #ef4444; background: rgba(127, 29, 29, 0.26); }
+
+    .mg-btn-list { display: flex; flex-direction: column; gap: 7px; }
+    .mg-btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .mg-btn-tri { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+
+    .mg-btn {
+      width: 100%; border-radius: 11px; padding: 10px 12px;
+      background: rgba(30, 41, 59, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #f8fafc; font-size: 0.82rem; font-weight: 700;
+      cursor: pointer; touch-action: manipulation;
+      pointer-events: auto !important;
+      transition: transform 0.1s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+    .mg-btn:active { transform: scale(0.98); }
+    .mg-btn.mono { font-family: ui-monospace, Consolas, monospace; direction: ltr; text-align: left; font-size: 0.78rem; }
+    .mg-btn.primary {
+      background: linear-gradient(135deg, #38bdf8, #0284c7);
+      border-color: rgba(255, 255, 255, 0.5); color: #020617; font-weight: 800;
+    }
+    .mg-btn.safe { background: rgba(22, 163, 74, 0.28); border-color: #4ade80; color: #dcfce7; }
+    .mg-btn.danger { background: rgba(220, 38, 38, 0.28); border-color: #f87171; color: #fee2e2; }
+    .mg-btn.selected { background: rgba(14, 165, 233, 0.35); border-color: #38bdf8; color: #e0f2fe; }
+    .mg-btn.matched { background: rgba(22, 163, 74, 0.26); border-color: #22c55e; color: #86efac; opacity: 0.72; }
+    .mg-btn.wrong { background: rgba(220, 38, 38, 0.42); border-color: #f87171; }
+    .mg-btn:disabled { opacity: 0.6; cursor: default; }
+
+    .mg-code-line {
+      display: flex; align-items: center; gap: 10px;
+      padding: 7px 10px; border-radius: 8px; margin-bottom: 4px;
+      background: rgba(15, 23, 42, 0.82); border: 1px solid transparent;
+      font-family: ui-monospace, Consolas, monospace; font-size: 0.78rem;
+      color: #e2e8f0; direction: ltr; text-align: left;
+      cursor: pointer; pointer-events: auto !important; touch-action: manipulation;
+    }
+    .mg-code-line:hover { border-color: rgba(56, 189, 248, 0.45); }
+    .mg-code-line.hit { background: rgba(22, 163, 74, 0.3); border-color: #4ade80; }
+    .mg-code-line.miss { background: rgba(220, 38, 38, 0.32); border-color: #f87171; }
+    .mg-ln { color: #64748b; width: 18px; user-select: none; }
+
+    .mg-mail {
+      background: #0b1324; border: 1px solid rgba(148, 163, 184, 0.26);
+      border-radius: 12px; padding: 11px; margin-bottom: 10px;
+    }
+    .mg-mail-from {
+      font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem;
+      color: #7dd3fc; direction: ltr; text-align: left;
+      background: rgba(15, 23, 42, 0.9); padding: 4px 8px; border-radius: 6px;
+      margin-bottom: 6px; word-break: break-all;
+    }
+    .mg-mail-subj { font-weight: 800; font-size: 0.86rem; color: #f8fafc; margin-bottom: 4px; }
+    .mg-mail-body { font-size: 0.79rem; color: #cbd5e1; line-height: 1.45; }
+    .mg-mail-link {
+      margin-top: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 0.73rem;
+      color: #fbbf24; direction: ltr; text-align: left; word-break: break-all;
+    }
+
+    .mg-feedback {
+      min-height: 22px; font-size: 0.79rem; font-weight: 700;
+      margin-top: 8px; text-align: center; color: #7dd3fc;
+    }
+    .mg-feedback.ok { color: #4ade80; }
+    .mg-feedback.err { color: #fca5a5; }
+  `;
+  document.head.appendChild(s);
+}
+
+const CODE_BUGS = [
+  {
+    lang: 'C++',
+    desc: 'في خطأ بيوقف الـ Compile بحساب مجموع المصفوفة. اضغط عالسطر الغلط:',
+    lines: [
+      'int sum = 0;',
+      'for (int i = 0; i < n; i++) {',
+      '  sum + = arr[i];',
+      '}',
+      'cout << "Sum = " << sum << endl;'
+    ],
+    bugIdx: 2,
+    fixes: [
+      { txt: 'sum += arr[i];', ok: true },
+      { txt: 'sum == arr[i];', ok: false },
+      { txt: 'delete arr[i];', ok: false }
+    ],
+    note: 'المعامل += لازم يكون بدون مسافة بين + و ='
+  },
+  {
+    lang: 'C++',
+    desc: 'البرنامج بيحجز ذاكرة ديناميكية بالـ Heap بس فيها تسريب ذاكرة (Memory Leak). اضغط عالسطر الناقص/الغلط:',
+    lines: [
+      'int* p = new int(42);',
+      'cout << *p << endl;',
+      'p = nullptr;',
+      'return 0;'
+    ],
+    bugIdx: 2,
+    fixes: [
+      { txt: 'delete p; p = nullptr;', ok: true },
+      { txt: 'new p;', ok: false },
+      { txt: 'cout << p;', ok: false }
+    ],
+    note: 'أي حجز بـ new لازم يتحرر بـ delete قبل ما نفرّغ المؤشر!'
+  },
+  {
+    lang: 'JavaScript',
+    desc: 'شرط التحقق من صلاحية المدير عم يعطي دائماً true! اضغط عالسطر الغلط:',
+    lines: [
+      'function isAdmin(role) {',
+      '  if (role = "admin") {',
+      '    return true;',
+      '  }',
+      '  return false;',
+      '}'
+    ],
+    bugIdx: 1,
+    fixes: [
+      { txt: 'if (role === "admin") {', ok: true },
+      { txt: 'if (role + "admin") {', ok: false },
+      { txt: 'if (role != "admin") {', ok: false }
+    ],
+    note: 'إشارة = إسناد قيمة، أما المقارنة الصح هي ==='
+  }
+];
+
+const PHISHING_SETS = [
+  [
+    {
+      from: 'it-helpdesk@techn0va-verify.ru',
+      subj: 'DRINGEND: Passwort läuft in 10 Min ab!',
+      body: 'Bitte logge dich sofort über diesen Link ein, sonst wird dein Firmenkonto gelöscht.',
+      link: 'http://techn0va-login.ru/reset-pass',
+      isPhishing: true,
+      why: 'انتبه للدومين المزوّر techn0va بصفر ولاحقة .ru مع استعجال مشبوه!'
+    },
+    {
+      from: 'h.schneider@technova-it.de',
+      subj: 'Team-Standup um 10:30 Uhr',
+      body: 'Guten Morgen! Wir treffen uns kurz im Besprechungsraum für den Sprint-Plan.',
+      link: '',
+      isPhishing: false,
+      why: 'دومين الشركة الرسمي technova-it.de ورسالة عمل طبيعية بدون روابط مشبوهة.'
+    },
+    {
+      from: 'dhl-paket@track-express-pay.xyz',
+      subj: 'Paket blockiert — 2,99 € Gebühr zahlen',
+      body: 'Gib deine IBAN & Kreditkarte ein, damit wir dein Paket zustellen können.',
+      link: 'http://track-express-pay.xyz/iban',
+      isPhishing: true,
+      why: 'طلب بيانات بنكية على رابط .xyz غير رسمي — تصيّد واضح!'
+    }
+  ],
+  [
+    {
+      from: 'buchhaltung@technova-it.de',
+      subj: 'Gehaltsabrechnung September bereit',
+      body: 'Hallo! Deine Abrechnung liegt wie immer im internen Mitarbeiter-Portal bereit.',
+      link: '',
+      isPhishing: false,
+      why: 'إيميل داخلي رسمي وما طلب منك كلمة سر أو رابط خارجي.'
+    },
+    {
+      from: 'admin-office365@micros0ft-check.net',
+      subj: 'Konto-Verifizierung erforderlich',
+      body: 'Klicke hier und bestätige dein Windows-Passwort für das Sicherheitsupdate.',
+      link: 'http://micros0ft-check.net/login',
+      isPhishing: true,
+      why: 'كلمة micros0ft فيها رقم 0 ورابط غير مشفّر HTTP!'
+    },
+    {
+      from: 'chef-privat@gmail-urgent-wire.com',
+      subj: 'Kauf bitte sofort 5 Apple-Gutscheine',
+      body: 'Ich bin im Meeting, kauf bitte 500 € Gutscheine und schick mir die Codes per Mail!',
+      link: '',
+      isPhishing: true,
+      why: 'احتيال انتحال المدير (CEO Fraud) — المدير ما بيطلب بطاقات هدايا بالإيميل!'
+    }
+  ]
+];
+
+const NETLAB_SETS = [
+  [
+    { left: 'DNS (Port 53)', right: 'تحويل اسم الموقع إلى IP' },
+    { left: 'HTTPS (Port 443)', right: 'تصفّح ويب مشفّر وآمن' },
+    { left: 'SSH (Port 22)', right: 'إدارة السيرفر عن بُعد بتشفير' }
+  ],
+  [
+    { left: 'DHCP (Port 67)', right: 'توزيع عناوين IP تلقائياً' },
+    { left: 'SMTP (Port 25)', right: 'إرسال رسائل البريد الإلكتروني' },
+    { left: 'HTTP 404', right: 'الصفحة غير موجودة (Not Found)' }
+  ]
+];
+
+const GERMAN_IT_VOCAB_SETS = [
+  [
+    { left: 'Schnittstelle', right: 'واجهة برمجية / ربط (API)' },
+    { left: 'Datensicherung', right: 'نسخ احتياطي للبيانات (Backup)' },
+    { left: 'Zugriffsrechte', right: 'صلاحيات الوصول والأمان' }
+  ],
+  [
+    { left: 'Verschlüsselung', right: 'التشفير لحماية البيانات' },
+    { left: 'Fehlermeldung', right: 'رسالة خطأ في النظام' },
+    { left: 'Wartung', right: 'صيانة وتحديث السيرفرات' }
+  ],
+  [
+    { left: 'Datenbank', right: 'قاعدة البيانات (Database)' },
+    { left: 'Benutzerkonto', right: 'حساب مستخدم بالنظام' },
+    { left: 'Schleife', right: 'حلقة تكرار بالبرمجة (Loop)' }
+  ]
+];
+
+export function getStationTaskMeta(destination, stationId, day = 1) {
+  if (destination === 'work') {
+    if (stationId === 'weber') {
+      return {
+        titleAr: 'إصلاح شبكة جهاز Frau Weber',
+        titleDe: 'Netzwerk-Diagnose: Frau Weber',
+        btnAr: '🔌 تشخيص وإصلاح شبكة Frau Weber'
+      };
+    }
+    if (stationId === 'server') {
+      return {
+        titleAr: 'إنعاش السيرفر عبر Linux Terminal',
+        titleDe: 'Server-Notfall (Terminal)',
+        btnAr: '🖥️ فتح Terminal غرفة السيرفرات'
+      };
+    }
+    if (stationId === 'azubi') {
+      const isPhish = day % 2 === 1;
+      return {
+        titleAr: isPhish ? 'فلترة إيميلات التصيّد (Phishing)' : 'اكتشاف وإصلاح خطأ برمجي (Bug Fix)',
+        titleDe: isPhish ? 'IT-Sicherheit: Phishing-Filter' : 'Code-Debugging am Azubi-PC',
+        btnAr: isPhish ? '🛡️ فحص بريد الشركة (Azubi PC)' : '💻 تصحيح الكود على جهازك'
+      };
+    }
+    return {
+      titleAr: 'فرز تذاكر IT وتوقيع Herr Schneider',
+      titleDe: 'Sprint-Tickets & Berichtsheft',
+      btnAr: '📋 مراجعة التذاكر مع Herr Schneider'
+    };
+  }
+
+  // Berufsschule IT
+  if (stationId === 'netLab') {
+    return {
+      titleAr: 'معمل الشبكات: ربط البروتوكولات والبورتات',
+      titleDe: 'Netzwerk-Labor: Protokolle',
+      btnAr: '🌐 فتح لوحة معمل الشبكات'
+    };
+  }
+  if (stationId === 'studentDesk') {
+    return {
+      titleAr: 'مختبر البرمجة: اكتشاف وإصلاح خطأ كود',
+      titleDe: 'Programmierung: Bug-Suche',
+      btnAr: '💻 فتح تمرين الكود على جهازك'
+    };
+  }
+  return {
+    titleAr: 'السبورة الذكية: مصطلحات IT الألمانية',
+    titleDe: 'IT-Fachbegriffe (Smartboard)',
+    btnAr: '👨‍🏫 حل تمرين السبورة مع الأستاذ'
   };
 }
 
-/**
- * Generates & caches ONE lightweight PMREM environment map per (renderer, preset).
- * Immediately disposes the temporary scene and PMREMGenerator after baking.
- * Safe to share across scene switches on the same renderer; call
- * disposeRendererPMREM(renderer) only right before destroying that renderer.
- */
-export function getSharedPMREMEnv(renderer, preset = 'interior') {
-  if (!renderer || typeof THREE.PMREMGenerator !== 'function') return null;
+export function openWorkdayMiniGame({
+  cardEl,
+  destination,
+  stationId,
+  day = 1,
+  stepIndex = 0,
+  totalSteps = 3,
+  sfx = () => {},
+  onStationVisualUpdate = () => {},
+  onFinish = () => {}
+}) {
+  injectMiniGameStyles();
+  const badge = `${stepIndex + 1} / ${totalSteps}`;
 
-  let perPreset = _pmremCacheByRenderer.get(renderer);
-  if (!perPreset) {
-    perPreset = new Map();
-    _pmremCacheByRenderer.set(renderer, perPreset);
+  if (destination === 'work') {
+    if (stationId === 'weber') {
+      runWeberNetworkGame(cardEl, badge, sfx, onStationVisualUpdate, onFinish);
+      return;
+    }
+    if (stationId === 'server') {
+      runServerTerminalGame(cardEl, badge, sfx, onStationVisualUpdate, onFinish);
+      return;
+    }
+    if (stationId === 'azubi') {
+      if (day % 2 === 1) {
+        runPhishingGame(cardEl, badge, day, sfx, onFinish);
+      } else {
+        runCodeBugGame(cardEl, badge, day, sfx, onFinish);
+      }
+      return;
+    }
+    runManagerTicketsGame(cardEl, badge, sfx, onFinish);
+    return;
   }
 
-  const key = preset === 'street' ? 'street' : 'room';
-  const cached = perPreset.get(key);
-  if (cached) return cached;
+  // Berufsschule IT
+  if (stationId === 'netLab') {
+    const pairs = NETLAB_SETS[(day - 1) % NETLAB_SETS.length];
+    runPairMatchingGame({
+      cardEl,
+      badge,
+      title: '🌐 معمل الشبكات — ربط البروتوكولات',
+      sub: 'اضغط على البروتوكول أولاً ثم اضغط على وظيفته الصحيحة لربطهم:',
+      pairs,
+      sfx,
+      onFinish
+    });
+    return;
+  }
+  if (stationId === 'studentDesk') {
+    runCodeBugGame(cardEl, badge, day + 1, sfx, onFinish);
+    return;
+  }
+  const vocabPairs = GERMAN_IT_VOCAB_SETS[(day - 1) % GERMAN_IT_VOCAB_SETS.length];
+  runPairMatchingGame({
+    cardEl,
+    badge,
+    title: '👨‍🏫 مصطلحات الـ IT الألمانية (Fachbegriffe)',
+    sub: 'اربط كل مصطلح ألماني تسمعه بالشركة والمدرسة بمعناه الصحيح:',
+    pairs: vocabPairs,
+    sfx,
+    onFinish
+  });
+}
 
-  let pmrem = null;
-  let tempEnv = null;
-  let roomEnv = null;
-  try {
-    pmrem = new THREE.PMREMGenerator(renderer);
-    pmrem.compileEquirectangularShader();
+/* ---------------- 1. Frau Weber Network Diagnostics ---------------- */
+function runWeberNetworkGame(cardEl, badge, sfx, onVisual, onFinish) {
+  let cableFixed = false;
+  let dnsFixed = false;
+  let pingDone = false;
+  let mistakes = 0;
 
-    let renderTarget;
-    if (key === 'street') {
-      tempEnv = buildStreetEnvScene();
-      renderTarget = pmrem.fromScene(tempEnv.scene, 0.04);
-      tempEnv.dispose();
-      tempEnv = null;
-    } else {
-      roomEnv = new RoomEnvironment();
-      renderTarget = pmrem.fromScene(roomEnv, 0.04);
-      roomEnv.dispose();
-      roomEnv = null;
+  const render = (fb = '', fbCls = '') => {
+    cardEl.innerHTML = `
+      <div class="mg-head">
+        <span class="mg-title">🔌 تشخيص شبكة Frau Weber</span>
+        <span class="mg-badge">${badge}</span>
+      </div>
+      <div class="mg-sub">الإنترنت فاصل على كمبيوتر المحاسبة. أصلح العطل خطوة بخطوة:</div>
+
+      <div class="mg-row ${cableFixed ? 'ok' : 'err'}">
+        <span>1. كبل الشبكة (LAN RJ45)</span>
+        <strong>${cableFixed ? '✅ موصول (1 Gbps)' : '❌ مفصول'}</strong>
+      </div>
+      <div class="mg-row ${dnsFixed ? 'ok' : 'err'}">
+        <span>2. خادم DNS</span>
+        <strong style="direction:ltr;">${dnsFixed ? '✅ 1.1.1.1' : '❌ 0.0.0.0'}</strong>
+      </div>
+      <div class="mg-row ${pingDone ? 'ok' : ''}">
+        <span>3. فحص الاتصال (Ping)</span>
+        <strong>${pingDone ? '✅ 11ms OK' : '⏳ بانتظار الإصلاح'}</strong>
+      </div>
+
+      ${
+        !cableFixed
+          ? `<button type="button" class="mg-btn primary" id="mg-plug">🔌 توصيل كبل الشبكة (RJ45) بالمنفذ</button>`
+          : !dnsFixed
+            ? `
+              <div class="mg-sub" style="margin-top:6px;">اختر عنوان DNS صالح لإعادة تصفح المواقع:</div>
+              <div class="mg-btn-tri">
+                <button type="button" class="mg-btn mono" data-dns="bad1">999.0.0.1</button>
+                <button type="button" class="mg-btn mono" data-dns="ok">1.1.1.1</button>
+                <button type="button" class="mg-btn mono" data-dns="bad2">0.0.0.0</button>
+              </div>
+            `
+            : !pingDone
+              ? `<button type="button" class="mg-btn primary" id="mg-ping">▶ تشغيل اختبار ping technova-it.de</button>`
+              : `<div class="mg-term"><span class="mg-term-ok">✓ Reply from 192.168.10.1: bytes=32 time=11ms TTL=64<br>✓ الشبكة عادت للعمل 100%!</span></div>`
+      }
+      <div class="mg-feedback ${fbCls}">${fb}</div>
+    `;
+
+    cardEl.querySelector('#mg-plug')?.addEventListener('click', () => {
+      cableFixed = true;
+      sfx('ok');
+      render('✅ تمام! الكبل انوصل — الآن اضبط عنوان DNS.', 'ok');
+    });
+
+    cardEl.querySelectorAll('[data-dns]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.dns === 'ok') {
+          dnsFixed = true;
+          sfx('ok');
+          render('✅ ممتاز! DNS 1.1.1.1 مضبوط — اعمل اختبار Ping للتأكيد.', 'ok');
+        } else {
+          mistakes++;
+          btn.classList.add('wrong');
+          sfx('wrong');
+          render('❌ عنوان IP غير صالح (كل خانة لازم تكون بين 0 و255 ومو أصفار).', 'err');
+        }
+      });
+    });
+
+    cardEl.querySelector('#mg-ping')?.addEventListener('click', () => {
+      pingDone = true;
+      sfx('ok');
+      onVisual('weber', 'fixed');
+      render('✅ Frau Weber: "Vielen Dank! الإنترنت رجع تمام!"', 'ok');
+      setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 900);
+    });
+  };
+
+  render();
+}
+
+/* ---------------- 2. Server Room Linux Terminal ---------------- */
+function runServerTerminalGame(cardEl, badge, sfx, onVisual, onFinish) {
+  const stages = [
+    {
+      prompt: 'الخطوة 1: افحص آخر سجل أخطاء (Logs) لتعرف سبب توقف السيرفر:',
+      opts: [
+        { cmd: 'tail -n 20 /var/log/app.log', ok: true, out: '<span class="mg-term-err">ERROR [v2.4.1]: Unhandled NullPointer at auth.js:84</span>' },
+        { cmd: 'rm -rf /var/log/*', ok: false, out: '<span class="mg-term-err">⚠ تحذير: حذف الـ Logs يمسح دليل العطل!</span>' },
+        { cmd: 'shutdown -h now', ok: false, out: '<span class="mg-term-err">⚠ إطفاء السيرفر سيقطع الخدمة عن كل العملاء!</span>' }
+      ]
+    },
+    {
+      prompt: 'الخطوة 2: العطل من تحديث v2.4.1 — ارجع للنسخة المستقرة v2.4.0:',
+      opts: [
+        { cmd: 'git checkout v2.4.0', ok: true, out: '<span class="mg-term-ok">HEAD is now at v2.4.0 (Stable Release)</span>' },
+        { cmd: 'git reset --hard && rm -rf src', ok: false, out: '<span class="mg-term-err">⚠ خطأ: لا تحذف مجلد الكود!</span>' },
+        { cmd: 'ping localhost', ok: false, out: '<span class="mg-term-dim">64 bytes from 127.0.0.1 (ما بيحل عطل النسخة)</span>' }
+      ]
+    },
+    {
+      prompt: 'الخطوة 3: أعد تشغيل خدمة الـ API لتعود الخدمة للعمل:',
+      opts: [
+        { cmd: 'systemctl restart technova-api', ok: true, out: '<span class="mg-term-ok">● technova-api.service — active (running) [HTTP 200 OK]</span>' },
+        { cmd: 'chmod 000 /etc/nginx', ok: false, out: '<span class="mg-term-err">⚠ خطأ: هاد بيسحب كل الصلاحيات ويقفل السيرفر!</span>' },
+        { cmd: 'exit', ok: false, out: '<span class="mg-term-err">⚠ الخدمة لسا متوقفة! أعد تشغيلها أولاً.</span>' }
+      ]
     }
+  ];
 
-    const entry = {
-      renderTarget,
-      texture: markShared(renderTarget.texture)
+  let idx = 0;
+  let mistakes = 0;
+  const logs = [
+    '<span class="mg-term-dim">Connected to root@technova-prod01 (Ubuntu 24.04 LTS)</span>',
+    '<span class="mg-term-err">ALERT: HTTP 502 Bad Gateway — technova-api.service failed</span>'
+  ];
+
+  const render = (fb = '', fbCls = '') => {
+    const st = stages[idx];
+    const shuffled = st ? [...st.opts].sort((a, b) => a.cmd.length - b.cmd.length) : [];
+
+    cardEl.innerHTML = `
+      <div class="mg-head">
+        <span class="mg-title">🗄️ إنعاش السيرفر — Linux Terminal</span>
+        <span class="mg-badge">${badge}</span>
+      </div>
+      <div class="mg-term" id="mg-term-box">${logs.join('<br>')}</div>
+      ${
+        st
+          ? `
+            <div class="mg-sub">${st.prompt}</div>
+            <div class="mg-btn-list">
+              ${shuffled.map((o, i) => `<button type="button" class="mg-btn mono" data-i="${i}">$ ${o.cmd}</button>`).join('')}
+            </div>
+          `
+          : ''
+      }
+      <div class="mg-feedback ${fbCls}">${fb}</div>
+    `;
+
+    const termBox = cardEl.querySelector('#mg-term-box');
+    if (termBox) termBox.scrollTop = termBox.scrollHeight;
+
+    cardEl.querySelectorAll('[data-i]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chosen = shuffled[Number(btn.dataset.i)];
+        logs.push(`<span class="mg-term-cmd">root@prod01:~# ${chosen.cmd}</span>`);
+        logs.push(chosen.out);
+
+        if (chosen.ok) {
+          sfx('ok');
+          idx++;
+          if (idx >= stages.length) {
+            onVisual('server', 'fixed');
+            render('✅ السيرفر رجع Online والإنذار الأحمر طفى!', 'ok');
+            setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 950);
+          } else {
+            render('✅ أمر صحيح — انتقل للخطوة التالية!', 'ok');
+          }
+        } else {
+          mistakes++;
+          sfx('wrong');
+          render('❌ أمر خطأ — جرّب الأمر الآمن الصحيح.', 'err');
+        }
+      });
+    });
+  };
+
+  render();
+}
+
+/* ---------------- 3. Phishing Inbox Filter ---------------- */
+function runPhishingGame(cardEl, badge, day, sfx, onFinish) {
+  const list = PHISHING_SETS[Math.floor((day - 1) / 2) % PHISHING_SETS.length];
+  let idx = 0;
+  let mistakes = 0;
+  let locked = false;
+
+  const render = (fb = '', fbCls = '') => {
+    const m = list[idx];
+    cardEl.innerHTML = `
+      <div class="mg-head">
+        <span class="mg-title">🛡️ فحص البريد (Phishing Filter)</span>
+        <span class="mg-badge">${badge}</span>
+      </div>
+      <div class="mg-sub">رسالة ${idx + 1} من ${list.length}: افحص عنوان المُرسِل والرابط وحدّد إذا كانت آمنة أم تصيّد:</div>
+
+      <div class="mg-mail">
+        <div class="mg-mail-from">From: ${m.from}</div>
+        <div class="mg-mail-subj">${m.subj}</div>
+        <div class="mg-mail-body">${m.body}</div>
+        ${m.link ? `<div class="mg-mail-link">🔗 ${m.link}</div>` : ''}
+      </div>
+
+      <div class="mg-btn-grid">
+        <button type="button" class="mg-btn safe" id="mg-safe">✅ آمن (Sicher)</button>
+        <button type="button" class="mg-btn danger" id="mg-phish">🚫 تصيّد (Phishing)</button>
+      </div>
+      <div class="mg-feedback ${fbCls}">${fb}</div>
+    `;
+
+    const handle = (markedPhish) => {
+      if (locked) return;
+      locked = true;
+      const right = markedPhish === m.isPhishing;
+      if (right) {
+        sfx('ok');
+      } else {
+        mistakes++;
+        sfx('wrong');
+      }
+      const fbEl = cardEl.querySelector('.mg-feedback');
+      if (fbEl) {
+        fbEl.className = `mg-feedback ${right ? 'ok' : 'err'}`;
+        fbEl.textContent = `${right ? '✅ صح!' : '❌ غلط!'} ${m.why}`;
+      }
+      setTimeout(() => {
+        idx++;
+        locked = false;
+        if (idx >= list.length) {
+          onFinish({ ok: mistakes <= 1, mistakes });
+        } else {
+          render();
+        }
+      }, 1250);
     };
-    perPreset.set(key, entry);
-    return entry;
-  } catch {
-    if (tempEnv) tempEnv.dispose();
-    if (roomEnv && typeof roomEnv.dispose === 'function') roomEnv.dispose();
-    return null;
-  } finally {
-    if (pmrem) pmrem.dispose();
-  }
+
+    cardEl.querySelector('#mg-safe')?.addEventListener('click', () => handle(false));
+    cardEl.querySelector('#mg-phish')?.addEventListener('click', () => handle(true));
+  };
+
+  render();
 }
 
-export function disposeRendererPMREM(renderer) {
-  if (!renderer) return;
-  const perPreset = _pmremCacheByRenderer.get(renderer);
-  if (!perPreset) return;
-  for (const entry of perPreset.values()) {
-    try {
-      entry?.renderTarget?.dispose?.();
-    } catch {
-      // ignore
+/* ---------------- 4. Code Bug Hunter (C++ / JS) ---------------- */
+function runCodeBugGame(cardEl, badge, seed, sfx, onFinish) {
+  const puzzle = CODE_BUGS[Math.abs(seed) % CODE_BUGS.length];
+  let foundLine = false;
+  let mistakes = 0;
+
+  const render = (fb = '', fbCls = '') => {
+    cardEl.innerHTML = `
+      <div class="mg-head">
+        <span class="mg-title">💻 مصحّح الكود (${puzzle.lang} Debugger)</span>
+        <span class="mg-badge">${badge}</span>
+      </div>
+      <div class="mg-sub">${foundLine ? 'ممتاز! اختر التصحيح الصحيح للسطر:' : puzzle.desc}</div>
+
+      <div class="mg-box">
+        ${puzzle.lines.map((line, i) => `
+          <div class="mg-code-line ${foundLine && i === puzzle.bugIdx ? 'hit' : ''}" data-line="${i}">
+            <span class="mg-ln">${i + 1}</span>
+            <span>${line.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</span>
+          </div>
+        `).join('')}
+      </div>
+
+      ${
+        foundLine
+          ? `<div class="mg-btn-list">
+              ${puzzle.fixes.map((f, i) => `<button type="button" class="mg-btn mono" data-fix="${i}">${f.txt}</button>`).join('')}
+            </div>`
+          : ''
+      }
+      <div class="mg-feedback ${fbCls}">${fb}</div>
+    `;
+
+    if (!foundLine) {
+      cardEl.querySelectorAll('[data-line]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const i = Number(el.dataset.line);
+          if (i === puzzle.bugIdx) {
+            foundLine = true;
+            sfx('ok');
+            render('✅ لقطت السطر الغلط! اختار التصحيح الصح:', 'ok');
+          } else {
+            mistakes++;
+            el.classList.add('miss');
+            sfx('wrong');
+            render('❌ هاد السطر سليم — ركّز بباقي الأسطر.', 'err');
+          }
+        });
+      });
+    } else {
+      cardEl.querySelectorAll('[data-fix]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const chosen = puzzle.fixes[Number(btn.dataset.fix)];
+          if (chosen.ok) {
+            sfx('ok');
+            render(`✅ Build OK! ${puzzle.note}`, 'ok');
+            setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 1050);
+          } else {
+            mistakes++;
+            btn.classList.add('wrong');
+            sfx('wrong');
+            render('❌ لسا في خطأ بالكود — جرّب التصحيح الصح.', 'err');
+          }
+        });
+      });
     }
+  };
+
+  render();
+}
+
+/* ---------------- 5. Herr Schneider Sprint Ticket Triage ---------------- */
+function runManagerTicketsGame(cardEl, badge, sfx, onFinish) {
+  const tickets = [
+    { txt: '🔥 سيرفر الدفع متوقف عن كل العملاء (Production Down)', want: 'P1' },
+    { txt: '🖨️ طابعة الطابق الثاني تحتاج حبر جديد', want: 'P2' },
+    { txt: '🎨 اقتراح تغيير لون زر الصفحة الداخلية للون أغمق', want: 'P3' }
+  ];
+  let idx = 0;
+  let mistakes = 0;
+  let signed = false;
+
+  const render = (fb = '', fbCls = '') => {
+    const t = tickets[idx];
+    cardEl.innerHTML = `
+      <div class="mg-head">
+        <span class="mg-title">📋 مراجعة التذاكر — Herr Schneider</span>
+        <span class="mg-badge">${badge}</span>
+      </div>
+      ${
+        t
+          ? `
+            <div class="mg-sub">حدّد أولوية التذكرة (${idx + 1}/${tickets.length}) لترتيب خطة الأسبوع:</div>
+            <div class="mg-box" style="font-size:0.86rem; font-weight:700;">${t.txt}</div>
+            <div class="mg-btn-tri">
+              <button type="button" class="mg-btn danger" data-p="P1">🔴 P1 عاجل</button>
+              <button type="button" class="mg-btn" data-p="P2">🟡 P2 عادي</button>
+              <button type="button" class="mg-btn safe" data-p="P3">🟢 P3 لاحقاً</button>
+            </div>
+          `
+          : `
+            <div class="mg-box" style="text-align:center;">
+              <div style="font-size:0.9rem; font-weight:800; color:#4ade80; margin-bottom:6px;">✅ تم ترتيب تذاكر الفريق بنجاح!</div>
+              <div style="font-size:0.8rem; color:#cbd5e1;">Herr Schneider جاهز يوقّع لك حضور ومهام اليوم.</div>
+            </div>
+            <button type="button" class="mg-btn primary" id="mg-sign" ${signed ? 'disabled' : ''}>✍️ توقيع التقرير اليومي (Bestätigen)</button>
+          `
+      }
+      <div class="mg-feedback ${fbCls}">${fb}</div>
+    `;
+
+    cardEl.querySelectorAll('[data-p]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.p === t.want) {
+          sfx('ok');
+          idx++;
+          render('✅ ترتيب احترافي!', 'ok');
+        } else {
+          mistakes++;
+          btn.classList.add('wrong');
+          sfx('wrong');
+          render('❌ فكّر بالأثر على العملاء: الأعطال الحرجة P1 والتجميل P3.', 'err');
+        }
+      });
+    });
+
+    cardEl.querySelector('#mg-sign')?.addEventListener('click', () => {
+      signed = true;
+      sfx('ok');
+      render('✅ Herr Schneider: "Sehr gut gearbeitet!"', 'ok');
+      setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 850);
+    });
+  };
+
+  render();
+}
+
+/* ---------------- 6. Pair Matching (Protocols / German IT Terms) ---------------- */
+function runPairMatchingGame({ cardEl, badge, title, sub, pairs, sfx, onFinish }) {
+  const rightOrder = [...pairs].map((p, i) => ({ txt: p.right, id: i })).reverse();
+  if (rightOrder.length === 3) {
+    const tmp = rightOrder[0];
+    rightOrder[0] = rightOrder[1];
+    rightOrder[1] = tmp;
   }
-  perPreset.clear();
-  _pmremCacheByRenderer.delete(renderer);
+
+  let selectedLeft = null;
+  const matched = new Set();
+  let mistakes = 0;
+
+  const render = (fb = '', fbCls = '') => {
+    cardEl.innerHTML = `
+      <div class="mg-head">
+        <span class="mg-title">${title}</span>
+        <span class="mg-badge">${badge}</span>
+      </div>
+      <div class="mg-sub">${sub}</div>
+
+      <div class="mg-btn-grid">
+        <div class="mg-btn-list">
+          ${pairs.map((p, i) => `
+            <button type="button" class="mg-btn mono ${matched.has(i) ? 'matched' : selectedLeft === i ? 'selected' : ''}"
+              data-l="${i}" ${matched.has(i) ? 'disabled' : ''}>${p.left}</button>
+          `).join('')}
+        </div>
+        <div class="mg-btn-list">
+          ${rightOrder.map((r) => `
+            <button type="button" class="mg-btn ${matched.has(r.id) ? 'matched' : ''}"
+              data-r="${r.id}" ${matched.has(r.id) ? 'disabled' : ''}>${r.txt}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div class="mg-feedback ${fbCls}">${fb}</div>
+    `;
+
+    cardEl.querySelectorAll('[data-l]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        selectedLeft = Number(btn.dataset.l);
+        render('الآن اختر المعنى المطابق من العمود المقابل ⬅', '');
+      });
+    });
+
+    cardEl.querySelectorAll('[data-r]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (selectedLeft === null) {
+          render('اضغط على عنصر من العمود الأول أولاً!', '');
+          return;
+        }
+        const rid = Number(btn.dataset.r);
+        if (rid === selectedLeft) {
+          matched.add(rid);
+          selectedLeft = null;
+          sfx('ok');
+          if (matched.size >= pairs.length) {
+            render('✅ ممتاز! ربطت الكل بشكل صحيح!', 'ok');
+            setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 850);
+          } else {
+            render('✅ ربط صحيح! كمّل الباقي.', 'ok');
+          }
+        } else {
+          mistakes++;
+          selectedLeft = null;
+          sfx('wrong');
+          render('❌ مش مطابقين — جرّب مرة تانية.', 'err');
+        }
+      });
+    });
+  };
+
+  render();
 }
 
 ==========================================
-=== FILE: src/core/SceneRegistry.js ===
+=== FILE: src/commute/WorkdayModule.js ===
 ==========================================
-import { eventBus } from './EventBus.js';
+import { GermanStreetScene } from './GermanStreetScene.js';
+import { WorkdayInteriorScene } from './WorkdayInteriorScene.js';
+import { EdekaShopScene } from './EdekaShopScene.js';
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { i18n } from '../systems/I18nSystem.js';
+import { eventBus } from '../core/EventBus.js';
+import { ausbildungSystem } from '../systems/AusbildungSystem.js';
+import { enhanceStreetScene } from '../systems/LifeEconomyModule.js';
+import { HeldItemRig } from '../systems/HeldItemAndPropsModule.js';
+import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
 
-export const SCENE_ANCHORS = {
-  interior: {
-    mailbox:      { x: -0.97, y: 1.34, z: 1.55, ry: Math.PI / 2 },
-    stovePan:     { x: 3.12,  y: 0.915, z: 3.31, ry: Math.PI },
-    meinWegBoard: { x: 3.36,  y: 1.54, z: 0.35, ry: -Math.PI / 2 },
-    studioTablet: { x: 2.98,  y: 0.762, z: -0.72, ry: -Math.PI / 2 },
+let activeStreet = null;
+let activeInterior = null;
+let activeInteriorVisual = null;
+let activeOverlay = null;
 
-    dhlStart:     { x: 0.22,  y: 0.01, z: 2.86, ry: -0.25 },
-    dhlTarget:    { x: 2.50,  y: 0.762, z: -1.82, ry: -Math.PI / 2 },
-    mugStart:     { x: 2.48,  y: 0.902, z: 3.04, ry: 0 },
-    mugTarget:    { x: 2.58,  y: 0.762, z: -0.80, ry: -0.4 },
+const STREET_DEPS = { EdekaShopScene, HeldItemRig, applyVisualUpgrade };
 
-    isTileFloor: (x, z) => (x >= 0.85 && z >= 0.2) || (x <= -1.05 && z >= 0.7)
+const SCHOOL_TASKS = [
+  {
+    station: 'netLab',
+    titleAr: 'حصة الشبكات (Netzwerktechnik)',
+    titleDe: 'Netzwerktechnik',
+    titleEn: 'Networking Class',
+    qAr: 'الأستاذ سألك: أي بروتوكول بيحوّل اسم الموقع (مثل google.de) لعنوان IP؟',
+    qDe: 'Welches Protokoll übersetzt Domainnamen (z.B. google.de) in IP-Adressen?',
+    qEn: 'Which protocol translates domain names into IP addresses?',
+    options: [
+      { txt: 'DNS', ok: true },
+      { txt: 'HDMI', ok: false },
+      { txt: 'SMTP', ok: false }
+    ]
   },
-
-  street: {
-    scooter:      { x: -11.2, y: 0.14, z: 4.95, ry: -Math.PI / 2 },
-    car:          { x: -5.5,  y: 0.0,  z: -5.25, ry: Math.PI / 2 },
-    lampXs:       [-32, -20, -9, 1, 17, 27, 38],
-    lampHeadZ:    1.33,
-    lampHeadY:    4.56
+  {
+    station: 'studentDesk',
+    titleAr: 'حصة البرمجة (Anwendungsentwicklung)',
+    titleDe: 'Programmierung (C++ / JS)',
+    titleEn: 'Programming Class',
+    qAr: 'أي رمز بنستخدمه لحذف الذاكرة المحجوزة ديناميكياً بـ new في C++؟',
+    qDe: 'Mit welchem Schlüsselwort gibt man in C++ dynamischen Speicher von "new" frei?',
+    qEn: 'Which keyword frees heap memory allocated with "new" in C++?',
+    options: [
+      { txt: 'remove', ok: false },
+      { txt: 'delete', ok: true },
+      { txt: 'clear', ok: false }
+    ]
   },
-
-  office: {
-    pcBench:      { x: 3.25,  y: 0.0,  z: 5.25, ry: Math.PI },
-    serverRack:   { x: -1.96, y: 0.0,  z: -6.70, ry: 0 },
-    crateStart:   { x: -2.85, y: 0.01, z: 4.35, ry: 0 },
-    crateTarget:  { x: 2.18,  y: 0.01, z: 5.20, ry: Math.PI }
+  {
+    station: 'teacher',
+    titleAr: 'حصة أنظمة التشغيل (Linux)',
+    titleDe: 'Betriebssysteme (Linux)',
+    titleEn: 'Operating Systems (Linux)',
+    qAr: 'أي أمر بالـ Terminal بيعرض الملفات الموجودة بالمجلد الحالي؟',
+    qDe: 'Welcher Linux-Befehl listet Dateien im aktuellen Ordner auf?',
+    qEn: 'Which Linux command lists files in the current directory?',
+    options: [
+      { txt: 'ls', ok: true },
+      { txt: 'rm -rf', ok: false },
+      { txt: 'ping', ok: false }
+    ]
   },
-
-  shop: {
-    crateStart:   { x: -0.15, y: 0.01, z: -4.6, ry: 0 },
-    crateTarget:  { x: 2.95,  y: 0.01, z: -1.1, ry: 0 }
+  {
+    station: 'studentDesk',
+    titleAr: 'حصة الويب (Webentwicklung)',
+    titleDe: 'Webentwicklung (HTTP)',
+    titleEn: 'Web Development',
+    qAr: 'شو بيعني كود الحالة HTTP 404 لما يطلعلك بالمتصفح؟',
+    qDe: 'Was bedeutet der HTTP-Statuscode 404?',
+    qEn: 'What does HTTP status code 404 mean?',
+    options: [
+      { txt: 'Server OK', ok: false },
+      { txt: 'Not Found (الصفحة غير موجودة)', ok: true },
+      { txt: 'No Internet', ok: false }
+    ]
+  },
+  {
+    station: 'teacher',
+    titleAr: 'حصة Git وإدارة المشاريع',
+    titleDe: 'Versionskontrolle (Git)',
+    titleEn: 'Version Control (Git)',
+    qAr: 'بعد ما عدّلت الكود وبدك ترفعه لـ GitHub، شو الترتيب الصح؟',
+    qDe: 'Was ist die richtige Reihenfolge, um Änderungen auf GitHub zu laden?',
+    qEn: 'What is the right order to push changes to GitHub?',
+    options: [
+      { txt: 'add → commit → push', ok: true },
+      { txt: 'push → delete → add', ok: false },
+      { txt: 'pull → format → commit', ok: false }
+    ]
+  },
+  {
+    station: 'netLab',
+    titleAr: 'أمن المعلومات (IT-Sicherheit)',
+    titleDe: 'IT-Sicherheit',
+    titleEn: 'IT Security',
+    qAr: 'أي واحد من هدول أأمن لنقل كلمات المرور على الشبكة؟',
+    qDe: 'Welches Protokoll überträgt Passwörter verschlüsselt?',
+    qEn: 'Which protocol transmits passwords securely?',
+    options: [
+      { txt: 'HTTP', ok: false },
+      { txt: 'FTP', ok: false },
+      { txt: 'HTTPS', ok: true }
+    ]
   }
-};
+];
 
-const BLOCKING_SELECTORS = [
-  '.pc3d-root',
-  '.sp3d-root',
-  '.kc3d-root',
-  '.mb3d-root',
-  '.vd-drive-root',
-  '.lh-backdrop',
-  '.le-backdrop',
-  '.ihk-backdrop',
-  '.wd-backdrop',
-  '.sfx-sum-bg',
-  '.spb-backdrop',
-  '.pcb-backdrop',
-  '.mw-backdrop',
-  '.mb-backdrop',
-  '.kc-backdrop',
-  '.rd-backdrop',
-  '#azubi-os-overlay',
-  '#cc-studio-root',
-  '.gs-modal.open',
-  '.wi-modal.open'
-].join(', ');
+const WORK_TASKS = [
+  {
+    station: 'weber',
+    titleAr: 'تذكرة دعم فني #104 — Frau Weber',
+    titleDe: 'IT-Ticket #104 — Frau Weber',
+    titleEn: 'IT Ticket #104 — Frau Weber',
+    qAr: 'موظفة المحاسبة بتقول الإنترنت فاصل على جهازها بس الموبايل شغال عالواي فاي. شو أول خطوة منطقية؟',
+    qDe: 'Buchhaltung: Kein Internet am PC, aber WLAN am Handy läuft. Erster Schritt?',
+    qEn: 'Accounting PC has no internet, but Wi-Fi works on phones. First step?',
+    options: [
+      { txt: 'فحص كبل الشبكة وإعدادات IP / DNS', ok: true },
+      { txt: 'فرمتة الكمبيوتر فوراً', ok: false },
+      { txt: 'تغيير شاشة الكمبيوتر', ok: false }
+    ]
+  },
+  {
+    station: 'manager',
+    titleAr: 'طلب من المدير — Herr Schneider',
+    titleDe: 'Chef: Herr Schneider',
+    titleEn: 'Manager: Herr Schneider',
+    qAr: 'المدير سألك يوم الجمعة الساعة 15:00 عن دفتر تقارير الأوسبيلدونغ (Berichtsheft). شو الرد الاحترافي؟',
+    qDe: 'Der Chef fragt am Freitag nach deinem Berichtsheft. Was antwortest du?',
+    qEn: 'Your manager asks for your weekly Berichtsheft on Friday. Best response?',
+    options: [
+      { txt: 'جهّزته وكتبت مهام الأسبوع، رح أرسله لك للتوقيع فوراً', ok: true },
+      { txt: 'نسيته، بكتبه الشهر الجاي', ok: false },
+      { txt: 'مو مهم، أنا مبرمج مو كاتب', ok: false }
+    ]
+  },
+  {
+    station: 'server',
+    titleAr: 'عطل بالسيرفر قبل التسليم',
+    titleDe: 'Server-Fehler vor Release',
+    titleEn: 'Server Bug Before Release',
+    qAr: 'رفعت تحديث جديد والموقع وقف فجأة بآخر نص ساعة بالدوام. شو بتعمل؟',
+    qDe: 'Nach dem Update stürzt die App ab. Was ist die sicherste Lösung?',
+    qEn: 'An update broke production 30 mins before closing. Safest move?',
+    options: [
+      { txt: 'أعمل Rollback للنسخة المستقرة وأفحص الـ Logs بهدوء', ok: true },
+      { txt: 'أطفي السيرفر وأروح عالبيت', ok: false },
+      { txt: 'أحذف قاعدة البيانات', ok: false }
+    ]
+  },
+  {
+    station: 'azubi',
+    titleAr: 'إيميل مشبوه في الشركة',
+    titleDe: 'Verdächtige E-Mail',
+    titleEn: 'Suspicious Company Email',
+    qAr: 'وصل إيميل بيقول "حسابك البنكي رح يتسكر، اضغط الرابط وسجّل كلمة سر الشركة". شو بتعمل؟',
+    qDe: 'Eine Mail verlangt dringend dein Firmen-Passwort über einen Link. Aktion?',
+    qEn: 'An email urgently asks for your company password via a link. Action?',
+    options: [
+      { txt: 'بفتح الرابط لأتأكد', ok: false },
+      { txt: 'ببلّغ قسم الـ IT Security وبحذفه (Phishing)', ok: true },
+      { txt: 'ببعته لكل الموظفين', ok: false }
+    ]
+  },
+  {
+    station: 'weber',
+    titleAr: 'مراجعة كود (Code Review)',
+    titleDe: 'Code Review im Team',
+    titleEn: 'Team Code Review',
+    qAr: 'زميلك كتب ملاحظة على كودك بالـ Pull Request إنه في دالة مكررة. كيف بتتصرف؟',
+    qDe: 'Ein Kollege schlägt eine Verbesserung in deinem Pull Request vor.',
+    qEn: 'A teammate suggests refactoring duplicate code in your PR.',
+    options: [
+      { txt: 'بشكره وبحسّن الدالة وبعمل Commit جديد', ok: true },
+      { txt: 'بتجاهل التعليق وبدمج الكود غصب', ok: false },
+      { txt: 'بحذف المشروع كله', ok: false }
+    ]
+  },
+  {
+    station: 'server',
+    titleAr: 'تحضير جهاز موظف جديد',
+    titleDe: 'Onboarding: Neuer Laptop',
+    titleEn: 'Onboarding: New Laptop',
+    qAr: 'عم تجهّز لابتوب لموظف جديد بالشركة. شو أهم شي تتأكد منه قبل التسليم؟',
+    qDe: 'Du richtest einen Laptop für einen neuen Mitarbeiter ein. Was ist Pflicht?',
+    qEn: 'Setting up a laptop for a new hire. What is mandatory?',
+    options: [
+      { txt: 'تحديث النظام، تثبيت VPN، وإنشاء حساب بصلاحيات مناسبة', ok: true },
+      { txt: 'إعطاءه كلمة سر المدير Admin للكل', ok: false },
+      { txt: 'تثبيت ألعاب فقط', ok: false }
+    ]
+  }
+];
 
-export function ensureGlobalUILayers() {
-  if (document.getElementById('azubi-core-layers')) return;
+function getLang() {
+  const sample = String(i18n.t('creation.title') || '');
+  if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
+  const raw = String(
+    i18n.lang ||
+    i18n.currentLang ||
+    document.documentElement.lang ||
+    gameState.state.settings?.language ||
+    'ar'
+  ).toLowerCase();
+  if (raw.startsWith('ar') || document.documentElement.dir === 'rtl') return 'ar';
+  if (raw.startsWith('de')) return 'de';
+  return 'en';
+}
+
+function tr(ar, de, en) {
+  const l = getLang();
+  return l === 'de' ? de : l === 'en' ? en : ar;
+}
+
+function injectWorkdayStyles() {
+  if (document.getElementById('azubi-workday-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-core-layers';
+  s.id = 'azubi-workday-styles';
   s.textContent = `
-    .toast {
-      z-index: 9920 !important;
-      pointer-events: none !important;
+    .wd-backdrop {
+      position: fixed; inset: 0; z-index: 9600;
+      background: radial-gradient(circle at 50% 25%, rgba(15, 23, 42, 0.92), rgba(2, 6, 23, 0.97));
+      backdrop-filter: blur(12px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 16px; pointer-events: auto !important;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc; user-select: none; -webkit-user-select: none;
     }
-    /* Keep street & shop toasts cleanly below the top compass bar */
-    .gs-toast,
-    .ed-toast,
-    .wi-toast {
-      top: calc(84px + env(safe-area-inset-top, 0px)) !important;
+    .wd-backdrop * { box-sizing: border-box; }
+    .wd-card {
+      width: min(520px, 96vw); max-height: 92vh; overflow-y: auto;
+      background: linear-gradient(155deg, #0f172a 0%, #16223a 100%);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 20px; padding: 18px 20px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
     }
-    /* Single unified stack above the 5 radial gauges — zero button collisions */
-    .azubi-action-stack {
-      position: fixed;
-      left: 50%;
-      bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      z-index: 26;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      pointer-events: none;
+    .wd-header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
     }
-    body.azubi-menu-open #fps-inv-btn,
-    body.azubi-menu-open #fps-inv-panel,
-    body.azubi-menu-open .sch-dock,
-    body.azubi-menu-open .azubi-action-stack,
-    body.azubi-menu-open .gp-carry-chip {
-      display: none !important;
-      opacity: 0 !important;
-      visibility: hidden !important;
-      pointer-events: none !important;
+    .wd-title { margin: 0; font-size: 1.08rem; font-weight: 800; color: #f8fafc; }
+    .wd-badge {
+      font-size: 0.72rem; font-weight: 800; padding: 4px 10px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #7dd3fc; white-space: nowrap;
+    }
+    .wd-progress {
+      height: 6px; background: rgba(30, 41, 59, 0.9); border-radius: 999px;
+      overflow: hidden; margin-bottom: 14px;
+    }
+    .wd-progress-fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #22c55e); }
+    .wd-summary-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 14px; }
+    .wd-stat {
+      background: rgba(2, 6, 23, 0.55); border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 12px; padding: 10px 8px; text-align: center;
+    }
+    .wd-stat-val { font-size: 1rem; font-weight: 900; color: #38bdf8; }
+    .wd-stat-lbl { font-size: 0.7rem; color: #94a3b8; margin-top: 2px; }
+    .wd-note {
+      background: rgba(251, 191, 36, 0.14);
+      border: 1px solid rgba(251, 191, 36, 0.4);
+      color: #fde68a;
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-size: 0.78rem;
+      margin-bottom: 12px;
+    }
+    .wd-actions { display: flex; gap: 10px; margin-top: 10px; }
+    .wd-btn {
+      flex: 1; border: none; border-radius: 12px; padding: 11px 14px;
+      font-size: 0.86rem; font-weight: 800; cursor: pointer; pointer-events: auto !important;
+    }
+    .wd-btn-pri {
+      background: linear-gradient(135deg, #38bdf8, #0284c7); color: #020617;
+      box-shadow: 0 6px 20px rgba(56, 189, 248, 0.32);
     }
   `;
   document.head.appendChild(s);
 }
 
-export function getActionStack(hostParent = document.body) {
-  ensureGlobalUILayers();
-  const root = hostParent || document.body;
-  let stack = root.querySelector(':scope > .azubi-action-stack');
-  if (!stack) {
-    stack = document.createElement('div');
-    stack.className = 'azubi-action-stack';
-    stack.dataset.wsOwn = '1';
-    stack.dataset.gpOwn = '1';
-    root.appendChild(stack);
+function advanceTimeSafe(mins) {
+  if (typeof timeSystem.advanceMinutes === 'function') {
+    timeSystem.advanceMinutes(mins);
+  } else if (typeof timeSystem.advanceHours === 'function') {
+    timeSystem.advanceHours(mins / 60);
   }
-  return stack;
 }
 
-function isOwnEl(el, ownEls) {
-  if (!el || !ownEls) return false;
-  if (ownEls instanceof Set) return ownEls.has(el);
-  if (Array.isArray(ownEls)) return ownEls.includes(el);
-  return el === ownEls;
+let activeFeierabendPill = null;
+let activeFeierabendTimer = null;
+
+function clearFeierabendPill() {
+  clearTimeout(activeFeierabendTimer);
+  activeFeierabendTimer = null;
+  if (activeFeierabendPill) {
+    activeFeierabendPill.remove();
+    activeFeierabendPill = null;
+  }
 }
 
-export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = null) {
-  ensureGlobalUILayers();
+function showFeierabendPill(text) {
+  clearFeierabendPill();
+  const pill = document.createElement('div');
+  pill.id = 'wd-feierabend-pill';
+  pill.dir = getLang() === 'ar' ? 'rtl' : 'ltr';
+  pill.textContent = text;
+  pill.style.cssText = `
+    position: fixed;
+    top: calc(92px + env(safe-area-inset-top, 0px));
+    left: 50%;
+    transform: translate(-50%, -10px);
+    z-index: 9800;
+    pointer-events: none;
+    max-width: min(92vw, 520px);
+    padding: 9px 18px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94));
+    border: 1.5px solid rgba(251, 191, 36, 0.65);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.48);
+    color: #fef3c7;
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    font-size: 0.84rem;
+    font-weight: 800;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0;
+    transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  `;
+  document.body.appendChild(pill);
+  activeFeierabendPill = pill;
+  requestAnimationFrame(() => {
+    if (activeFeierabendPill !== pill) return;
+    pill.style.opacity = '1';
+    pill.style.transform = 'translate(-50%, 0)';
+  });
+  activeFeierabendTimer = setTimeout(() => {
+    if (activeFeierabendPill !== pill) return;
+    pill.style.opacity = '0';
+    pill.style.transform = 'translate(-50%, -8px)';
+    setTimeout(() => {
+      if (activeFeierabendPill === pill) {
+        pill.remove();
+        activeFeierabendPill = null;
+      }
+    }, 320);
+  }, 5000);
+}
 
-  const hasMenuScreen = Boolean(document.querySelector('#ui-root .screen'));
-  document.body.classList.toggle('azubi-menu-open', hasMenuScreen);
-
-  if (hasMenuScreen) return true;
-
-  if (preset === 'interior') {
-    if (!document.getElementById('hud-interact-btn')) return true;
-    if (document.querySelector('.gs-root, .st-root, .wi-root, .ed-root')) return true;
+export function destroyDoorCommute() {
+  clearFeierabendPill();
+  if (activeStreet) {
+    activeStreet.destroy();
+    activeStreet = null;
   }
+  if (activeInteriorVisual) {
+    activeInteriorVisual.dispose();
+    activeInteriorVisual = null;
+  }
+  if (activeInterior) {
+    activeInterior.destroy();
+    activeInterior = null;
+  }
+  if (activeOverlay) {
+    activeOverlay.remove();
+    activeOverlay = null;
+  }
+}
 
-  if (document.querySelector(BLOCKING_SELECTORS)) return true;
+export function launchDoorCommute({
+  initialYaw = null,
+  initialPitch = null,
+  onClose = () => {}
+} = {}) {
+  destroyDoorCommute();
+  ausbildungSystem.ensure();
 
-  const vw = window.innerWidth || 360;
-  const vh = window.innerHeight || 640;
-  const roots = [document.body];
-  if (hostParent && hostParent !== document.body) roots.push(hostParent);
+  const sched = ausbildungSystem.getTodaySchedule();
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  const workedToday = meta.workedDay === sched.day;
+  const isFree = sched.isWeekend || workedToday;
+  const destination = sched.type === 'school' ? 'school' : 'work';
 
-  for (const r of roots) {
-    if (!r || !r.children) continue;
-    for (const child of r.children) {
-      if (!child || child.nodeType !== 1 || isOwnEl(child, ownEls)) continue;
-      if (child.dataset?.gpOwn === '1' || child.dataset?.schOwn === '1' || child.dataset?.wsOwn === '1') continue;
-      if (child.id === 'ui-root' || child.id === 'fps-inv-btn' || child.id === 'fps-inv-panel') continue;
-      if (child.classList?.contains('azubi-action-stack')) continue;
-
-      const tag = child.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
-      if (
-        child.classList?.contains('sim-compass') ||
-        child.classList?.contains('sfx-layer') ||
-        child.classList?.contains('cf-zoom-veil') ||
-        child.classList?.contains('toast') ||
-        (child.id && child.id.startsWith('azubi-cinematic-vig-'))
-      ) {
-        continue;
+  activeStreet = enhanceStreetScene(
+    new GermanStreetScene({
+      mode: isFree ? 'freewalk' : 'morning',
+      destination,
+      spawnNearHome: true,
+      fromDoor: true,
+      initialYaw,
+      initialPitch,
+      onReturnHome: () => {
+        activeStreet = null;
+        onClose({ worked: false, returnedHome: true });
+      },
+      onArrive: (dest) => {
+        activeStreet = null;
+        openWorkdaySession(dest, onClose);
       }
-      if (child.querySelector?.('canvas')) continue;
+    }),
+    STREET_DEPS
+  );
 
-      const cs = window.getComputedStyle(child);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.08) continue;
-      if (cs.pointerEvents === 'none') continue;
+  if (sched.isWeekend) {
+    eventBus.emit('ui:toast', `🌿 ${sched.dayNameAr} — عطلة نهاية الأسبوع! استمتع بجولتك بالشارع`);
+  }
+}
 
-      const rect = child.getBoundingClientRect();
-      if (rect.width >= vw * 0.42 && rect.height >= vh * 0.42 && (child.textContent || '').trim().length >= 4) {
-        return true;
-      }
+function openWorkdaySession(destination, onClose) {
+  const isWork = destination === 'work';
+  const pool = isWork ? WORK_TASKS : SCHOOL_TASKS;
+  const day = gameState.state.time?.day || 1;
+  const startIdx = ((day - 1) * 3) % pool.length;
+  const tasks = [0, 1, 2].map((i) => pool[(startIdx + i) % pool.length]);
+
+  activeInterior = new WorkdayInteriorScene({
+    destination,
+    tasks,
+    onComplete: ({ score = 0 } = {}) => {
+      activeInteriorVisual?.dispose?.();
+      activeInteriorVisual = null;
+      activeInterior = null;
+      renderFeierabendSummary(destination, score, onClose);
     }
-  }
+  });
 
-  return false;
+  // Apply PBR reflections & micro-surface shading to TechNova IT / Berufsschule
+  if (activeInterior._scene) {
+    activeInteriorVisual = applyVisualUpgrade(
+      activeInterior._scene,
+      activeInterior._renderer || null,
+      { preset: 'office' }
+    );
+  }
 }
 
-let _sceneToastTimer = null;
-export function showSceneToast(msg, durationMs = 2900) {
-  ensureGlobalUILayers();
-  const text = String(msg || '');
-  if (!text) return;
+function renderFeierabendSummary(destination, score, onClose) {
+  const isWork = destination === 'work';
+  const sched = ausbildungSystem.getTodaySchedule();
 
-  const activeLocal =
-    document.querySelector('.ed-root #ed-toast') ||
-    document.querySelector('.wi-root #wi-toast') ||
-    document.querySelector('.gs-root #gs-toast') ||
-    document.querySelector('.st-root #st-toast');
+  advanceTimeSafe(390);
 
-  if (activeLocal) {
-    activeLocal.textContent = text;
-    activeLocal.classList.add('show');
-    clearTimeout(_sceneToastTimer);
-    _sceneToastTimer = setTimeout(() => activeLocal.classList.remove('show'), durationMs);
-    return;
-  }
+  const baseXp = 20 + score * 15;
+  const baseMoney = isWork ? 28 + score * 6 : 12 + score * 4;
+  const res = ausbildungSystem.recordShiftResult({
+    destination,
+    score,
+    baseMoney,
+    baseXp
+  });
 
-  eventBus.emit('ui:toast', text);
+  const gradeShort = score === 3 ? '1,0' : score === 2 ? '2,0' : '3,5';
+  const grade = score === 3 ? '1,0 (Sehr gut!)' : score === 2 ? '2,0 (Gut)' : '3,5 (Ausreichend)';
+  const trustSign = res.trustDelta >= 0 ? '+' : '';
+  const reportDueFriday = sched.isFriday && !ausbildungSystem.isBerichtsheftDoneThisWeek();
+  const feedbackAr =
+    score === 3
+      ? 'ملاحظة المدرب: أداء ممتاز جداً ودقة عالية في حل المهام!'
+      : score === 2
+        ? 'ملاحظة المدرب: شغل جيد اليوم، استمر بنفس الحماس.'
+        : 'ملاحظة المدرب: تحتاج تركيز أكثر في المهام القادمة، بالتوفيق غداً.';
+  const fridayLine = reportDueFriday
+    ? '\n📝 تذكير الجمعة: لا تنسَ تسليم تقرير Berichtsheft من تبويب المسار قبل النوم!'
+    : '';
+
+  // Deliver the full detailed breakdown to the player's in-game Phone (increments unread badge)
+  ausbildungSystem.pushMessage({
+    from: isWork ? '🏢 تقرير الدوام (TechNova IT)' : '🏫 تقرير اليوم (Berufsschule IT)',
+    text:
+      `🎉 نهاية دوام ${sched.dayNameAr}\n` +
+      `✅ المهام المنجزة: ${score} / 3\n` +
+      `📊 التقييم: ${grade}\n` +
+      `💶 البدل اليومي: +${res.earnedMoney} € · ⚡ +${res.earnedXp} XP · 🤝 ${trustSign}${res.trustDelta}% ثقة\n` +
+      `${feedbackAr}${fridayLine}`,
+    choices: [
+      {
+        label: '✓ تم الاطلاع على التقرير',
+        trust: 0,
+        money: 0,
+        mood: 0,
+        resultText: '📋 تم حفظ التقرير اليومي في الرسائل.'
+      }
+    ]
+  });
+
+  // Seamless transition directly onto the sunset street (no blocking modal!)
+  activeStreet = enhanceStreetScene(
+    new GermanStreetScene({
+      mode: 'return',
+      destination,
+      spawnNearHome: false,
+      onReturnHome: () => {
+        activeStreet = null;
+        eventBus.emit('ui:toast', tr(
+          `🏠 وصلت شقتك بالسلامة (+${res.earnedMoney} € · +${res.earnedXp} XP)`,
+          `🏠 Sicher zuhause! (+${res.earnedMoney} €)`,
+          `🏠 Safe at home! (+${res.earnedMoney} €)`
+        ));
+        onClose({ worked: true, returnedHome: true });
+      }
+    }),
+    STREET_DEPS
+  );
+
+  // Sleek non-blocking top-center notification pill (~5s)
+  showFeierabendPill(tr(
+    `Feierabend • +${res.earnedMoney} € • +${res.earnedXp} XP • التقييم ${gradeShort}`,
+    `Feierabend • +${res.earnedMoney} € • +${res.earnedXp} XP • Note ${gradeShort}`,
+    `Feierabend • +${res.earnedMoney} € • +${res.earnedXp} XP • Grade ${gradeShort}`
+  ));
 }
 
 ==========================================
-=== FILE: src/main.js ===
+=== FILE: src/core/Engine.js ===
 ==========================================
 import * as THREE from 'three';
-import './ui/styles.css';
+import { eventBus } from './EventBus.js';
 
-import { eventBus } from './core/EventBus.js';
-import { settingsSystem } from './systems/SettingsSystem.js';
-import { i18n } from './systems/I18nSystem.js';
-import { BedroomScene } from './scenes/BedroomScene.js';
-import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
-import { MainMenu } from './ui/MainMenu.js';
-import { SettingsScreen } from './ui/SettingsScreen.js';
-import { CharacterCreation } from './ui/CharacterCreation.js';
-import { HUD } from './ui/HUD.js';
-import { feedback } from './ui/Feedback.js';
-import { polish } from './ui/Polish.js';
-import { autoSave } from './ui/AutoSave.js';
-import { muellTrennung } from './systems/MuellTrennungModule.js';
-import { pfandModule } from './systems/PfandModule.js';
-import { germanLifeModule } from './systems/GermanLifeModule.js';
+export class Engine {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.activeScene = null;
+    this.isRunning = false;
+    this._rafId = null;
+    this._lastTime = 0;
 
-class App {
-  constructor() {
-    this.canvas = document.getElementById('game-canvas');
-    this.uiRoot = document.getElementById('ui-root');
+    // FPS tracking
+    this._fpsEl = document.getElementById('fps-counter');
+    this._fpsFrames = 0;
+    this._fpsTimer = 0;
+    this._showFps = false;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
       antialias: true,
-      powerPreference: 'high-performance'
+      powerPreference: 'high-performance',
+      alpha: false
     });
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-    this.activeScene = null;
-    this.activeUI = null;
-    this._lastTime = performance.now();
-    this._rafId = null;
+    this._quality = 'medium';
+    this._applyQuality(this._quality);
+    this._resize();
 
-    this._fpsEl = null;
-    this._fpsFrames = 0;
-    this._fpsLastUpdate = performance.now();
+    window.addEventListener('resize', () => this._resize());
+    eventBus.on('settings:changed', (settings) => this._onSettingsChanged(settings));
   }
 
-  async init() {
-    const loaded = await settingsSystem.load();
-    const s = settingsSystem.settings || loaded || { language: 'de', graphicsQuality: 'medium', showFps: false };
-    i18n.setLanguage(s.language || 'de');
-    this._applyGraphicsSettings(s);
-
-    window.addEventListener('resize', () => this._onResize());
-
-    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s));
-
-    eventBus.on('ui:navigate', ({ screen, returnTo }) => {
-      this.navigate(screen, { returnTo });
-    });
-
-    eventBus.on('creation:appearanceChanged', (appearance) => {
-      if (this.activeScene && typeof this.activeScene.updateAppearance === 'function') {
-        this.activeScene.updateAppearance(appearance);
+  _onSettingsChanged(settings) {
+    if (!settings) return;
+    if (settings.graphicsQuality && settings.graphicsQuality !== this._quality) {
+      this._applyQuality(settings.graphicsQuality);
+    }
+    if (typeof settings.showFps === 'boolean') {
+      this._showFps = settings.showFps;
+      if (this._fpsEl) {
+        this._fpsEl.classList.toggle('hidden', !this._showFps);
       }
-    });
-
-    feedback.start();
-    polish.start();
-    autoSave.start();
-    muellTrennung.init();
-    pfandModule.init();
-    germanLifeModule.init();
-
-    this.navigate('menu');
-    this._loop();
+    }
   }
 
-  _applyGraphicsSettings(settings) {
-    const quality = settings.graphicsQuality || 'medium';
+  _applyQuality(quality) {
+    this._quality = quality;
     const dpr = window.devicePixelRatio || 1;
-    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(dpr, 1.75) : Math.min(dpr, 1.5);
-    this.renderer.setPixelRatio(maxDpr);
-    this.renderer.shadowMap.enabled = quality !== 'low';
 
-    if (settings.showFps) {
-      if (!this._fpsEl) {
-        this._fpsEl = document.createElement('div');
-        this._fpsEl.className = 'fps-badge';
-        this._fpsEl.textContent = 'FPS: --';
-        document.body.appendChild(this._fpsEl);
-      }
-    } else if (this._fpsEl) {
-      this._fpsEl.remove();
-      this._fpsEl = null;
+    if (quality === 'low') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1));
+      this.renderer.shadowMap.enabled = false;
+    } else if (quality === 'high') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
+      this.renderer.shadowMap.enabled = true;
+    } else {
+      // medium
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.shadowMap.enabled = true;
+    }
+    this._resize();
+  }
+
+  _resize() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    this.renderer.setSize(width, height, false);
+    if (this.activeScene && typeof this.activeScene.onResize === 'function') {
+      this.activeScene.onResize(width, height);
     }
   }
 
-  _clearActive() {
-    if (this.activeUI) {
-      this.activeUI.destroy();
-      this.activeUI = null;
-    }
-    if (this.activeScene) {
+  setScene(sceneController) {
+    if (this.activeScene && typeof this.activeScene.dispose === 'function') {
       this.activeScene.dispose();
-      this.activeScene = null;
+    }
+    this.activeScene = sceneController;
+    if (this.activeScene && typeof this.activeScene.onResize === 'function') {
+      this.activeScene.onResize(window.innerWidth, window.innerHeight);
     }
   }
 
-  navigate(screen, options = {}) {
-    const aliases = { game: 'gameplay', play: 'gameplay', continue: 'gameplay', newgame: 'creation' };
-    screen = aliases[screen] || screen;
+  start() {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this._lastTime = performance.now();
+    this._loop(this._lastTime);
+  }
 
-    if (!['menu', 'settings', 'creation', 'gameplay'].includes(screen)) {
-      console.error('[App] Unknown screen:', screen);
-      screen = 'menu';
-    }
-
-    this._clearActive();
-
-    if (screen === 'menu') {
-      this.activeScene = new BedroomScene(this.renderer);
-      this.activeUI = new MainMenu(this.uiRoot);
-      this.activeUI.render();
-    } else if (screen === 'settings') {
-      this.activeScene = new BedroomScene(this.renderer);
-      this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
-      this.activeUI.render();
-    } else if (screen === 'creation') {
-      this.activeUI = new CharacterCreation(this.uiRoot);
-      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
-      this.activeUI.render();
-    } else if (screen === 'gameplay') {
-      this.activeScene = new BedroomScene(this.renderer);
-      this.activeUI = new HUD(this.uiRoot);
-      this.activeUI.render();
+  stop() {
+    this.isRunning = false;
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
     }
   }
 
-  _onResize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.renderer.setSize(w, h);
-    if (this.activeScene) {
-      this.activeScene.onResize(w, h);
-    }
-  }
+  _loop(now) {
+    if (!this.isRunning) return;
+    this._rafId = requestAnimationFrame((t) => this._loop(t));
 
-  _isOverlayWebGLActive() {
-    return Boolean(
-      document.getElementById('cc-studio-root') ||
-      document.querySelector(
-        '.gs-root, .st-root, .wi-root, .ed-root, .vd-drive-root, .pc3d-root, .sp3d-root, .kc3d-root, .mb3d-root'
-      )
-    );
-  }
-
-  _loop() {
-    this._rafId = requestAnimationFrame(() => this._loop());
-
-    const now = performance.now();
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
 
     if (document.hidden) return;
 
-    if (this.activeScene && !this._isOverlayWebGLActive()) {
-      this.activeScene.update(dt);
-      polish.update(this.activeScene, dt);
-      this.renderer.render(this.activeScene.scene, this.activeScene.camera);
+    if (this.activeScene) {
+      if (typeof this.activeScene.update === 'function') {
+        this.activeScene.update(dt);
+      }
+      if (this.activeScene.scene && this.activeScene.camera) {
+        this.renderer.render(this.activeScene.scene, this.activeScene.camera);
+      }
     }
 
-    if (this._fpsEl) {
+    if (this._showFps && this._fpsEl) {
       this._fpsFrames++;
-      if (now - this._fpsLastUpdate >= 500) {
-        const fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastUpdate));
-        this._fpsEl.textContent = `FPS: ${fps}`;
+      this._fpsTimer += dt;
+      if (this._fpsTimer >= 0.5) {
+        const fps = Math.round(this._fpsFrames / this._fpsTimer);
+        this._fpsEl.textContent = `${fps} FPS`;
         this._fpsFrames = 0;
-        this._fpsLastUpdate = now;
+        this._fpsTimer = 0;
       }
     }
   }
 }
 
-const app = new App();
-app.init();
-
 ==========================================
-=== FILE: src/player/FPSHandsModule.js ===
+=== FILE: src/core/EventBus.js ===
 ==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { TUNING } from '../Tuning.js';
-import { inventory } from './InventoryModule.js';
-import { createHeldItem } from './HeldItems.js';
-import { eventBus } from '../core/EventBus.js';
-import { audioModule } from '../world/AudioModule.js';
-
-const UP = new THREE.Vector3(0, 1, 0);
-
-function orientAlong(mesh, dir) {
-  const d = dir.clone().normalize();
-  mesh.quaternion.setFromUnitVectors(UP, d);
-}
-
-function makeHand(skinMat, sleeveMat, cuffMat, isRight) {
-  const g = new THREE.Group();
-  const s = isRight ? 1 : -1;
-
-  const forearmDir = new THREE.Vector3(s * 0.08, -0.05, 1);
-  const forearm = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.050, 0.036, 0.24, 16),
-    sleeveMat
-  );
-  orientAlong(forearm, forearmDir);
-  forearm.position.set(s * 0.014, -0.014, 0.065);
-  g.add(forearm);
-
-  const cuff = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.039, 0.041, 0.035, 16),
-    cuffMat
-  );
-  orientAlong(cuff, forearmDir);
-  cuff.position.set(s * 0.006, -0.006, -0.045);
-  g.add(cuff);
-
-  const wrist = new THREE.Mesh(
-    new THREE.SphereGeometry(0.040, 16, 12),
-    skinMat
-  );
-  wrist.scale.set(1.0, 0.58, 1.25);
-  wrist.position.set(0, -0.002, -0.105);
-  g.add(wrist);
-
-  const palm = new THREE.Mesh(
-    new RoundedBoxGeometry(0.078, 0.028, 0.078, 4, 0.012),
-    skinMat
-  );
-  palm.position.set(0, -0.006, -0.158);
-  palm.rotation.x = -0.08;
-  g.add(palm);
-
-  const fingerX = [-0.028, -0.0095, 0.0095, 0.028].map((x) => x * s);
-  const fingerLen = [0.052, 0.058, 0.054, 0.043];
-  const fingerCurl = [0.22, 0.25, 0.28, 0.32];
-
-  for (let i = 0; i < 4; i++) {
-    const r = 0.0088;
-    const len = fingerLen[i];
-    const dir = new THREE.Vector3(0, -fingerCurl[i], -1);
-    const finger = new THREE.Mesh(
-      new THREE.CapsuleGeometry(r, len, 4, 8),
-      skinMat
-    );
-    orientAlong(finger, dir);
-
-    const base = new THREE.Vector3(fingerX[i], -0.010, -0.188);
-    finger.position
-      .copy(base)
-      .addScaledVector(dir.normalize(), len / 2 + r * 0.8);
-    g.add(finger);
-  }
-
-  const thumbR = 0.0102;
-  const thumbLen = 0.036;
-  const thumbDir = new THREE.Vector3(-s * 0.62, -0.16, -0.77);
-  const thumb = new THREE.Mesh(
-    new THREE.CapsuleGeometry(thumbR, thumbLen, 4, 8),
-    skinMat
-  );
-  orientAlong(thumb, thumbDir);
-  const thumbBase = new THREE.Vector3(-s * 0.036, -0.008, -0.118);
-  thumb.position
-    .copy(thumbBase)
-    .addScaledVector(thumbDir.normalize(), thumbLen / 2 + thumbR * 0.8);
-  g.add(thumb);
-
-  const anchor = new THREE.Group();
-  const off = TUNING.heldItems?.anchorOffset || { x: 0, y: -0.005, z: -0.17 };
-  anchor.position.set(off.x, off.y, off.z);
-  g.add(anchor);
-  g.userData.holdAnchor = anchor;
-
-  return g;
-}
-
-export class FPSHandsModule {
-  constructor(camera, scene, options = {}) {
-    this.camera = camera;
-    this.scene = scene;
-    this._disposed = false;
-    this._bobTime = 0;
-    this._sway = 0;
-    this._heldRight = null;
-    this._heldLeft = null;
-
-    this._lastFootstepFloor = 0;
-    this._wasMoving = false;
-
-    this._opts = {
-      ...TUNING.hands,
-      ...options,
-      rightPos: { x: 0.25, y: -0.24, z: -0.44 },
-      leftPos: { x: -0.25, y: -0.24, z: -0.44 },
-      rightRot: { x: -0.10, y: -0.15, z: -0.06 },
-      leftRot: { x: -0.10, y: 0.15, z: 0.06 },
-      scale: 1.0
-    };
-
-    if (camera.parent !== scene) {
-      scene.add(camera);
-    }
-
-    this.root = new THREE.Group();
-    this.root.name = 'fps-hands-root';
-    camera.add(this.root);
-
-    this._fillLight = new THREE.PointLight('#fff2e0', 0.55, 1.4, 2);
-    this._fillLight.position.set(0, 0.12, -0.2);
-    this.root.add(this._fillLight);
-
-    inventory.ensureMounted();
-    audioModule.init();
-
-    this.skinMat = new THREE.MeshStandardMaterial({
-      color: this._opts.skinColor || '#dfb295',
-      roughness: this._opts.skinRoughness ?? 0.65,
-      metalness: 0.0
-    });
-    this.sleeveMat = new THREE.MeshStandardMaterial({
-      color: this._opts.sleeveColor || '#1e293b',
-      roughness: 0.88
-    });
-    this.cuffMat = new THREE.MeshStandardMaterial({
-      color: this._opts.sleeveCuff || '#0f172a',
-      roughness: 0.85
-    });
-
-    this.rightHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, true);
-    this.rightHand.scale.setScalar(this._opts.scale);
-    this.rightHand.position.set(
-      this._opts.rightPos.x,
-      this._opts.rightPos.y,
-      this._opts.rightPos.z
-    );
-    this.rightHand.rotation.set(
-      this._opts.rightRot.x,
-      this._opts.rightRot.y,
-      this._opts.rightRot.z
-    );
-
-    this.leftHand = makeHand(this.skinMat, this.sleeveMat, this.cuffMat, false);
-    this.leftHand.scale.setScalar(this._opts.scale);
-    this.leftHand.position.set(
-      this._opts.leftPos.x,
-      this._opts.leftPos.y,
-      this._opts.leftPos.z
-    );
-    this.leftHand.rotation.set(
-      this._opts.leftRot.x,
-      this._opts.leftRot.y,
-      this._opts.leftRot.z
-    );
-
-    this.root.add(this.rightHand, this.leftHand);
-    this._syncHandVisibility();
-
-    this._rBasePos = this.rightHand.position.clone();
-    this._lBasePos = this.leftHand.position.clone();
-    this._rBaseRotZ = this.rightHand.rotation.z;
-    this._lBaseRotZ = this.leftHand.rotation.z;
-
-    this._unsubInv = eventBus.on('inventory:itemClicked', ({ id }) => {
-      if (this._heldRight && this._heldRight.userData.heldId === id) {
-        this.setHeld('right', null);
-        audioModule.sfx('drop');
-      } else {
-        const mesh = createHeldItem(id);
-        if (mesh) {
-          this.setHeld('right', mesh);
-          audioModule.sfx('pickup');
-        }
-      }
-    });
-  }
-
-  _syncHandVisibility() {
-    const hasRight = Boolean(this._heldRight);
-    const hasLeft = Boolean(this._heldLeft);
-    const allow = this._opts.visible !== false;
-    if (this.rightHand) this.rightHand.visible = allow && hasRight;
-    if (this.leftHand) this.leftHand.visible = allow && hasLeft;
-    if (this.root) this.root.visible = allow && (hasRight || hasLeft);
-  }
-
-  _triggerFootstep() {
-    let scene = 'none';
-    if (document.querySelector('.gs-root')) scene = 'street';
-    else if (document.querySelector('.st-root')) scene = 'stairwell';
-    else if (document.querySelector('#hud-interact-btn')) scene = 'apartment';
-
-    if (scene === 'street') {
-      audioModule.footstep('asphalt');
-    } else if (scene === 'apartment') {
-      audioModule.footstep('wood');
-    }
-  }
-
-  setHeld(hand, mesh) {
-    const h = hand === 'left' ? this.leftHand : this.rightHand;
-    const anchor = h.userData.holdAnchor;
-    if (!anchor) return;
-
-    const prev = hand === 'left' ? this._heldLeft : this._heldRight;
-    if (prev && prev.parent === anchor) anchor.remove(prev);
-    if (prev) {
-      prev.traverse((x) => {
-        if (x.geometry) x.geometry.dispose();
-        if (x.material && !Array.isArray(x.material)) x.material.dispose();
-      });
-    }
-
-    if (mesh) anchor.add(mesh);
-    if (hand === 'left') this._heldLeft = mesh;
-    else this._heldRight = mesh;
-    this._syncHandVisibility();
-  }
-
-  clearHeld(hand) {
-    this.setHeld(hand, null);
-  }
-
-  update(dt, state = {}) {
-    if (this._disposed) return;
-
-    const o = this._opts;
-    const moving = !!state.moving;
-    const speed = state.speed || 0;
-
-    let bt = state.bobTime;
-    if (typeof bt !== 'number') {
-      bt = this._bobTime + dt * (moving ? o.bobSpeed || 9.5 : 0);
-      this._bobTime = bt;
-    }
-
-    const bobFactor = moving ? Math.min(1, speed / 1.5) : 0;
-    const y = Math.sin(bt) * (o.bobAmp || 0.014) * bobFactor;
-    const z = Math.abs(Math.cos(bt)) * 0.009 * bobFactor;
-
-    let swayTarget = 0;
-    if (typeof state.yawDelta === 'number') {
-      swayTarget = THREE.MathUtils.clamp(-state.yawDelta * 0.9, -0.05, 0.05);
-    }
-    this._sway += (swayTarget - this._sway) * Math.min(1, dt * 8);
-
-    this.rightHand.position.set(
-      this._rBasePos.x + this._sway * 0.018,
-      this._rBasePos.y + y,
-      this._rBasePos.z + z
-    );
-    this.leftHand.position.set(
-      this._lBasePos.x + this._sway * 0.018,
-      this._lBasePos.y - y,
-      this._lBasePos.z + z
-    );
-
-    this.rightHand.rotation.z = this._rBaseRotZ + this._sway * 0.12;
-    this.leftHand.rotation.z = this._lBaseRotZ + this._sway * 0.12;
-
-    if (typeof bt === 'number') {
-      const floor = Math.floor(bt / Math.PI);
-      if (moving) {
-        if (!this._wasMoving) {
-          this._triggerFootstep();
-          this._lastFootstepFloor = floor;
-        } else if (floor !== this._lastFootstepFloor) {
-          this._triggerFootstep();
-          this._lastFootstepFloor = floor;
-        }
-      } else {
-        this._lastFootstepFloor = floor;
-      }
-    }
-    this._wasMoving = moving;
-  }
-
-  dispose() {
-    this._disposed = true;
-    if (this._unsubInv) {
-      this._unsubInv();
-      this._unsubInv = null;
-    }
-    if (this.root && this.root.parent) this.root.parent.remove(this.root);
-
-    const disposeTree = (obj) => {
-      obj.traverse((x) => {
-        if (x.geometry) x.geometry.dispose();
-      });
-    };
-    if (this.rightHand) disposeTree(this.rightHand);
-    if (this.leftHand) disposeTree(this.leftHand);
-
-    this.skinMat?.dispose();
-    this.sleeveMat?.dispose();
-    this.cuffMat?.dispose();
-  }
-}
-
-==========================================
-=== FILE: src/player/HeldItems.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-
-function stdMat(color, opts = {}) {
-  return new THREE.MeshStandardMaterial({
-    color,
-    roughness: opts.roughness ?? 0.6,
-    metalness: opts.metalness ?? 0.05,
-  });
-}
-
-export function createCup() {
-  const g = new THREE.Group();
-  const cup = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.026, 0.085, 16),
-    stdMat('#f8fafc', { roughness: 0.35 })
-  );
-  cup.position.y = 0.042;
-  const lid = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.034, 0.034, 0.012, 16),
-    stdMat('#1f2937', { roughness: 0.4 })
-  );
-  lid.position.y = 0.09;
-  const sleeve = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.03, 0.03, 0.032, 16),
-    stdMat('#92400e', { roughness: 0.85 })
-  );
-  sleeve.position.y = 0.042;
-  g.add(cup, lid, sleeve);
-  return g;
-}
-
-export function createPhone() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new RoundedBoxGeometry(0.068, 0.14, 0.008, 2, 0.004),
-    stdMat('#0f172a', { roughness: 0.3, metalness: 0.5 })
-  );
-  body.rotation.x = -0.55;
-  const screen = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.06, 0.13),
-    new THREE.MeshBasicMaterial({ color: '#38bdf8' })
-  );
-  screen.position.set(0, 0, 0.005);
-  body.add(screen);
-  g.add(body);
-  return g;
-}
-
-export function createKeys() {
-  const g = new THREE.Group();
-  const mat = stdMat('#cbd5e1', { metalness: 0.85, roughness: 0.35 });
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0028, 8, 14), mat);
-  ring.position.y = 0.008;
-  g.add(ring);
-  for (let i = 0; i < 3; i++) {
-    const key = new THREE.Mesh(new RoundedBoxGeometry(0.007, 0.055, 0.002, 2, 0.0005), mat);
-    key.position.set(-0.006 + i * 0.006, -0.02, 0);
-    key.rotation.z = 0.25 - i * 0.25;
-    g.add(key);
-  }
-  return g;
-}
-
-export function createWallet() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new RoundedBoxGeometry(0.09, 0.06, 0.02, 2, 0.006),
-    stdMat('#78350f', { roughness: 0.85 })
-  );
-  g.add(body);
-  return g;
-}
-
-export function createTicket() {
-  const g = new THREE.Group();
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 160;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, 256, 160);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 22px sans-serif';
-  ctx.fillText('DEUTSCHLAND', 18, 42);
-  ctx.fillText('TICKET', 18, 68);
-  ctx.fillStyle = '#fde047';
-  ctx.font = 'bold 14px monospace';
-  ctx.fillText('AZUBI · 2026', 18, 100);
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(0, 130, 256, 30);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const card = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.085, 0.053),
-    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
-  );
-  card.rotation.x = -0.55;
-  g.add(card);
-  return g;
-}
-
-export function createBottle() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.026, 0.026, 0.15, 16),
-    stdMat('#38bdf8', { roughness: 0.25, metalness: 0.2 })
-  );
-  body.position.y = 0.075;
-  const cap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.013, 0.013, 0.018, 12),
-    stdMat('#0f172a', { roughness: 0.4 })
-  );
-  cap.position.y = 0.16;
-  g.add(body, cap);
-  return g;
-}
-
-export function createBag() {
-  const g = new THREE.Group();
-  const bag = new THREE.Mesh(
-    new RoundedBoxGeometry(0.13, 0.17, 0.06, 2, 0.014),
-    stdMat('#e5e7eb', { roughness: 0.88 })
-  );
-  bag.position.y = 0.085;
-  g.add(bag);
-  [-0.045, 0.045].forEach((x) => {
-    const h = new THREE.Mesh(
-      new THREE.TorusGeometry(0.032, 0.003, 6, 12, Math.PI),
-      stdMat('#e5e7eb', { roughness: 0.9 })
-    );
-    h.position.set(x, 0.175, 0);
-    g.add(h);
-  });
-  return g;
-}
-
-export function createBerichtsheft() {
-  const g = new THREE.Group();
-  const book = new THREE.Mesh(
-    new RoundedBoxGeometry(0.09, 0.13, 0.018, 2, 0.004),
-    stdMat('#b91c1c', { roughness: 0.7 })
-  );
-  book.rotation.x = -0.55;
-  const label = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.06, 0.02),
-    new THREE.MeshBasicMaterial({ color: '#f8fafc' })
-  );
-  label.position.set(0, 0.03, 0.01);
-  book.add(label);
-  g.add(book);
-  return g;
-}
-
-export const HELD_ITEMS = {
-  cup: createCup,
-  phone: createPhone,
-  keys: createKeys,
-  wallet: createWallet,
-  ticket: createTicket,
-  bottle: createBottle,
-  bag: createBag,
-  bericht: createBerichtsheft,
-};
-
-export function createHeldItem(id) {
-  const factory = HELD_ITEMS[id];
-  if (!factory) return null;
-  const mesh = factory();
-  mesh.userData.heldId = id;
-  return mesh;
-}
-
-==========================================
-=== FILE: src/player/InventoryModule.js ===
-==========================================
-import { eventBus } from '../core/EventBus.js';
-import { gameState } from '../core/GameState.js';
-import { TUNING } from '../Tuning.js';
-
-export const INVENTORY_ITEMS = {
-  phone:   { id: 'phone',   name: 'هاتف',              nameDe: 'Handy',             icon: '📱' },
-  wallet:  { id: 'wallet',  name: 'محفظة',             nameDe: 'Geldbörse',         icon: '👛' },
-  keys:    { id: 'keys',    name: 'مفاتيح',             nameDe: 'Schlüssel',         icon: '🔑' },
-  ticket:  { id: 'ticket',  name: 'تذكرة Deutschland', nameDe: 'Deutschlandticket', icon: '🎫' },
-  bericht: { id: 'bericht', name: 'دفتر Berichtsheft', nameDe: 'Berichtsheft',      icon: '📓' },
-  cup:     { id: 'cup',     name: 'كاسة قهوة',         nameDe: 'Kaffeebecher',      icon: '☕' },
-  bottle:  { id: 'bottle',  name: 'قنينة ماء',         nameDe: 'Wasserflasche',     icon: '💧' },
-  bag:     { id: 'bag',     name: 'كيس تسوق',          nameDe: 'Einkaufstüte',      icon: '🛍️' },
-};
-
-class InventoryModule {
+export class EventBus {
   constructor() {
-    this._mounted = false;
-    this._panelOpen = false;
+    this._listeners = new Map();
   }
 
-  _getList() {
-    if (!gameState.state.player.inventory) {
-      gameState.state.player.inventory = [];
+  on(event, callback) {
+    if (!this._listeners.has(event)) {
+      this._listeners.set(event, new Set());
     }
-    return gameState.state.player.inventory;
+    this._listeners.get(event).add(callback);
+    return () => this.off(event, callback);
   }
 
-  add(id, qty = 1) {
-    const meta = INVENTORY_ITEMS[id] || { id, name: id, nameDe: id, icon: '📦' };
-    const list = this._getList();
-    const existing = list.find((it) => it.id === id);
-    if (existing) existing.qty += qty;
-    else list.push({ ...meta, qty });
-    this._refreshUI();
-    return true;
-  }
-
-  remove(id, qty = 1) {
-    const list = this._getList();
-    const idx = list.findIndex((it) => it.id === id);
-    if (idx === -1) return false;
-    list[idx].qty -= qty;
-    if (list[idx].qty <= 0) list.splice(idx, 1);
-    this._refreshUI();
-    return true;
-  }
-
-  has(id) { return this._getList().some((it) => it.id === id); }
-  get(id) { return this._getList().find((it) => it.id === id) || null; }
-  list()  { return [...this._getList()]; }
-
-  clear() {
-    gameState.state.player.inventory = [];
-    this._refreshUI();
-  }
-
-  ensureMounted() {
-    if (this._mounted) return;
-    this._mounted = true;
-    this._injectStyles();
-    this._createDOM();
-
-    // Seed starting items if inventory is empty
-    if (this._getList().length === 0) {
-      (TUNING.inventory.startingItems || []).forEach((id) => this.add(id));
-    }
-    this._refreshUI();
-  }
-
-  _injectStyles() {
-    if (document.getElementById('fps-inventory-styles')) return;
-    const s = document.createElement('style');
-    s.id = 'fps-inventory-styles';
-    s.textContent = `
-      #fps-inv-btn {
-        position: fixed;
-        bottom: 24px; right: 20px;
-        width: 46px; height: 46px;
-        border-radius: 50%;
-        background: rgba(15, 23, 42, 0.88);
-        border: 1.5px solid rgba(148, 163, 184, 0.45);
-        color: #f8fafc;
-        font-size: 1.2rem;
-        display: flex; align-items: center; justify-content: center;
-        cursor: pointer;
-        z-index: 9000;
-        pointer-events: auto;
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
-        transition: transform 0.15s ease;
-        user-select: none;
-        font-family: system-ui, sans-serif;
-      }
-      #fps-inv-btn:active { transform: scale(0.92); }
-      #fps-inv-btn .count {
-        position: absolute; top: -4px; right: -4px;
-        min-width: 18px; height: 18px;
-        padding: 0 4px;
-        border-radius: 999px;
-        background: #38bdf8; color: #020617;
-        font-size: 0.68rem; font-weight: 900;
-        display: flex; align-items: center; justify-content: center;
-        border: 1.5px solid #0f172a;
-      }
-      #fps-inv-panel {
-        position: fixed;
-        bottom: 82px; right: 20px;
-        width: ${TUNING.inventory.panelWidth || '270px'};
-        max-height: 55vh; overflow-y: auto;
-        background: linear-gradient(155deg, rgba(15, 23, 42, 0.96), rgba(2, 6, 23, 0.96));
-        border: 1px solid rgba(56, 189, 248, 0.35);
-        border-radius: 16px;
-        padding: 12px;
-        color: #f8fafc;
-        z-index: 9000;
-        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
-        backdrop-filter: blur(10px);
-        display: none;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-        direction: rtl;
-      }
-      #fps-inv-panel.open { display: block; }
-      #fps-inv-panel .inv-title {
-        font-size: 0.84rem; font-weight: 800;
-        margin-bottom: 10px; color: #7dd3fc;
-        display: flex; align-items: center; justify-content: space-between;
-      }
-      #fps-inv-panel .inv-close {
-        background: none; border: none; color: #94a3b8;
-        font-size: 1rem; cursor: pointer; padding: 0 4px;
-      }
-      #fps-inv-panel .inv-grid {
-        display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
-      }
-      #fps-inv-panel .inv-item {
-        background: rgba(30, 41, 59, 0.7);
-        border: 1px solid rgba(148, 163, 184, 0.24);
-        border-radius: 10px;
-        padding: 8px 10px;
-        display: flex; align-items: center; gap: 8px;
-        font-size: 0.8rem; cursor: pointer;
-        transition: background 0.15s ease;
-      }
-      #fps-inv-panel .inv-item:hover {
-        background: rgba(56, 189, 248, 0.18);
-        border-color: rgba(56, 189, 248, 0.45);
-      }
-      #fps-inv-panel .inv-item.selected {
-        background: rgba(56, 189, 248, 0.28);
-        border-color: #38bdf8;
-      }
-      #fps-inv-panel .inv-item .icon { font-size: 1.15rem; }
-      #fps-inv-panel .inv-item .lbl { flex: 1; font-weight: 700; }
-      #fps-inv-panel .inv-item .qty { color: #7dd3fc; font-weight: 800; font-size: 0.72rem; }
-      #fps-inv-panel .inv-empty {
-        font-size: 0.78rem; color: #94a3b8; text-align: center; padding: 10px 0;
-      }
-    `;
-    document.head.appendChild(s);
-  }
-
-  _createDOM() {
-    if (document.getElementById('fps-inv-btn')) return;
-
-    const btn = document.createElement('button');
-    btn.id = 'fps-inv-btn';
-    btn.type = 'button';
-    btn.title = 'الحقيبة';
-    btn.innerHTML = `<span>🎒</span><span class="count" id="fps-inv-count">0</span>`;
-    document.body.appendChild(btn);
-
-    const panel = document.createElement('div');
-    panel.id = 'fps-inv-panel';
-    panel.innerHTML = `
-      <div class="inv-title">
-        <span>🎒 الحقيبة</span>
-        <button class="inv-close" id="fps-inv-close">✕</button>
-      </div>
-      <div class="inv-grid" id="fps-inv-grid"></div>
-    `;
-    document.body.appendChild(panel);
-
-    btn.addEventListener('click', () => {
-      this._panelOpen = !this._panelOpen;
-      panel.classList.toggle('open', this._panelOpen);
-      if (this._panelOpen) this._refreshUI();
+  once(event, callback) {
+    const unsubscribe = this.on(event, (payload) => {
+      unsubscribe();
+      callback(payload);
     });
-    panel.querySelector('#fps-inv-close').addEventListener('click', () => {
-      this._panelOpen = false;
-      panel.classList.remove('open');
-    });
+    return unsubscribe;
   }
 
-  _refreshUI() {
-    const btnCount = document.getElementById('fps-inv-count');
-    const grid = document.getElementById('fps-inv-grid');
-    const list = this._getList();
-    const total = list.reduce((s, it) => s + (it.qty || 0), 0);
-
-    if (btnCount) {
-      btnCount.textContent = String(total);
-      btnCount.style.display = total > 0 ? 'flex' : 'none';
+  off(event, callback) {
+    const set = this._listeners.get(event);
+    if (set) {
+      set.delete(callback);
+      if (set.size === 0) this._listeners.delete(event);
     }
-    if (!grid) return;
-    if (list.length === 0) {
-      grid.innerHTML = `<div class="inv-empty">الحقيبة فارغة</div>`;
-      return;
-    }
-    grid.innerHTML = list.map((it) => `
-      <div class="inv-item" data-id="${it.id}">
-        <span class="icon">${it.icon || '📦'}</span>
-        <span class="lbl">${it.name || it.id}</span>
-        <span class="qty">×${it.qty}</span>
-      </div>
-    `).join('');
+  }
 
-    grid.querySelectorAll('.inv-item').forEach((el) => {
-      el.addEventListener('click', () => {
-        const id = el.dataset.id;
-        eventBus.emit('inventory:itemClicked', { id });
-        grid.querySelectorAll('.inv-item').forEach((e) => e.classList.remove('selected'));
-        el.classList.add('selected');
-      });
-    });
+  emit(event, payload) {
+    const set = this._listeners.get(event);
+    if (!set) return;
+    for (const cb of set) {
+      try {
+        cb(payload);
+      } catch (err) {
+        console.error(`[EventBus] Error in listener for "${event}":`, err);
+      }
+    }
   }
 }
 
-export const inventory = new InventoryModule();
+export const eventBus = new EventBus();
+
+==========================================
+=== FILE: src/core/GameState.js ===
+==========================================
+import { eventBus } from './EventBus.js';
+
+function createDefaultCareerState() {
+  return {
+    monthCount: 1,
+    trust: 65,
+    warnings: 0,
+    xp: 0,
+    totalShifts: 0,
+    overdueBills: 0,
+    berichtsheftWeek: 0,
+    lastFreelanceDay: 0,
+    upgrades: [],
+    transactions: [
+      { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
+    ],
+    messages: []
+  };
+}
+
+function createDefaultState() {
+  return {
+    meta: {
+      version: 2,
+      saveSlot: 1,
+      lastSaved: null,
+      updatedAt: null
+    },
+    settings: {
+      language: 'de',
+      graphics: 'medium',
+      shadows: true,
+      showFps: false,
+      musicVolume: 0.5,
+      sfxVolume: 0.7,
+      sensitivity: 1.0
+    },
+    time: {
+      day: 1,
+      month: 9,
+      year: 2026,
+      minutes: 8 * 60 // 08:00
+    },
+    player: {
+      name: 'Azubi',
+      age: 19,
+      gender: 'male',
+      livingSituation: 'wg',
+      money: 850,
+      appearance: {
+        skinTone: '#d9a78b',
+        hairStyle: 'short',
+        hairColor: '#18181b',
+        shirtColor: '#111827',
+        pantsColor: '#111827'
+      },
+      needs: {
+        hunger: 80,
+        energy: 90,
+        hygiene: 85,
+        stress: 15,
+        focus: 75,
+        mood: 80,
+        bladder: 85
+      }
+    },
+    career: createDefaultCareerState()
+  };
+}
+
+class GameState {
+  constructor() {
+    this.state = createDefaultState();
+  }
+
+  reset() {
+    const savedSettings = { ...this.state.settings };
+    this.state = createDefaultState();
+    this.state.settings = savedSettings;
+    eventBus.emit('state:reset', this.state);
+  }
+
+  serialize() {
+    const data = JSON.parse(JSON.stringify(this.state));
+    data.meta = data.meta || {};
+    const now = new Date().toISOString();
+    data.meta.lastSaved = now;
+    data.meta.updatedAt = now;
+    return data;
+  }
+
+  deserialize(data) {
+    if (!data || typeof data !== 'object') return false;
+    const base = createDefaultState();
+    const currentSettings = this.state?.settings || base.settings;
+    const rawCareer = data.career && typeof data.career === 'object' ? data.career : {};
+
+    this.state = {
+      meta: { ...base.meta, ...(data.meta || {}) },
+      settings: { ...base.settings, ...currentSettings },
+      time: { ...base.time, ...(data.time || {}) },
+      player: {
+        ...base.player,
+        ...(data.player || {}),
+        appearance: {
+          ...base.player.appearance,
+          ...(data.player?.appearance || {})
+        },
+        needs: {
+          ...base.player.needs,
+          ...(data.player?.needs || {})
+        }
+      },
+      career: {
+        ...base.career,
+        ...rawCareer,
+        upgrades: Array.isArray(rawCareer.upgrades) ? rawCareer.upgrades : [],
+        transactions: Array.isArray(rawCareer.transactions) ? rawCareer.transactions : base.career.transactions,
+        messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : []
+      }
+    };
+    eventBus.emit('state:loaded', this.state);
+    return true;
+  }
+
+  loadFromObject(data) {
+    return this.deserialize(data);
+  }
+}
+
+export const gameState = new GameState();
 

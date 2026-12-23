@@ -1,1696 +1,1097 @@
 ==========================================
-=== FILE: src/commute/EdekaShopScene.js ===
+=== FILE: src/apartment/AtmosphereAddon.js ===
+==========================================
+import * as THREE from 'three';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+
+export class AtmosphereAddon {
+  constructor(apartment) {
+    this.apt = apartment;
+    this.scene = apartment.scene;
+    this.group = new THREE.Group();
+    this.group.userData.dynamic = true;
+    this.scene.add(this.group);
+
+    this._lastPhase = null;
+    this._lastAutoNight = null;
+    this._unsubs = [];
+
+    this._buildStreetBackdrop();
+    this._buildCeilingPointLights();
+    this._hookApartmentMethods();
+    this._sync(true);
+
+    this._unsubs.push(
+      eventBus.on('time:tick', () => this._sync(false)),
+      eventBus.on('state:loaded', () => this._sync(true)),
+      eventBus.on('state:reset', () => this._sync(true))
+    );
+  }
+
+  _buildStreetBackdrop() {
+    this._canvas = document.createElement('canvas');
+    this._canvas.width = 512;
+    this._canvas.height = 320;
+    this._ctx = this._canvas.getContext('2d');
+
+    this._streetTex = new THREE.CanvasTexture(this._canvas);
+    this._streetTex.colorSpace = THREE.SRGBColorSpace;
+
+    this._streetGeo = new THREE.PlaneGeometry(7.6, 4.6);
+    this._streetMat = new THREE.MeshBasicMaterial({ map: this._streetTex });
+    this._streetMesh = new THREE.Mesh(this._streetGeo, this._streetMat);
+    this._streetMesh.position.set(0, 1.85, -5.8);
+    this.group.add(this._streetMesh);
+  }
+
+  _buildCeilingPointLights() {
+    // Main room + Kitchen warm lights (no shadow maps to keep 60 FPS on mobile)
+    this._roomLight = new THREE.PointLight('#ffedd5', 0, 7.5, 1.6);
+    this._roomLight.position.set(0, 2.55, -0.8);
+    this.group.add(this._roomLight);
+
+    this._kitchenLight = new THREE.PointLight('#fef3c7', 0, 6.2, 1.6);
+    this._kitchenLight.position.set(2.1, 2.55, 1.7);
+    this.group.add(this._kitchenLight);
+  }
+
+  _hookApartmentMethods() {
+    if (typeof this.apt.toggleLamp === 'function') {
+      const origToggle = this.apt.toggleLamp.bind(this.apt);
+      this.apt.toggleLamp = () => {
+        const isOn = origToggle();
+        this.applyLights(Boolean(isOn));
+        return isOn;
+      };
+    }
+
+    if (typeof this.apt.dispose === 'function') {
+      const origDispose = this.apt.dispose.bind(this.apt);
+      this.apt.dispose = () => {
+        this.dispose();
+        origDispose();
+      };
+    }
+  }
+
+  _drawStreet(phase) {
+    const ctx = this._ctx;
+    if (!ctx) return;
+
+    const skies = {
+      morning: ['#7dd3fc', '#fef3c7'],
+      noon: ['#38bdf8', '#e0f2fe'],
+      sunset: ['#4c1d95', '#fb923c'],
+      night: ['#020617', '#1e293b']
+    };
+    const [topCol, botCol] = skies[phase] || skies.noon;
+    const grad = ctx.createLinearGradient(0, 0, 0, 215);
+    grad.addColorStop(0, topCol);
+    grad.addColorStop(1, botCol);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 320);
+
+    if (phase === 'night') {
+      ctx.fillStyle = '#f8fafc';
+      [
+        [38, 30], [115, 52], [198, 24], [295, 44],
+        [385, 26], [462, 58], [158, 78], [342, 72]
+      ].forEach(([sx, sy]) => ctx.fillRect(sx, sy, 2, 2));
+
+      // Crescent moon
+      ctx.fillStyle = '#fef9c3';
+      ctx.beginPath();
+      ctx.arc(430, 56, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.arc(437, 52, 14, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (phase === 'morning' || phase === 'sunset') {
+      ctx.fillStyle = phase === 'sunset' ? '#fdba74' : '#fef08a';
+      ctx.beginPath();
+      ctx.arc(phase === 'sunset' ? 115 : 405, 86, 24, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const buildings = [
+      { x: 0, w: 126, h: 192, day: '#e6ccb2', night: '#1e293b', roof: '#9a3412' },
+      { x: 126, w: 138, h: 214, day: '#f3d5b5', night: '#172554', roof: '#7f1d1d' },
+      { x: 264, w: 120, h: 180, day: '#d6ccc2', night: '#1f2937', roof: '#57534e' },
+      { x: 384, w: 128, h: 204, day: '#e9d8a6', night: '#1e293b', roof: '#9a3412' }
+    ];
+
+    buildings.forEach((b, bi) => {
+      const topY = 320 - b.h;
+      ctx.fillStyle = phase === 'night' ? b.night : phase === 'sunset' ? '#c28b70' : b.day;
+      ctx.fillRect(b.x, topY, b.w, b.h);
+
+      ctx.fillStyle = phase === 'night' ? '#0f172a' : b.roof;
+      ctx.fillRect(b.x, topY - 18, b.w, 18);
+
+      for (let r = 0; r < 4; r++) {
+        for (let c = 0; c < 3; c++) {
+          const wx = b.x + 14 + c * 36;
+          const wy = topY + 18 + r * 38;
+          const isLit = (bi + r * 2 + c) % 3 !== 0;
+
+          if (phase === 'night') {
+            ctx.fillStyle = isLit ? '#fde047' : '#0f172a';
+          } else if (phase === 'sunset') {
+            ctx.fillStyle = isLit ? '#fed7aa' : '#475569';
+          } else {
+            ctx.fillStyle = '#64748b';
+          }
+          ctx.fillRect(wx, wy, 20, 26);
+        }
+      }
+    });
+
+    // Trees
+    ctx.fillStyle = phase === 'night' ? '#052e16' : '#4d7c0f';
+    ctx.beginPath();
+    ctx.arc(82, 296, 48, 0, Math.PI * 2);
+    ctx.arc(432, 300, 44, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Warm streetlamp glow at night
+    if (phase === 'night') {
+      [145, 365].forEach((lx) => {
+        const glow = ctx.createRadialGradient(lx, 278, 2, lx, 278, 26);
+        glow.addColorStop(0, 'rgba(254, 240, 138, 0.9)');
+        glow.addColorStop(1, 'rgba(254, 240, 138, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(lx, 278, 26, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    this._streetTex.needsUpdate = true;
+  }
+
+  applyLights(on) {
+    this._roomLight.intensity = on ? 1.3 : 0;
+    this._kitchenLight.intensity = on ? 1.05 : 0;
+
+    if (this.apt._lampLight) {
+      this.apt._lampLight.intensity = on ? 0.95 : 0.12;
+    }
+    if (this.apt._mats?.led) {
+      this.apt._mats.led.emissiveIntensity = on ? 1.35 : 0.12;
+    }
+    if (this.apt._mats?.bulb) {
+      this.apt._mats.bulb.emissiveIntensity = on ? 1.35 : 0.1;
+    }
+  }
+
+  _sync(force = false) {
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+
+    let phase = 'night';
+    if (hour >= 6 && hour < 10) phase = 'morning';
+    else if (hour >= 10 && hour < 17) phase = 'noon';
+    else if (hour >= 17 && hour < 20) phase = 'sunset';
+
+    if (force || phase !== this._lastPhase) {
+      this._lastPhase = phase;
+      this._drawStreet(phase);
+      const bgMap = {
+        morning: '#dbeafe',
+        noon: '#cfd8e3',
+        sunset: '#e9c7a8',
+        night: '#090d1a'
+      };
+      this.scene.background = new THREE.Color(bgMap[phase]);
+    }
+
+    const isEveningOrNight = hour >= 18 || hour < 6.5;
+    if (force || isEveningOrNight !== this._lastAutoNight) {
+      this._lastAutoNight = isEveningOrNight;
+      this.apt.lampOn = isEveningOrNight;
+      this.applyLights(isEveningOrNight);
+    }
+  }
+
+  dispose() {
+    this._unsubs.forEach((u) => u && u());
+    this._unsubs = [];
+    this._streetGeo?.dispose();
+    this._streetMat?.dispose();
+    this._streetTex?.dispose();
+    this.scene.remove(this.group);
+  }
+}
+
+==========================================
+=== FILE: src/apartment/Fridge3DController.js ===
 ==========================================
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { ausbildungSystem } from '../systems/AusbildungSystem.js';
-import { HeldItemRig } from '../systems/HeldItemAndPropsModule.js';
-import {
-  addFridgeMeals,
-  addPfandBottles,
-  getFridgeMeals,
-  getPfandCount
-} from '../systems/LifeEconomyModule.js';
-import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
-import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
-import {
-  safeDisposeGeo,
-  safeDisposeMat,
-  safeDisposeTex,
-  disposeRendererPMREM
-} from '../core/GraphicsCache.js';
+import { getFridgeMeals } from '../systems/LifeEconomyModule.js';
 
-const EYE_H = 1.62;
-const ROOM_HALF_W = 6.2;
-const ROOM_MIN_Z = -6.8;
-const ROOM_MAX_Z = 5.8;
-const ROOM_H = 3.35;
-const DOOR_Z = 5.75;
+/**
+ * Dynamic inventory-synced 3D contents inside the openable apartment refrigerator.
+ * Uses cached low-poly geometries, cached materials, and cached procedural CanvasTextures
+ * so zero textures or materials are allocated per frame.
+ */
+export class Fridge3DController {
+  constructor(apartment) {
+    this._apartment = apartment;
+    this._geos = new Set();
+    this._mats = new Set();
+    this._texs = [];
+    this._items = [];
+    this._extraBoxes = [];
+    this._pickTargets = [];
+    this._selectedItem = null;
+    this._highlightBaseEmissive = null;
 
-const SHOP_STATIONS = {
-  week_basket: {
-    id: 'week_basket',
-    icon: '🥘',
-    nameAr: 'سلة الطبخ (4 وجبات + 2 Pfand)',
-    shortAr: 'سلة الطبخ · 13 €',
-    price: 13.0,
-    meals: 4,
-    pfand: 2,
-    boxCol: '#22c55e',
-    x: -2.2,
-    y: 1.05,
-    z: -1.1,
-    maxDist: 3.25,
-    hitRadius: 1.25,
-    minDot: 0.83
-  },
-  mega_basket: {
-    id: 'mega_basket',
-    icon: '🥗',
-    nameAr: 'سلة التوفير الكبيرة (7 وجبات + 3 Pfand)',
-    shortAr: 'سلة التوفير · 19 €',
-    price: 19.0,
-    meals: 7,
-    pfand: 3,
-    boxCol: '#16a34a',
-    x: -5.45,
-    y: 1.25,
-    z: -1.5,
-    maxDist: 3.15,
-    hitRadius: 1.3,
-    minDot: 0.83
-  },
-  backshop: {
-    id: 'backshop',
-    icon: '🥪',
-    nameAr: 'ساندويش Backshop طازج + عصير',
-    shortAr: 'ساندويش Backshop · 4,50 €',
-    price: 4.5,
-    hunger: 30,
-    energy: 12,
-    mood: 6,
-    pfand: 1,
-    boxCol: '#f59e0b',
-    x: 0.0,
-    y: 1.2,
-    z: -5.9,
-    maxDist: 3.15,
-    hitRadius: 1.45,
-    minDot: 0.82
-  },
-  drinks_pack: {
-    id: 'drinks_pack',
-    icon: '🥤',
-    nameAr: 'عبوة مشروبات 6er-Pack (+4 Pfand)',
-    shortAr: 'مشروبات 6er · 6 €',
-    price: 6.0,
-    energy: 18,
-    mood: 8,
-    pfand: 4,
-    boxCol: '#0284c7',
-    x: 2.1,
-    y: 1.2,
-    z: -1.1,
-    maxDist: 3.25,
-    hitRadius: 1.25,
-    minDot: 0.83
-  },
-  espresso_pack: {
-    id: 'espresso_pack',
-    icon: '☕',
-    nameAr: 'قهوة إسبريسو وشوكولاتة ألمانية',
-    shortAr: 'إسبريسو وشوكولاتة · 7 €',
-    price: 7.0,
-    energy: 28,
-    focus: 18,
-    mood: 10,
-    boxCol: '#78350f',
-    x: 5.55,
-    y: 1.2,
-    z: -2.4,
-    maxDist: 3.1,
-    hitRadius: 1.15,
-    minDot: 0.84
-  }
-};
+    this._contentsGroup = new THREE.Group();
+    this._contentsGroup.name = 'fridge-inventory-items';
+    this._contentsGroup.userData.dynamic = true;
+    this._apartment.group.add(this._contentsGroup);
 
-function roundEuro(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function fmtEuro(n) {
-  return roundEuro(n).toFixed(2).replace('.', ',');
-}
-
-export class EdekaShopScene {
-  constructor(options = {}) {
-    this.onExit = options.onExit || (() => {});
-
-    this._active = true;
-    this._exiting = false;
-    this._checkingOut = false;
-    this._pfandBusy = false;
-
-    this._textures = [];
-    this._materials = new Set();
-    this._geometries = new Set();
-    this._matCache = new Map();
-    this._texCache = new Map();
-    this._kasseCanvas = null;
-    this._kasseCtx = null;
-    this._kasseTex = null;
-    this._lastKasseText = null;
-    this._beltGeo = null;
-    this._pendingTimers = [];
-    this._toastTimer = null;
-    this._colliders = [];
-    this._beltItems = [];
-    this._shadows = null;
-    this._crosshairHud = null;
-
-    this._cart = [];
-    this._paidAnything = false;
-
-    this._playerPos = new THREE.Vector3(0, 0, 4.55);
-    this._yaw = 0;
-    this._pitch = -0.04;
-    this._walkBob = 0;
-    this._lastStepPhase = 0;
-
-    this._slideDoorL = null;
-    this._slideDoorR = null;
-    this._doorOpen = 0.85;
-    this._cashierHead = null;
-    this._cashierTorso = null;
-    this._kasseScreenMat = null;
-    this._kasseBeacon = null;
-    this._pfandRingMat = null;
-    this._heldItem = null;
-    this._hands = null;
-    this._handsPivot = null;
-
-    this._joyPointerId = null;
-    this._lookPointerId = null;
-    this._joyOrigin = { x: 0, y: 0 };
-    this._joyVec = { x: 0, y: 0 };
-    this._lastLook = { x: 0, y: 0 };
-    this._keys = {};
-    this._currentInteract = null;
-
-    this._audioCtx = null;
-    this._clock = new THREE.Clock();
-    this._rafId = null;
-    this._exitWarnCooldown = 0;
-
-    this._mount();
-  }
-
-  /* ---------------- Audio ---------------- */
-
-  _ensureAudio() {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      return this._audioCtx;
-    } catch {
-      return null;
+    this._doorExtras = new THREE.Group();
+    this._doorExtras.name = 'fridge-door-inventory';
+    if (this._apartment._fridgeDoor) {
+      this._apartment._fridgeDoor.add(this._doorExtras);
     }
+
+    this._highlightMat = this._bm({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    this._highlightRing = new THREE.Mesh(
+      this._g(new THREE.RingGeometry(0.068, 0.088, 20)),
+      this._highlightMat
+    );
+    this._highlightRing.rotation.x = -Math.PI / 2;
+    this._highlightRing.visible = false;
+    this._contentsGroup.add(this._highlightRing);
+
+    this._buildItems();
+    this._buildEmptyStateProps();
+    this.sync();
   }
 
-  _sfx(type) {
-    try {
-      const ctx = this._ensureAudio();
-      if (!ctx) return;
-      const now = ctx.currentTime;
-      const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = wave;
-        osc.frequency.setValueAtTime(freq, now + delay);
-        if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(now + delay);
-        osc.stop(now + delay + dur + 0.02);
-      };
-
-      if (type === 'step') {
-        tone(122, 0.055, 0.028, 'triangle', 0, 74);
-      } else if (type === 'pickup') {
-        tone(540, 0.07, 0.07, 'triangle', 0, 760);
-      } else if (type === 'beep') {
-        tone(2200, 0.085, 0.09, 'square', 0);
-      } else if (type === 'cash') {
-        tone(784, 0.09, 0.09, 'triangle', 0);
-        tone(1046.5, 0.12, 0.09, 'triangle', 0.09);
-        tone(1318.5, 0.2, 0.1, 'triangle', 0.19);
-      } else if (type === 'bottle') {
-        tone(1520, 0.07, 0.08, 'triangle', 0, 1140);
-        tone(140, 0.16, 0.045, 'sawtooth', 0.04, 110);
-      } else if (type === 'warn') {
-        tone(230, 0.15, 0.08, 'sawtooth', 0, 175);
-      } else if (type === 'door') {
-        tone(320, 0.18, 0.04, 'sine', 0, 480);
-      }
-    } catch {
-      // Ignore Web Audio errors
-    }
-  }
-
-  /* ---------------- 3D Helpers ---------------- */
-
-  _later(fn, ms) {
-    const id = setTimeout(() => {
-      const idx = this._pendingTimers.indexOf(id);
-      if (idx !== -1) this._pendingTimers.splice(idx, 1);
-      if (this._active) fn();
-    }, ms);
-    this._pendingTimers.push(id);
-    return id;
-  }
-
-  _trackTex(t) {
-    if (t && !this._textures.includes(t)) this._textures.push(t);
-    return t;
-  }
-
-  _geo(geo) {
-    if (geo) this._geometries.add(geo);
+  _g(geo) {
+    this._geos.add(geo);
     return geo;
   }
 
-  _matKey(kind, opts) {
-    const parts = [kind];
-    const keys = Object.keys(opts).sort();
-    for (const k of keys) {
-      const v = opts[k];
-      parts.push(`${k}:${v && v.isTexture ? v.uuid : v}`);
-    }
-    return parts.join('|');
-  }
-
-  _mat(opts, cache = true) {
-    if (cache) {
-      const key = this._matKey('std', opts);
-      const hit = this._matCache.get(key);
-      if (hit) return hit;
-      const m = new THREE.MeshStandardMaterial(opts);
-      this._materials.add(m);
-      this._matCache.set(key, m);
-      return m;
-    }
+  _m(opts) {
     const m = new THREE.MeshStandardMaterial(opts);
-    this._materials.add(m);
+    this._mats.add(m);
     return m;
   }
 
-  _basicMat(opts, cache = true) {
-    if (cache) {
-      const key = this._matKey('bas', opts);
-      const hit = this._matCache.get(key);
-      if (hit) return hit;
-      const m = new THREE.MeshBasicMaterial(opts);
-      this._materials.add(m);
-      this._matCache.set(key, m);
-      return m;
-    }
+  _bm(opts) {
     const m = new THREE.MeshBasicMaterial(opts);
-    this._materials.add(m);
+    this._mats.add(m);
     return m;
   }
 
-  _canvasTex(w, h, draw, repX = 1, repY = 1) {
+  _tex(w, h, draw) {
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     draw(c.getContext('2d'), w, h);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    if (repX > 1 || repY > 1) {
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(repX, repY);
-    }
-    const maxAniso = this._renderer?.capabilities?.getMaxAnisotropy?.() || 1;
-    t.anisotropy = Math.min(4, maxAniso);
-    return this._trackTex(t);
-  }
-
-  _signTex(title, sub, bg, fg, border = '#facc15', w = 512, h = 128) {
-    const key = `sign|${title}|${sub}|${bg}|${fg}|${border}|${w}|${h}`;
-    const hit = this._texCache.get(key);
-    if (hit) return hit;
-    const t = this._canvasTex(w, h, (g) => {
-      g.fillStyle = bg;
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = border;
-      g.lineWidth = 7;
-      g.strokeRect(4, 4, w - 8, h - 8);
-      g.fillStyle = fg;
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.font = `bold ${sub ? 40 : 48}px sans-serif`;
-      g.fillText(title, w / 2, sub ? h * 0.4 : h * 0.52);
-      if (sub) {
-        g.fillStyle = '#fef9c3';
-        g.font = 'bold 23px sans-serif';
-        g.fillText(sub, w / 2, h * 0.76);
-      }
-    });
-    this._texCache.set(key, t);
+    this._texs.push(t);
     return t;
   }
 
-  _instanced(geo, mat, items, parent = this._world) {
-    if (!items.length) return null;
-    const im = new THREE.InstancedMesh(this._geo(geo), mat, items.length);
-    const dummy = new THREE.Object3D();
-    const col = new THREE.Color();
-    let hasColor = false;
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      dummy.position.set(it.x, it.y, it.z);
-      dummy.rotation.set(it.rx || 0, it.ry || 0, it.rz || 0);
-      dummy.scale.set(it.sx ?? 1, it.sy ?? 1, it.sz ?? 1);
-      dummy.updateMatrix();
-      im.setMatrixAt(i, dummy.matrix);
-      if (it.color) {
-        col.set(it.color);
-        im.setColorAt(i, col);
-        hasColor = true;
-      }
-    }
-    im.instanceMatrix.needsUpdate = true;
-    if (hasColor && im.instanceColor) im.instanceColor.needsUpdate = true;
-    parent.add(im);
-    return im;
-  }
-
-  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._world, shadow = false) {
-    const m = new THREE.Mesh(this._geo(geo), mat);
-    m.position.set(x, y, z);
-    m.rotation.set(rx, ry, 0);
-    if (shadow) {
-      m.castShadow = false;
-      m.receiveShadow = false;
-    }
-    parent.add(m);
-    return m;
-  }
-
-  _addCollider(minX, maxX, minZ, maxZ) {
-    this._colliders.push({ minX, maxX, minZ, maxZ });
-  }
-
-  /* ---------------- HUD & Styles ---------------- */
-
-  _injectStyles() {
-    document.getElementById('edeka-shop-styles')?.remove();
-    const s = document.createElement('style');
-    s.id = 'edeka-shop-styles';
-    s.textContent = `
-      .ed-root {
-        position: fixed; inset: 0; z-index: 9580;
-        background: #0f172a; overflow: hidden;
-        pointer-events: auto !important;
-        user-select: none; -webkit-user-select: none;
-        touch-action: none;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-        color: #f8fafc;
-      }
-      .ed-root * { box-sizing: border-box; }
-      .ed-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
-      .ed-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
-
-      .ed-hud-top {
-        position: absolute;
-        top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px; right: 12px; z-index: 5;
-        display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
-        pointer-events: none;
-      }
-      .ed-chip {
-        background: rgba(15, 23, 42, 0.88);
-        border: 1px solid rgba(250, 204, 21, 0.55);
-        backdrop-filter: blur(10px);
-        padding: 7px 12px; border-radius: 12px;
-        font-size: 0.76rem; font-weight: 800;
-        display: inline-flex; align-items: center; gap: 7px;
-        pointer-events: auto;
-      }
-      .ed-cart-pill {
-        background: rgba(15, 23, 42, 0.9);
-        border: 1.5px solid rgba(56, 189, 248, 0.55);
-        backdrop-filter: blur(10px);
-        padding: 7px 12px; border-radius: 12px;
-        font-size: 0.76rem; font-weight: 800;
-        display: inline-flex; align-items: center; gap: 8px;
-        pointer-events: auto;
-      }
-      .ed-clear-btn {
-        background: rgba(239, 68, 68, 0.25); color: #fecaca;
-        border: 1px solid rgba(239, 68, 68, 0.5);
-        border-radius: 7px; padding: 2px 7px; font-size: 0.7rem;
-        font-weight: 800; cursor: pointer;
-      }
-
-      .ed-toast {
-        position: absolute; top: calc(58px + env(safe-area-inset-top, 0px));
-        left: 50%; transform: translateX(-50%);
-        z-index: 16;
-        background: rgba(15, 23, 42, 0.94);
-        border: 1px solid rgba(250, 204, 21, 0.65);
-        color: #f8fafc; padding: 8px 16px; border-radius: 999px;
-        font-size: 0.8rem; font-weight: 700;
-        opacity: 0; transition: opacity 0.22s ease;
-        pointer-events: none; white-space: nowrap;
-        max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
-      }
-      .ed-toast.show { opacity: 1; }
-
-      .ed-joy-zone {
-        position: absolute; left: 18px;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        width: 118px; height: 118px; border-radius: 50%;
-        background: rgba(15, 23, 42, 0.45);
-        border: 2px solid rgba(255, 255, 255, 0.26);
-        z-index: 6; display: flex; align-items: center; justify-content: center;
-        pointer-events: auto !important; touch-action: none;
-      }
-      .ed-joy-knob {
-        width: 48px; height: 48px; border-radius: 50%;
-        background: radial-gradient(circle at 35% 35%, #fde047, #eab308);
-        border: 2px solid rgba(255, 255, 255, 0.78);
-        box-shadow: 0 4px 14px rgba(234, 179, 8, 0.45);
-        pointer-events: none;
-      }
-
-      .ed-action-wrap {
-        position: absolute; right: 18px;
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
-        z-index: 7; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-        pointer-events: none;
-      }
-      .ed-interact-btn {
-        display: none;
-        background: linear-gradient(135deg, #facc15, #eab308);
-        color: #1e293b;
-        border: 2px solid rgba(255, 255, 255, 0.82);
-        padding: 12px 17px; border-radius: 14px;
-        font-size: 0.85rem; font-weight: 900;
-        box-shadow: 0 8px 24px rgba(234, 179, 8, 0.45);
-        cursor: pointer; pointer-events: auto !important;
-        animation: edPulse 1.4s infinite;
-      }
-      .ed-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
-      .ed-interact-btn.pay {
-        background: linear-gradient(135deg, #4ade80, #16a34a);
-        color: #022c22;
-        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.5);
-      }
-      .ed-interact-btn.pfand {
-        background: linear-gradient(135deg, #38bdf8, #0284c7);
-        color: #020617;
-        box-shadow: 0 8px 24px rgba(56, 189, 248, 0.5);
-      }
-      @keyframes edPulse {
-        0%, 100% { transform: scale(1); }
-        50% { transform: scale(1.04); }
-      }
-    `;
-    document.head.appendChild(s);
-  }
-
-  _mount() {
-    this._injectStyles();
-    this.root = document.createElement('div');
-    this.root.className = 'ed-root';
-    this.root.innerHTML = `
-      <div class="ed-canvas-wrap" id="ed-canvas-wrap"></div>
-
-      <div class="ed-hud-top" dir="rtl">
-        <div class="ed-chip" id="ed-wallet-chip">
-          <span style="color:#facc15;">🛒 EDEKA</span>
-          <span>·</span>
-          <span id="ed-money" style="color:#4ade80;"></span>
-          <span>·</span>
-          <span id="ed-fridge" style="color:#38bdf8;"></span>
-        </div>
-
-        <div class="ed-cart-pill" id="ed-cart-pill">
-          <span id="ed-cart-txt">🛍️ السلة: فارغة</span>
-          <button type="button" class="ed-clear-btn" id="ed-clear-cart" style="display:none;">تفريغ</button>
-        </div>
-      </div>
-
-      <div class="ed-toast" id="ed-toast"></div>
-
-      <div class="ed-joy-zone" id="ed-joy-zone">
-        <div class="ed-joy-knob" id="ed-joy-knob"></div>
-      </div>
-
-      <div class="ed-action-wrap">
-        <button type="button" class="ed-interact-btn" id="ed-interact-btn"></button>
-      </div>
-    `;
-    document.body.appendChild(this.root);
-
-    this._crosshairHud = createCrosshairHUD({ parent: this.root, zIndex: 12 });
-
-    this._init3D();
-    this._bindControls();
-    this._updateHud();
-
-    setTimeout(() => {
-      if (!this._active) return;
-      this._toast('🛒 وجّه النقطة على أي رف أو ماكينة Pfand للتفاعل — وادفع عند Kasse 1');
-    }, 300);
-
-    this._clock.start();
-    this._loop();
-  }
-
-  _toast(msg) {
-    const el = this.root?.querySelector('#ed-toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
-  }
-
-  _cartTotal() {
-    return roundEuro(this._cart.reduce((sum, item) => sum + item.price, 0));
-  }
-
-  _updateHud() {
-    const money = roundEuro(gameState.state.player?.money || 0);
-    const meals = getFridgeMeals();
-    const total = this._cartTotal();
-
-    const mEl = this.root?.querySelector('#ed-money');
-    const fEl = this.root?.querySelector('#ed-fridge');
-    const cEl = this.root?.querySelector('#ed-cart-txt');
-    const clrEl = this.root?.querySelector('#ed-clear-cart');
-
-    if (mEl) mEl.textContent = `${fmtEuro(money)} €`;
-    if (fEl) fEl.textContent = `🧊 ${meals}`;
-    if (cEl) {
-      cEl.textContent = this._cart.length
-        ? `🛍️ السلة (${this._cart.length}): ${fmtEuro(total)} €`
-        : '🛍️ السلة: فارغة';
-    }
-    if (clrEl) clrEl.style.display = this._cart.length && !this._checkingOut ? 'inline-block' : 'none';
-
-    if (this._kasseBeacon) {
-      this._kasseBeacon.visible = this._cart.length > 0 && !this._checkingOut;
-    }
-    this._refreshKasseScreen(this._cart.length ? `SUMME: ${fmtEuro(total)} €` : 'KASSE 1 · GEÖFFNET');
-  }
-
-  /* ---------------- 3D Supermarket Construction ---------------- */
-
-  _init3D() {
-    const wrap = this.root.querySelector('#ed-canvas-wrap');
-    const w = Math.max(window.innerWidth, 320);
-    const h = Math.max(window.innerHeight, 240);
-
-    this._scene = new THREE.Scene();
-    this._scene.background = new THREE.Color('#c7ddf5');
-    this._scene.fog = new THREE.Fog('#d8dde6', 24, 52);
-
-    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 55);
-    this._camera.rotation.order = 'YXZ';
-    this._scene.add(this._camera);
-
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    this._renderer.setSize(w, h);
-    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 0.98;
-    this._renderer.shadowMap.enabled = false;
-    wrap.appendChild(this._renderer.domElement);
-
-    const camBefore = new Set(this._camera.children);
-    this._hands = new FPSHandsModule(this._camera, this._scene);
-    const handsRoot = this._camera.children.find((c) => !camBefore.has(c)) || null;
-    if (handsRoot) {
-      const pivot = new THREE.Group();
-      pivot.position.set(0, -0.09, 0.08);
-      this._camera.remove(handsRoot);
-      pivot.add(handsRoot);
-      this._camera.add(pivot);
-      this._handsPivot = pivot;
-    }
-    this._heldItem = new HeldItemRig(this._camera);
-
-    const amb = new THREE.AmbientLight('#f1f5f9', 0.48);
-    const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.56);
-    const keyLight = new THREE.DirectionalLight('#fffaf0', 0.92);
-    keyLight.position.set(2.8, 6.8, 2.4);
-    this._scene.add(amb, hemi, keyLight);
-
-    this._world = new THREE.Group();
-    this._scene.add(this._world);
-    this._shadows = createContactShadowHelper(this._world);
-
-    this._buildShell();
-    this._buildProduceAndMealIsland();
-    this._buildDrinksAisle();
-    this._buildChilledWall();
-    this._buildBackshopCounter();
-    this._buildInStorePfandautomat();
-    this._buildKasseCheckout();
-    this._buildEntranceDetails();
-  }
-
-  _buildShell() {
-    const W = ROOM_HALF_W * 2;
-    const D = ROOM_MAX_Z - ROOM_MIN_Z;
-    const zC = (ROOM_MIN_Z + ROOM_MAX_Z) / 2;
-
-    const tileFloorTex = this._canvasTex(256, 256, (g, w, h) => {
-      g.fillStyle = '#5f6875';
+  _labelTex(title, sub, bg, fg, accent) {
+    return this._tex(192, 96, (g, w, h) => {
+      g.fillStyle = bg;
       g.fillRect(0, 0, w, h);
-      const drawTile = (tx, ty, tw, th, base) => {
-        g.fillStyle = base;
-        g.fillRect(tx, ty, tw, th);
-        g.fillStyle = 'rgba(255,255,255,0.06)';
-        for (let i = 0; i < 45; i++) {
-          g.fillRect(tx + ((i * 29) % tw), ty + ((i * 43) % th), 3, 2);
-        }
-        g.fillStyle = 'rgba(15,23,42,0.07)';
-        for (let i = 0; i < 35; i++) {
-          g.fillRect(tx + ((i * 37) % tw), ty + ((i * 19) % th), 2, 2);
-        }
-      };
-      drawTile(3, 3, 122, 122, '#7d8794');
-      drawTile(131, 131, 122, 122, '#7a8491');
-      drawTile(131, 3, 122, 122, '#838d9a');
-      drawTile(3, 131, 122, 122, '#76808d');
-    }, 9, 9);
-
-    const ceilTex = this._canvasTex(256, 256, (g, w, h) => {
-      g.fillStyle = '#dfe5ec';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#b4c0ce';
+      g.fillStyle = accent;
+      g.fillRect(0, 0, w, 18);
+      g.strokeStyle = 'rgba(15,23,42,0.22)';
       g.lineWidth = 4;
       g.strokeRect(2, 2, w - 4, h - 4);
-      g.lineWidth = 2;
-      g.beginPath();
-      g.moveTo(w / 2, 0); g.lineTo(w / 2, h);
-      g.moveTo(0, h / 2); g.lineTo(w, h / 2);
-      g.stroke();
-    }, 7, 7);
-
-    const mFloor = this._mat({ map: tileFloorTex, roughness: 0.42, metalness: 0.06 });
-    const mCeil = this._mat({ map: ceilTex, color: '#eef2f6', emissive: '#cbd5e1', emissiveIntensity: 0.14, roughness: 0.92 });
-    const mWall = this._mat({ color: '#dddad2', roughness: 0.88 });
-    const mKick = this._mat({ color: '#273240', roughness: 0.65 });
-    const mEdekaBlue = this._mat({ color: '#1d4ed8', roughness: 0.52 });
-    const mEdekaYel = this._mat({ color: '#eab308', roughness: 0.48 });
-    const mAlu = this._mat({ color: '#94a3b8', roughness: 0.28, metalness: 0.72 });
-    const mLed = this._mat({ color: '#ffffff', emissive: '#f8fafc', emissiveIntensity: 1.4 });
-    const mGlass = this._mat({ color: '#93c5fd', transparent: true, opacity: 0.26, roughness: 0.08, metalness: 0.28 });
-
-    this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
-    this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
-
-    const railBoxGeo = new THREE.BoxGeometry(0.36, 0.06, D - 1.8);
-    const ledPlaneGeo = new THREE.PlaneGeometry(0.24, D - 2.0);
-    this._instanced(railBoxGeo, mKick, [-3.6, 0, 3.6].map((lx) => ({ x: lx, y: ROOM_H - 0.03, z: zC })));
-    this._instanced(ledPlaneGeo, mLed, [-3.6, 0, 3.6].map((lx) => ({ x: lx, y: ROOM_H - 0.064, z: zC, rx: Math.PI / 2 })));
-
-    this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
-    const sideWallGeo = new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3);
-    this._put(sideWallGeo, mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
-    this._put(sideWallGeo, mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
-
-    this._put(new THREE.BoxGeometry(W, 0.16, 0.04), mKick, 0, 0.08, ROOM_MIN_Z + 0.02);
-    const sideKickGeo = new THREE.BoxGeometry(0.04, 0.16, D);
-    this._put(sideKickGeo, mKick, -ROOM_HALF_W + 0.02, 0.08, zC);
-    this._put(sideKickGeo, mKick, ROOM_HALF_W - 0.02, 0.08, zC);
-
-    this._put(new THREE.BoxGeometry(W, 0.22, 0.04), mEdekaYel, 0, ROOM_H - 0.34, ROOM_MIN_Z + 0.02);
-    this._put(new THREE.BoxGeometry(W, 0.12, 0.04), mEdekaBlue, 0, ROOM_H - 0.51, ROOM_MIN_Z + 0.02);
-    const sideYelGeo = new THREE.BoxGeometry(0.04, 0.22, D);
-    const sideBlueGeo = new THREE.BoxGeometry(0.04, 0.1, D);
-    this._put(sideYelGeo, mEdekaYel, -ROOM_HALF_W + 0.02, ROOM_H - 0.34, zC);
-    this._put(sideBlueGeo, mEdekaBlue, -ROOM_HALF_W + 0.02, ROOM_H - 0.5, zC);
-    this._put(sideYelGeo, mEdekaYel, ROOM_HALF_W - 0.02, ROOM_H - 0.34, zC);
-    this._put(sideBlueGeo, mEdekaBlue, ROOM_HALF_W - 0.02, ROOM_H - 0.5, zC);
-
-    const frontWallGeo = new THREE.BoxGeometry(4.6, ROOM_H, 0.16);
-    this._put(frontWallGeo, mWall, -3.9, ROOM_H / 2, ROOM_MAX_Z);
-    this._put(frontWallGeo, mWall, 3.9, ROOM_H / 2, ROOM_MAX_Z);
-    this._put(new THREE.BoxGeometry(3.2, 0.62, 0.16), mEdekaBlue, 0, ROOM_H - 0.31, ROOM_MAX_Z);
-
-    const doorFrameGeo = new THREE.BoxGeometry(0.12, 2.74, 0.22);
-    const doorGlassGeo = new THREE.BoxGeometry(1.52, 2.66, 0.05);
-    this._put(doorFrameGeo, mAlu, -1.6, 1.37, DOOR_Z);
-    this._put(doorFrameGeo, mAlu, 1.6, 1.37, DOOR_Z);
-    this._slideDoorL = this._put(doorGlassGeo, mGlass, -0.76, 1.33, DOOR_Z);
-    this._slideDoorR = this._put(doorGlassGeo, mGlass, 0.76, 1.33, DOOR_Z);
-
-    this._put(new THREE.BoxGeometry(2.8, 0.015, 1.25), mKick, 0, 0.008, 4.9);
-
-    const exitTex = this._signTex('AUSGANG · EXIT', 'Lindenstraße', '#15803d', '#ffffff', '#86efac');
-    this._put(new THREE.PlaneGeometry(1.5, 0.34), this._basicMat({ map: exitTex }), 0, 2.98, DOOR_Z - 0.09, Math.PI);
-
-    this._put(new THREE.BoxGeometry(12, 0.1, 4), this._mat({ color: '#64748b', roughness: 0.9 }), 0, -0.05, DOOR_Z + 2.1);
-
-    const heroTex = this._signTex('EDEKA', 'Wir lieben Lebensmittel · Frische & Sparangebote', '#1d4ed8', '#facc15', '#facc15', 1024, 192);
-    this._put(new THREE.PlaneGeometry(4.4, 0.8), this._basicMat({ map: heroTex }), 0, 2.72, ROOM_MIN_Z + 0.05);
+      g.fillStyle = fg;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = 'bold 28px sans-serif';
+      g.fillText(title, w / 2, 50);
+      if (sub) {
+        g.font = 'bold 18px sans-serif';
+        g.fillStyle = accent === '#f8fafc' ? fg : accent;
+        g.fillText(sub, w / 2, 78);
+      }
+    });
   }
 
-  _buildProduceAndMealIsland() {
-    const woodTex = this._canvasTex(256, 256, (g, w, h) => {
-      g.fillStyle = '#9c6f44';
-      g.fillRect(0, 0, w, h);
-      for (let y = 0; y < h; y += 32) {
-        g.fillStyle = y % 64 === 0 ? '#8c6139' : '#a97b4f';
-        g.fillRect(0, y, w, 28);
-        g.fillStyle = '#5c3c1e';
-        g.fillRect(0, y + 28, w, 4);
+  _put(geo, mat, x, y, z, parent, rot = null) {
+    const mesh = new THREE.Mesh(this._g(geo), mat);
+    mesh.position.set(x, y, z);
+    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  _registerPick(mesh, payload) {
+    mesh.userData.fridgePick = payload;
+    this._pickTargets.push(mesh);
+    return mesh;
+  }
+
+  _addItem(meta, parent, pos, builder) {
+    const group = new THREE.Group();
+    group.position.set(pos[0], pos[1], pos[2]);
+    parent.add(group);
+
+    const primaryMat = builder(group);
+    // Invisible slightly larger tap hitbox for comfortable mobile raycasting
+    const hitSize = meta.hitSize || [0.16, 0.16, 0.16];
+    const hitMesh = this._put(
+      new THREE.BoxGeometry(hitSize[0], hitSize[1], hitSize[2]),
+      this._mHitbox(),
+      0,
+      meta.hitY ?? hitSize[1] * 0.45,
+      0,
+      group
+    );
+
+    const item = {
+      ...meta,
+      group,
+      primaryMat,
+      baseScale: 1,
+      basePos: new THREE.Vector3(pos[0], pos[1], pos[2]),
+      isDoorChild: parent === this._doorExtras
+    };
+    this._registerPick(hitMesh, { kind: 'item', item });
+    this._items.push(item);
+    return item;
+  }
+
+  _mHitbox() {
+    if (!this._hitMat) {
+      this._hitMat = this._bm({ visible: false });
+    }
+    return this._hitMat;
+  }
+
+  _buildItems() {
+    // Shelf top surfaces from ApartmentModule._buildFridge():
+    //   Shelf 1 (above crisper): y = 1.045, x ∈ [2.85, 3.24], z ∈ [1.35, 1.85]
+    //   Shelf 2 (middle):        y = 1.305, x ∈ [2.85, 3.24], z ∈ [1.35, 1.85]
+    //   Shelf 3 (top):           y = 1.555, x ∈ [2.85, 3.24], z ∈ [1.35, 1.85]
+    //   Door middle rack base:   y = 1.318 (door local: x ≈ 0.062, z ∈ [0.14, 0.50])
+
+    // Shared basic materials
+    const mWhite = this._m({ color: '#f8fafc', roughness: 0.45 });
+    const mCapRed = this._m({ color: '#dc2626', roughness: 0.38 });
+    const mCapBlue = this._m({ color: '#0284c7', roughness: 0.38 });
+
+    // 1. Meal 1 — Pasta & Pesto container (Middle shelf, front-center) -> cook recipeIdx 0
+    const pastaTex = this._labelTex('PESTO', 'PASTA', '#ecfdf5', '#14532d', '#16a34a');
+    this._addItem(
+      {
+        id: 'pasta_box',
+        kind: 'meal',
+        recipeIdx: 0,
+        titleAr: 'باستا بيستو',
+        actionLabel: '🍳 طبخ باستا بيستو',
+        hitSize: [0.19, 0.12, 0.19],
+        hitY: 0.045
+      },
+      this._contentsGroup,
+      [2.98, 1.308, 1.52],
+      (g) => {
+        const mBody = this._m({ color: '#dcfce7', roughness: 0.42 });
+        const mLid = this._m({ map: pastaTex, roughness: 0.38 });
+        this._put(new RoundedBoxGeometry(0.14, 0.075, 0.16, 2, 0.012), mBody, 0, 0.038, 0, g);
+        this._put(new THREE.BoxGeometry(0.145, 0.012, 0.165), mLid, 0, 0.08, 0, g);
+        return mBody;
       }
-    }, 2, 1);
+    );
 
-    const mWood = this._mat({ map: woodTex, roughness: 0.68 });
-    const mDark = this._mat({ color: '#1e293b', roughness: 0.52 });
-    const mProduce = this._mat({ color: '#ffffff', roughness: 0.44 });
-    const mBox = this._mat({ color: '#ffffff', roughness: 0.5 });
-    const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
+    // 2. Meal 2 — 6 Bio Eier Carton (Middle shelf, right) -> cook recipeIdx 1
+    const eggTex = this._labelTex('6 EIER', 'BIO · DE', '#fef9c3', '#713f12', '#ca8a04');
+    this._addItem(
+      {
+        id: 'egg_carton',
+        kind: 'meal',
+        recipeIdx: 1,
+        titleAr: 'أومليت جبنة (بيض)',
+        actionLabel: '🍳 طبخ أومليت جبنة',
+        hitSize: [0.19, 0.11, 0.21],
+        hitY: 0.04
+      },
+      this._contentsGroup,
+      [3.04, 1.308, 1.73],
+      (g) => {
+        const mCarton = this._m({ color: '#d6c3a1', roughness: 0.85 });
+        const mLbl = this._m({ map: eggTex, roughness: 0.65 });
+        this._put(new RoundedBoxGeometry(0.12, 0.068, 0.17, 1, 0.008), mCarton, 0, 0.034, 0, g);
+        this._put(new THREE.PlaneGeometry(0.105, 0.14), mLbl, 0, 0.07, 0, g, [-Math.PI / 2, 0, Math.PI / 2]);
+        return mCarton;
+      }
+    );
 
-    const g = new THREE.Group();
-    g.position.set(-2.2, 0, -1.1);
+    // 3. Meal 3 — Frische Vollmilch 3,5% Carton (Shelf 1, left) -> quick drink snack
+    const milkTex = this._labelTex('MILCH', '3,5% FRISCH', '#f8fafc', '#1e3a8a', '#2563eb');
+    this._addItem(
+      {
+        id: 'milk_carton',
+        kind: 'snack',
+        titleAr: 'حليب طازج (Vollmilch)',
+        actionLabel: '🥛 شرب الحليب (+14 شبع · +10 طاقة)',
+        hunger: 14,
+        energy: 10,
+        mood: 5,
+        toastMsg: '🥛 شربت حليب طازج! (+14 شبع · +10 طاقة)',
+        hitSize: [0.14, 0.24, 0.14],
+        hitY: 0.11
+      },
+      this._contentsGroup,
+      [2.97, 1.048, 1.44],
+      (g) => {
+        const mMilk = this._m({ map: milkTex, roughness: 0.42 });
+        this._put(new RoundedBoxGeometry(0.082, 0.19, 0.082, 1, 0.006), mMilk, 0, 0.095, 0, g);
+        this._put(new THREE.CylinderGeometry(0.016, 0.016, 0.022, 8), mCapBlue, 0.015, 0.20, 0, g);
+        return mMilk;
+      }
+    );
 
-    this._put(new RoundedBoxGeometry(1.55, 0.86, 2.75, 2, 0.03), mWood, 0, 0.43, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(1.62, 0.07, 2.82), mDark, 0, 0.88, 0, 0, 0, g);
+    // 4. Meal 4 — Hähnchen-Pfanne fresh meal box (Shelf 1, right) -> cook recipeIdx 2
+    const pfanneTex = this._labelTex('PFANNE', 'CHICKEN', '#fef2f2', '#7f1d1d', '#dc2626');
+    this._addItem(
+      {
+        id: 'chicken_box',
+        kind: 'meal',
+        recipeIdx: 2,
+        titleAr: 'دجاج وخضار',
+        actionLabel: '🍳 طبخ دجاج وخضار',
+        hitSize: [0.20, 0.12, 0.21],
+        hitY: 0.048
+      },
+      this._contentsGroup,
+      [3.04, 1.048, 1.69],
+      (g) => {
+        const mBody = this._m({ color: '#fee2e2', roughness: 0.4 });
+        const mTop = this._m({ map: pfanneTex, roughness: 0.36 });
+        this._put(new RoundedBoxGeometry(0.16, 0.082, 0.18, 2, 0.012), mBody, 0, 0.041, 0, g);
+        this._put(new THREE.BoxGeometry(0.165, 0.012, 0.185), mTop, 0, 0.086, 0, g);
+        return mBody;
+      }
+    );
 
-    const crates = [];
-    const produce = [];
-    const boxes = [];
-    for (let rz = -0.95; rz <= 0.95; rz += 0.63) {
-      crates.push({ x: -0.36, y: 0.96, z: rz }, { x: 0.36, y: 0.96, z: rz });
-      for (let i = 0; i < 4; i++) {
-        const ox = i % 2 ? 0.13 : -0.13;
-        const oz = i < 2 ? -0.1 : 0.1;
-        produce.push({ x: -0.36 + ox, y: 1.06, z: rz + oz, color: rz < 0 ? '#dc2626' : '#16a34a' });
-        boxes.push({ x: 0.36 + ox, y: 1.09, z: rz + oz, color: rz < 0 ? '#eab308' : '#f97316' });
+    // 5. Meal 5 — Apfelschorle Pfand Bottle (on the inside door rack!) -> quick drink + 1 Pfand
+    const schorleTex = this._labelTex('SCHORLE', 'APFEL · PFAND', '#ecfccb', '#365314', '#65a30d');
+    this._addItem(
+      {
+        id: 'apfelschorle',
+        kind: 'snack',
+        titleAr: 'عصير Apfelschorle',
+        actionLabel: '🧃 شرب عصير (+16 طاقة · +1 Pfand)',
+        hunger: 6,
+        energy: 16,
+        mood: 7,
+        addPfand: 1,
+        toastMsg: '🧃 انتعاش Apfelschorle! (+16 طاقة · +1 قنينة Pfand)',
+        hitSize: [0.11, 0.25, 0.11],
+        hitY: 0.11
+      },
+      this._doorExtras,
+      [0.062, 1.32, 0.32],
+      (g) => {
+        const mBot = this._m({ color: '#84cc16', roughness: 0.2, metalness: 0.08, transparent: true, opacity: 0.88 });
+        const mLbl = this._m({ map: schorleTex, roughness: 0.4 });
+        this._put(new THREE.CylinderGeometry(0.032, 0.035, 0.18, 12), mBot, 0, 0.09, 0, g);
+        this._put(new THREE.CylinderGeometry(0.034, 0.034, 0.075, 12), mLbl, 0, 0.09, 0, g);
+        this._put(new THREE.CylinderGeometry(0.014, 0.026, 0.04, 10), mBot, 0, 0.195, 0, g);
+        this._put(new THREE.CylinderGeometry(0.015, 0.015, 0.018, 8), mCapRed, 0, 0.22, 0, g);
+        return mBot;
+      }
+    );
+
+    // 6. Meal 6 — Joghurt & Beeren cup (Top shelf, left) -> quick snack
+    const jogTex = this._labelTex('JOGHURT', 'BEEREN', '#fdf2f8', '#831843', '#db2777');
+    this._addItem(
+      {
+        id: 'yogurt_cup',
+        kind: 'snack',
+        titleAr: 'زبادي بالتوت (Joghurt)',
+        actionLabel: '🥄 أكل زبادي (+14 شبع · +8 طاقة)',
+        hunger: 14,
+        energy: 8,
+        mood: 6,
+        toastMsg: '🥄 وجبة خفيفة زبادي بالتوت! (+14 شبع · +8 طاقة)',
+        hitSize: [0.13, 0.12, 0.13],
+        hitY: 0.055
+      },
+      this._contentsGroup,
+      [2.97, 1.558, 1.48],
+      (g) => {
+        const mLid = this._m({ map: jogTex, roughness: 0.35 });
+        this._put(new THREE.CylinderGeometry(0.048, 0.038, 0.09, 12), mWhite, 0, 0.045, 0, g);
+        this._put(new THREE.CircleGeometry(0.05, 12), mLid, 0, 0.091, 0, g, [-Math.PI / 2, 0, 0]);
+        return mWhite;
+      }
+    );
+
+    // 7. Meal 7 — German Gouda Käse block (Top shelf, right) -> quick snack
+    const goudaTex = this._labelTex('GOUDA', 'KÄSE 48%', '#fef08a', '#78350f', '#d97706');
+    this._addItem(
+      {
+        id: 'gouda_cheese',
+        kind: 'snack',
+        titleAr: 'جبنة Gouda ألمانية',
+        actionLabel: '🧀 تناول جبنة Gouda (+16 شبع · +8 طاقة)',
+        hunger: 16,
+        energy: 8,
+        mood: 5,
+        toastMsg: '🧀 جبنة Gouda لذيذة! (+16 شبع · +8 طاقة)',
+        hitSize: [0.16, 0.11, 0.18],
+        hitY: 0.045
+      },
+      this._contentsGroup,
+      [3.03, 1.558, 1.72],
+      (g) => {
+        const mCheese = this._m({ color: '#facc15', roughness: 0.55 });
+        const mLbl = this._m({ map: goudaTex, roughness: 0.45 });
+        this._put(new RoundedBoxGeometry(0.11, 0.068, 0.14, 2, 0.012), mCheese, 0, 0.034, 0, g);
+        this._put(new THREE.PlaneGeometry(0.09, 0.11), mLbl, 0, 0.07, 0, g, [-Math.PI / 2, 0, Math.PI / 2]);
+        return mCheese;
+      }
+    );
+
+    // Extra stacked boxes when player has > 7 meals (purely visual reinforcement, shares geo & mat)
+    const extraGeo = this._g(new RoundedBoxGeometry(0.12, 0.065, 0.13, 1, 0.01));
+    const extraMat = this._m({ color: '#bbf7d0', roughness: 0.45 });
+    [
+      [3.16, 1.342, 1.52],
+      [3.16, 1.592, 1.50],
+      [3.16, 1.082, 1.46]
+    ].forEach(([ex, ey, ez]) => {
+      const m = new THREE.Mesh(extraGeo, extraMat);
+      m.position.set(ex, ey, ez);
+      this._contentsGroup.add(m);
+      this._extraBoxes.push(m);
+    });
+  }
+
+  _buildEmptyStateProps() {
+    // 1. Single tiny leftover water bottle on top shelf back corner when meals === 0
+    const wg = new THREE.Group();
+    wg.position.set(3.16, 1.558, 1.74);
+    this._contentsGroup.add(wg);
+    this._leftoverWater = wg;
+
+    const mWater = this._m({ color: '#bae6fd', transparent: true, opacity: 0.62, roughness: 0.12 });
+    const mCap = this._m({ color: '#0284c7', roughness: 0.4 });
+    this._put(new THREE.CylinderGeometry(0.025, 0.027, 0.13, 10), mWater, 0, 0.065, 0, wg);
+    this._put(new THREE.CylinderGeometry(0.012, 0.022, 0.028, 8), mWater, 0, 0.142, 0, wg);
+    this._put(new THREE.CylinderGeometry(0.013, 0.013, 0.014, 8), mCap, 0, 0.16, 0, wg);
+    const waterHit = this._put(new THREE.BoxGeometry(0.11, 0.2, 0.11), this._mHitbox(), 0, 0.09, 0, wg);
+    this._registerPick(waterHit, { kind: 'water' });
+
+    // 2. Slightly tilted yellow sticky note on the inside of the open upper fridge door reading "EDEKA 🛒"
+    const noteTex = this._tex(256, 256, (g, w, h) => {
+      g.fillStyle = '#fef08a';
+      g.fillRect(0, 0, w, h);
+      // Slight adhesive tape strip at top
+      g.fillStyle = 'rgba(255,255,255,0.65)';
+      g.fillRect(w / 2 - 42, 6, 84, 24);
+      g.strokeStyle = 'rgba(202,138,4,0.35)';
+      g.lineWidth = 6;
+      g.strokeRect(3, 3, w - 6, h - 6);
+      g.fillStyle = '#1e3a8a';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = '900 48px sans-serif';
+      g.fillText('EDEKA', w / 2, 112);
+      g.font = '56px sans-serif';
+      g.fillText('🛒', w / 2, 178);
+    });
+    const noteGeo = this._g(new THREE.PlaneGeometry(0.17, 0.17));
+    const noteMat = this._bm({ map: noteTex, side: THREE.DoubleSide });
+    const note = new THREE.Mesh(noteGeo, noteMat);
+    // Inside upper liner of door (+X face at x=0.026; parallel in-plane tilt above top rack lip at y=1.598)
+    note.position.set(0.032, 1.70, 0.31);
+    note.rotation.order = 'YXZ';
+    note.rotation.set(0, Math.PI / 2, -0.09);
+    this._doorExtras.add(note);
+    this._stickyNote = note;
+    this._registerPick(note, { kind: 'sticky' });
+  }
+
+  sync() {
+    const meals = getFridgeMeals();
+    this._items.forEach((it, idx) => {
+      it.group.visible = idx < meals;
+    });
+    this._extraBoxes.forEach((mesh, idx) => {
+      mesh.visible = meals > 7 + idx;
+    });
+
+    const isEmpty = meals <= 0;
+    if (this._leftoverWater) this._leftoverWater.visible = isEmpty;
+    if (this._stickyNote) this._stickyNote.visible = isEmpty;
+
+    if (this._selectedItem && !this._selectedItem.group.visible) {
+      this.clearSelection();
+    }
+    return meals;
+  }
+
+  selectItem(item) {
+    if (this._selectedItem === item) return item;
+    this.clearSelection();
+    if (!item || !item.group.visible) return null;
+
+    this._selectedItem = item;
+    if (item.primaryMat && item.primaryMat.emissive) {
+      this._highlightBaseEmissive = item.primaryMat.emissive.getHex();
+      item.primaryMat.emissive.set('#0284c7');
+      item.primaryMat.emissiveIntensity = 0.42;
+    }
+    if (!item.isDoorChild) {
+      this._highlightRing.position.set(item.basePos.x, item.basePos.y + 0.004, item.basePos.z);
+      this._highlightRing.visible = true;
+    } else {
+      this._highlightRing.visible = false;
+    }
+    return item;
+  }
+
+  clearSelection() {
+    if (this._selectedItem) {
+      const prev = this._selectedItem;
+      prev.group.scale.setScalar(1);
+      if (prev.primaryMat && prev.primaryMat.emissive && this._highlightBaseEmissive !== null) {
+        prev.primaryMat.emissive.setHex(this._highlightBaseEmissive);
+        prev.primaryMat.emissiveIntensity = 0;
+      }
+      this._selectedItem = null;
+      this._highlightBaseEmissive = null;
+    }
+    this._highlightRing.visible = false;
+  }
+
+  getSelectedItem() {
+    return this._selectedItem;
+  }
+
+  pick(raycaster, ndc, camera) {
+    raycaster.setFromCamera(ndc, camera);
+    const activeTargets = [];
+    for (let i = 0; i < this._pickTargets.length; i++) {
+      const obj = this._pickTargets[i];
+      if (!obj) continue;
+      let vis = true;
+      for (let p = obj; p; p = p.parent) {
+        if (!p.visible) { vis = false; break; }
+      }
+      if (vis) activeTargets.push(obj);
+    }
+    const hits = raycaster.intersectObjects(activeTargets, false);
+    if (hits.length > 0 && hits[0].object?.userData?.fridgePick) {
+      return hits[0].object.userData.fridgePick;
+    }
+
+    // Fallback: tapping the open fridge door itself closes the fridge
+    const doorTargets = this._apartment?.getFridgeDoorMeshes?.() || [];
+    if (doorTargets.length > 0) {
+      const doorHits = raycaster.intersectObjects(doorTargets, false);
+      if (doorHits.length > 0) return { kind: 'door' };
+    }
+    return null;
+  }
+
+  update(t) {
+    if (this._selectedItem && this._selectedItem.group.visible) {
+      const pulse = 1.05 + Math.sin(t * 5.2) * 0.03;
+      this._selectedItem.group.scale.setScalar(pulse);
+      if (this._highlightRing.visible) {
+        this._highlightMat.opacity = 0.52 + Math.sin(t * 6.0) * 0.25;
       }
     }
-    this._instanced(new THREE.BoxGeometry(0.62, 0.14, 0.52), mDark, crates, g);
-    this._instanced(new THREE.SphereGeometry(0.085, 8, 6), mProduce, produce, g);
-    this._instanced(new RoundedBoxGeometry(0.18, 0.18, 0.13, 1, 0.015), mBox, boxes, g);
-
-    this._instanced(
-      new THREE.CylinderGeometry(0.01, 0.01, 1.0, 6),
-      mCable,
-      [{ x: -0.58, y: 2.84, z: 0 }, { x: 0.58, y: 2.84, z: 0 }],
-      g
-    );
-    const pTex = this._signTex('WOCHENEINKAUF · 13 €', '4 وجبات ثلاجة + 2 Pfand', '#facc15', '#0f172a', '#1d4ed8');
-    const signPlaneGeo = new THREE.PlaneGeometry(1.48, 0.38);
-    const signMat = this._basicMat({ map: pTex });
-    this._put(new THREE.BoxGeometry(1.52, 0.41, 0.03), mDark, 0, 2.15, 0, 0, 0, g);
-    this._put(signPlaneGeo, signMat, 0, 2.15, 0.018, 0, 0, g);
-    this._put(signPlaneGeo, signMat, 0, 2.15, -0.018, Math.PI, 0, g);
-
-    this._world.add(g);
-    this._shadows.add(-2.2, -1.1, 2.2, 3.35, 0.58);
-    this._addCollider(-3.08, -1.32, -2.56, 0.36);
   }
 
-  _buildDrinksAisle() {
-    const mAnth = this._mat({ color: '#273240', roughness: 0.45, metalness: 0.42 });
-    const mRail = this._mat({ color: '#eab308', roughness: 0.45 });
-    const mBottle = this._mat({ color: '#ffffff', roughness: 0.24, metalness: 0.12 });
-    const mCap = this._mat({ color: '#f8fafc', roughness: 0.4 });
-    const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
+  dispose() {
+    this.clearSelection();
+    if (this._contentsGroup.parent) this._contentsGroup.parent.remove(this._contentsGroup);
+    if (this._doorExtras.parent) this._doorExtras.parent.remove(this._doorExtras);
+    this._geos.forEach((g) => g?.dispose?.());
+    this._mats.forEach((m) => m?.dispose?.());
+    this._texs.forEach((t) => t?.dispose?.());
+    this._geos.clear();
+    this._mats.clear();
+    this._texs = [];
+    this._items = [];
+    this._extraBoxes = [];
+    this._pickTargets = [];
+  }
+}
 
-    const g = new THREE.Group();
-    g.position.set(2.1, 0, -1.1);
+==========================================
+=== FILE: src/apartment/WindowBackdrop.js ===
+==========================================
+import * as THREE from 'three';
+import { createAltbauBuilding } from '../world/GermanBuildingsV2.js';
 
-    this._put(new THREE.BoxGeometry(0.16, 1.98, 2.86), mAnth, 0, 0.99, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(1.06, 0.26, 2.9), mAnth, 0, 0.13, 0, 0, 0, g);
+export class WindowBackdrop {
+  constructor(scene) {
+    this.scene = scene;
+    this.group = new THREE.Group();
+    this.group.name = 'window-backdrop';
+    this.scene.add(this.group);
+    this._textures = [];
+    this._build();
+  }
 
-    const shelves = [];
-    const rails = [];
-    const bottles = [];
-    const caps = [];
-    const bottleColors = ['#0284c7', '#16a34a', '#b91c1c', '#ea580c'];
+  _build() {
+    this._buildSky();
+    this._buildGround();
+    this._buildBuildings();
+    this._buildTrees();
+  }
 
-    [0.36, 0.86, 1.36, 1.84].forEach((sy, si) => {
-      shelves.push({ x: 0, y: sy, z: 0 });
-      rails.push({ x: -0.545, y: sy, z: 0 }, { x: 0.545, y: sy, z: 0 });
-      for (let rz = -1.2; rz <= 1.2; rz += 0.3) {
-        const col = bottleColors[(si + Math.abs(Math.round(rz * 4))) % 4];
-        [-0.32, 0.32].forEach((bx) => {
-          bottles.push({ x: bx, y: sy + 0.145, z: rz, color: col });
-          caps.push({ x: bx, y: sy + 0.285, z: rz });
+  _buildSky() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+    const g = ctx.createLinearGradient(0, 0, 0, 512);
+    g.addColorStop(0, '#5a8ac9');
+    g.addColorStop(0.55, '#a8c5e0');
+    g.addColorStop(1, '#e5d4bc');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 512, 512);
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    for (let i = 0; i < 8; i++) {
+      const cx = Math.random() * 512;
+      const cy = Math.random() * 250 + 30;
+      const w = 60 + Math.random() * 80;
+      const h = 18 + Math.random() * 16;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, w, h, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.repeat.set(2, 1);
+    this._textures.push(tex);
+
+    const sky = new THREE.Mesh(
+      new THREE.PlaneGeometry(100, 80),
+      new THREE.MeshBasicMaterial({ map: tex, fog: false, depthWrite: false })
+    );
+    sky.position.set(0, 15, -35);
+    sky.renderOrder = -10;
+    this.group.add(sky);
+  }
+
+  _buildGround() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillRect(0, 0, 512, 96);
+
+    ctx.fillStyle = '#272c35';
+    ctx.fillRect(0, 96, 512, 90);
+
+    ctx.fillStyle = '#e2e8f0';
+    for (let i = 0; i < 8; i++) {
+      ctx.fillRect(i * 64 + 12, 140, 40, 4);
+    }
+
+    ctx.fillStyle = '#9ca3af';
+    ctx.fillRect(0, 186, 512, 70);
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.repeat.set(4, 1);
+    this._textures.push(tex);
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(60, 25),
+      new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92 })
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set(0, -2.85, -14);
+    this.group.add(ground);
+  }
+
+  _buildBuildings() {
+    const specs = [
+      { x: -20, h: 11.5, c: 5 },
+      { x: -11, h: 12.0, c: 0 },
+      { x: -2,  h: 11.5, c: 2 },
+      { x: 7,   h: 12.5, c: 4 },
+      { x: 16,  h: 11.0, c: 1 }
+    ];
+
+    specs.forEach((sp, i) => {
+      const b = createAltbauBuilding({
+        width: 8,
+        height: sp.h,
+        depth: 5.5,
+        facingSign: 1,
+        litWindows: false,
+        seed: 700 + i * 41,
+        colorIndex: sp.c,
+        hasBalcony: false,
+        hasDormer: true
+      });
+      b.position.set(sp.x, -2.85, -18);
+      this.group.add(b);
+    });
+  }
+
+  _buildTrees() {
+    const leafTex = this._makeLeafTexture();
+    const treeMat = new THREE.MeshStandardMaterial({
+      map: leafTex,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.85
+    });
+    const trunkMat = new THREE.MeshStandardMaterial({
+      color: '#4a3520',
+      roughness: 0.95
+    });
+
+    [
+      { x: -2.5, z: -5.5, s: 0.9 },
+      { x: 2.2, z: -6.5, s: 1.1 }
+    ].forEach(({ x, z, s }) => {
+      const g = new THREE.Group();
+      g.position.set(x, -2.85, z);
+
+      const trunk = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.12 * s, 0.18 * s, 2.4 * s, 8),
+        trunkMat
+      );
+      trunk.position.y = 1.2 * s;
+      g.add(trunk);
+
+      for (let i = 0; i < 3; i++) {
+        const plane = new THREE.Mesh(
+          new THREE.PlaneGeometry(2.3 * s, 2.3 * s),
+          treeMat
+        );
+        plane.position.y = 3.3 * s;
+        plane.rotation.y = (i / 3) * Math.PI;
+        g.add(plane);
+      }
+
+      this.group.add(g);
+    });
+  }
+
+  _makeLeafTexture() {
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+    ctx.clearRect(0, 0, 512, 512);
+
+    const cx = 256, cy = 256, maxR = 235;
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR);
+    grad.addColorStop(0, 'rgba(50, 80, 35, 0.35)');
+    grad.addColorStop(1, 'rgba(50, 80, 35, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 512);
+
+    for (let i = 0; i < 200; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = Math.pow(Math.random(), 0.65) * maxR;
+      const lx = cx + Math.cos(angle) * dist;
+      const ly = cy + Math.sin(angle) * dist;
+      const leafSize = 10 + Math.random() * 14;
+      const leafAngle = Math.random() * Math.PI * 2;
+      const hue = 85 + Math.random() * 40;
+      const sat = 45 + Math.random() * 40;
+      const lig = 22 + Math.random() * 32;
+      ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(leafAngle);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, leafSize * 0.55, leafSize * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.anisotropy = 4;
+    this._textures.push(t);
+    return t;
+  }
+
+  dispose() {
+    this.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach((m) => {
+          if (m.map && !this._textures.includes(m.map)) m.map.dispose();
+          m.dispose();
         });
       }
     });
-
-    this._instanced(new THREE.BoxGeometry(1.08, 0.045, 2.92), mAnth, shelves, g);
-    this._instanced(new THREE.BoxGeometry(0.02, 0.032, 2.9), mRail, rails, g);
-    this._instanced(new THREE.CylinderGeometry(0.058, 0.058, 0.24, 8), mBottle, bottles, g);
-    this._instanced(new THREE.CylinderGeometry(0.024, 0.024, 0.045, 6), mCap, caps, g);
-
-    this._instanced(
-      new THREE.CylinderGeometry(0.01, 0.01, 0.8, 6),
-      mCable,
-      [{ x: -0.58, y: 2.96, z: 0 }, { x: 0.58, y: 2.96, z: 0 }],
-      g
-    );
-    const pTex = this._signTex('GETRÄNKE 6er · 6 €', 'مشروبات + 4 قناني Pfand', '#1d4ed8', '#facc15', '#ffffff');
-    const signPlaneGeo = new THREE.PlaneGeometry(1.48, 0.38);
-    const signMat = this._basicMat({ map: pTex });
-    this._put(new THREE.BoxGeometry(1.52, 0.41, 0.03), mAnth, 0, 2.38, 0, 0, 0, g);
-    this._put(signPlaneGeo, signMat, 0, 2.38, 0.018, 0, 0, g);
-    this._put(signPlaneGeo, signMat, 0, 2.38, -0.018, Math.PI, 0, g);
-
-    this._world.add(g);
-    this._shadows.add(2.1, -1.1, 1.75, 3.45, 0.56);
-    this._addCollider(1.48, 2.72, -2.6, 0.4);
-
-    const eg = new THREE.Group();
-    eg.position.set(5.78, 0, -2.4);
-    const mPack = this._mat({ color: '#ffffff', roughness: 0.48, metalness: 0.12 });
-
-    this._put(new THREE.BoxGeometry(0.65, 2.08, 2.26), mAnth, 0, 1.04, 0, 0, 0, eg);
-    const endShelves = [];
-    const endRails = [];
-    const endPacks = [];
-    [0.48, 0.98, 1.48].forEach((sy, row) => {
-      endShelves.push({ x: -0.04, y: sy, z: 0 });
-      endRails.push({ x: -0.39, y: sy, z: 0 });
-      const col = row === 2 ? '#d97706' : row === 1 ? '#6b2f10' : '#6d28d9';
-      for (let rz = -0.84; rz <= 0.84; rz += 0.33) {
-        endPacks.push({ x: -0.22, y: sy + 0.155, z: rz, color: col });
-      }
-    });
-    this._instanced(new THREE.BoxGeometry(0.7, 0.04, 2.22), mAnth, endShelves, eg);
-    this._instanced(new THREE.BoxGeometry(0.02, 0.03, 2.2), mRail, endRails, eg);
-    this._instanced(new RoundedBoxGeometry(0.24, 0.27, 0.2, 1, 0.012), mPack, endPacks, eg);
-
-    const kTex = this._signTex('KAFFEE & SCHOKO · 7 €', '+28 طاقة · +18 تركيز', '#78350f', '#fef3c7', '#facc15');
-    this._put(new THREE.PlaneGeometry(1.58, 0.38), this._basicMat({ map: kTex }), -0.36, 2.34, 0, -Math.PI / 2, 0, eg);
-    this._world.add(eg);
-    this._shadows.add(5.65, -2.4, 1.15, 2.65, 0.52);
-    this._addCollider(5.3, 6.2, -3.55, -1.25);
-  }
-
-  _buildChilledWall() {
-    const mFrame = this._mat({ color: '#1e293b', roughness: 0.42, metalness: 0.45 });
-    const mBack = this._mat({ color: '#dbeafe', emissive: '#93c5fd', emissiveIntensity: 0.28, roughness: 0.5 });
-    const mShelf = this._mat({ color: '#cbd5e1', roughness: 0.35, metalness: 0.5 });
-    const mGlass = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.2, roughness: 0.06, metalness: 0.25 });
-    const mPack = this._mat({ color: '#ffffff', roughness: 0.46 });
-
-    const g = new THREE.Group();
-    g.position.set(-5.78, 0, -1.5);
-
-    this._put(new THREE.BoxGeometry(0.78, 2.2, 3.3), mFrame, 0, 1.1, 0, 0, 0, g);
-    this._put(new THREE.PlaneGeometry(3.04, 1.62), mBack, 0.395, 1.24, 0, Math.PI / 2, 0, g);
-
-    const shelves = [];
-    const items = [];
-    [0.62, 1.14, 1.64].forEach((sy, row) => {
-      shelves.push({ x: 0.24, y: sy, z: 0 });
-      for (let rz = -1.24; rz <= 1.24; rz += 0.41) {
-        const col = row === 2 ? '#f8fafc' : row === 1 ? (rz > 0 ? '#16a34a' : '#dc2626') : '#eab308';
-        items.push({ x: 0.28, y: sy + 0.135, z: rz, color: col });
-      }
-    });
-    this._instanced(new THREE.BoxGeometry(0.32, 0.03, 3.04), mShelf, shelves, g);
-    this._instanced(new RoundedBoxGeometry(0.22, 0.24, 0.28, 1, 0.014), mPack, items, g);
-
-    this._instanced(
-      new THREE.BoxGeometry(0.06, 1.72, 0.06),
-      mFrame,
-      [-1.52, -0.5, 0.5, 1.52].map((dz) => ({ x: 0.42, y: 1.24, z: dz })),
-      g
-    );
-    this._put(new THREE.PlaneGeometry(3.04, 1.66), mGlass, 0.425, 1.24, 0, Math.PI / 2, 0, g);
-
-    const sign = this._signTex('GROSSEINKAUF · 19 €', '7 وجبات ثلاجة + 3 Pfand', '#15803d', '#ffffff', '#facc15');
-    this._put(new THREE.PlaneGeometry(1.85, 0.42), this._basicMat({ map: sign }), 0.41, 2.46, 0, Math.PI / 2, 0, g);
-    this._world.add(g);
-    this._shadows.add(-5.65, -1.5, 1.25, 3.65, 0.56);
-    this._addCollider(-6.2, -5.25, -3.15, 0.15);
-  }
-
-  _buildBackshopCounter() {
-    const mSlate = this._mat({ color: '#273240', roughness: 0.52 });
-    const mWarm = this._mat({ color: '#9a5b2c', roughness: 0.65 });
-    const mWood = this._mat({ color: '#c28546', roughness: 0.6 });
-    const mGlass = this._mat({ color: '#fef9c3', transparent: true, opacity: 0.26, roughness: 0.08, metalness: 0.2 });
-    const mBread = this._mat({ color: '#b46927', roughness: 0.82 });
-    const mAlu = this._mat({ color: '#cbd5e1', roughness: 0.3, metalness: 0.7 });
-
-    const g = new THREE.Group();
-    g.position.set(0, 0, -6.1);
-
-    this._put(new RoundedBoxGeometry(4.2, 0.96, 1.0, 2, 0.03), mWarm, 0, 0.48, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(4.24, 0.14, 1.02), mSlate, 0, 0.07, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(4.24, 0.06, 1.04), mSlate, 0, 0.98, 0, 0, 0, g);
-
-    this._put(new THREE.BoxGeometry(4.1, 0.56, 0.88), mGlass, 0, 1.29, 0.04, 0, 0, g);
-    this._instanced(
-      new THREE.BoxGeometry(0.05, 0.58, 0.05),
-      mAlu,
-      [-2.04, 0, 2.04].map((fx) => ({ x: fx, y: 1.29, z: 0.48 })),
-      g
-    );
-    this._put(new THREE.BoxGeometry(4.14, 0.045, 0.92), mAlu, 0, 1.58, 0.04, 0, 0, g);
-
-    const trays = [];
-    const loaves = [];
-    for (let bx = -1.5; bx <= 1.5; bx += 0.6) {
-      trays.push({ x: bx, y: 1.04, z: 0.04 });
-      loaves.push({ x: bx - 0.09, y: 1.13, z: 0.06 }, { x: bx + 0.1, y: 1.13, z: 0.06 });
-    }
-    this._instanced(new THREE.BoxGeometry(0.44, 0.05, 0.56), mWood, trays, g);
-    this._instanced(new THREE.SphereGeometry(0.11, 8, 6), mBread, loaves, g);
-
-    const sign = this._signTex('BACKSHOP · 4,50 €', 'ساندويش طازج + عصير (أكل فوري)', '#78350f', '#fef3c7', '#facc15');
-    this._put(new THREE.PlaneGeometry(2.15, 0.44), this._basicMat({ map: sign }), 0, 2.04, 0.48, 0, 0, g);
-    this._world.add(g);
-    this._shadows.add(0, -6.05, 4.7, 1.65, 0.56);
-    this._addCollider(-2.2, 2.2, -6.7, -5.48);
-  }
-
-  _buildInStorePfandautomat() {
-    const mGreen = this._mat({ color: '#15803d', roughness: 0.42 });
-    const mDark = this._mat({ color: '#0b1220', roughness: 0.55 });
-    const mSteel = this._mat({ color: '#94a3b8', roughness: 0.3, metalness: 0.72 });
-    const mScreen = this._mat({ color: '#064e3b', emissive: '#10b981', emissiveIntensity: 0.55 });
-    this._pfandRingMat = this._mat({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.35 }, false);
-
-    const g = new THREE.Group();
-    g.position.set(-5.78, 0, 3.15);
-
-    this._put(new RoundedBoxGeometry(0.76, 2.1, 1.28, 2, 0.04), mGreen, 0, 1.05, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.78, 0.14, 1.3), mDark, 0, 0.07, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.03, 0.92, 0.92), mSteel, 0.38, 1.22, 0, 0, 0, g);
-
-    const tunnel = new THREE.Mesh(this._geo(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 18)), mDark);
-    tunnel.position.set(0.37, 1.22, -0.14);
-    tunnel.rotation.z = Math.PI / 2;
-    g.add(tunnel);
-
-    const darkHole = new THREE.Mesh(this._geo(new THREE.CircleGeometry(0.155, 18)), mDark);
-    darkHole.position.set(0.412, 1.22, -0.14);
-    darkHole.rotation.y = Math.PI / 2;
-    g.add(darkHole);
-
-    const ring = new THREE.Mesh(this._geo(new THREE.TorusGeometry(0.165, 0.022, 8, 20)), this._pfandRingMat);
-    ring.position.set(0.414, 1.22, -0.14);
-    ring.rotation.y = Math.PI / 2;
-    g.add(ring);
-
-    this._put(new THREE.PlaneGeometry(0.32, 0.24), mScreen, 0.402, 1.32, 0.25, Math.PI / 2, 0, g);
-    this._put(new THREE.BoxGeometry(0.03, 0.06, 0.22), mDark, 0.402, 1.05, 0.25, 0, 0, g);
-
-    const sign = this._signTex('PFANDAUTOMAT', '0,25 € / Flasche · إرجاع فوري', '#064e3b', '#4ade80', '#4ade80', 384, 112);
-    this._put(new THREE.PlaneGeometry(1.14, 0.34), this._basicMat({ map: sign }), 0.402, 1.84, 0, Math.PI / 2, 0, g);
-
-    this._world.add(g);
-    this._shadows.add(-5.68, 3.15, 1.25, 1.75, 0.56);
-    this._addCollider(-6.2, -5.25, 2.45, 3.85);
-  }
-
-  _refreshKasseScreen(text) {
-    if (!this._kasseScreenMat || text === this._lastKasseText) return;
-    this._lastKasseText = text;
-    if (!this._kasseCanvas) {
-      this._kasseCanvas = document.createElement('canvas');
-      this._kasseCanvas.width = 256;
-      this._kasseCanvas.height = 96;
-      this._kasseCtx = this._kasseCanvas.getContext('2d');
-      this._kasseTex = new THREE.CanvasTexture(this._kasseCanvas);
-      this._kasseTex.colorSpace = THREE.SRGBColorSpace;
-      this._trackTex(this._kasseTex);
-      this._kasseScreenMat.map = this._kasseTex;
-      this._kasseScreenMat.needsUpdate = true;
-    }
-    const g = this._kasseCtx;
-    const w = this._kasseCanvas.width;
-    const h = this._kasseCanvas.height;
-    g.fillStyle = '#06281c';
-    g.fillRect(0, 0, w, h);
-    g.strokeStyle = '#22c55e';
-    g.lineWidth = 4;
-    g.strokeRect(2, 2, w - 4, h - 4);
-    g.fillStyle = '#4ade80';
-    g.font = 'bold 21px monospace';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(text, w / 2, h / 2);
-    this._kasseTex.needsUpdate = true;
-  }
-
-  _buildKasseCheckout() {
-    const mBlue = this._mat({ color: '#1e3a8a', roughness: 0.46 });
-    const mDark = this._mat({ color: '#111827', roughness: 0.58 });
-    const mSteel = this._mat({ color: '#cbd5e1', roughness: 0.22, metalness: 0.78 });
-    const mLaser = this._mat({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.6 });
-    const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
-
-    const g = new THREE.Group();
-    g.position.set(3.45, 0, 2.55);
-
-    this._put(new RoundedBoxGeometry(1.15, 0.88, 2.75, 2, 0.03), mBlue, 0, 0.44, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(1.18, 0.12, 2.78), mDark, 0, 0.06, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.62, 0.04, 1.85), mDark, -0.18, 0.9, -0.35, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.32, 0.02, 0.26), mSteel, -0.18, 0.91, 0.72, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.24, 0.015, 0.025), mLaser, -0.18, 0.925, 0.72, 0, 0, g);
-
-    this._put(new THREE.CylinderGeometry(0.022, 0.026, 0.44, 10), mSteel, 0.22, 1.1, 0.72, 0, 0, g);
-    this._put(new RoundedBoxGeometry(0.055, 0.25, 0.58, 2, 0.01), mDark, 0.22, 1.44, 0.72, 0, 0, g);
-    this._kasseScreenMat = this._basicMat({ color: '#ffffff' }, false);
-    this._put(new THREE.PlaneGeometry(0.53, 0.2), this._kasseScreenMat, 0.19, 1.44, 0.72, -Math.PI / 2, 0, g);
-    this._refreshKasseScreen('KASSE 1 · GEÖFFNET');
-
-    this._instanced(
-      new THREE.CylinderGeometry(0.01, 0.01, 0.75, 6),
-      mCable,
-      [{ x: 0, y: 2.98, z: -0.45 }, { x: 0, y: 2.98, z: 0.45 }],
-      g
-    );
-    const sign = this._signTex('KASSE 1', 'الدفع هنا · EC-Karte & Bar', '#1d4ed8', '#facc15', '#4ade80');
-    this._put(new THREE.BoxGeometry(0.04, 0.39, 1.38), mDark, 0, 2.45, 0, 0, 0, g);
-    this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: sign }), -0.024, 2.45, 0, -Math.PI / 2, 0, g);
-
-    const npc = new THREE.Group();
-    npc.position.set(0.68, 0, 0.75);
-    npc.rotation.y = -Math.PI / 2;
-    const mSkin = this._mat({ color: '#ebc3a1', roughness: 0.7 });
-    const mPolo = this._mat({ color: '#1d4ed8', roughness: 0.72 });
-    const mCollar = this._mat({ color: '#facc15', roughness: 0.7 });
-    const mHair = this._mat({ color: '#5c3a21', roughness: 0.82 });
-    const mEye = this._mat({ color: '#0f172a', roughness: 0.35 });
-    this._cashierTorso = this._put(new RoundedBoxGeometry(0.36, 0.54, 0.2, 2, 0.06), mPolo, 0, 1.08, 0, 0, 0, npc);
-    this._put(new THREE.CylinderGeometry(0.068, 0.082, 0.065, 10), mCollar, 0, 1.36, 0, 0, 0, npc);
-    this._put(new THREE.CylinderGeometry(0.05, 0.055, 0.09, 8), mSkin, 0, 1.4, 0, 0, 0, npc);
-    const head = new THREE.Group();
-    head.position.set(0, 1.52, 0);
-    this._put(new THREE.SphereGeometry(0.138, 12, 10), mSkin, 0, 0, 0, 0, 0, head);
-    this._put(new THREE.SphereGeometry(0.145, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), mHair, 0, 0.02, -0.015, 0, 0, head);
-    const eyeGeo = new THREE.SphereGeometry(0.014, 6, 5);
-    [-0.045, 0.045].forEach((ex) => this._put(eyeGeo, mEye, ex, 0.012, 0.13, 0, 0, head));
-    npc.add(head);
-    this._cashierHead = head;
-    g.add(npc);
-
-    this._world.add(g);
-    this._shadows.add(3.55, 2.55, 2.1, 3.35, 0.6);
-    this._addCollider(2.75, 4.45, 1.1, 4.0);
-
-    const bg = new THREE.Group();
-    bg.position.set(1.95, 0.025, 2.55);
-    bg.visible = false;
-    const ring = new THREE.Mesh(
-      this._geo(new THREE.RingGeometry(0.42, 0.54, 24)),
-      this._basicMat({ color: '#4ade80', transparent: true, opacity: 0.88, side: THREE.DoubleSide })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    bg.add(ring);
-    this._world.add(bg);
-    this._kasseBeacon = bg;
-  }
-
-  _buildEntranceDetails() {
-    const mYel = this._mat({ color: '#facc15', roughness: 0.48 });
-    const mBlue = this._mat({ color: '#1d4ed8', roughness: 0.5 });
-    const mSteel = this._mat({ color: '#cbd5e1', roughness: 0.25, metalness: 0.78 });
-
-    this._instanced(
-      new RoundedBoxGeometry(0.42, 0.18, 0.3, 1, 0.02),
-      mYel,
-      [0, 1, 2, 3].map((i) => ({ x: -2.55, y: 0.12 + i * 0.11, z: 5.15, ry: 0.06 * i }))
-    );
-    this._put(new THREE.BoxGeometry(0.44, 0.03, 0.04), mBlue, -2.55, 0.56, 5.15);
-    this._shadows.add(-2.55, 5.15, 0.72, 0.62, 0.45);
-
-    this._instanced(
-      new THREE.CylinderGeometry(0.025, 0.025, 0.92, 8),
-      mSteel,
-      [{ x: -1.9, y: 0.46, z: 3.85 }, { x: -1.9, y: 0.46, z: 2.75 }]
-    );
-    const bar = new THREE.Mesh(this._geo(new THREE.CylinderGeometry(0.022, 0.022, 1.15, 8)), mSteel);
-    bar.position.set(-1.9, 0.88, 3.3);
-    bar.rotation.x = Math.PI / 2;
-    this._world.add(bar);
-  }
-
-  /* ---------------- 3D Actions ---------------- */
-
-  _addToCart(station) {
-    if (this._checkingOut) return;
-    if (this._cart.length >= 8) {
-      this._sfx('warn');
-      this._toast('🛍️ السلّة ممتلئة (الحد الأقصى 8 أغراض) — توجّه إلى Kasse 1 للدفع!');
-      return;
-    }
-    this._cart.push(station);
-    this._sfx('pickup');
-    this._heldItem?.setItem('edeka_bag');
-    this._heldItem?.playAction('raise', 0.45);
-    this._updateHud();
-    this._toast(`➕ أضفت ${station.icon} ${station.shortAr} — اذهب لـ Kasse 1`);
-  }
-
-  _run3DCheckout() {
-    if (this._checkingOut || this._cart.length === 0) return;
-    const total = this._cartTotal();
-    const p = gameState.state.player;
-
-    if ((p.money || 0) < total) {
-      this._sfx('warn');
-      this._toast(`💸 رصيدك لا يكفي (${fmtEuro(total)} €) — فرّغ جزء من السلة بالأعلى`);
-      return;
-    }
-
-    this._checkingOut = true;
-    this._joyVec = { x: 0, y: 0 };
-    this._setInteractBtn(null);
-    this._crosshairHud?.setTarget('');
-    this._updateHud();
-
-    const itemsToScan = [...this._cart];
-    this._refreshKasseScreen('SCANNEN...');
-
-    itemsToScan.forEach((it, idx) => {
-      this._later(() => {
-        this._sfx('beep');
-        if (!this._beltGeo) {
-          this._beltGeo = this._geo(new RoundedBoxGeometry(0.18, 0.14, 0.22, 1, 0.015));
-        }
-        const box = new THREE.Mesh(
-          this._beltGeo,
-          this._mat({ color: it.boxCol || '#facc15', roughness: 0.52 })
-        );
-        box.position.set(3.27, 0.99, 1.45);
-        this._world.add(box);
-        this._beltItems.push({ mesh: box, zEnd: 3.32 });
-      }, idx * 240);
-    });
-
-    const waitMs = itemsToScan.length * 240 + 420;
-    this._later(() => {
-      p.money = roundEuro((p.money || 0) - total);
-
-      let totalMeals = 0;
-      let totalPfand = 0;
-      const needs = p.needs;
-
-      for (const it of itemsToScan) {
-        if (it.meals) totalMeals += it.meals;
-        if (it.pfand) totalPfand += it.pfand;
-        if (needs) {
-          const clamp = (v, d) => Math.max(0, Math.min(100, (v ?? 70) + d));
-          if (it.hunger) needs.hunger = clamp(needs.hunger, it.hunger);
-          if (it.energy) needs.energy = clamp(needs.energy, it.energy);
-          if (it.focus) needs.focus = clamp(needs.focus, it.focus);
-          if (it.mood) needs.mood = clamp(needs.mood, it.mood);
-        }
-      }
-
-      if (totalMeals > 0) addFridgeMeals(totalMeals);
-      if (totalPfand > 0) addPfandBottles(totalPfand);
-
-      ausbildungSystem.addTransaction(`🛒 EDEKA Kasse (${itemsToScan.length} أغراض)`, -total);
-      eventBus.emit('hud:refresh');
-
-      this._cart = [];
-      this._paidAnything = true;
-      this._checkingOut = false;
-      this._sfx('cash');
-      this._refreshKasseScreen('DANKE! ZAHLUNG OK');
-      this._updateHud();
-
-      const parts = [`-${fmtEuro(total)} €`];
-      if (totalMeals) parts.push(`+${totalMeals} وجبات للثلاجة`);
-      if (totalPfand) parts.push(`+${totalPfand} Pfand`);
-      this._toast(`🧾 تم الدفع بنجاح (${parts.join(' · ')}) — اخرج من الباب الزجاجي!`);
-    }, waitMs);
-  }
-
-  _run3DPfandDeposit() {
-    if (this._pfandBusy) return;
-    const count = getPfandCount();
-    if (count <= 0) {
-      this._sfx('warn');
-      this._toast('🍾 لا توجد قناني فارغة بحقيبتك — اشترِ مشروبات أو سلة طعام أولاً!');
-      return;
-    }
-
-    this._pfandBusy = true;
-    const prevHeld = this._heldItem?.getItem();
-    this._heldItem?.setItem('pfand');
-
-    const pulses = Math.min(count, 4);
-    for (let i = 0; i < pulses; i++) {
-      this._later(() => {
-        this._heldItem?.playAction('deposit', 0.34);
-        this._sfx('bottle');
-      }, i * 300);
-    }
-
-    this._later(() => {
-      const cash = roundEuro(count * 0.25);
-      addPfandBottles(-count);
-      const p = gameState.state.player;
-      p.money = roundEuro((p.money || 0) + cash);
-      ausbildungSystem.addTransaction(`♻️ EDEKA Pfandbon (${count}×0,25 €)`, cash);
-
-      const c = ausbildungSystem.ensure();
-      const xpGain = Math.min(10, count * 2);
-      c.xp += xpGain;
-      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
-
-      this._sfx('cash');
-      if (prevHeld === 'edeka_bag') this._heldItem?.setItem('edeka_bag');
-      else this._heldItem?.clear();
-      this._pfandBusy = false;
-
-      eventBus.emit('hud:refresh');
-      this._updateHud();
-      this._toast(`♻️ أرجعت ${count} قنينة واستلمت +${fmtEuro(cash)} € (+${xpGain} XP)!`);
-    }, pulses * 300 + 180);
-  }
-
-  /* ---------------- Controls & 3D Crosshair Targeting ---------------- */
-
-  _canMoveTo(x, z, r = 0.28) {
-    if (x < -ROOM_HALF_W + 0.42 || x > ROOM_HALF_W - 0.42 || z < ROOM_MIN_Z + 0.45) return false;
-    const inExitZone = Math.abs(x) < 1.32 && z >= ROOM_MAX_Z - 0.45 && z <= DOOR_Z + 0.6 && this._cart.length === 0;
-    if (!inExitZone && z > ROOM_MAX_Z - 0.45) return false;
-    for (const c of this._colliders) {
-      if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) return false;
-    }
-    return true;
-  }
-
-  _bindControls() {
-    const joyZone = this.root.querySelector('#ed-joy-zone');
-    const joyKnob = this.root.querySelector('#ed-joy-knob');
-    const canvasWrap = this.root.querySelector('#ed-canvas-wrap');
-
-    const onJoyDown = (e) => {
-      if (this._exiting || this._checkingOut) return;
-      e.stopPropagation();
-      this._joyPointerId = e.pointerId;
-      const r = joyZone.getBoundingClientRect();
-      this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      this._updateJoy(e.clientX, e.clientY, joyKnob);
-    };
-    const onMove = (e) => {
-      if (this._exiting) return;
-      if (e.pointerId === this._joyPointerId) {
-        this._updateJoy(e.clientX, e.clientY, joyKnob);
-      } else if (e.pointerId === this._lookPointerId) {
-        const dx = e.clientX - this._lastLook.x;
-        const dy = e.clientY - this._lastLook.y;
-        this._lastLook = { x: e.clientX, y: e.clientY };
-        this._yaw -= dx * 0.0046;
-        this._pitch = Math.max(-0.6, Math.min(0.52, this._pitch - dy * 0.0038));
-      }
-    };
-    const onUp = (e) => {
-      if (e.pointerId === this._joyPointerId) {
-        this._joyPointerId = null;
-        this._joyVec = { x: 0, y: 0 };
-        joyKnob.style.transform = 'translate(0px, 0px)';
-      }
-      if (e.pointerId === this._lookPointerId) this._lookPointerId = null;
-    };
-    const onLookDown = (e) => {
-      if (this._exiting) return;
-      if (e.target.closest('button') || e.target.closest('#ed-joy-zone')) return;
-      this._lookPointerId = e.pointerId;
-      this._lastLook = { x: e.clientX, y: e.clientY };
-    };
-
-    joyZone.addEventListener('pointerdown', onJoyDown);
-    canvasWrap.addEventListener('pointerdown', onLookDown);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-
-    const onKeyDown = (e) => {
-      this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract) this._triggerInteract(this._currentInteract);
-    };
-    const onKeyUp = (e) => { this._keys[e.code] = false; };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-
-    const onResize = () => {
-      if (!this._renderer || !this._camera) return;
-      this._camera.aspect = window.innerWidth / window.innerHeight;
-      this._camera.updateProjectionMatrix();
-      this._renderer.setSize(window.innerWidth, window.innerHeight);
-    };
-    window.addEventListener('resize', onResize);
-
-    this.root.querySelector('#ed-interact-btn').addEventListener('click', () => {
-      if (this._currentInteract) this._triggerInteract(this._currentInteract);
-    });
-
-    this.root.querySelector('#ed-clear-cart').addEventListener('click', () => {
-      if (this._checkingOut) return;
-      this._cart = [];
-      if (!this._paidAnything) this._heldItem?.clear();
-      this._sfx('pickup');
-      this._updateHud();
-      this._toast('🗑️ تم تفريغ السلة');
-    });
-
-    this._unbind = () => {
-      joyZone.removeEventListener('pointerdown', onJoyDown);
-      canvasWrap.removeEventListener('pointerdown', onLookDown);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('resize', onResize);
-    };
-  }
-
-  _updateJoy(cx, cy, knob) {
-    const maxR = 38;
-    let dx = cx - this._joyOrigin.x;
-    let dy = cy - this._joyOrigin.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > maxR) {
-      dx = (dx / dist) * maxR;
-      dy = (dy / dist) * maxR;
-    }
-    this._joyVec = { x: dx / maxR, y: dy / maxR };
-    knob.style.transform = `translate(${dx}px, ${dy}px)`;
-  }
-
-  _setInteractBtn(found) {
-    this._currentInteract = found;
-    const btn = this.root?.querySelector('#ed-interact-btn');
-    if (!btn) return;
-    btn.classList.remove('pay', 'pfand');
-    if (found) {
-      btn.textContent = found.label;
-      if (found.cls) btn.classList.add(found.cls);
-      btn.classList.add('visible');
-    } else {
-      btn.classList.remove('visible');
-    }
-  }
-
-  _checkInteractables() {
-    if (this._exiting || this._checkingOut || this._pfandBusy) {
-      this._setInteractBtn(null);
-      this._crosshairHud?.setTarget('');
-      return;
-    }
-
-    const candidates = [];
-
-    // 1. Kasse 1 Checkout Counter (only when cart has items)
-    if (this._cart.length > 0) {
-      candidates.push({
-        id: 'checkout',
-        cls: 'pay',
-        x: 3.25,
-        y: 1.15,
-        z: 2.55,
-        maxDist: 3.35,
-        hitRadius: 1.25,
-        minDot: 0.82,
-        priority: 0.08,
-        accent: '#4ade80',
-        aimTag: `💳 Kasse 1 (${fmtEuro(this._cartTotal())} €)`,
-        label: `💳 الدفع عند Kasse 1 (${fmtEuro(this._cartTotal())} €)`
-      });
-    }
-
-    // 2. In-Store 3D Pfandautomat (aim directly at the green machine / intake slot!)
-    const cnt = getPfandCount();
-    candidates.push({
-      id: 'pfand',
-      cls: 'pfand',
-      x: -5.4,
-      y: 1.25,
-      z: 3.15,
-      maxDist: 3.1,
-      hitRadius: 0.95,
-      minDot: 0.85,
-      priority: 0.05,
-      accent: '#4ade80',
-      aimTag: cnt > 0 ? `♻️ Pfandautomat (${cnt} 🍾 · +${fmtEuro(cnt * 0.25)} €)` : '♻️ Pfandautomat',
-      label: cnt > 0
-        ? `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`
-        : '♻️ ماكينة Pfand (لا توجد قناني بحقيبتك)'
-    });
-
-    // 3. Sliding Glass Exit Door (only when cart is empty)
-    if (this._cart.length === 0) {
-      candidates.push({
-        id: 'exit',
-        cls: 'pay',
-        x: 0,
-        y: 1.35,
-        z: DOOR_Z,
-        maxDist: 3.1,
-        hitRadius: 1.3,
-        minDot: 0.84,
-        accent: '#4ade80',
-        aimTag: '🚪 AUSGANG · Lindenstraße',
-        label: '🚪 الخروج إلى الشارع (Lindenstraße)'
-      });
-    }
-
-    // 4. All 5 Grocery Shelves & Counters
-    for (const st of Object.values(SHOP_STATIONS)) {
-      candidates.push({
-        id: 'shelf',
-        station: st,
-        x: st.x,
-        y: st.y,
-        z: st.z,
-        maxDist: st.maxDist,
-        hitRadius: st.hitRadius,
-        minDot: st.minDot,
-        accent: '#facc15',
-        aimTag: `${st.icon} ${st.shortAr}`,
-        label: `➕ ${st.icon} ${st.nameAr} (${fmtEuro(st.price)} €)`
-      });
-    }
-
-    const hit = pickCrosshairTarget(this._camera, candidates);
-    this._setInteractBtn(hit);
-    this._crosshairHud?.setTarget(hit ? hit.aimTag : '', hit?.accent || '#facc15');
-  }
-
-  _triggerInteract(target) {
-    if (!target || this._exiting || this._checkingOut) return;
-    if (target.id === 'shelf' && target.station) this._addToCart(target.station);
-    else if (target.id === 'checkout') this._run3DCheckout();
-    else if (target.id === 'pfand') this._run3DPfandDeposit();
-    else if (target.id === 'exit') this._exitShop();
-  }
-
-  _exitShop() {
-    if (this._exiting) return;
-    this._exiting = true;
-    this._joyVec = { x: 0, y: 0 };
-    this._crosshairHud?.setTarget('');
-    this._sfx('door');
-    const paid = this._paidAnything;
-    const cb = this.onExit;
-
-    const veil = document.createElement('div');
-    veil.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b0e13;opacity:0;pointer-events:none;transition:opacity 0.14s ease;';
-    document.body.appendChild(veil);
-    requestAnimationFrame(() => { veil.style.opacity = '0.7'; });
-    setTimeout(() => {
-      this.destroy();
-      cb({ bought: paid });
-      veil.style.opacity = '0';
-      setTimeout(() => veil.remove(), 180);
-    }, 150);
-  }
-
-  /* ---------------- Main Loop ---------------- */
-
-  _loop() {
-    if (!this._active) return;
-    this._rafId = requestAnimationFrame(() => this._loop());
-    if (document.hidden) return;
-    const dt = Math.min(this._clock.getDelta(), 0.05);
-    const t = performance.now() * 0.001;
-
-    this._updateWalk(dt);
-    this._updateWorldAnimations(dt, t);
-    this._renderer.render(this._scene, this._camera);
-  }
-
-  _updateWalk(dt) {
-    let moveZ = (this._exiting || this._checkingOut) ? 0 : this._joyVec.y;
-    let moveX = (this._exiting || this._checkingOut) ? 0 : this._joyVec.x;
-    if (!this._exiting && !this._checkingOut) {
-      if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
-      if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
-      if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
-      if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
-    }
-
-    const len = Math.hypot(moveX, moveZ);
-    const moving = len > 0.08 && !this._exiting && !this._checkingOut;
-    if (moving) {
-      const nX = moveX / Math.max(1, len);
-      const nZ = moveZ / Math.max(1, len);
-      const speed = 3.15 * dt;
-      const sin = Math.sin(this._yaw);
-      const cos = Math.cos(this._yaw);
-      const dx = (-sin * -nZ + cos * nX) * speed;
-      const dz = (-cos * -nZ - sin * nX) * speed;
-
-      const tryX = this._playerPos.x + dx;
-      if (this._canMoveTo(tryX, this._playerPos.z)) this._playerPos.x = tryX;
-      const tryZ = this._playerPos.z + dz;
-      if (this._canMoveTo(this._playerPos.x, tryZ)) this._playerPos.z = tryZ;
-
-      this._walkBob += dt * 9.0 * Math.min(1, len);
-      const phase = Math.floor(this._walkBob / Math.PI);
-      if (phase !== this._lastStepPhase) {
-        this._lastStepPhase = phase;
-        this._sfx('step');
-      }
-    } else {
-      this._walkBob = 0;
-    }
-
-    if (!this._exiting && this._cart.length === 0 && this._playerPos.z > DOOR_Z - 0.14 && Math.abs(this._playerPos.x) < 1.32) {
-      this._exitShop();
-      return;
-    }
-
-    if (this._exitWarnCooldown > 0) this._exitWarnCooldown -= dt;
-    if (this._cart.length > 0 && this._playerPos.z > ROOM_MAX_Z - 0.56 && Math.abs(this._playerPos.x) < 1.4 && this._exitWarnCooldown <= 0) {
-      this._exitWarnCooldown = 3.5;
-      this._sfx('warn');
-      this._toast('💳 معك أغراض بالسلة! ادفع عند Kasse 1 أو فرّغ السلة قبل الخروج');
-    }
-
-    const bob = moving ? Math.sin(this._walkBob) * 0.034 : 0;
-    this._camera.position.set(this._playerPos.x, EYE_H + bob, this._playerPos.z);
-    this._camera.rotation.y = this._yaw;
-    this._camera.rotation.x = this._pitch;
-    this._camera.updateMatrixWorld();
-
-    this._checkInteractables();
-
-    this._hands?.update(dt, { moving, speed: len * 3.15, bobTime: this._walkBob });
-    this._heldItem?.update(dt, { moving, bobTime: this._walkBob });
-  }
-
-  _updateWorldAnimations(dt, t) {
-    if (this._slideDoorL && this._slideDoorR) {
-      const near = Math.hypot(this._playerPos.x, this._playerPos.z - DOOR_Z) < 2.9;
-      this._doorOpen += ((near ? 1 : 0) - this._doorOpen) * Math.min(1, dt * 6);
-      this._slideDoorL.position.x = -0.76 - this._doorOpen * 1.15;
-      this._slideDoorR.position.x = 0.76 + this._doorOpen * 1.15;
-    }
-
-    for (let i = this._beltItems.length - 1; i >= 0; i--) {
-      const b = this._beltItems[i];
-      b.mesh.position.z += dt * 1.35;
-      if (b.mesh.position.z >= b.zEnd) {
-        this._world.remove(b.mesh);
-        this._beltItems.splice(i, 1);
-      }
-    }
-
-    if (this._cashierTorso) {
-      this._cashierTorso.position.y = 1.08 + Math.sin(t * 2.1) * 0.01;
-    }
-    if (this._cashierHead) {
-      this._cashierHead.rotation.y = Math.sin(t * 0.9) * 0.18;
-    }
-
-    if (this._kasseBeacon?.visible) {
-      const s = 0.92 + Math.sin(t * 4.5) * 0.08;
-      this._kasseBeacon.scale.set(s, 1, s);
-    }
-    if (this._pfandRingMat) {
-      this._pfandRingMat.emissiveIntensity = 1.0 + Math.sin(t * 4.0) * 0.4;
-    }
-  }
-
-  destroy() {
-    this._active = false;
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-    clearTimeout(this._toastTimer);
-    this._toastTimer = null;
-    this._pendingTimers.forEach((id) => clearTimeout(id));
-    this._pendingTimers = [];
-    if (this._unbind) {
-      this._unbind();
-      this._unbind = null;
-    }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
-    this._crosshairHud?.destroy();
-    this._crosshairHud = null;
-    this._shadows?.dispose();
-    this._heldItem?.dispose();
-    this._hands?.dispose();
-
-    const geos = new Set(this._geometries);
-    const mats = new Set(this._materials);
-    const texs = new Set(this._textures);
-    if (this._scene) {
-      this._scene.traverse((obj) => {
-        if (obj.geometry) geos.add(obj.geometry);
-        if (obj.material) {
-          const list = Array.isArray(obj.material) ? obj.material : [obj.material];
-          list.forEach((m) => {
-            if (!m) return;
-            mats.add(m);
-            ['map', 'bumpMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach((k) => {
-              if (m[k]) texs.add(m[k]);
-            });
-          });
-        }
-      });
-      this._scene = null;
-    }
-    geos.forEach((g) => safeDisposeGeo(g));
-    mats.forEach((m) => safeDisposeMat(m, false));
-    texs.forEach((t) => safeDisposeTex(t));
-
-    this._geometries.clear();
-    this._materials.clear();
-    this._matCache.clear();
-    this._texCache.clear();
+    this._textures.forEach((t) => t.dispose());
     this._textures = [];
-    this._beltItems = [];
-    this._beltGeo = null;
-    this._kasseCanvas = null;
-    this._kasseCtx = null;
-    this._kasseTex = null;
-    this._kasseScreenMat = null;
-    this._pfandRingMat = null;
-    this._kasseBeacon = null;
-    this._slideDoorL = null;
-    this._slideDoorR = null;
-    this._cashierHead = null;
-    this._cashierTorso = null;
-    this._world = null;
-    this._handsPivot = null;
-    if (this._renderer) {
-      disposeRendererPMREM(this._renderer);
-      this._renderer.dispose();
-      this._renderer.forceContextLoss();
-      this._renderer = null;
-    }
-    this.root?.remove();
-    document.getElementById('edeka-shop-styles')?.remove();
+    this.scene.remove(this.group);
   }
+}
+
+==========================================
+=== FILE: src/assets/ProceduralTextures.js ===
+==========================================
+import * as THREE from 'three';
+import { markShared } from '../core/GraphicsCache.js';
+
+const _canvasCache = new Map();
+const _texCache = new Map();
+
+function seededRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+function hashStr(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function createCanvas(size = 256) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  return { canvas, ctx: canvas.getContext('2d') };
+}
+
+function finalizeCachedTexture(baseKey, canvas, repeatX = 1, repeatY = 1) {
+  const fullKey = `${baseKey}|${repeatX}|${repeatY}`;
+  const existing = _texCache.get(fullKey);
+  if (existing) return existing;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 2;
+  tex.needsUpdate = true;
+  markShared(tex);
+  _texCache.set(fullKey, tex);
+  return tex;
+}
+
+function getCachedCanvas(baseKey, size, drawFn) {
+  let canvas = _canvasCache.get(baseKey);
+  if (!canvas) {
+    const made = createCanvas(size);
+    drawFn(made.ctx, size, seededRng(hashStr(baseKey)));
+    canvas = made.canvas;
+    _canvasCache.set(baseKey, canvas);
+  }
+  return canvas;
+}
+
+export function createWoodTexture(baseColor = '#8c6239', grainColor = '#5e3f21', repeatX = 2, repeatY = 2) {
+  const baseKey = `wood|${baseColor}|${grainColor}`;
+  const canvas = getCachedCanvas(baseKey, 256, (ctx, size, rnd) => {
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(0, 0, size, size);
+
+    // Wood planks & subtle grain lines
+    const plankCount = 4;
+    const plankHeight = size / plankCount;
+
+    for (let p = 0; p < plankCount; p++) {
+      const y0 = p * plankHeight;
+      ctx.fillStyle = p % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)';
+      ctx.fillRect(0, y0, size, plankHeight);
+
+      ctx.strokeStyle = grainColor;
+      for (let i = 0; i < 28; i++) {
+        ctx.globalAlpha = 0.08 + rnd() * 0.14;
+        ctx.lineWidth = 1 + rnd() * 1.6;
+        ctx.beginPath();
+        const y = y0 + rnd() * plankHeight;
+        ctx.moveTo(0, y);
+        ctx.bezierCurveTo(
+          size * 0.33, y + (rnd() - 0.5) * 6,
+          size * 0.66, y + (rnd() - 0.5) * 6,
+          size, y
+        );
+        ctx.stroke();
+      }
+
+      // Plank seam
+      ctx.globalAlpha = 0.36;
+      ctx.fillStyle = '#2b1b0e';
+      ctx.fillRect(0, y0, size, 1.5);
+    }
+
+    ctx.globalAlpha = 1;
+  });
+  return finalizeCachedTexture(baseKey, canvas, repeatX, repeatY);
+}
+
+export function createPlasterTexture(baseColor = '#e6e2d8', repeatX = 2, repeatY = 2) {
+  const baseKey = `plaster|${baseColor}`;
+  const canvas = getCachedCanvas(baseKey, 256, (ctx, size, rnd) => {
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(0, 0, size, size);
+
+    for (let i = 0; i < 2800; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const r = 0.6 + rnd() * 1.6;
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.065)' : 'rgba(0,0,0,0.048)';
+      ctx.fillRect(x, y, r, r);
+    }
+  });
+  return finalizeCachedTexture(baseKey, canvas, repeatX, repeatY);
+}
+
+export function createFabricTexture(baseColor = '#334155', weaveColor = '#475569', repeatX = 4, repeatY = 4) {
+  const baseKey = `fabric|${baseColor}|${weaveColor}`;
+  const canvas = getCachedCanvas(baseKey, 128, (ctx, size) => {
+    ctx.fillStyle = baseColor;
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.fillStyle = weaveColor;
+    ctx.globalAlpha = 0.25;
+    for (let y = 0; y < size; y += 4) {
+      ctx.fillRect(0, y, size, 1);
+    }
+    for (let x = 0; x < size; x += 4) {
+      ctx.fillRect(x, 0, 1, size);
+    }
+
+    ctx.globalAlpha = 1;
+  });
+  return finalizeCachedTexture(baseKey, canvas, repeatX, repeatY);
 }
 

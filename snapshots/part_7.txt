@@ -1,2003 +1,844 @@
 ==========================================
-=== FILE: src/commute/WorkdayInteriorScene.js ===
+=== FILE: src/commute/WalkableGermanBus.js ===
 ==========================================
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { createPlasterTexture, createWoodTexture } from '../assets/ProceduralTextures.js';
-import { gameState } from '../core/GameState.js';
-import { timeSystem } from '../systems/TimeSystem.js';
-import { i18n } from '../systems/I18nSystem.js';
-import { eventBus } from '../core/EventBus.js';
-import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { openWorkdayMiniGame, getStationTaskMeta } from './WorkdayMiniGames.js';
-import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
-import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
-import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
-import {
-  safeDisposeGeo,
-  safeDisposeMat,
-  safeDisposeTex,
-  disposeRendererPMREM
-} from '../core/GraphicsCache.js';
 
-const EYE_H = 1.62;
-const ROOM_HALF_W = 6.5;
-const ROOM_MIN_Z = -7.5;
-const ROOM_MAX_Z = 6.0;
-const ROOM_H = 3.25;
-const DOOR_Z = 5.95;
+function makeTex(w, h, draw, sink, repX = 1, repY = 1) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  if (repX > 1 || repY > 1) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repX, repY);
+  }
+  if (sink) sink.push(t);
+  return t;
+}
 
-export class WorkdayInteriorScene {
-  constructor(options = {}) {
-    this.destination = options.destination || 'work'; // 'work' | 'school'
-    this.tasks = Array.isArray(options.tasks) ? options.tasks : [];
-    this.onComplete = options.onComplete || (() => {});
+/**
+ * True hollow, walkable 3D German low-floor city bus (Linie 42).
+ * Local coords:
+ *   Length X: [-5.2, +5.2] (front is +X)
+ *   Width  Z: [-1.25, +1.25] (sidewalk/doors on +Z)
+ *   Interior floor top: y = 0.34
+ *   Interior ceiling:   y = 2.56
+ *   Front door gap: localX [2.85, 4.15], localZ = +1.22
+ *   Mid   door gap: localX [-0.85, 0.45], localZ = +1.22
+ */
+export class WalkableGermanBus {
+  constructor({ destination = 'work', texturesSink = [] } = {}) {
+    this.destination = destination;
+    this._textures = texturesSink;
 
-    this._active = true;
-    this._modalOpen = false;
-    this._finishing = false;
-    this._textures = [];
-    this._materials = new Set();
-    this._colliders = [];
-    this._npcs = [];
-    this._rackLeds = [];
-    this._stations = {};
-    this._bonusUsed = false;
-    this._shadows = null;
-    this._crosshairHud = null;
+    this.group = new THREE.Group();
+    this.group.name = 'walkable-german-bus-42';
+    this.group.userData._newTree = true;
 
-    // Live 3D station visual hooks (updated by mini-games)
-    this._weberScreenMesh = null;
-    this._weberFixedMat = null;
-    this._serverAlarmLight = null;
-    this._serverAlarmMat = null;
-    this._serverHasError = false;
+    this._wheels = [];
+    this._straps = [];
+    this._seats = [];
+    this._stopLightMats = [];
 
-    this._step = 0;
-    this._score = 0;
+    this._frontDoorOpen = 0;
+    this._frontDoorTarget = 0;
+    this._midDoorOpen = 0;
+    this._midDoorTarget = 0;
+    this._blinkAccum = 0;
+    this._scanned = false;
+    this._stopRequested = false;
 
-    this._playerPos = new THREE.Vector3(0, 0, 4.92);
-    this._yaw = 0;
-    this._pitch = -0.04;
-    this._walkBob = 0;
-    this._lastStepPhase = 0;
+    this._inspector = null;
+    this._inspectorPhase = 0;
 
-    this._slideDoorL = null;
-    this._slideDoorR = null;
-    this._doorOpen = 0.85;
-    this._beaconGroup = null;
-    this._beaconRingMat = null;
-    this._beaconBeamMat = null;
-
-    this._hands = null;
-    this._handsPivot = null;
-    this._handsRoot = null;
-
-    this._joyPointerId = null;
-    this._lookPointerId = null;
-    this._joyOrigin = { x: 0, y: 0 };
-    this._joyVec = { x: 0, y: 0 };
-    this._lastLook = { x: 0, y: 0 };
-    this._keys = {};
-    this._currentInteract = null;
-
-    this._audioCtx = null;
-    this._clock = new THREE.Clock();
-    this._rafId = null;
-    this._lastClockText = '';
-    this._exitWarnCooldown = 0;
-
-    this._assignTaskStations();
-    this._mount();
+    this._buildMaterials();
+    this._buildShell();
+    this._buildDoors();
+    this._buildDriverAndScanner();
+    this._buildInteriorSeatsAndPoles();
+    this._buildCeilingDisplay();
+    this._buildWheelsAndLights();
+    this._buildInspector();
   }
 
-  _lang() {
-    const sample = String(i18n.t('creation.title') || '');
-    if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
-    const raw = String(
-      i18n.lang ||
-      i18n.currentLang ||
-      document.documentElement.lang ||
-      gameState.state.settings?.language ||
-      'ar'
-    ).toLowerCase();
-    if (raw.startsWith('ar') || document.documentElement.dir === 'rtl') return 'ar';
-    if (raw.startsWith('de')) return 'de';
-    return 'en';
-  }
-
-  _tr(ar, de, en) {
-    const l = this._lang();
-    return l === 'de' ? de : l === 'en' ? en : ar;
-  }
-
-  _skyHex() {
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    if (h >= 6 && h < 10) return '#bddaf5';
-    if (h >= 10 && h < 17) return '#9cc9f5';
-    if (h >= 17 && h < 20.2) return '#eab080';
-    return '#131d36';
-  }
-
-  _assignTaskStations() {
-    const pool = this.destination === 'work'
-      ? ['weber', 'server', 'azubi', 'manager']
-      : ['netLab', 'studentDesk', 'teacher'];
-    const used = new Set();
-    const count = Math.max(3, this.tasks.length || 3);
-
-    this._taskQueue = [];
-    for (let idx = 0; idx < count; idx++) {
-      const task = this.tasks[idx] || {};
-      let st = task.station && pool.includes(task.station) ? task.station : pool[idx % pool.length];
-      if (used.has(st)) {
-        st = pool.find((p) => !used.has(p)) || st;
+  _buildMaterials() {
+    const seatTex = makeTex(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(0, 0, w, h);
+      const cols = ['#38bdf8', '#facc15', '#ef4444', '#60a5fa'];
+      for (let i = 0; i < 48; i++) {
+        ctx.fillStyle = cols[i % cols.length];
+        ctx.globalAlpha = 0.55;
+        ctx.fillRect((i * 29) % w, (i * 47) % h, 9, 4);
+        ctx.fillRect((i * 29 + 14) % w, (i * 47 + 8) % h, 4, 9);
       }
-      used.add(st);
-      this._taskQueue.push({ task, stationId: st });
-    }
+      ctx.globalAlpha = 1;
+    }, this._textures, 2, 2);
 
-    this._serverHasError =
-      this.destination === 'work' &&
-      this._taskQueue.some((t) => t.stationId === 'server');
-  }
-
-  _ensureAudio() {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      return this._audioCtx;
-    } catch {
-      return null;
-    }
-  }
-
-  _sfx(type) {
-    try {
-      const ctx = this._ensureAudio();
-      if (!ctx) return;
-      const now = ctx.currentTime;
-      const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = wave;
-        osc.frequency.setValueAtTime(freq, now + delay);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.015);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(now + delay);
-        osc.stop(now + delay + dur + 0.02);
-      };
-
-      if (type === 'step') {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(118, now);
-        osc.frequency.exponentialRampToValueAtTime(70, now + 0.06);
-        g.gain.setValueAtTime(0.03, now);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.09);
-      } else if (type === 'ok') {
-        tone(523.25, 0.11, 0.09, 'triangle', 0);
-        tone(659.25, 0.11, 0.09, 'triangle', 0.08);
-        tone(783.99, 0.2, 0.1, 'triangle', 0.16);
-      } else if (type === 'wrong') {
-        tone(220, 0.14, 0.09, 'sawtooth', 0);
-        tone(175, 0.2, 0.08, 'sawtooth', 0.11);
-      } else if (type === 'coffee') {
-        tone(620, 0.08, 0.06, 'sine', 0);
-        tone(840, 0.14, 0.07, 'sine', 0.09);
-      } else if (type === 'done') {
-        tone(523.25, 0.13, 0.1, 'triangle', 0);
-        tone(659.25, 0.13, 0.1, 'triangle', 0.1);
-        tone(783.99, 0.13, 0.1, 'triangle', 0.2);
-        tone(1046.5, 0.28, 0.11, 'triangle', 0.3);
-      } else if (type === 'door') {
-        const len = Math.floor(ctx.sampleRate * 0.32);
-        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const data = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        const filt = ctx.createBiquadFilter();
-        filt.type = 'bandpass';
-        filt.frequency.value = 1700;
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.05, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
-        src.connect(filt).connect(g).connect(ctx.destination);
-        src.start(now);
+    const floorTex = makeTex(128, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 260; i++) {
+        ctx.fillStyle = i % 3 === 0 ? '#64748b' : '#1e293b';
+        ctx.fillRect((i * 37) % w, (i * 53) % h, 3, 3);
       }
-    } catch {
-      // Ignore audio errors
-    }
+    }, this._textures, 12, 3);
+
+    this._m = {
+      yellow: new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.36, metalness: 0.16 }),
+      white: new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.48, metalness: 0.08 }),
+      interiorWall: new THREE.MeshStandardMaterial({ color: '#dce3ec', roughness: 0.65 }),
+      dark: new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5, metalness: 0.25 }),
+      metal: new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.55 }),
+      pole: new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.32, metalness: 0.25 }),
+      floor: new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.86 }),
+      seat: new THREE.MeshStandardMaterial({ map: seatTex, roughness: 0.82 }),
+      glass: new THREE.MeshStandardMaterial({
+        color: '#bae6fd',
+        transparent: true,
+        opacity: 0.16,
+        roughness: 0.08,
+        metalness: 0.28,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      }),
+      ledStrip: new THREE.MeshStandardMaterial({
+        color: '#fffbeb',
+        emissive: '#fef3c7',
+        emissiveIntensity: 1.35
+      }),
+      headLight: new THREE.MeshStandardMaterial({
+        color: '#fffbeb',
+        emissive: '#fef9c3',
+        emissiveIntensity: 1.4
+      }),
+      tailLight: new THREE.MeshStandardMaterial({
+        color: '#ef4444',
+        emissive: '#dc2626',
+        emissiveIntensity: 1.0
+      }),
+      blink: new THREE.MeshStandardMaterial({
+        color: '#fb923c',
+        emissive: '#f97316',
+        emissiveIntensity: 0.12
+      })
+    };
   }
 
-  _trackTex(t) {
-    if (t) this._textures.push(t);
-    return t;
-  }
-
-  _mat(opts) {
-    const m = new THREE.MeshStandardMaterial(opts);
-    this._materials.add(m);
-    return m;
-  }
-
-  _basicMat(opts) {
-    const m = new THREE.MeshBasicMaterial(opts);
-    this._materials.add(m);
-    return m;
-  }
-
-  _canvasTex(w, h, draw, repX = 1, repY = 1) {
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    draw(c.getContext('2d'), w, h);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    if (repX > 1 || repY > 1) {
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(repX, repY);
-    }
-    const maxAniso = this._renderer?.capabilities?.getMaxAnisotropy?.() || 1;
-    t.anisotropy = Math.min(4, maxAniso);
-    return this._trackTex(t);
-  }
-
-  _addBoxCollider(minX, maxX, minZ, maxZ) {
-    this._colliders.push({ minX, maxX, minZ, maxZ });
-  }
-
-  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._world, shadow = false) {
-    const m = new THREE.Mesh(geo, mat);
+  _box(w, h, d, mat, x, y, z, parent = this.group) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
     m.position.set(x, y, z);
-    m.rotation.set(rx, ry, 0);
-    if (shadow) {
-      m.castShadow = true;
-      m.receiveShadow = true;
-    }
     parent.add(m);
     return m;
   }
 
-  _injectStyles() {
-    document.getElementById('wi-interior-styles')?.remove();
-    const s = document.createElement('style');
-    s.id = 'wi-interior-styles';
-    s.textContent = `
-      .wi-root {
-        position: fixed; inset: 0; z-index: 9550;
-        background: #0f172a; overflow: hidden;
-        pointer-events: auto !important;
-        user-select: none; -webkit-user-select: none;
-        touch-action: none;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-        color: #f8fafc;
-      }
-      .wi-root * { box-sizing: border-box; }
-      .wi-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
-      .wi-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
+  _buildShell() {
+    const M = this._m;
 
-      .wi-hud-top {
-        position: absolute;
-        top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px; right: 12px; z-index: 5;
-        display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
-        pointer-events: none;
-      }
-      .wi-chip {
-        background: rgba(15, 23, 42, 0.86);
-        border: 1px solid rgba(148, 163, 184, 0.34);
-        backdrop-filter: blur(10px);
-        padding: 7px 12px; border-radius: 12px;
-        font-size: 0.77rem; font-weight: 700;
-        display: flex; align-items: center; gap: 7px;
-        pointer-events: auto;
-      }
-      .wi-objective {
-        background: rgba(15, 23, 42, 0.88);
-        border: 1px solid rgba(56, 189, 248, 0.45);
-        backdrop-filter: blur(10px);
-        padding: 7px 14px; border-radius: 999px;
-        font-size: 0.79rem; font-weight: 700; color: #e0f2fe;
-        text-align: center; max-width: 58%;
-      }
-      .wi-objective.done {
-        border-color: rgba(74, 222, 128, 0.65);
-        color: #dcfce7;
-      }
+    // Low-floor chassis deck (top surface y = 0.34)
+    this._box(10.4, 0.26, 2.48, M.floor, 0, 0.21, 0);
+    // Exterior dark skirt trim
+    this._box(10.44, 0.22, 0.05, M.dark, 0, 0.24, -1.24);
+    this._box(4.32, 0.22, 0.05, M.dark, -3.02, 0.24, 1.24);
+    this._box(2.42, 0.22, 0.05, M.dark, 1.65, 0.24, 1.24);
+    this._box(1.04, 0.22, 0.05, M.dark, 4.68, 0.24, 1.24);
+    // Yellow glowing boarding step strips at both doors
+    const stepMat = new THREE.MeshStandardMaterial({ color: '#fde047', emissive: '#facc15', emissiveIntensity: 0.45 });
+    this._box(1.3, 0.04, 0.14, stepMat, 3.5, 0.33, 1.19);
+    this._box(1.3, 0.04, 0.14, stepMat, -0.2, 0.33, 1.19);
 
-      .wi-toast {
-        position: absolute; top: calc(58px + env(safe-area-inset-top, 0px));
-        left: 50%; transform: translateX(-50%);
-        z-index: 16;
-        background: rgba(15, 23, 42, 0.94);
-        border: 1px solid rgba(56, 189, 248, 0.55);
-        color: #f8fafc; padding: 8px 16px; border-radius: 999px;
-        font-size: 0.81rem; font-weight: 700;
-        opacity: 0; transition: opacity 0.24s ease;
-        pointer-events: none; white-space: nowrap;
-        max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
-      }
-      .wi-toast.show { opacity: 1; }
+    // Roof assembly (interior ceiling y = 2.56, exterior top y = 2.82)
+    this._box(10.35, 0.12, 2.48, M.interiorWall, 0, 2.62, 0);
+    const roofCap = new THREE.Mesh(new RoundedBoxGeometry(10.2, 0.2, 2.44, 2, 0.08), M.white);
+    roofCap.position.set(-0.08, 2.78, 0);
+    this.group.add(roofCap);
+    // Roof AC pod
+    const acPod = new THREE.Mesh(new RoundedBoxGeometry(2.6, 0.24, 1.5, 2, 0.08), M.white);
+    acPod.position.set(-0.8, 2.96, 0);
+    this.group.add(acPod);
 
-      .wi-joy-zone {
-        position: absolute; left: 18px;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        width: 118px; height: 118px; border-radius: 50%;
-        background: rgba(15, 23, 42, 0.45);
-        border: 2px solid rgba(255, 255, 255, 0.26);
-        z-index: 6; display: flex; align-items: center; justify-content: center;
-        pointer-events: auto !important; touch-action: none;
-      }
-      .wi-joy-knob {
-        width: 48px; height: 48px; border-radius: 50%;
-        background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
-        border: 2px solid rgba(255, 255, 255, 0.72);
-        box-shadow: 0 4px 14px rgba(2, 132, 199, 0.45);
-        pointer-events: none; transform: translate(0, 0);
-      }
-
-      .wi-action-wrap {
-        position: absolute; right: 18px;
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
-        z-index: 7; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-        pointer-events: none;
-      }
-      .wi-interact-btn {
-        display: none;
-        background: linear-gradient(135deg, #38bdf8, #0284c7);
-        color: #020617;
-        border: 2px solid rgba(255, 255, 255, 0.75);
-        padding: 12px 18px; border-radius: 14px;
-        font-size: 0.87rem; font-weight: 800;
-        box-shadow: 0 8px 24px rgba(14, 165, 233, 0.45);
-        cursor: pointer; pointer-events: auto !important;
-        animation: wiPulse 1.4s infinite;
-      }
-      .wi-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
-      .wi-interact-btn.success {
-        background: linear-gradient(135deg, #22c55e, #15803d);
-        color: #022c22;
-        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.5);
-      }
-      @keyframes wiPulse {
-        0%, 100% { transform: scale(1); }
-        50% { transform: scale(1.04); }
-      }
-
-      .wi-modal {
-        position: absolute; inset: 0; z-index: 15;
-        background: rgba(2, 6, 23, 0.68);
-        backdrop-filter: blur(8px);
-        display: none; align-items: center; justify-content: center;
-        padding: 14px; pointer-events: auto !important;
-      }
-      .wi-modal.open { display: flex; }
-      .wi-card {
-        width: min(520px, 96vw);
-        max-height: 90dvh; overflow-y: auto;
-        background: linear-gradient(155deg, #0f172a 0%, #17253f 100%);
-        border: 1px solid rgba(56, 189, 248, 0.45);
-        border-radius: 20px; padding: 16px 18px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
-      }
-    `;
-    document.head.appendChild(s);
-  }
-
-  _mount() {
-    this._injectStyles();
-    const isRtl = this._lang() === 'ar';
-    const roomChip = this.destination === 'work' ? '🏢 TechNova IT' : '🏫 R204 · IT';
-
-    this.root = document.createElement('div');
-    this.root.className = 'wi-root';
-    this.root.innerHTML = `
-      <div class="wi-canvas-wrap" id="wi-canvas-wrap"></div>
-
-      <div class="wi-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="wi-chip">
-          <span>${roomChip}</span>
-          <span>·</span>
-          <span id="wi-dots">○○○</span>
-          <span>·</span>
-          <span id="wi-clock">🕒 ${timeSystem.getFormattedTime()}</span>
-        </div>
-        <div class="wi-objective" id="wi-objective"></div>
-      </div>
-
-      <div class="wi-toast" id="wi-toast"></div>
-
-      <div class="wi-joy-zone" id="wi-joy-zone">
-        <div class="wi-joy-knob" id="wi-joy-knob"></div>
-      </div>
-
-      <div class="wi-action-wrap">
-        <button type="button" class="wi-interact-btn" id="wi-interact-btn"></button>
-      </div>
-
-      <div class="wi-modal" id="wi-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="wi-card" id="wi-card"></div>
-      </div>
-    `;
-    document.body.appendChild(this.root);
-
-    this._crosshairHud = createCrosshairHUD({
-      parent: this.root,
-      zIndex: 8
+    // Interior ceiling LED strips + warm PointLights
+    [-0.62, 0.62].forEach((lz) => {
+      this._box(8.4, 0.025, 0.09, M.ledStrip, -0.2, 2.55, lz);
     });
+    const cabLight1 = new THREE.PointLight('#fff8eb', 1.15, 7.5);
+    cabLight1.position.set(1.8, 2.42, 0);
+    const cabLight2 = new THREE.PointLight('#fff8eb', 1.05, 7.5);
+    cabLight2.position.set(-2.4, 2.42, 0);
+    this.group.add(cabLight1, cabLight2);
 
-    this._init3D();
-    this._bindControls();
-    this._updateObjectiveUI();
+    // Rear wall (localX = -5.16)
+    this._box(0.08, 0.84, 2.48, M.yellow, -5.18, 0.76, 0);
+    this._box(0.04, 0.84, 2.38, M.interiorWall, -5.13, 0.76, 0);
+    this._box(0.08, 0.34, 2.48, M.yellow, -5.18, 2.4, 0);
+    this._box(0.03, 1.06, 2.24, M.glass, -5.16, 1.7, 0);
 
-    setTimeout(() => {
-      if (!this._active) return;
-      if (this.destination === 'work') {
-        this._toast(this._tr(
-          '🏢 أهلاً بك في TechNova IT — وجّه النقطة نحو المحطة المضيئة لبدء أول مهمة!',
-          '🏢 Willkommen bei TechNova IT — richte den Punkt auf die markierte Station!',
-          '🏢 Welcome to TechNova IT — aim your crosshair at the glowing station!'
-        ));
-      } else {
-        this._toast(this._tr(
-          '🏫 أهلاً بك في المدرسة المهنية — وجّه النقطة نحو المحطة المضيئة لبدء الحصة!',
-          '🏫 Willkommen in der Berufsschule — richte den Punkt auf die Station!',
-          '🏫 Welcome to Berufsschule IT — aim your crosshair at the glowing station!'
-        ));
-      }
-    }, 350);
+    // Front wall & aerodynamic nose (localX = +5.16)
+    const frontLower = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.86, 2.46, 2, 0.06), M.yellow);
+    frontLower.position.set(5.16, 0.76, 0);
+    this.group.add(frontLower);
+    const frontHeader = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.52, 2.44, 2, 0.08), M.yellow);
+    frontHeader.position.set(5.12, 2.58, 0);
+    this.group.add(frontHeader);
+    // Clear panoramic front windshield
+    this._box(0.04, 1.24, 2.26, M.glass, 5.16, 1.74, 0);
 
-    this._clock.start();
-    this._loop();
-  }
-
-  _toast(msg) {
-    const el = this.root?.querySelector('#wi-toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
-  }
-
-  _setHandsVisible(v) {
-    if (this._handsPivot) this._handsPivot.visible = v;
-    else if (this._handsRoot) this._handsRoot.visible = v;
-  }
-
-  _init3D() {
-    const wrap = this.root.querySelector('#wi-canvas-wrap');
-    const w = Math.max(window.innerWidth, 320);
-    const h = Math.max(window.innerHeight, 240);
-
-    const skyHex = this._skyHex();
-    this._scene = new THREE.Scene();
-    this._scene.background = new THREE.Color(skyHex);
-    this._scene.fog = new THREE.Fog('#d5dde8', 24, 52);
-
-    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 55);
-    this._camera.rotation.order = 'YXZ';
-    this._scene.add(this._camera);
-
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-    this._renderer.setSize(w, h);
-    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.06;
-    this._renderer.shadowMap.enabled = true;
-    this._renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    wrap.appendChild(this._renderer.domElement);
-
-    const camBefore = new Set(this._camera.children);
-    const sceneBefore = new Set(this._scene.children);
-    this._hands = new FPSHandsModule(this._camera, this._scene);
-    this._handsRoot =
-      this._camera.children.find((c) => !camBefore.has(c)) ||
-      this._scene.children.find((c) => !sceneBefore.has(c)) ||
-      null;
-    if (this._handsRoot && this._handsRoot.parent === this._camera) {
-      const pivot = new THREE.Group();
-      pivot.position.set(0, -0.09, 0.08);
-      this._camera.remove(this._handsRoot);
-      pivot.add(this._handsRoot);
-      this._camera.add(pivot);
-      this._handsPivot = pivot;
-    }
-
-    // Crisp 2-light architectural setup: cool fluorescent R204 classroom vs warm-balanced IT office
-    const isSchool = this.destination === 'school';
-    const hemi = new THREE.HemisphereLight(
-      isSchool ? '#e4f0ff' : '#eff5ff',
-      isSchool ? '#525c6b' : '#6c5f4e',
-      isSchool ? 0.74 : 0.68
+    // Front exterior LED destination display
+    const destLabel = this.destination === 'work' ? 'TECHNOVA IT' : 'BERUFSSCHULE';
+    const frontLedTex = makeTex(512, 96, (ctx, w, h) => {
+      ctx.fillStyle = '#090d16';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = 'bold 44px monospace';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('42', 18, 48);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = 'bold 34px sans-serif';
+      ctx.fillText(destLabel, 96, 50);
+    }, this._textures);
+    const ledFront = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.92, 0.36),
+      new THREE.MeshBasicMaterial({ map: frontLedTex })
     );
-    const sun = new THREE.DirectionalLight(isSchool ? '#f3f8ff' : '#fff5e2', isSchool ? 1.08 : 1.12);
-    sun.position.set(-5.2, 6.8, 2.2);
-    sun.castShadow = true;
-    sun.shadow.mapSize.set(1024, 1024);
-    sun.shadow.camera.near = 1;
-    sun.shadow.camera.far = 20;
-    sun.shadow.camera.left = -8.5;
-    sun.shadow.camera.right = 8.5;
-    sun.shadow.camera.top = 8.5;
-    sun.shadow.camera.bottom = -8.5;
-    sun.shadow.bias = -0.0008;
-    sun.shadow.normalBias = 0.02;
-    this._scene.add(hemi, sun);
+    ledFront.rotation.y = Math.PI / 2;
+    ledFront.position.set(5.25, 2.6, 0);
+    this.group.add(ledFront);
 
-    this._world = new THREE.Group();
-    this._scene.add(this._world);
-    this._shadows = createContactShadowHelper(this._world);
+    // Side exterior LED number above middle section
+    const sideLed = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.25, 0.24),
+      new THREE.MeshBasicMaterial({ map: frontLedTex })
+    );
+    sideLed.position.set(1.65, 2.44, 1.26);
+    this.group.add(sideLed);
 
-    this._buildRoomShell();
-    if (this.destination === 'work') {
-      this._buildTechNovaOffice();
-    } else {
-      this._buildBerufsschule();
-    }
-    this._buildGuidanceBeacon();
-  }
-
-  /* ---------------- Architectural Textures ---------------- */
-
-  _makeCeilingTileTex() {
-    return this._canvasTex(256, 256, (g, w, h) => {
-      g.fillStyle = '#dde4ec';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#aeb9c7';
-      g.lineWidth = 4;
-      g.strokeRect(2, 2, w - 4, h - 4);
-      g.lineWidth = 2;
-      g.beginPath();
-      g.moveTo(w / 2, 0); g.lineTo(w / 2, h);
-      g.moveTo(0, h / 2); g.lineTo(w, h / 2);
-      g.stroke();
-      g.fillStyle = 'rgba(100, 116, 139, 0.14)';
-      for (let i = 0; i < 140; i++) {
-        g.fillRect((i * 37) % w, (i * 71) % h, 2, 2);
-      }
-    }, 6, 6);
-  }
-
-  _makeWindowViewTex() {
-    return this._canvasTex(384, 256, (g, w, h) => {
-      const sky = g.createLinearGradient(0, 0, 0, h * 0.7);
-      sky.addColorStop(0, '#60a5fa');
-      sky.addColorStop(1, '#dbeafe');
-      g.fillStyle = sky;
-      g.fillRect(0, 0, w, h);
-
-      g.fillStyle = 'rgba(255,255,255,0.72)';
-      g.beginPath();
-      g.ellipse(85, 58, 48, 18, 0, 0, Math.PI * 2);
-      g.ellipse(275, 44, 62, 20, 0, 0, Math.PI * 2);
-      g.fill();
-
-      const bCols = ['#cbbba4', '#bcc8d4', '#d8be9a', '#adb9c6'];
-      for (let i = 0; i < 4; i++) {
-        const bx = i * 96 + 4;
-        const bh = 95 + (i % 2) * 28;
-        g.fillStyle = bCols[i];
-        g.fillRect(bx, h - bh, 88, bh);
-        g.fillStyle = '#9a3412';
-        g.fillRect(bx - 2, h - bh - 12, 92, 14);
-        g.fillStyle = '#334155';
-        for (let r = 0; r < 2; r++) {
-          for (let c = 0; c < 3; c++) {
-            g.fillRect(bx + 12 + c * 25, h - bh + 18 + r * 30, 14, 18);
-          }
-        }
-      }
-
-      g.fillStyle = '#2b6639';
-      for (let tx = 20; tx < w; tx += 74) {
-        g.beginPath();
-        g.arc(tx, h - 14, 34, 0, Math.PI * 2);
-        g.fill();
-      }
-
-      g.fillStyle = 'rgba(226, 232, 240, 0.9)';
-      for (let sy = 4; sy < 46; sy += 8) {
-        g.fillRect(0, sy, w, 5);
-      }
-    });
-  }
-
-  _makeSignTex(title, sub, bg, fg, border = '#38bdf8', w = 512, h = 128) {
-    return this._canvasTex(w, h, (g) => {
-      g.fillStyle = bg;
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = border;
-      g.lineWidth = 6;
-      g.strokeRect(4, 4, w - 8, h - 8);
-      g.fillStyle = fg;
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.font = `bold ${sub ? 38 : 46}px sans-serif`;
-      g.fillText(title, w / 2, sub ? h * 0.4 : h * 0.52);
-      if (sub) {
-        g.fillStyle = '#cbd5e1';
-        g.font = 'bold 22px sans-serif';
-        g.fillText(sub, w / 2, h * 0.74);
-      }
-    });
-  }
-
-  _makeScreenTex(mode) {
-    return this._canvasTex(256, 160, (g, w, h) => {
-      if (mode === 'error') {
-        g.fillStyle = '#181426';
-        g.fillRect(0, 0, w, h);
-        g.fillStyle = '#dc2626';
-        g.fillRect(16, 18, w - 32, 36);
-        g.fillStyle = '#ffffff';
-        g.font = 'bold 16px sans-serif';
-        g.textAlign = 'center';
-        g.fillText('⚠ KEIN NETZWERK', w / 2, 42);
-        g.fillStyle = '#fca5a5';
-        g.font = '13px monospace';
-        g.fillText('ERR_DNS_PROBE_FAILED', w / 2, 86);
-        g.fillStyle = '#334155';
-        g.fillRect(38, 110, w - 76, 26);
-        g.fillStyle = '#e2e8f0';
-        g.font = 'bold 12px sans-serif';
-        g.fillText('IT-Support gerufen...', w / 2, 127);
-        return;
-      }
-      if (mode === 'fixed') {
-        g.fillStyle = '#06281c';
-        g.fillRect(0, 0, w, h);
-        g.fillStyle = '#16a34a';
-        g.fillRect(16, 18, w - 32, 36);
-        g.fillStyle = '#ffffff';
-        g.font = 'bold 15px sans-serif';
-        g.textAlign = 'center';
-        g.fillText('✓ NETZWERK VERBUNDEN', w / 2, 41);
-        g.fillStyle = '#86efac';
-        g.font = 'bold 13px monospace';
-        g.fillText('LAN 1 Gbps · DNS 1.1.1.1', w / 2, 86);
-        g.fillStyle = '#4ade80';
-        g.font = '12px monospace';
-        g.fillText('Ping: 11 ms — OK', w / 2, 118);
-        return;
-      }
-      g.fillStyle = '#0b1220';
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = '#172554';
-      g.fillRect(0, 0, w, 16);
-      ['#ef4444', '#facc15', '#22c55e'].forEach((c, i) => {
-        g.fillStyle = c;
-        g.beginPath();
-        g.arc(10 + i * 11, 8, 3.2, 0, Math.PI * 2);
-        g.fill();
-      });
-      if (mode === 'terminal') {
-        g.fillStyle = '#4ade80';
-        g.font = 'bold 12px monospace';
-        g.fillText('$ systemctl status api', 12, 38);
-        g.fillStyle = '#93c5fd';
-        g.fillText('● active (running)', 12, 58);
-        g.fillText('branch: v2.4.0-stable', 12, 78);
-        g.fillStyle = '#fbbf24';
-        g.fillText('$ git status', 12, 104);
-        g.fillStyle = '#e2e8f0';
-        g.fillText('working tree clean', 12, 124);
-        g.fillStyle = '#4ade80';
-        g.fillText('✓ HTTPS TLS 1.3 :443', 12, 145);
-      } else {
-        const cols = ['#60a5fa', '#a78bfa', '#34d399', '#fbbf24', '#f472b6'];
-        for (let i = 0; i < 9; i++) {
-          g.fillStyle = cols[i % cols.length];
-          g.fillRect(14 + (i % 3) * 14, 30 + i * 13, 60 + ((i * 29) % 110), 6);
-        }
-      }
-    });
-  }
-
-  _makeRackFrontTex(accent = '#38bdf8', alertRed = false) {
-    return this._canvasTex(128, 384, (g, w, h) => {
-      g.fillStyle = '#0b101b';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#475569';
-      g.lineWidth = 4;
-      g.strokeRect(2, 2, w - 4, h - 4);
-      for (let u = 0; u < 14; u++) {
-        const y = 12 + u * 26;
-        g.fillStyle = u % 3 === 0 ? '#1e293b' : '#111827';
-        g.fillRect(8, y, w - 16, 20);
-        g.fillStyle = '#020617';
-        for (let vx = 16; vx < 82; vx += 8) g.fillRect(vx, y + 6, 4, 8);
-        g.fillStyle = alertRed && u < 5 ? '#ef4444' : u % 4 === 1 ? '#facc15' : '#22c55e';
-        g.beginPath();
-        g.arc(98, y + 10, 3.2, 0, Math.PI * 2);
-        g.fill();
-        g.fillStyle = alertRed && u < 5 ? '#f87171' : u % 2 === 0 ? accent : '#4ade80';
-        g.beginPath();
-        g.arc(110, y + 10, 3.2, 0, Math.PI * 2);
-        g.fill();
-      }
-    });
-  }
-
-  /* ---------------- Refined Realistic NPCs ---------------- */
-
-  _buildNPC({
-    name,
-    x,
-    z,
-    ry = 0,
-    shirtCol = '#1e3a8a',
-    hairCol = '#3b2416',
-    skinCol = '#ebc3a1',
-    seated = false,
-    glasses = false
-  }) {
-    const lower = String(name || '').toLowerCase();
-    const hairStyle =
-      lower.includes('mia') ? 2 :
-      lower.includes('weber') ? 2 :
-      lower.includes('becker') || lower.includes('schneider') ? 1 :
-      lower.includes('youssef') ? 3 :
-      0;
-    const hashIdx = lower.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
-
-    const npc = buildStylizedNPC({
-      idx: hashIdx,
-      shirtCol,
-      hairCol,
-      skinCol,
-      seated,
-      glasses,
-      hairStyle,
-      hasLaptopBag: !seated && (lower.includes('becker') || lower.includes('schneider')),
-      includeShadow: true
-    });
-
-    const g = npc.group;
-    g.position.set(x, 0, z);
-    g.rotation.y = ry;
-    const yOff = seated ? -0.34 : 0;
-
-    const tagTex = this._canvasTex(256, 64, (ctx, w, h) => {
-      ctx.clearRect(0, 0, w, h);
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
-      ctx.beginPath();
-      ctx.roundRect(12, 10, w - 24, h - 20, 22);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-      ctx.lineWidth = 3;
-      ctx.stroke();
+    // EU License Plate
+    const plateTex = makeTex(160, 40, (ctx, w, h) => {
       ctx.fillStyle = '#f8fafc';
-      ctx.font = 'bold 24px sans-serif';
+      ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(0, 0, 22, h);
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('D', 11, 31);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 21px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(name, w / 2, h / 2 + 1);
-    });
-    const tagMat = new THREE.SpriteMaterial({ map: tagTex, transparent: true });
-    this._materials.add(tagMat);
-    const sprite = new THREE.Sprite(tagMat);
-    sprite.scale.set(0.68, 0.17, 1);
-    sprite.position.set(0, 1.84 + yOff, 0);
-    g.add(sprite);
+      ctx.fillText('B · VG 420', 90, h / 2 + 1);
+    }, this._textures);
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.14), new THREE.MeshBasicMaterial({ map: plateTex }));
+    plate.rotation.y = Math.PI / 2;
+    plate.position.set(5.26, 0.56, 0);
+    this.group.add(plate);
 
-    this._world.add(g);
-    this._npcs.push({
-      group: g,
-      torso: npc.torso,
-      headPivot: npc.headPivot,
-      baseY: npc.baseY,
-      phase: (hashIdx % 13) * 0.48
+    // LEFT WALL (road side, localZ = -1.22): lower yellow exterior + light interior + upper beam + pillars + glass
+    this._box(10.36, 0.82, 0.06, M.yellow, 0, 0.75, -1.23);
+    this._box(10.28, 0.8, 0.04, M.interiorWall, 0, 0.75, -1.18);
+    this._box(10.36, 0.12, 0.07, M.white, 0, 1.08, -1.24);
+    this._box(10.36, 0.34, 0.08, M.yellow, 0, 2.42, -1.22);
+    this._box(10.2, 1.12, 0.025, M.glass, 0, 1.71, -1.21);
+    [-5.12, -3.4, -1.7, 0.0, 1.7, 3.4, 5.1].forEach((px) => {
+      this._box(0.11, 1.16, 0.09, M.dark, px, 1.71, -1.22);
     });
+
+    // RIGHT WALL (sidewalk/door side, localZ = +1.22): split cleanly around Front & Mid doors!
+    this._box(10.36, 0.34, 0.08, M.yellow, 0, 2.42, 1.22);
+    const addRightWallSeg = (x0, x1) => {
+      const len = x1 - x0;
+      const cx = (x0 + x1) / 2;
+      this._box(len, 0.82, 0.06, M.yellow, cx, 0.75, 1.23);
+      this._box(len - 0.04, 0.8, 0.04, M.interiorWall, cx, 0.75, 1.18);
+      this._box(len, 0.12, 0.07, M.white, cx, 1.08, 1.24);
+      this._box(len - 0.08, 1.12, 0.025, M.glass, cx, 1.71, 1.21);
+    };
+    addRightWallSeg(-5.18, -0.85); // Rear wall section
+    addRightWallSeg(0.45, 2.85);   // Middle wall section
+    addRightWallSeg(4.15, 5.18);   // Front corner section
+
+    // Right wall pillars framing doors and windows
+    [-5.12, -3.0, -0.85, 0.45, 1.65, 2.85, 4.15, 5.1].forEach((px) => {
+      this._box(0.11, 1.94, 0.09, M.dark, px, 1.32, 1.22);
+    });
+
+    // Exterior side mirrors
+    [-1.4, 1.4].forEach((mz) => {
+      this._box(0.1, 0.06, 0.24, M.dark, 4.85, 2.15, mz * 0.92);
+      const mir = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.5, 0.1, 2, 0.03), M.dark);
+      mir.position.set(4.85, 2.06, mz);
+      this.group.add(mir);
+    });
+  }
+
+  _makeDoorLeaf(width) {
+    const g = new THREE.Group();
+    const M = this._m;
+    // Frame + glass + yellow bottom kickplate
+    this._box(width, 0.32, 0.05, M.yellow, 0, -0.78, 0, g);
+    this._box(width, 0.06, 0.05, M.dark, 0, 0.92, 0, g);
+    this._box(0.06, 1.9, 0.05, M.dark, -width / 2 + 0.03, 0, 0, g);
+    this._box(0.06, 1.9, 0.05, M.dark, width / 2 - 0.03, 0, 0, g);
+    this._box(width - 0.12, 1.48, 0.025, M.glass, 0, 0.12, 0, g);
     return g;
   }
 
-  /* ---------------- Rich-Contrast Architectural Shell ---------------- */
+  _buildDoors() {
+    // Front door gap: [2.85, 4.15] -> center 3.50
+    this._fDoorL = this._makeDoorLeaf(0.64);
+    this._fDoorL.position.set(3.18, 1.3, 1.24);
+    this._fDoorR = this._makeDoorLeaf(0.64);
+    this._fDoorR.position.set(3.82, 1.3, 1.24);
 
-  _buildRoomShell() {
-    const isWork = this.destination === 'work';
-    const W = ROOM_HALF_W * 2;
-    const D = ROOM_MAX_Z - ROOM_MIN_Z;
-    const zC = (ROOM_MIN_Z + ROOM_MAX_Z) / 2;
+    // Middle door gap: [-0.85, 0.45] -> center -0.20
+    this._mDoorL = this._makeDoorLeaf(0.64);
+    this._mDoorL.position.set(-0.52, 1.3, 1.24);
+    this._mDoorR = this._makeDoorLeaf(0.64);
+    this._mDoorR.position.set(0.12, 1.3, 1.24);
 
-    const wallTex = this._trackTex(createPlasterTexture(isWork ? '#d5dde6' : '#ddd7ca', 4, 2));
-    const ceilTex = this._makeCeilingTileTex();
-    const floorTex = isWork
-      ? this._trackTex(createWoodTexture('#b0895c', '#88633c', 6, 6))
-      : this._canvasTex(256, 256, (g, w, h) => {
-          g.fillStyle = '#626c7a';
-          g.fillRect(0, 0, w, h);
-          const drawTile = (tx, ty, tw, th, base) => {
-            g.fillStyle = base;
-            g.fillRect(tx, ty, tw, th);
-            for (let i = 0; i < 80; i++) {
-              g.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.12)';
-              g.fillRect(tx + ((i * 41) % tw), ty + ((i * 67) % th), 2, 2);
-            }
-          };
-          drawTile(3, 3, 122, 122, '#828c99');
-          drawTile(131, 131, 122, 122, '#7d8794');
-          drawTile(131, 3, 122, 122, '#87919e');
-          drawTile(3, 131, 122, 122, '#798390');
-        }, 10, 10);
+    this.group.add(this._fDoorL, this._fDoorR, this._mDoorL, this._mDoorR);
+  }
 
-    const mWall = this._mat({ map: wallTex, roughness: 0.88 });
-    const mAccentWall = this._mat({ color: isWork ? '#bccadd' : '#cac2b2', roughness: 0.9 });
-    const mFloor = this._mat({ map: floorTex, roughness: isWork ? 0.56 : 0.44 });
-    const mCeil = this._mat({
-      map: ceilTex,
-      color: '#edf2f7',
-      emissive: '#cbd5e1',
-      emissiveIntensity: 0.14,
-      roughness: 0.92
-    });
-    const mAlu = this._mat({ color: '#8a98a8', roughness: 0.3, metalness: 0.68 });
-    const mDark = this._mat({ color: '#273240', roughness: 0.46, metalness: 0.35 });
-    const mLed = this._mat({ color: '#ffffff', emissive: '#f8fafc', emissiveIntensity: 1.38 });
-    const mDoorGlass = this._mat({ color: '#93c5fd', transparent: true, opacity: 0.28, roughness: 0.08, metalness: 0.25 });
+  _buildDriverAndScanner() {
+    const M = this._m;
 
-    const floorMesh = this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
-    floorMesh.receiveShadow = true;
-    this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
-
-    [-3.6, 0, 3.6].forEach((lx) => {
-      [-4.8, -1.0, 2.8].forEach((lz) => {
-        this._put(new THREE.BoxGeometry(1.58, 0.045, 0.5), mDark, lx, ROOM_H - 0.02, lz);
-        this._put(new THREE.PlaneGeometry(1.46, 0.38), mLed, lx, ROOM_H - 0.045, lz, 0, Math.PI / 2);
-      });
-    });
-
-    const backW = this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mAccentWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
-    const rightW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
-    const leftW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
-    backW.receiveShadow = rightW.receiveShadow = leftW.receiveShadow = true;
-
-    this._put(new THREE.BoxGeometry(W, 0.12, 0.04), mDark, 0, 0.06, ROOM_MIN_Z + 0.02);
-    this._put(new THREE.BoxGeometry(0.04, 0.12, D), mDark, ROOM_HALF_W - 0.02, 0.06, zC);
-    this._put(new THREE.BoxGeometry(0.04, 0.12, D), mDark, -ROOM_HALF_W + 0.02, 0.06, zC);
-
-    this._put(new THREE.BoxGeometry(4.9, ROOM_H, 0.16), mWall, -4.05, ROOM_H / 2, ROOM_MAX_Z);
-    this._put(new THREE.BoxGeometry(4.9, ROOM_H, 0.16), mWall, 4.05, ROOM_H / 2, ROOM_MAX_Z);
-    this._put(new THREE.BoxGeometry(3.2, 0.58, 0.16), mWall, 0, ROOM_H - 0.29, ROOM_MAX_Z);
-
-    this._put(new THREE.BoxGeometry(0.12, 2.7, 0.22), mAlu, -1.6, 1.35, DOOR_Z);
-    this._put(new THREE.BoxGeometry(0.12, 2.7, 0.22), mAlu, 1.6, 1.35, DOOR_Z);
-    this._put(new THREE.BoxGeometry(3.32, 0.1, 0.22), mAlu, 0, 2.72, DOOR_Z);
-    this._slideDoorL = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, -0.76, 1.3, DOOR_Z);
-    this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, 0.76, 1.3, DOOR_Z);
-
-    this._put(new THREE.BoxGeometry(2.8, 0.015, 1.15), mDark, 0, 0.008, 5.18);
-    // Subtle clean Feierabend threshold strip (visible only when all tasks are done)
-    this._exitMatHighlightMat = this._basicMat({
-      color: '#4ade80',
-      transparent: true,
-      opacity: 0,
-      depthWrite: false
-    });
-    this._exitMatHighlight = this._put(
-      new THREE.PlaneGeometry(2.6, 0.14),
-      this._exitMatHighlightMat,
-      0,
-      0.017,
-      5.68,
-      0,
-      -Math.PI / 2
+    // Dashboard & steering column
+    this._box(0.68, 0.72, 1.25, M.dark, 4.78, 0.72, -0.55);
+    const dashGlow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.42, 0.16),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8' })
     );
-    this._exitMatHighlight.visible = false;
+    dashGlow.rotation.y = -Math.PI / 2;
+    dashGlow.rotation.x = -0.35;
+    dashGlow.position.set(4.43, 1.06, -0.6);
+    this.group.add(dashGlow);
 
-    // Grounded German illuminated overhead AUSGANG exit sign box above the glass door
-    const exitTex = this._canvasTex(512, 160, (g, w, h) => {
-      g.fillStyle = '#0f5132';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#ffffff';
-      g.lineWidth = 8;
-      g.strokeRect(8, 8, w - 16, h - 16);
-      // Left ISO doorway + arrow motif
-      g.fillStyle = '#f8fafc';
-      g.fillRect(36, 30, 56, 100);
-      g.fillStyle = '#15803d';
-      g.beginPath();
-      g.arc(68, 54, 10, 0, Math.PI * 2);
-      g.fill();
-      g.fillRect(60, 68, 16, 30);
-      g.beginPath();
-      g.moveTo(46, 114); g.lineTo(62, 92); g.lineTo(74, 92); g.lineTo(84, 114);
-      g.lineTo(76, 114); g.lineTo(68, 99); g.lineTo(54, 114); g.closePath();
-      g.fill();
-      // Right direction arrow
-      g.fillStyle = '#ffffff';
-      g.beginPath();
-      g.moveTo(426, 80); g.lineTo(458, 48); g.lineTo(458, 66); g.lineTo(482, 66);
-      g.lineTo(482, 94); g.lineTo(458, 94); g.lineTo(458, 112); g.closePath();
-      g.fill();
-      // Crisp German label
-      g.fillStyle = '#ffffff';
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.font = 'bold 54px sans-serif';
-      g.fillText('AUSGANG', 256, 70);
-      g.fillStyle = '#bbf7d0';
-      g.font = 'bold 21px sans-serif';
-      g.fillText('Bus 42 · Ausgang', 256, 118);
-    });
-    const exitHousingMat = this._mat({ color: '#cbd5e1', roughness: 0.34, metalness: 0.62 });
-    this._exitSignMat = this._mat({
-      map: exitTex,
-      color: '#d1fae5',
-      emissive: '#16a34a',
-      emissiveMap: exitTex,
-      emissiveIntensity: 0.52,
-      roughness: 0.25
-    });
-    const exitSignGroup = new THREE.Group();
-    exitSignGroup.position.set(0, 2.93, DOOR_Z - 0.16);
-    this._put(new THREE.BoxGeometry(1.18, 0.34, 0.11), exitHousingMat, 0, 0, 0, 0, 0, exitSignGroup);
-    this._put(new THREE.BoxGeometry(0.05, 0.2, 0.05), exitHousingMat, -0.44, 0.26, 0, 0, 0, exitSignGroup);
-    this._put(new THREE.BoxGeometry(0.05, 0.2, 0.05), exitHousingMat, 0.44, 0.26, 0, 0, 0, exitSignGroup);
-    this._put(new THREE.PlaneGeometry(1.12, 0.29), this._exitSignMat, 0, 0, -0.058, Math.PI, 0, exitSignGroup);
-    this._world.add(exitSignGroup);
-    this._feierabendActive = false;
+    // Steering wheel
+    this._steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.024, 6, 16), M.dark);
+    this._steeringWheel.position.set(4.46, 1.15, -0.6);
+    this._steeringWheel.rotation.y = Math.PI / 2;
+    this._steeringWheel.rotation.x = 0.55;
+    this.group.add(this._steeringWheel);
 
-    const outWalk = this._mat({ color: '#64748b', roughness: 0.9 });
-    this._put(new THREE.BoxGeometry(14, 0.1, 4.5), outWalk, 0, -0.05, DOOR_Z + 2.3);
-    const outLeaf = this._mat({ color: '#2b6639', roughness: 0.84 });
-    const outTrunk = this._mat({ color: '#5c4033', roughness: 0.9 });
-    [-3.1, 3.2].forEach((tx) => {
-      this._put(new THREE.CylinderGeometry(0.15, 0.19, 2.2, 8), outTrunk, tx, 1.1, DOOR_Z + 3.9);
-      this._put(new THREE.SphereGeometry(1.15, 10, 8), outLeaf, tx, 2.7, DOOR_Z + 3.9);
-    });
+    // Glass partition behind driver
+    this._box(0.04, 1.2, 0.92, M.glass, 3.62, 1.56, -0.74);
+    this._box(0.06, 0.7, 0.94, M.dark, 3.62, 0.69, -0.74);
 
-    const winViewTex = this._makeWindowViewTex();
-    const winViewMat = this._basicMat({ map: winViewTex });
-    const sillMat = this._mat({ color: '#e2e8f0', roughness: 0.48 });
-    const sunPoolMat = new THREE.MeshBasicMaterial({
-      color: '#fff7d6',
-      transparent: true,
-      opacity: 0.08,
-      depthWrite: false
-    });
-    this._materials.add(sunPoolMat);
+    // Seated Bus Driver (3D character)
+    const driver = new THREE.Group();
+    driver.position.set(4.06, 0.34, -0.6);
+    const drvShirt = new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.8 });
+    const drvSkin = new THREE.MeshStandardMaterial({ color: '#e6b89c', roughness: 0.75 });
+    // Driver seat
+    this._box(0.45, 0.45, 0.48, M.dark, -0.1, 0.25, 0, driver);
+    this._box(0.12, 0.65, 0.48, M.dark, -0.28, 0.75, 0, driver);
+    // Torso, arms, head & cap
+    this._box(0.26, 0.52, 0.4, drvShirt, -0.05, 0.75, 0, driver);
+    this._box(0.36, 0.1, 0.1, drvShirt, 0.16, 0.82, 0.2, driver);
+    this._box(0.36, 0.1, 0.1, drvShirt, 0.16, 0.82, -0.2, driver);
+    this._driverHead = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), drvSkin);
+    this._driverHead.position.set(0, 1.15, 0);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.26), M.dark);
+    cap.position.set(0.03, 1.26, 0);
+    driver.add(this._driverHead, cap);
+    this.group.add(driver);
 
-    [-1.4, 2.0].forEach((wz) => {
-      const wx = -ROOM_HALF_W + 0.04;
-      this._put(new THREE.BoxGeometry(0.1, 0.08, 2.52), mDark, wx, 2.52, wz);
-      this._put(new THREE.BoxGeometry(0.16, 0.07, 2.6), sillMat, wx + 0.04, 0.82, wz);
-      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mDark, wx, 1.67, wz - 1.24);
-      this._put(new THREE.BoxGeometry(0.1, 1.72, 0.08), mDark, wx, 1.67, wz + 1.24);
-      this._put(new THREE.BoxGeometry(0.06, 1.66, 0.055), mAlu, wx + 0.03, 1.67, wz);
-      this._put(new THREE.BoxGeometry(0.05, 0.045, 2.42), mAlu, wx + 0.03, 2.15, wz);
-      this._put(new THREE.PlaneGeometry(2.4, 1.64), winViewMat, wx + 0.015, 1.67, wz, Math.PI / 2);
-      this._put(new RoundedBoxGeometry(0.12, 0.56, 1.45, 2, 0.02), sillMat, wx + 0.08, 0.44, wz, 0, 0, this._world, true);
-      this._put(new THREE.PlaneGeometry(2.4, 2.1), sunPoolMat, -ROOM_HALF_W + 1.7, 0.008, wz, 0, -Math.PI / 2);
-    });
+    // 3D NFC Ticket Validator (Entwerter) right inside the front door!
+    const scanPole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 2.22, 8), M.pole);
+    scanPole.position.set(3.2, 1.45, 0.48);
+    this.group.add(scanPole);
 
-    const potMat = this._mat({ color: '#334155', roughness: 0.52 });
-    const soilMat = this._mat({ color: '#452c1e', roughness: 0.95 });
-    const leafA = this._mat({ color: '#16a34a', roughness: 0.68 });
-    const leafB = this._mat({ color: '#15803d', roughness: 0.72 });
-    [[-5.65, 5.1], [5.65, 5.1]].forEach(([px, pz]) => {
-      this._put(new RoundedBoxGeometry(0.56, 0.52, 0.56, 2, 0.04), potMat, px, 0.26, pz, 0, 0, this._world, true);
-      this._put(new THREE.BoxGeometry(0.46, 0.04, 0.46), soilMat, px, 0.51, pz);
-      this._put(new THREE.CylinderGeometry(0.03, 0.04, 0.58, 8), soilMat, px, 0.78, pz);
-      for (let i = 0; i < 6; i++) {
-        const a = (i * Math.PI * 2) / 6;
-        const leaf = this._put(
-          new THREE.SphereGeometry(0.16, 8, 6),
-          i % 2 ? leafA : leafB,
-          px + Math.cos(a) * 0.2,
-          0.95 + (i % 3) * 0.14,
-          pz + Math.sin(a) * 0.2,
-          0, 0, this._world, true
-        );
-        leaf.scale.set(1.5, 0.35, 1.0);
-      }
-      this._shadows.add(px, pz, 0.92, 0.92, 0.48);
-      this._addBoxCollider(px - 0.36, px + 0.36, pz - 0.36, pz + 0.36);
-    });
-  }
+    const scannerGroup = new THREE.Group();
+    scannerGroup.position.set(3.2, 1.38, 0.48);
+    const housing = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.34, 0.18, 2, 0.03), M.yellow);
+    scannerGroup.add(housing);
 
-  /* ---------------- Detailed Office / Student Workstation ---------------- */
+    this._scanCanvas = document.createElement('canvas');
+    this._scanCanvas.width = 256;
+    this._scanCanvas.height = 192;
+    this._scanCtx = this._scanCanvas.getContext('2d');
+    this._scanTex = new THREE.CanvasTexture(this._scanCanvas);
+    this._scanTex.colorSpace = THREE.SRGBColorSpace;
+    this._textures.push(this._scanTex);
 
-  _buildDesk(cx, cz, ry, screenMode, mOak, mAlu, mDark, opts = {}) {
-    const g = new THREE.Group();
-    g.position.set(cx, 0, cz);
-    g.rotation.y = ry;
-
-    const mPad = this._mat({ color: '#111827', roughness: 0.85 });
-    const mCup = this._mat({ color: '#f8fafc', roughness: 0.25 });
-    const mPaper = this._mat({ color: '#f8fafc', roughness: 0.9 });
-    const mFolder = this._mat({ color: opts.folderCol || '#2563eb', roughness: 0.68 });
-    const mChairFab = this._mat({ color: '#1e293b', roughness: 0.85 });
-
-    this._put(new RoundedBoxGeometry(2.05, 0.05, 0.88, 2, 0.015), mOak, 0, 0.74, 0, 0, 0, g, true);
-    [-0.92, 0.92].forEach((lx) => {
-      this._put(new THREE.BoxGeometry(0.055, 0.72, 0.055), mAlu, lx, 0.36, 0, 0, 0, g, true);
-      this._put(new THREE.BoxGeometry(0.07, 0.04, 0.68), mAlu, lx, 0.02, 0, 0, 0, g);
-    });
-    this._put(new THREE.BoxGeometry(1.8, 0.32, 0.025), mAlu, 0, 0.56, -0.36, 0, 0, g, true);
-
-    const sTex = this._makeScreenTex(screenMode);
-    this._put(new THREE.BoxGeometry(0.7, 0.42, 0.032), mDark, 0, 1.06, -0.22, 0, 0, g, true);
-    this._put(new THREE.BoxGeometry(0.055, 0.22, 0.035), mAlu, 0, 0.85, -0.24, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.24, 0.015, 0.16), mAlu, 0, 0.77, -0.22, 0, 0, g);
-    const screenMesh = this._put(
-      new THREE.PlaneGeometry(0.65, 0.37),
-      this._basicMat({ map: sTex }),
-      0, 1.06, -0.202, 0, 0, g
-    );
-
-    this._put(new THREE.BoxGeometry(0.78, 0.006, 0.32), mPad, 0.05, 0.768, 0.14, 0, 0, g);
-    this._put(new RoundedBoxGeometry(0.42, 0.018, 0.13, 2, 0.005), mDark, -0.05, 0.78, 0.14, 0, 0, g);
-    this._put(new RoundedBoxGeometry(0.065, 0.024, 0.1, 2, 0.012), mDark, 0.31, 0.782, 0.14, 0, 0, g);
-    this._put(new THREE.CylinderGeometry(0.04, 0.036, 0.095, 12), mCup, -0.74, 0.81, 0.12, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.22, 0.018, 0.28), mPaper, 0.72, 0.775, 0.1, 0.14, 0, g);
-    this._put(new THREE.BoxGeometry(0.24, 0.045, 0.3), mFolder, 0.72, 0.79, -0.2, -0.1, 0, g);
-
-    const ch = new THREE.Group();
-    ch.position.set(0, 0, 0.68);
-    this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.34, 10), mAlu, 0, 0.24, 0, 0, 0, ch);
-    for (let i = 0; i < 5; i++) {
-      const a = (i * Math.PI * 2) / 5;
-      this._put(new THREE.BoxGeometry(0.032, 0.024, 0.24), mAlu, Math.sin(a) * 0.12, 0.075, Math.cos(a) * 0.12, a, 0, ch);
-    }
-    this._put(new RoundedBoxGeometry(0.48, 0.075, 0.46, 2, 0.03), mChairFab, 0, 0.45, 0, 0, 0, ch, true);
-    this._put(new RoundedBoxGeometry(0.44, 0.52, 0.065, 2, 0.03), mChairFab, 0, 0.78, 0.21, 0, 0, ch, true);
-    g.add(ch);
-
-    this._world.add(g);
-    this._shadows.add(cx, cz, 2.45, 1.5, 0.5);
-    return { group: g, screenMesh };
-  }
-
-  _buildBookshelf(x, z, ry) {
-    const g = new THREE.Group();
-    g.position.set(x, 0, z);
-    g.rotation.y = ry;
-
-    const mFrame = this._mat({ color: '#334155', roughness: 0.52 });
-    const mBack = this._mat({ color: '#cbd5e1', roughness: 0.75 });
-    const binderCols = ['#1d4ed8', '#dc2626', '#15803d', '#0f172a', '#d97706', '#0284c7'];
-    const binderMats = binderCols.map((c) => this._mat({ color: c, roughness: 0.65 }));
-
-    this._put(new THREE.BoxGeometry(1.5, 1.82, 0.38), mBack, 0, 0.91, -0.02, 0, 0, g, true);
-    [-0.73, 0.73].forEach((sx) => this._put(new THREE.BoxGeometry(0.04, 1.82, 0.4), mFrame, sx, 0.91, 0, 0, 0, g, true));
-    [0.05, 0.48, 0.92, 1.36, 1.8].forEach((sy) => {
-      this._put(new THREE.BoxGeometry(1.5, 0.035, 0.4), mFrame, 0, sy, 0, 0, 0, g);
-    });
-
-    [0.5, 0.94, 1.38].forEach((sy, row) => {
-      for (let i = 0; i < 11; i++) {
-        if ((i + row) % 5 === 0) continue;
-        this._put(
-          new THREE.BoxGeometry(0.082, 0.31, 0.28),
-          binderMats[(i + row * 2) % binderMats.length],
-          -0.58 + i * 0.115,
-          sy + 0.17,
-          0.02,
-          0, 0, g
-        );
-      }
-    });
-
-    this._world.add(g);
-    this._shadows.add(x, z, 0.9, 1.9, 0.52);
-  }
-
-  _buildGlassPartition(x, z, len, vertical, mGlass, mAlu) {
-    const frameH = ROOM_H;
-    if (vertical) {
-      this._put(new THREE.BoxGeometry(0.045, frameH - 0.16, len), mGlass, x, frameH / 2, z);
-      this._put(new THREE.BoxGeometry(0.08, 0.08, len + 0.04), mAlu, x, 0.04, z);
-      this._put(new THREE.BoxGeometry(0.08, 0.08, len + 0.04), mAlu, x, frameH - 0.04, z);
-      this._put(new THREE.BoxGeometry(0.08, frameH, 0.07), mAlu, x, frameH / 2, z - len / 2);
-      this._put(new THREE.BoxGeometry(0.08, frameH, 0.07), mAlu, x, frameH / 2, z + len / 2);
-      this._put(new THREE.BoxGeometry(0.07, frameH, 0.05), mAlu, x, frameH / 2, z);
-    } else {
-      this._put(new THREE.BoxGeometry(len, frameH - 0.16, 0.045), mGlass, x, frameH / 2, z);
-      this._put(new THREE.BoxGeometry(len + 0.04, 0.08, 0.08), mAlu, x, 0.04, z);
-      this._put(new THREE.BoxGeometry(len + 0.04, 0.08, 0.08), mAlu, x, frameH - 0.04, z);
-      this._put(new THREE.BoxGeometry(0.07, frameH, 0.08), mAlu, x - len / 2, frameH / 2, z);
-      this._put(new THREE.BoxGeometry(0.07, frameH, 0.08), mAlu, x + len / 2, frameH / 2, z);
-      this._put(new THREE.BoxGeometry(0.05, frameH, 0.07), mAlu, x, frameH / 2, z);
-    }
-  }
-
-  /* ---------------- 1. TechNova IT GmbH Office ---------------- */
-
-  _buildTechNovaOffice() {
-    const mOak = this._mat({ map: this._trackTex(createWoodTexture('#b88958', '#8d6238', 2, 1)), roughness: 0.54 });
-    const mAlu = this._mat({ color: '#64748b', roughness: 0.3, metalness: 0.65 });
-    const mDark = this._mat({ color: '#1e293b', roughness: 0.44, metalness: 0.35 });
-    const mCab = this._mat({ color: '#e2e8f0', roughness: 0.48 });
-    const mGlassPart = this._mat({ color: '#93c5fd', transparent: true, opacity: 0.18, roughness: 0.06, metalness: 0.28 });
-    const mSlateFloor = this._mat({ color: '#273549', roughness: 0.65 });
-    const mCarpet = this._mat({ color: '#334155', roughness: 0.92 });
-
-    const carpetMesh = this._put(new THREE.PlaneGeometry(1.9, 10.6), mCarpet, 0, 0.008, 0.35, 0, -Math.PI / 2);
-    carpetMesh.receiveShadow = true;
-
-    const brandTex = this._makeSignTex('TECHNOVA IT GmbH', 'Software • Cloud • IT-Ausbildung', '#0f172a', '#38bdf8', '#0284c7', 1024, 192);
-    this._put(new THREE.PlaneGeometry(3.4, 0.66), this._basicMat({ map: brandTex }), 0, 2.48, -7.39);
-
-    const kanbanTex = this._canvasTex(512, 256, (g, w, h) => {
-      g.fillStyle = '#f8fafc';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#475569';
-      g.lineWidth = 6;
-      g.strokeRect(3, 3, w - 6, h - 6);
-      ['TO DO', 'IN PROGRESS', 'DONE'].forEach((lbl, i) => {
-        const cx = 18 + i * 164;
-        g.fillStyle = ['#cbd5e1', '#7dd3fc', '#86efac'][i];
-        g.fillRect(cx, 16, 148, 30);
-        g.fillStyle = '#0f172a';
-        g.font = 'bold 16px sans-serif';
-        g.textAlign = 'center';
-        g.fillText(lbl, cx + 74, 36);
-        for (let r = 0; r < 3; r++) {
-          g.fillStyle = ['#fde047', '#bae6fd', '#bbf7d0'][(i + r) % 3];
-          g.fillRect(cx + 10, 62 + r * 58, 128, 44);
-        }
-      });
-    });
-    this._put(new THREE.PlaneGeometry(2.0, 1.0), this._basicMat({ map: kanbanTex }), 0, 1.38, -7.39);
-
-    // Reception Counter + Sabine
-    this._put(new RoundedBoxGeometry(2.3, 1.04, 0.78, 2, 0.04), mCab, -2.85, 0.52, 3.35, 0, 0, this._world, true);
-    this._put(new RoundedBoxGeometry(2.36, 0.06, 0.84, 2, 0.02), mOak, -2.85, 1.06, 3.35, 0, 0, this._world, true);
-    const recSign = this._makeSignTex('EMPFANG', 'Willkommen bei TechNova', '#0f172a', '#38bdf8', '#38bdf8', 256, 80);
-    this._put(new THREE.PlaneGeometry(1.15, 0.36), this._basicMat({ map: recSign }), -2.85, 0.62, 3.76);
-    this._shadows.add(-2.85, 3.35, 2.75, 1.35, 0.55);
-    this._addBoxCollider(-4.08, -1.62, 2.88, 3.82);
-    this._buildNPC({ name: 'Sabine', x: -2.85, z: 2.58, ry: 0, shirtCol: '#0284c7', hairCol: '#78350f', glasses: true });
-
-    this._buildBookshelf(6.18, -2.15, -Math.PI / 2);
-    this._addBoxCollider(5.75, 6.5, -2.95, -1.35);
-    this._put(new RoundedBoxGeometry(0.65, 0.78, 0.62, 2, 0.03), mCab, 6.02, 0.39, 0.78, 0, 0, this._world, true);
-    this._put(new RoundedBoxGeometry(0.54, 0.38, 0.5, 2, 0.03), mDark, 6.02, 0.96, 0.78, 0, 0, this._world, true);
-    this._shadows.add(6.02, 0.78, 1.05, 1.05, 0.5);
-    this._addBoxCollider(5.58, 6.5, 0.38, 1.18);
-
-    // 1. AZUBI WORKSTATION
-    this._buildDesk(-4.05, -0.6, 0, 'code', mOak, mAlu, mDark, { folderCol: '#0284c7' });
-    const termTex = this._makeScreenTex('terminal');
-    this._put(new THREE.BoxGeometry(0.58, 0.36, 0.03), mDark, -3.35, 1.05, -0.82, -0.26, 0, this._world, true);
-    this._put(new THREE.PlaneGeometry(0.54, 0.31), this._basicMat({ map: termTex }), -3.35, 1.05, -0.802, -0.26);
-    const azTag = this._makeSignTex('AZUBI PC', 'Dein Arbeitsplatz', '#0f172a', '#38bdf8', '#38bdf8', 256, 72);
-    this._put(new THREE.PlaneGeometry(0.72, 0.2), this._basicMat({ map: azTag }), -4.05, 0.56, -0.14);
-    this._addBoxCollider(-5.14, -2.96, -1.1, -0.1);
-    this._stations.azubi = {
-      x: -4.05, z: 0.75,
-      aimX: -3.9, aimY: 1.05, aimZ: -0.75,
-      maxDist: 3.4, hitRadius: 1.15,
-      btnAr: '💻 فتح جهاز الأوسبيلدونغ (Azubi PC)',
-      btnDe: '💻 Azubi-PC öffnen',
-      btnEn: '💻 Open Azubi PC'
-    };
-
-    // 2. FRAU WEBER
-    const weberPending = this._taskQueue.some((t) => t.stationId === 'weber');
-    const weberDesk = this._buildDesk(3.95, -0.45, 0, weberPending ? 'error' : 'fixed', mOak, mAlu, mDark, { folderCol: '#dc2626' });
-    this._weberScreenMesh = weberDesk.screenMesh;
-    this._weberFixedMat = this._basicMat({ map: this._makeScreenTex('fixed') });
-    this._addBoxCollider(2.86, 5.04, -0.95, 0.08);
-    this._buildNPC({ name: 'Frau Weber', x: 3.95, z: -1.18, ry: 0, shirtCol: '#9d174d', hairCol: '#5c4033', glasses: true });
-    this._stations.weber = {
-      x: 3.95, z: 0.72,
-      aimX: 3.95, aimY: 1.18, aimZ: -0.75,
-      maxDist: 3.5, hitRadius: 1.2,
-      btnAr: '🔌 فحص وإصلاح شبكة Frau Weber',
-      btnDe: '🔌 Netzwerk von Frau Weber prüfen',
-      btnEn: '🔌 Fix Frau Weber’s Network'
-    };
-
-    // 3. SERVER ROOM
-    const srvFloor = this._put(new THREE.PlaneGeometry(5.18, 4.1), mSlateFloor, -3.9, 0.01, -5.45, 0, -Math.PI / 2);
-    srvFloor.receiveShadow = true;
-    this._buildGlassPartition(-4.82, -3.4, 3.34, false, mGlassPart, mAlu);
-    this._buildGlassPartition(-1.25, -5.45, 4.1, true, mGlassPart, mAlu);
-    this._put(new THREE.BoxGeometry(1.9, 0.09, 0.1), mAlu, -2.2, ROOM_H - 0.05, -3.4);
-    this._addBoxCollider(-6.5, -3.14, -3.54, -3.26);
-    this._addBoxCollider(-1.38, -1.12, -7.5, -3.4);
-
-    const srvSign = this._makeSignTex('SERVERRAUM', 'IT-Zugang · Nur Admin', '#082f49', '#38bdf8', '#22d3ee', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.38, 0.3), this._basicMat({ map: srvSign }), -2.2, 2.75, -3.33);
-    this._put(new THREE.BoxGeometry(3.2, 0.05, 0.28), mAlu, -4.15, 2.65, -6.72);
-
-    const rackCols = ['#38bdf8', '#22d3ee', '#38bdf8'];
-    [-5.3, -4.15, -3.0].forEach((rx, i) => {
-      this._put(new THREE.BoxGeometry(0.84, 2.38, 0.92), mDark, rx, 1.19, -6.72, 0, 0, this._world, true);
-      const isErrRack = this._serverHasError && i === 1;
-      const rTex = this._makeRackFrontTex(rackCols[i], isErrRack);
-      const faceMat = this._mat({
-        map: rTex,
-        emissive: isErrRack ? '#ef4444' : rackCols[i],
-        emissiveMap: rTex,
-        emissiveIntensity: 0.78
-      });
-      this._put(new THREE.PlaneGeometry(0.76, 2.24), faceMat, rx, 1.19, -6.25);
-      this._rackLeds.push({ mat: faceMat, phase: i * 1.9, isErrRack });
-    });
-
-    this._serverAlarmMat = this._mat({
-      color: this._serverHasError ? '#ef4444' : '#22c55e',
-      emissive: this._serverHasError ? '#ef4444' : '#22c55e',
-      emissiveIntensity: 1.5
-    });
-    this._put(new THREE.SphereGeometry(0.09, 12, 10), this._serverAlarmMat, -4.15, 2.48, -6.45);
-    this._serverAlarmLight = new THREE.PointLight(this._serverHasError ? '#ef4444' : '#38bdf8', 1.2, 7.5, 1.5);
-    this._serverAlarmLight.position.set(-4.15, 2.38, -5.5);
-    this._world.add(this._serverAlarmLight);
-    this._shadows.add(-4.15, -6.68, 3.6, 1.45, 0.65);
-    this._addBoxCollider(-5.85, -2.55, -7.26, -6.18);
-
-    this._stations.server = {
-      x: -4.15, z: -5.2,
-      aimX: -4.15, aimY: 1.35, aimZ: -6.25,
-      maxDist: 3.6, hitRadius: 1.45,
-      btnAr: '🗄️ فتح Terminal غرفة السيرفرات',
-      btnDe: '🗄️ Server-Terminal öffnen',
-      btnEn: '🗄️ Open Server Terminal'
-    };
-
-    // 4. MANAGER OFFICE — Herr Schneider
-    this._buildGlassPartition(1.25, -5.45, 4.1, true, mGlassPart, mAlu);
-    this._buildGlassPartition(4.82, -3.4, 3.34, false, mGlassPart, mAlu);
-    this._put(new THREE.BoxGeometry(1.9, 0.09, 0.1), mAlu, 2.2, ROOM_H - 0.05, -3.4);
-    this._addBoxCollider(1.12, 1.38, -7.5, -3.4);
-    this._addBoxCollider(3.14, 6.5, -3.54, -3.26);
-
-    const mgrSign = this._makeSignTex('HERR SCHNEIDER', 'Ausbildungsleiter · IT', '#1e293b', '#f8fafc', '#fbbf24', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.38, 0.3), this._basicMat({ map: mgrSign }), 2.2, 2.75, -3.33);
-
-    this._buildDesk(4.25, -5.75, Math.PI, 'terminal', mOak, mAlu, mDark, { folderCol: '#15803d' });
-    this._addBoxCollider(3.18, 5.32, -6.26, -5.24);
-    this._buildNPC({ name: 'Herr Schneider', x: 4.25, z: -6.58, ry: 0, shirtCol: '#1e293b', hairCol: '#64748b', glasses: true });
-    this._stations.manager = {
-      x: 4.25, z: -4.35,
-      aimX: 4.25, aimY: 1.35, aimZ: -6.15,
-      maxDist: 3.8, hitRadius: 1.25,
-      btnAr: '👔 التحدث مع Herr Schneider',
-      btnDe: '👔 Mit Herr Schneider sprechen',
-      btnEn: '👔 Talk to Herr Schneider'
-    };
-
-    // 5. KAFFEEECKE
-    const cof = new THREE.Group();
-    cof.position.set(5.92, 0, 2.75);
-    cof.rotation.y = -Math.PI / 2;
-    this._put(new RoundedBoxGeometry(1.85, 0.9, 0.72, 2, 0.03), mCab, 0, 0.45, 0, 0, 0, cof, true);
-    this._put(new RoundedBoxGeometry(1.9, 0.055, 0.78, 2, 0.02), mOak, 0, 0.925, 0, 0, 0, cof, true);
-    this._put(new RoundedBoxGeometry(0.42, 0.46, 0.34, 2, 0.03), mAlu, -0.35, 1.18, -0.05, 0, 0, cof, true);
-    this._put(new THREE.BoxGeometry(0.32, 0.14, 0.04), mDark, -0.35, 1.28, 0.13, 0, 0, cof);
-    const cupMat = this._mat({ color: '#ffffff', roughness: 0.25 });
-    [0.25, 0.42, 0.59].forEach((cx) => {
-      this._put(new THREE.CylinderGeometry(0.042, 0.036, 0.095, 10), cupMat, cx, 1.0, 0.05, 0, 0, cof);
-    });
-    const cofSign = this._makeSignTex('KAFFEEECKE', 'Gratis für Azubis', '#78350f', '#fef3c7', '#fbbf24', 256, 72);
-    this._put(new THREE.PlaneGeometry(1.05, 0.3), this._basicMat({ map: cofSign }), 0, 1.88, -0.34, 0, 0, cof);
-    this._world.add(cof);
-    this._shadows.add(5.92, 2.75, 1.15, 2.25, 0.55);
-    this._addBoxCollider(5.42, 6.5, 1.75, 3.75);
-
-    this._bonusSpot = {
-      x: 4.7, z: 2.75,
-      aimX: 5.88, aimY: 1.18, aimZ: 2.75,
-      maxDist: 3.1, hitRadius: 1.05,
-      btnAr: '☕ قهوة مجانية (+طاقة +تركيز)',
-      btnDe: '☕ Gratis Kaffee (+Energie)',
-      btnEn: '☕ Free Office Espresso (+Energy)'
-    };
-  }
-
-  /* ---------------- 2. Berufsschule IT Classroom ---------------- */
-
-  _buildBerufsschule() {
-    const mBirch = this._mat({ map: this._trackTex(createWoodTexture('#c29869', '#997046', 2, 1)), roughness: 0.56 });
-    const mAlu = this._mat({ color: '#64748b', roughness: 0.34, metalness: 0.6 });
-    const mDark = this._mat({ color: '#1e293b', roughness: 0.48 });
-    const mBlue = this._mat({ color: '#1e3a8a', roughness: 0.52 });
-
-    const boardTex = this._canvasTex(1024, 384, (g, w, h) => {
-      g.fillStyle = '#0f3f36';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#94a3b8';
-      g.lineWidth = 14;
-      g.strokeRect(7, 7, w - 14, h - 14);
-      g.fillStyle = '#fef9c3';
-      g.font = 'bold 38px sans-serif';
-      g.textAlign = 'center';
-      g.fillText('BERUFSSCHULE IT — FACHINFORMATIK', w / 2, 72);
-      g.fillStyle = '#e0f2fe';
-      g.textAlign = 'left';
-      g.font = 'bold 27px monospace';
-      g.fillText('• DNS (53) · HTTPS (443) · SSH (22)', 72, 150);
-      g.fillText('• C++  →  int* p = new int; delete p;', 72, 206);
-      g.fillText('• Git  →  add → commit → push', 72, 262);
-      g.fillText('• Linux → tail -n 20 · systemctl restart', 72, 318);
-    });
-    this._put(new THREE.PlaneGeometry(5.1, 1.92), this._basicMat({ map: boardTex }), 0, 1.84, -7.39);
-    this._put(new THREE.BoxGeometry(5.1, 0.06, 0.12), mAlu, 0, 0.86, -7.34);
-
-    const doorSign = this._makeSignTex('RAUM 204 · IT-LABOR', 'Fachinformatiker Ausbildung', '#1e3a8a', '#facc15', '#ffffff', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.85, 0.4), this._basicMat({ map: doorSign }), 0, 2.94, -7.39);
-
-    // 1. TEACHER PODIUM & Herr Becker
-    this._buildDesk(0, -5.45, Math.PI, 'terminal', mBirch, mAlu, mDark, { folderCol: '#15803d' });
-    this._addBoxCollider(-1.1, 1.1, -5.94, -4.94);
-    this._buildNPC({ name: 'Herr Becker', x: 1.18, z: -6.25, ry: -0.25, shirtCol: '#374151', hairCol: '#64748b', glasses: true });
-    this._stations.teacher = {
-      x: 0, z: -4.15,
-      aimX: 0.4, aimY: 1.35, aimZ: -5.85,
-      maxDist: 3.9, hitRadius: 1.45,
-      btnAr: '👨‍🏫 تمرين السبورة مع الأستاذ',
-      btnDe: '👨‍🏫 Aufgabe bei Herr Becker',
-      btnEn: '👨‍🏫 Smartboard Task with Herr Becker'
-    };
-
-    // 2. THREE ROWS OF STUDENT COMPUTER DESKS
-    const rowZs = [-2.55, -0.25, 2.05];
-    rowZs.forEach((rz, ri) => {
-      [-3.45, 3.45].forEach((rx, ci) => {
-        const mode = (ri + ci) % 2 === 0 ? 'code' : 'terminal';
-        this._buildDesk(rx, rz, 0, mode, mBirch, mAlu, mDark, { folderCol: '#0284c7' });
-        this._addBoxCollider(rx - 1.08, rx + 1.08, rz - 0.48, rz + 0.48);
-      });
-    });
-
-    this._buildNPC({ name: 'Lukas', x: 3.45, z: -1.86, ry: Math.PI, shirtCol: '#0369a1', hairCol: '#78350f', seated: true });
-    this._buildNPC({ name: 'Mia', x: -3.45, z: -1.86, ry: Math.PI, shirtCol: '#be185d', hairCol: '#92400e', seated: true, glasses: true });
-    this._buildNPC({ name: 'Youssef', x: 3.45, z: 0.44, ry: Math.PI, shirtCol: '#15803d', hairCol: '#1f2937', seated: true });
-
-    this._stations.studentDesk = {
-      x: -3.45, z: 0.95,
-      aimX: -3.45, aimY: 1.06, aimZ: -0.42,
-      maxDist: 3.4, hitRadius: 1.15,
-      btnAr: '💻 فتح تمرين الكود على جهازك',
-      btnDe: '💻 Übung am Schüler-PC lösen',
-      btnEn: '💻 Solve Lab Task at Student PC'
-    };
-
-    // 3. NETWORK LAB SWITCH RACK
-    this._put(new THREE.BoxGeometry(0.92, 2.22, 1.0), mDark, -5.75, 1.11, -5.1, 0, 0, this._world, true);
-    const netTex = this._makeRackFrontTex('#22c55e', false);
-    const netMat = this._mat({
-      map: netTex,
-      emissive: '#22c55e',
-      emissiveMap: netTex,
-      emissiveIntensity: 0.72
-    });
-    this._put(new THREE.PlaneGeometry(0.84, 2.06), netMat, -5.28, 1.11, -5.1, Math.PI / 2);
-    this._rackLeds.push({ mat: netMat, phase: 0.8, isErrRack: false });
-    const netSign = this._makeSignTex('NETZWERK-LABOR', 'Router & Switches', '#064e3b', '#4ade80', '#86efac', 256, 72);
-    this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: netSign }), -6.38, 2.4, -5.1, Math.PI / 2);
-    this._shadows.add(-5.75, -5.1, 1.4, 1.45, 0.58);
-    this._addBoxCollider(-6.28, -5.18, -5.72, -4.48);
-
-    this._stations.netLab = {
-      x: -4.35, z: -5.1,
-      aimX: -5.35, aimY: 1.25, aimZ: -5.1,
-      maxDist: 3.5, hitRadius: 1.25,
-      btnAr: '🌐 فتح لوحة معمل الشبكات',
-      btnDe: '🌐 Netzwerk-Labor starten',
-      btnEn: '🌐 Start Network Lab'
-    };
-
-    this._put(new RoundedBoxGeometry(0.54, 2.04, 2.6, 2, 0.03), mBlue, 6.08, 1.02, 3.15, 0, 0, this._world, true);
-    this._shadows.add(6.0, 3.15, 0.95, 2.95, 0.55);
-    this._addBoxCollider(5.72, 6.5, 1.8, 4.5);
-    this._buildBookshelf(6.18, -3.9, -Math.PI / 2);
-    this._addBoxCollider(5.75, 6.5, -4.7, -3.1);
-    const schedTex = this._makeSignTex('STUNDENPLAN', 'Mo: Netz • Di: C++ • Mi: Linux', '#1e3a8a', '#ffffff', '#facc15', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.55, 0.34), this._basicMat({ map: schedTex }), 6.38, 1.9, -1.1, -Math.PI / 2);
-
-    const mCoolCab = this._mat({ color: '#cbd5e1', roughness: 0.45 });
-    this._put(new RoundedBoxGeometry(0.68, 1.32, 0.78, 2, 0.03), mCoolCab, -5.85, 0.66, 3.95, 0, 0, this._world, true);
-    this._put(new THREE.CylinderGeometry(0.18, 0.18, 0.42, 12), this._mat({ color: '#7dd3fc', transparent: true, opacity: 0.72 }), -5.85, 1.54, 3.95);
-    this._shadows.add(-5.85, 3.95, 1.05, 1.15, 0.5);
-    this._addBoxCollider(-6.3, -5.4, 3.45, 4.45);
-    this._bonusSpot = {
-      x: -4.65, z: 3.9,
-      aimX: -5.85, aimY: 1.25, aimZ: 3.95,
-      maxDist: 3.1, hitRadius: 0.95,
-      btnAr: '💧 استراحة ماء بارد (+طاقة +تركيز)',
-      btnDe: '💧 Trinkpause (+Energie +Fokus)',
-      btnEn: '💧 Quick Water Break (+Energy)'
-    };
-  }
-
-  _buildGuidanceBeacon() {
-    this._beaconGroup = new THREE.Group();
-    this._beaconRingMat = this._basicMat({
+    this._scanLedMat = new THREE.MeshStandardMaterial({
       color: '#38bdf8',
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false
+      emissive: '#0284c7',
+      emissiveIntensity: 1.8
     });
-    this._beaconBeamMat = this._basicMat({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.12,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.52, 28), this._beaconRingMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.025;
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 1.05, 20, 1, true), this._beaconBeamMat);
-    beam.position.y = 0.55;
-    this._beaconGroup.add(ring, beam);
-    this._world.add(this._beaconGroup);
-  }
-
-  _handleStationVisualUpdate(stationId, state) {
-    if (stationId === 'weber' && state === 'fixed' && this._weberScreenMesh && this._weberFixedMat) {
-      this._weberScreenMesh.material = this._weberFixedMat;
-    }
-    if (stationId === 'server' && state === 'fixed') {
-      this._serverHasError = false;
-      if (this._serverAlarmMat) {
-        this._serverAlarmMat.color.set('#22c55e');
-        this._serverAlarmMat.emissive.set('#22c55e');
-        this._serverAlarmMat.emissiveIntensity = 1.1;
-      }
-      if (this._serverAlarmLight) {
-        this._serverAlarmLight.color.set('#38bdf8');
-        this._serverAlarmLight.intensity = 1.1;
-      }
-      const healthyTex = this._makeRackFrontTex('#22c55e', false);
-      for (const r of this._rackLeds) {
-        if (r.isErrRack) {
-          r.isErrRack = false;
-          r.mat.map = healthyTex;
-          r.mat.emissiveMap = healthyTex;
-          r.mat.emissive.set('#22c55e');
-          r.mat.needsUpdate = true;
-        }
-      }
-    }
-  }
-
-  _getCurrentTaskEntry() {
-    if (this._step >= this._taskQueue.length) return null;
-    return this._taskQueue[this._step];
-  }
-
-  _updateObjectiveUI() {
-    const dotsEl = this.root?.querySelector('#wi-dots');
-    const objEl = this.root?.querySelector('#wi-objective');
-    if (dotsEl) {
-      dotsEl.textContent = this._taskQueue.map((_, i) => (i < this._step ? '●' : '○')).join('');
-    }
-    if (!objEl) return;
-
-    const entry = this._getCurrentTaskEntry();
-    if (!entry) {
-      objEl.classList.add('done');
-      objEl.textContent = this._tr(
-        '🎉 انتهى الدوام (Feierabend)! اخرج من الباب الزجاجي للباص 42',
-        '🎉 Feierabend! Geh durch die Glastür zum Bus 42',
-        '🎉 Shift complete! Walk out the glass door to Bus 42'
-      );
-      this._feierabendActive = true;
-      if (this._beaconGroup) {
-        this._beaconGroup.visible = false;
-      }
-      if (this._exitMatHighlight) {
-        this._exitMatHighlight.visible = true;
-      }
-      return;
-    }
-
-    this._feierabendActive = false;
-    if (this._exitMatHighlight) {
-      this._exitMatHighlight.visible = false;
-    }
-    if (this._exitSignMat) {
-      this._exitSignMat.emissiveIntensity = 0.45;
-    }
-
-    objEl.classList.remove('done');
-    const day = Number(gameState.state.time?.day) || 1;
-    const meta = getStationTaskMeta(this.destination, entry.stationId, day);
-    const st = this._stations[entry.stationId];
-    const title = this._lang() === 'de' ? meta.titleDe : meta.titleAr;
-    objEl.textContent = this._tr(
-      `المهمة ${this._step + 1}/${this._taskQueue.length}: ${title}`,
-      `Aufgabe ${this._step + 1}/${this._taskQueue.length}: ${title}`,
-      `Task ${this._step + 1}/${this._taskQueue.length}: ${title}`
+    const ledRing = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.02), this._scanLedMat);
+    ledRing.position.set(0, 0.12, 0.095);
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.18, 0.18),
+      new THREE.MeshBasicMaterial({ map: this._scanTex })
     );
-    if (this._beaconGroup && st) {
-      this._beaconGroup.visible = true;
-      this._beaconGroup.position.set(st.x, 0, st.z);
-      this._beaconRingMat.color.set('#38bdf8');
-      this._beaconBeamMat.color.set('#38bdf8');
+    screen.position.set(0, -0.02, 0.095);
+    scannerGroup.add(ledRing, screen);
+    this.group.add(scannerGroup);
+
+    this._drawScannerScreen(false);
+  }
+
+  _drawScannerScreen(ok) {
+    const ctx = this._scanCtx;
+    if (!ctx) return;
+    ctx.fillStyle = ok ? '#052e16' : '#0f172a';
+    ctx.fillRect(0, 0, 256, 192);
+    ctx.strokeStyle = ok ? '#4ade80' : '#38bdf8';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(6, 6, 244, 180);
+    ctx.fillStyle = ok ? '#4ade80' : '#7dd3fc';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.fillText(ok ? '✓ GÜLTIG' : 'NFC / QR', 128, 72);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 22px sans-serif';
+    ctx.fillText(ok ? 'Gute Fahrt!' : 'Ticket halten', 128, 128);
+    this._scanTex.needsUpdate = true;
+
+    if (this._scanLedMat) {
+      this._scanLedMat.color.set(ok ? '#4ade80' : '#38bdf8');
+      this._scanLedMat.emissive.set(ok ? '#22c55e' : '#0284c7');
     }
   }
 
-  _canMoveTo(x, z, r = 0.28) {
-    if (x < -ROOM_HALF_W + 0.42 || x > ROOM_HALF_W - 0.42 || z < ROOM_MIN_Z + 0.45) return false;
-    const inExitThreshold =
-      Math.abs(x) < 1.32 &&
-      z >= ROOM_MAX_Z - 0.45 &&
-      z <= DOOR_Z + 0.65 &&
-      this._step >= this._taskQueue.length;
-    if (!inExitThreshold && z > ROOM_MAX_Z - 0.45) return false;
-
-    for (const c of this._colliders) {
-      if (x + r > c.minX && x - r < c.maxX && z + r > c.minZ && z - r < c.maxZ) {
-        return false;
-      }
-    }
-    return true;
+  setTicketScanned(ok) {
+    this._scanned = Boolean(ok);
+    this._drawScannerScreen(this._scanned);
   }
 
-  _bindControls() {
-    const joyZone = this.root.querySelector('#wi-joy-zone');
-    const joyKnob = this.root.querySelector('#wi-joy-knob');
-    const canvasWrap = this.root.querySelector('#wi-canvas-wrap');
+  _addSeatedPassenger(x, z, coatCol, hairCol) {
+    const g = new THREE.Group();
+    g.position.set(x, 0.34, z);
+    const coat = new THREE.MeshStandardMaterial({ color: coatCol, roughness: 0.85 });
+    const pants = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.88 });
+    const skin = new THREE.MeshStandardMaterial({ color: '#e3b28e', roughness: 0.76 });
+    const hair = new THREE.MeshStandardMaterial({ color: hairCol, roughness: 0.85 });
 
-    const onJoyDown = (e) => {
-      if (this._modalOpen || this._finishing) return;
-      e.stopPropagation();
-      this._joyPointerId = e.pointerId;
-      const r = joyZone.getBoundingClientRect();
-      this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      this._updateJoy(e.clientX, e.clientY, joyKnob);
-    };
-    const onPointerMove = (e) => {
-      if (this._modalOpen || this._finishing) return;
-      if (e.pointerId === this._joyPointerId) {
-        this._updateJoy(e.clientX, e.clientY, joyKnob);
-      } else if (e.pointerId === this._lookPointerId) {
-        const dx = e.clientX - this._lastLook.x;
-        const dy = e.clientY - this._lastLook.y;
-        this._lastLook = { x: e.clientX, y: e.clientY };
-        this._yaw -= dx * 0.0046;
-        this._pitch = Math.max(-0.62, Math.min(0.55, this._pitch - dy * 0.0038));
+    // Seated torso + thighs + shins + head
+    this._box(0.24, 0.5, 0.36, coat, -0.05, 0.76, 0, g);
+    this._box(0.38, 0.14, 0.3, pants, 0.14, 0.48, 0, g);
+    this._box(0.14, 0.42, 0.28, pants, 0.28, 0.24, 0, g);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 8), skin);
+    head.position.set(-0.02, 1.14, 0);
+    const cap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.135, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      hair
+    );
+    cap.position.set(-0.02, 1.16, 0);
+    g.add(head, cap);
+    this.group.add(g);
+  }
+
+  _buildInteriorSeatsAndPoles() {
+    const M = this._m;
+
+    const addSeat = (lx, lz, occupied = false, id = '') => {
+      const sg = new THREE.Group();
+      sg.position.set(lx, 0.34, lz);
+      // Base pedestal
+      this._box(0.36, 0.36, 0.34, M.dark, 0, 0.18, 0, sg);
+      // Cushion (faces +X)
+      const cush = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.1, 0.52, 2, 0.03), M.seat);
+      cush.position.set(0.06, 0.4, 0);
+      // Backrest (at -X side of seat)
+      const back = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.64, 0.52, 2, 0.03), M.seat);
+      back.position.set(-0.18, 0.74, 0);
+      const backShell = new THREE.Mesh(new RoundedBoxGeometry(0.04, 0.66, 0.54, 2, 0.02), M.dark);
+      backShell.position.set(-0.23, 0.74, 0);
+      // Top yellow grab handle on backrest
+      this._box(0.04, 0.04, 0.46, M.pole, -0.18, 1.09, 0, sg);
+      sg.add(cush, back, backShell);
+      this.group.add(sg);
+
+      if (!occupied) {
+        this._seats.push({ id, lx, lz });
       }
     };
-    const onPointerUp = (e) => {
-      if (e.pointerId === this._joyPointerId) {
-        this._joyPointerId = null;
-        this._joyVec = { x: 0, y: 0 };
-        joyKnob.style.transform = 'translate(0px, 0px)';
-      }
-      if (e.pointerId === this._lookPointerId) this._lookPointerId = null;
-    };
-    const onLookDown = (e) => {
-      if (this._modalOpen || this._finishing) return;
-      if (e.target.closest('button') || e.target.closest('#wi-joy-zone')) return;
-      this._lookPointerId = e.pointerId;
-      this._lastLook = { x: e.clientX, y: e.clientY };
-    };
 
-    joyZone.addEventListener('pointerdown', onJoyDown);
-    canvasWrap.addEventListener('pointerdown', onLookDown);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
+    // Left row seats (road side, localZ = -0.86)
+    addSeat(-4.2, -0.86, true);
+    this._addSeatedPassenger(-4.2, -0.86, '#7f1d1d', '#2b1e16');
+    addSeat(-3.1, -0.86, false, 'seat_L2');
+    addSeat(-2.0, -0.86, false, 'seat_L3');
+    addSeat(-0.9, -0.86, false, 'seat_L4');
+    addSeat(0.2,  -0.86, true);
+    this._addSeatedPassenger(0.2, -0.86, '#1f4d3a', '#8c6239');
+    addSeat(1.3,  -0.86, false, 'seat_L6');
+    addSeat(2.4,  -0.86, false, 'seat_L7');
 
-    const onKeyDown = (e) => {
-      this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract) {
-        this._triggerInteract(this._currentInteract);
-      }
-    };
-    const onKeyUp = (e) => {
-      this._keys[e.code] = false;
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
+    // Right row seats (sidewalk side, localZ = +0.86, leaving doors clear)
+    addSeat(-4.2, 0.86, false, 'seat_R1');
+    addSeat(-3.1, 0.86, true);
+    this._addSeatedPassenger(-3.1, 0.86, '#334155', '#1f1916');
+    addSeat(-2.0, 0.86, false, 'seat_R3');
+    addSeat(1.1,  0.86, false, 'seat_R4');
+    addSeat(2.1,  0.86, false, 'seat_R5');
 
-    const onResize = () => {
-      if (!this._renderer || !this._camera) return;
-      this._camera.aspect = window.innerWidth / window.innerHeight;
-      this._camera.updateProjectionMatrix();
-      this._renderer.setSize(window.innerWidth, window.innerHeight);
-    };
-    window.addEventListener('resize', onResize);
-
-    this.root.querySelector('#wi-interact-btn').addEventListener('click', () => {
-      if (this._currentInteract) this._triggerInteract(this._currentInteract);
+    // Overhead horizontal yellow grab rails
+    [-0.46, 0.46].forEach((rz) => {
+      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 8.2, 8), M.pole);
+      rail.rotation.z = Math.PI / 2;
+      rail.position.set(-0.4, 2.22, rz);
+      this.group.add(rail);
     });
 
-    this._unbind = () => {
-      joyZone.removeEventListener('pointerdown', onJoyDown);
-      canvasWrap.removeEventListener('pointerdown', onLookDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('resize', onResize);
-    };
-  }
+    // Hanging overhead straps (sway dynamically with bus motion!)
+    [-3.2, -1.6, 0.2, 1.8].forEach((sx, idx) => {
+      const sp = new THREE.Group();
+      sp.position.set(sx, 2.22, idx % 2 === 0 ? -0.46 : 0.46);
+      this._box(0.02, 0.24, 0.03, M.dark, 0, -0.12, 0, sp);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 6, 12), M.pole);
+      ring.position.y = -0.27;
+      sp.add(ring);
+      this._straps.push(sp);
+      this.group.add(sp);
+    });
 
-  _updateJoy(cx, cy, knob) {
-    const maxR = 38;
-    let dx = cx - this._joyOrigin.x;
-    let dy = cy - this._joyOrigin.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > maxR) {
-      dx = (dx / dist) * maxR;
-      dy = (dy / dist) * maxR;
-    }
-    this._joyVec = { x: dx / maxR, y: dy / maxR };
-    knob.style.transform = `translate(${dx}px, ${dy}px)`;
-  }
+    // Vertical yellow grab poles + Physical 3D Red STOP Buttons!
+    const poleCoords = [
+      [-3.5, -0.48], [-1.4, -0.48], [0.8, -0.48], [2.7, -0.48],
+      [-2.5, 0.48], [0.7, 0.48], [2.6, 0.48]
+    ];
+    poleCoords.forEach(([px, pz], i) => {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.22, 8), M.pole);
+      p.position.set(px, 1.45, pz);
+      this.group.add(p);
 
-  _setInteractBtn(found) {
-    this._currentInteract = found;
-    const btn = this.root?.querySelector('#wi-interact-btn');
-    if (!btn) return;
-    btn.classList.remove('success');
-    if (found) {
-      btn.textContent = found.label;
-      if (found.style === 'success') btn.classList.add('success');
-      btn.classList.add('visible');
-    } else {
-      btn.classList.remove('visible');
-    }
-  }
-
-  _checkInteractables() {
-    if (this._modalOpen || this._finishing) {
-      this._setInteractBtn(null);
-      this._crosshairHud?.setTarget('');
-      return;
-    }
-
-    const candidates = [];
-    const entry = this._getCurrentTaskEntry();
-    const day = Number(gameState.state.time?.day) || 1;
-
-    if (entry) {
-      const st = this._stations[entry.stationId];
-      if (st) {
-        const meta = getStationTaskMeta(this.destination, entry.stationId, day);
-        candidates.push({
-          id: 'task',
-          entry,
-          x: st.aimX ?? st.x,
-          y: st.aimY ?? 1.2,
-          z: st.aimZ ?? st.z,
-          maxDist: st.maxDist ?? 3.5,
-          hitRadius: st.hitRadius ?? 1.2,
-          minDot: 0.84,
-          priority: 0.15,
-          label: this._tr(meta.btnAr, st.btnDe, st.btnEn),
-          aimTitle: this._tr(meta.titleAr, meta.titleDe, meta.titleDe),
-          accent: '#38bdf8'
+      // Mount a physical 3D red STOP button box on 4 poles along the aisle
+      if (i % 2 === 0) {
+        const stopMat = new THREE.MeshStandardMaterial({
+          color: '#dc2626',
+          emissive: '#ef4444',
+          emissiveIntensity: 0.45
         });
-      }
-    } else {
-      candidates.push({
-        id: 'exit',
-        style: 'success',
-        x: 0,
-        y: 1.35,
-        z: DOOR_Z,
-        maxDist: 3.6,
-        hitRadius: 1.45,
-        minDot: 0.8,
-        label: this._tr('🚪 الخروج (Feierabend!)', '🚪 Gehen (Feierabend!)', '🚪 Exit (Feierabend!)'),
-        aimTitle: '🚪 AUSGANG · EXIT',
-        accent: '#4ade80'
-      });
-    }
-
-    if (!this._bonusUsed && this._bonusSpot) {
-      candidates.push({
-        id: 'bonus',
-        x: this._bonusSpot.aimX ?? this._bonusSpot.x,
-        y: this._bonusSpot.aimY ?? 1.18,
-        z: this._bonusSpot.aimZ ?? this._bonusSpot.z,
-        maxDist: this._bonusSpot.maxDist ?? 3.1,
-        hitRadius: this._bonusSpot.hitRadius ?? 1.0,
-        minDot: 0.86,
-        label: this._tr(this._bonusSpot.btnAr, this._bonusSpot.btnDe, this._bonusSpot.btnEn),
-        aimTitle: this.destination === 'work' ? '☕ Kaffee' : '💧 Wasserspender',
-        accent: '#fbbf24'
-      });
-    }
-
-    const hit = pickCrosshairTarget(this._camera, candidates);
-    this._setInteractBtn(hit);
-    this._crosshairHud?.setTarget(hit ? hit.aimTitle : '', hit?.accent || '#38bdf8');
-  }
-
-  _openTaskMiniGame(entry) {
-    this._modalOpen = true;
-    this._joyVec = { x: 0, y: 0 };
-    this._setInteractBtn(null);
-    this._crosshairHud?.setTarget('');
-    this._crosshairHud?.setVisible(false);
-    this._setHandsVisible(false);
-
-    const modal = this.root.querySelector('#wi-modal');
-    const card = this.root.querySelector('#wi-card');
-    if (!modal || !card) return;
-
-    modal.classList.add('open');
-    const day = Number(gameState.state.time?.day) || 1;
-
-    openWorkdayMiniGame({
-      cardEl: card,
-      destination: this.destination,
-      stationId: entry.stationId,
-      day,
-      stepIndex: this._step,
-      totalSteps: this._taskQueue.length,
-      sfx: (t) => this._sfx(t),
-      onStationVisualUpdate: (stId, state) => this._handleStationVisualUpdate(stId, state),
-      onFinish: ({ ok = true } = {}) => {
-        if (!this._active) return;
-        if (ok) this._score++;
-        modal.classList.remove('open');
-        this._modalOpen = false;
-        this._crosshairHud?.setVisible(true);
-        this._setHandsVisible(true);
-        this._step++;
-        this._updateObjectiveUI();
-
-        if (this._step >= this._taskQueue.length) {
-          this._sfx('done');
-          this._toast(this._tr(
-            '🎉 أنجزت كل المهام العملية! توجّه للباب الزجاجي للخروج',
-            '🎉 Alle Aufgaben fertig! Geh zur Ausgangstür',
-            '🎉 All tasks done! Head to the sliding glass exit door'
-          ));
-        } else {
-          this._toast(ok
-            ? this._tr('✅ شغل احترافي! اتبع الإشارة للمحطة التالية', '✅ Super gemacht! Weiter zur nächsten Station', '✅ Great work! Head to the next station')
-            : this._tr('📌 تم الإنجاز مع بعض الملاحظات — توجّه للمحطة التالية', '📌 Erledigt — weiter zur nächsten Station', '📌 Done — head to the next station'));
-        }
+        this._stopLightMats.push(stopMat);
+        const btnBox = new THREE.Mesh(new RoundedBoxGeometry(0.075, 0.16, 0.08, 2, 0.015), M.dark);
+        btnBox.position.set(px, 1.38, pz);
+        const redBtn = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.07, 0.055), stopMat);
+        redBtn.position.set(px, 1.38, pz);
+        this.group.add(btnBox, redBtn);
       }
     });
   }
 
-  _triggerInteract(target) {
-    if (this._modalOpen || this._finishing || !target) return;
-    if (target.id === 'task') {
-      this._openTaskMiniGame(target.entry);
-    } else if (target.id === 'bonus' && !this._bonusUsed) {
-      this._bonusUsed = true;
-      const needs = gameState.state.player?.needs;
-      if (needs) {
-        needs.energy = Math.min(100, (needs.energy ?? 70) + 12);
-        needs.focus = Math.min(100, (needs.focus ?? 65) + 8);
-        needs.mood = Math.min(100, (needs.mood ?? 70) + 5);
-      }
-      eventBus.emit('hud:refresh');
-      this._sfx('coffee');
-      this._toast(this._tr('✨ انتعاش سريع! (+طاقة +تركيز)', '✨ Kurze Pause! (+Energie +Fokus)', '✨ Refreshed! (+Energy +Focus)'));
-    } else if (target.id === 'exit') {
-      this._finishShift();
+  _buildCeilingDisplay() {
+    this._dispCanvas = document.createElement('canvas');
+    this._dispCanvas.width = 512;
+    this._dispCanvas.height = 128;
+    this._dispCtx = this._dispCanvas.getContext('2d');
+    this._dispTex = new THREE.CanvasTexture(this._dispCanvas);
+    this._dispTex.colorSpace = THREE.SRGBColorSpace;
+    this._textures.push(this._dispTex);
+
+    const box = this._box(0.14, 0.34, 1.38, this._m.dark, 3.05, 2.34, 0);
+    const face = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.3, 0.28),
+      new THREE.MeshBasicMaterial({ map: this._dispTex })
+    );
+    face.rotation.y = -Math.PI / 2;
+    face.position.set(2.97, 2.34, 0);
+    this.group.add(box, face);
+
+    const dest = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
+    this.updateRouteDisplay('Lindenstraße (Einstieg)', dest, 0, false);
+  }
+
+  updateRouteDisplay(currentStop, nextStop, progress = 0, wagenHaelt = false) {
+    const ctx = this._dispCtx;
+    if (!ctx) return;
+    ctx.fillStyle = '#070b14';
+    ctx.fillRect(0, 0, 512, 128);
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(2, 2, 508, 124);
+
+    // Line badge
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(14, 14, 62, 42);
+    ctx.fillStyle = '#090d16';
+    ctx.font = 'bold 30px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('42', 45, 36);
+
+    // Next stop text
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillText(`NÄCHSTER HALT:`, 90, 26);
+    ctx.fillStyle = '#fef08a';
+    ctx.font = 'bold 28px sans-serif';
+    ctx.fillText(nextStop, 90, 54);
+
+    // Progress bar along bottom
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(14, 90, 325, 16);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(14, 90, Math.round(325 * Math.max(0.05, Math.min(1, progress))), 16);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '14px monospace';
+    ctx.fillText(currentStop, 14, 78);
+
+    // Iconic red "WAGEN HÄLT" indicator on right side
+    ctx.fillStyle = wagenHaelt ? '#dc2626' : '#1e293b';
+    ctx.fillRect(354, 16, 142, 94);
+    ctx.strokeStyle = wagenHaelt ? '#fecaca' : '#334155';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(354, 16, 142, 94);
+    ctx.fillStyle = wagenHaelt ? '#ffffff' : '#475569';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.fillText('WAGEN', 425, 48);
+    ctx.fillText('HÄLT', 425, 82);
+
+    this._dispTex.needsUpdate = true;
+
+    this._stopRequested = wagenHaelt;
+    this._stopLightMats.forEach((m) => {
+      m.emissiveIntensity = wagenHaelt ? 2.4 : 0.45;
+    });
+  }
+
+  _buildWheelsAndLights() {
+    const M = this._m;
+
+    // Headlights, taillights & blinkers
+    [-0.86, 0.86].forEach((lz) => {
+      this._box(0.08, 0.16, 0.42, M.headLight, 5.22, 0.72, lz);
+      this._box(0.08, 0.34, 0.24, M.tailLight, -5.22, 0.96, lz);
+      this._box(0.08, 0.12, 0.18, M.blink, 5.23, 0.9, lz * 1.12);
+      this._box(0.08, 0.14, 0.18, M.blink, -5.23, 1.22, lz * 1.12);
+    });
+
+    const tireGeo = new THREE.CylinderGeometry(0.49, 0.49, 0.3, 18);
+    const rimGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.32, 12);
+    [[-3.25, 1.16], [-3.25, -1.16], [2.05, 1.16], [2.05, -1.16]].forEach(([wx, wz]) => {
+      const wg = new THREE.Group();
+      wg.position.set(wx, 0.49, wz);
+      const tire = new THREE.Mesh(tireGeo, M.dark);
+      tire.rotation.x = Math.PI / 2;
+      const rim = new THREE.Mesh(rimGeo, M.metal);
+      rim.rotation.x = Math.PI / 2;
+      wg.add(tire, rim);
+      this._wheels.push(wg);
+      this.group.add(wg);
+    });
+  }
+
+  _buildInspector() {
+    // 3D Ticket Inspector (Kontrolleur) who walks down the aisle mid-ride!
+    const g = new THREE.Group();
+    g.visible = false;
+    g.position.set(3.4, 0.34, 0);
+
+    const vest = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.75 });
+    const badge = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.7 });
+    const pants = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85 });
+    const skin = new THREE.MeshStandardMaterial({ color: '#e6b89c', roughness: 0.75 });
+
+    this._box(0.22, 0.56, 0.36, vest, 0, 1.04, 0, g);
+    this._box(0.03, 0.1, 0.14, badge, -0.12, 1.15, 0.08, g);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 8), skin);
+    head.position.y = 1.46;
+    g.add(head);
+
+    // Legs & arms
+    const legL = new THREE.Group();
+    legL.position.set(0, 0.76, -0.1);
+    this._box(0.13, 0.68, 0.13, pants, 0, -0.34, 0, legL);
+    const legR = new THREE.Group();
+    legR.position.set(0, 0.76, 0.1);
+    this._box(0.13, 0.68, 0.13, pants, 0, -0.34, 0, legR);
+
+    // Right arm holding handheld NFC reader
+    const armR = new THREE.Group();
+    armR.position.set(0, 1.24, 0.22);
+    this._box(0.1, 0.42, 0.1, vest, 0, -0.18, 0, armR);
+    this._box(0.14, 0.06, 0.09, badge, -0.1, -0.34, 0, armR);
+
+    g.add(legL, legR, armR);
+    this.group.add(g);
+    this._inspector = { group: g, legL, legR, armR, x: 3.4, active: false, state: 'idle' };
+  }
+
+  startInspectorWalk(targetSeatLx) {
+    if (!this._inspector) return;
+    this._inspector.x = 3.2;
+    this._inspector.targetX = targetSeatLx + 0.35;
+    this._inspector.state = 'approaching';
+    this._inspector.group.position.set(3.2, 0.34, 0);
+    this._inspector.group.rotation.y = 0; // facing -X down aisle
+    this._inspector.group.visible = true;
+  }
+
+  finishInspectorWalk() {
+    if (!this._inspector) return;
+    this._inspector.state = 'leaving';
+  }
+
+  getInspectorState() {
+    return this._inspector ? this._inspector.state : 'idle';
+  }
+
+  setDoors(frontOpen, midOpen = false) {
+    this._frontDoorTarget = frontOpen ? 1 : 0;
+    this._midDoorTarget = midOpen ? 1 : 0;
+  }
+
+  isFrontDoorPassable() {
+    return this._frontDoorOpen > 0.55;
+  }
+
+  isMidDoorPassable() {
+    return this._midDoorOpen > 0.55;
+  }
+
+  getAvailableSeats() {
+    return this._seats;
+  }
+
+  /**
+   * Checks whether world position (x, z) is allowed with respect to the hollow bus.
+   * Allows walking smoothly through open doors into the aisle, while blocking closed doors & walls!
+   */
+  canMoveAt(x, z, r = 0.26) {
+    const lx = x - this.group.position.x;
+    const lz = z - this.group.position.z;
+
+    // Completely outside bus bounding box -> free!
+    if (lx < -5.3 - r || lx > 5.3 + r || lz < -1.32 - r || lz > 1.32 + r) {
+      return true;
     }
+
+    // Inside interior walkable aisle
+    if (lx >= -4.45 + r && lx <= 3.72 - r && lz >= -0.48 + r && lz <= 0.48 - r) {
+      return true;
+    }
+
+    // Passing through open Front Door corridor
+    if (this.isFrontDoorPassable() && lx >= 2.86 + r && lx <= 4.14 - r && lz >= 0.15 && lz <= 1.35 + r) {
+      return true;
+    }
+
+    // Passing through open Middle Door corridor
+    if (this.isMidDoorPassable() && lx >= -0.84 + r && lx <= 0.44 - r && lz >= 0.15 && lz <= 1.35 + r) {
+      return true;
+    }
+
+    return false;
   }
 
-  _finishShift() {
-    if (this._finishing) return;
-    this._finishing = true;
-    this._joyVec = { x: 0, y: 0 };
-    this._crosshairHud?.setVisible(false);
-    this._sfx('door');
-    const score = this._score;
-    const cb = this.onComplete;
-
-    const veil = document.createElement('div');
-    veil.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b0e13;opacity:0;pointer-events:none;transition:opacity 0.16s ease;';
-    document.body.appendChild(veil);
-    requestAnimationFrame(() => { veil.style.opacity = '0.75'; });
-    setTimeout(() => {
-      this.destroy();
-      cb({ score });
-      veil.style.opacity = '0';
-      setTimeout(() => veil.remove(), 220);
-    }, 180);
+  isPointInsideBus(x, z) {
+    const lx = x - this.group.position.x;
+    const lz = z - this.group.position.z;
+    return lx > -5.1 && lx < 5.0 && lz > -1.2 && lz < 1.2;
   }
 
-  _loop() {
-    if (!this._active) return;
-    this._rafId = requestAnimationFrame(() => this._loop());
-    if (document.hidden) return;
-    const dt = Math.min(this._clock.getDelta(), 0.05);
+  getWorldBox() {
+    const bx = this.group.position.x;
+    const bz = this.group.position.z;
+    return { minX: bx - 5.35, maxX: bx + 5.35, minZ: bz - 1.4, maxZ: bz + 1.4 };
+  }
+
+  update(deltaX, dt, { braking = false, hazards = false, night = 0, speed = 0, playerSeatLz = 0 } = {}) {
+    // Rotate wheels
+    if (Math.abs(deltaX) > 0.0001) {
+      const ang = deltaX / 0.49;
+      for (const w of this._wheels) w.rotation.z -= ang;
+    }
+
+    // Smooth hydraulic door sliding
+    const dk = Math.min(1, dt * 6.5);
+    this._frontDoorOpen += (this._frontDoorTarget - this._frontDoorOpen) * dk;
+    this._midDoorOpen += (this._midDoorTarget - this._midDoorOpen) * dk;
+
+    this._fDoorL.position.x = 3.18 - this._frontDoorOpen * 0.56;
+    this._fDoorL.position.z = 1.24 + this._frontDoorOpen * 0.09;
+    this._fDoorR.position.x = 3.82 + this._frontDoorOpen * 0.56;
+    this._fDoorR.position.z = 1.24 + this._frontDoorOpen * 0.09;
+
+    this._mDoorL.position.x = -0.52 - this._midDoorOpen * 0.56;
+    this._mDoorL.position.z = 1.24 + this._midDoorOpen * 0.09;
+    this._mDoorR.position.x = 0.12 + this._midDoorOpen * 0.56;
+    this._mDoorR.position.z = 1.24 + this._midDoorOpen * 0.09;
+
+    // Exterior lights & hazards
+    this._m.headLight.emissiveIntensity = 0.8 + night * 1.4;
+    this._m.tailLight.emissiveIntensity = braking ? 2.5 : 0.7 + night * 0.9;
+    if (hazards) {
+      this._blinkAccum += dt;
+      this._m.blink.emissiveIntensity = Math.floor(this._blinkAccum * 2.6) % 2 === 0 ? 2.5 : 0.1;
+    } else {
+      this._m.blink.emissiveIntensity = 0.1;
+    }
+
+    // Subtle steering wheel & swaying straps during bus movement
     const t = performance.now() * 0.001;
-
-    this._updateWalk(dt);
-    this._updateExitDoors(dt);
-    this._updateNPCs(dt, t);
-    this._updateBeaconAndLeds(t);
-
-    const clockStr = timeSystem.getFormattedTime();
-    if (clockStr !== this._lastClockText) {
-      this._lastClockText = clockStr;
-      const el = this.root?.querySelector('#wi-clock');
-      if (el) el.textContent = `🕒 ${clockStr}`;
+    const motionFactor = Math.min(1, Math.abs(speed) / 8);
+    if (this._steeringWheel) {
+      this._steeringWheel.rotation.z = Math.sin(t * 1.4) * 0.15 * motionFactor;
     }
-
-    this._renderer.render(this._scene, this._camera);
-  }
-
-  _updateWalk(dt) {
-    let moveZ = (this._modalOpen || this._finishing) ? 0 : this._joyVec.y;
-    let moveX = (this._modalOpen || this._finishing) ? 0 : this._joyVec.x;
-    if (!this._modalOpen && !this._finishing) {
-      if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
-      if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
-      if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
-      if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
-    }
-
-    const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08 && !this._modalOpen && !this._finishing) {
-      const nX = moveX / Math.max(1, len);
-      const nZ = moveZ / Math.max(1, len);
-      const speed = 3.2 * dt;
-      const sin = Math.sin(this._yaw);
-      const cos = Math.cos(this._yaw);
-      const dx = (-sin * -nZ + cos * nX) * speed;
-      const dz = (-cos * -nZ - sin * nX) * speed;
-
-      const tryX = this._playerPos.x + dx;
-      if (this._canMoveTo(tryX, this._playerPos.z)) this._playerPos.x = tryX;
-      const tryZ = this._playerPos.z + dz;
-      if (this._canMoveTo(this._playerPos.x, tryZ)) this._playerPos.z = tryZ;
-
-      this._walkBob += dt * 9.0 * Math.min(1, len);
-      const phase = Math.floor(this._walkBob / Math.PI);
-      if (phase !== this._lastStepPhase) {
-        this._lastStepPhase = phase;
-        this._sfx('step');
-      }
-    } else {
-      this._walkBob = 0;
-    }
-
-    if (
-      !this._finishing &&
-      this._step >= this._taskQueue.length &&
-      this._playerPos.z > DOOR_Z - 0.12 &&
-      Math.abs(this._playerPos.x) < 1.35
-    ) {
-      this._finishShift();
-      return;
-    }
-
-    if (this._exitWarnCooldown > 0) this._exitWarnCooldown -= dt;
-    if (
-      this._step < this._taskQueue.length &&
-      this._playerPos.z > ROOM_MAX_Z - 0.56 &&
-      Math.abs(this._playerPos.x) < 1.4 &&
-      this._exitWarnCooldown <= 0
-    ) {
-      this._exitWarnCooldown = 4.0;
-      const rem = this._taskQueue.length - this._step;
-      this._toast(this._tr(`📋 لسا عليك ${rem} مهام قبل نهاية الدوام`, `📋 Noch ${rem} Aufgabe(n) bis Feierabend`, `📋 ${rem} task(s) left before shift ends`));
-    }
-
-    const bob = len > 0.08 && !this._modalOpen && !this._finishing ? Math.sin(this._walkBob) * 0.036 : 0;
-    this._camera.position.set(this._playerPos.x, EYE_H + bob, this._playerPos.z);
-    this._camera.rotation.y = this._yaw;
-    this._camera.rotation.x = this._pitch;
-
-    this._checkInteractables();
-
-    this._hands?.update(dt, {
-      moving: len > 0.08 && !this._modalOpen && !this._finishing,
-      speed: len * 3.2,
-      bobTime: this._walkBob
+    this._straps.forEach((sp, i) => {
+      const sway = Math.sin(t * 3.1 + i) * (0.04 + 0.18 * motionFactor);
+      sp.rotation.z = sway + (braking ? 0.22 : 0);
+      sp.rotation.x = Math.cos(t * 2.2 + i) * 0.06 * motionFactor;
     });
-  }
 
-  _updateExitDoors(dt) {
-    if (!this._slideDoorL || !this._slideDoorR) return;
-    const nearDoor = Math.hypot(this._playerPos.x, this._playerPos.z - DOOR_Z) < 3.0;
-    const target = nearDoor ? 1 : 0;
-    const prev = this._doorOpen;
-    this._doorOpen += (target - this._doorOpen) * Math.min(1, dt * 6);
-    if (prev < 0.08 && this._doorOpen >= 0.08) this._sfx('door');
-    this._slideDoorL.position.x = -0.76 - this._doorOpen * 1.15;
-    this._slideDoorR.position.x = 0.76 + this._doorOpen * 1.15;
-  }
-
-  _updateNPCs(dt, t) {
-    for (const n of this._npcs) {
-      n.torso.position.y = n.baseY + Math.sin(t * 1.9 + n.phase) * 0.011;
-      const dx = this._playerPos.x - n.group.position.x;
-      const dz = this._playerPos.z - n.group.position.z;
-      const dist = Math.hypot(dx, dz);
-      let targetHeadY = 0;
-      if (dist < 4.5) {
-        const angToPlayer = Math.atan2(dx, dz) - n.group.rotation.y;
-        targetHeadY = Math.max(-0.7, Math.min(0.7, Math.atan2(Math.sin(angToPlayer), Math.cos(angToPlayer))));
-      }
-      n.headPivot.rotation.y += (targetHeadY - n.headPivot.rotation.y) * Math.min(1, dt * 4);
-    }
-  }
-
-  _updateBeaconAndLeds(t) {
-    if (this._beaconGroup && this._beaconGroup.visible) {
-      this._beaconGroup.rotation.y = t * 0.85;
-      const s = 0.92 + Math.sin(t * 4.2) * 0.08;
-      this._beaconGroup.scale.set(s, 1, s);
-    }
-    if (this._feierabendActive) {
-      const pulse = 0.5 + 0.5 * Math.sin(t * 3.4);
-      if (this._exitSignMat) {
-        this._exitSignMat.emissiveIntensity = 0.85 + pulse * 0.55;
-      }
-      if (this._exitMatHighlightMat) {
-        this._exitMatHighlightMat.opacity = 0.22 + pulse * 0.26;
-      }
-    }
-    if (this._serverHasError && this._serverAlarmMat && this._serverAlarmLight) {
-      const pulse = 0.55 + Math.abs(Math.sin(t * 4.8)) * 1.35;
-      this._serverAlarmMat.emissiveIntensity = pulse;
-      this._serverAlarmLight.intensity = 0.7 + Math.abs(Math.sin(t * 4.8)) * 1.15;
-    }
-    for (const r of this._rackLeds) {
-      r.mat.emissiveIntensity = (r.isErrRack ? 0.85 : 0.62) + Math.sin(t * 5.2 + r.phase) * 0.22;
-    }
-  }
-
-  destroy() {
-    this._active = false;
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-    if (this._unbind) {
-      this._unbind();
-      this._unbind = null;
-    }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
-    this._crosshairHud?.destroy();
-    this._crosshairHud = null;
-    this._shadows?.dispose();
-    this._hands?.dispose();
-    if (this._scene) {
-      this._scene.traverse((obj) => {
-        if (obj.geometry) safeDisposeGeo(obj.geometry);
-        if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => safeDisposeMat(m, true));
+    // Update 3D Ticket Inspector walking along aisle
+    if (this._inspector && this._inspector.group.visible) {
+      const ins = this._inspector;
+      if (ins.state === 'approaching') {
+        const diff = ins.targetX - ins.x;
+        if (Math.abs(diff) < 0.15) {
+          ins.state = 'waiting';
+          ins.legL.rotation.z = 0;
+          ins.legR.rotation.z = 0;
+          // Turn politely toward the player's seat side
+          ins.group.rotation.y = playerSeatLz > 0 ? Math.PI / 2 : -Math.PI / 2;
+        } else {
+          ins.x += Math.sign(diff) * 1.15 * dt;
+          ins.group.position.x = ins.x;
+          this._inspectorPhase += dt * 7.5;
+          const sw = Math.sin(this._inspectorPhase) * 0.45;
+          ins.legL.rotation.z = sw;
+          ins.legR.rotation.z = -sw;
         }
-      });
-      this._scene = null;
+      } else if (ins.state === 'leaving') {
+        ins.group.rotation.y = 0;
+        ins.x -= 1.25 * dt;
+        ins.group.position.x = ins.x;
+        this._inspectorPhase += dt * 7.5;
+        const sw = Math.sin(this._inspectorPhase) * 0.45;
+        ins.legL.rotation.z = sw;
+        ins.legR.rotation.z = -sw;
+        if (ins.x < -4.2) {
+          ins.state = 'done';
+          ins.group.visible = false;
+        }
+      }
     }
-    this._materials.forEach((m) => safeDisposeMat(m, false));
-    this._materials.clear();
-    this._textures.forEach((t) => safeDisposeTex(t));
-    this._textures = [];
-    this._npcs = [];
-    this._rackLeds = [];
-    this._exitSignMat = null;
-    this._exitMatHighlight = null;
-    this._exitMatHighlightMat = null;
-    if (this._renderer) {
-      disposeRendererPMREM(this._renderer);
-      this._renderer.dispose();
-      this._renderer.forceContextLoss();
-      this._renderer = null;
-    }
-    this.root?.remove();
-    document.getElementById('wi-interior-styles')?.remove();
+  }
+
+  dispose() {
+    const geos = new Set();
+    const mats = new Set(Object.values(this._m));
+    this.group.traverse((o) => {
+      if (o.geometry) geos.add(o.geometry);
+      if (o.material) {
+        if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
+        else mats.add(o.material);
+      }
+    });
+    geos.forEach((g) => g.dispose());
+    mats.forEach((m) => m.dispose());
+    if (this.group.parent) this.group.parent.remove(this.group);
   }
 }
 

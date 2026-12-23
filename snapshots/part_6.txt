@@ -1,844 +1,1533 @@
 ==========================================
-=== FILE: src/commute/WalkableGermanBus.js ===
+=== FILE: src/commute/StairwellScene.js ===
 ==========================================
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import {
+  createPlasterTexture,
+  createWoodTexture
+} from '../assets/ProceduralTextures.js';
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { i18n } from '../systems/I18nSystem.js';
+import { FPSHandsModule } from '../player/FPSHandsModule.js';
+import { safeDisposeGeo, safeDisposeMat, safeDisposeTex } from '../core/GraphicsCache.js';
 
-function makeTex(w, h, draw, sink, repX = 1, repY = 1) {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  draw(c.getContext('2d'), w, h);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  if (repX > 1 || repY > 1) {
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(repX, repY);
-  }
-  if (sink) sink.push(t);
-  return t;
+/* ==================================================================== */
+/*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
+/* ==================================================================== */
+
+const HALF_W = 1.2;
+const EYE = 1.62;
+const STEP_RISE = 0.175;
+const STEP_RUN = 0.27;
+const STEPS_PER_FLIGHT = 8;
+const FLIGHT_RISE = STEP_RISE * STEPS_PER_FLIGHT;
+const FLIGHT_RUN = STEP_RUN * STEPS_PER_FLIGHT;
+const FLIGHT_LEN = Math.hypot(FLIGHT_RISE, FLIGHT_RUN);
+const SLOPE = Math.atan2(FLIGHT_RISE, FLIGHT_RUN);
+
+const TOP_Z = 2.2;
+const MID_Z0 = TOP_Z - FLIGHT_RUN;
+const MID_DEPTH = 1.0;
+const MID_Z1 = MID_Z0 - MID_DEPTH;
+const BOT_Z0 = MID_Z1 - FLIGHT_RUN;
+const GROUND_Y = -2 * FLIGHT_RISE;
+const CORRIDOR_END_Z = -5.15;
+const TOP_WALL_Z = 3.7;
+const CEIL_H = 2.8;
+
+function floorYAt(z) {
+  if (z >= TOP_Z) return 0;
+  if (z >= MID_Z0) return -FLIGHT_RISE * ((TOP_Z - z) / FLIGHT_RUN);
+  if (z >= MID_Z1) return -FLIGHT_RISE;
+  if (z >= BOT_Z0) return -FLIGHT_RISE - FLIGHT_RISE * ((MID_Z1 - z) / FLIGHT_RUN);
+  return GROUND_Y;
 }
 
-/**
- * True hollow, walkable 3D German low-floor city bus (Linie 42).
- * Local coords:
- *   Length X: [-5.2, +5.2] (front is +X)
- *   Width  Z: [-1.25, +1.25] (sidewalk/doors on +Z)
- *   Interior floor top: y = 0.34
- *   Interior ceiling:   y = 2.56
- *   Front door gap: localX [2.85, 4.15], localZ = +1.22
- *   Mid   door gap: localX [-0.85, 0.45], localZ = +1.22
- */
-export class WalkableGermanBus {
-  constructor({ destination = 'work', texturesSink = [] } = {}) {
-    this.destination = destination;
-    this._textures = texturesSink;
+/* ==================================================================== */
 
-    this.group = new THREE.Group();
-    this.group.name = 'walkable-german-bus-42';
-    this.group.userData._newTree = true;
+export class StairwellScene {
+  constructor(options = {}) {
+    this.startAt = options.startAt || 'top';
+    this.onBackToApartment = options.onBackToApartment || (() => {});
+    this.onReachStreet = options.onReachStreet || (() => {});
 
-    this._wheels = [];
-    this._straps = [];
-    this._seats = [];
-    this._stopLightMats = [];
+    this._active = true;
+    this._textures = [];
+    this._lamps = [];
+    this._outsideCars = [];
+    this._aptPreviewGroup = null;
+    this._streetPreviewGroup = null;
 
-    this._frontDoorOpen = 0;
-    this._frontDoorTarget = 0;
-    this._midDoorOpen = 0;
-    this._midDoorTarget = 0;
-    this._blinkAccum = 0;
-    this._scanned = false;
-    this._stopRequested = false;
+    this._playerPos =
+      this.startAt === 'bottom'
+        ? new THREE.Vector3(0, GROUND_Y, -4.55)
+        : new THREE.Vector3(0, 0, 3.12);
 
-    this._inspector = null;
-    this._inspectorPhase = 0;
+    this._yaw =
+      typeof options.initialYaw === 'number'
+        ? options.initialYaw
+        : this.startAt === 'bottom'
+          ? Math.PI
+          : 0;
+    this._pitch =
+      typeof options.initialPitch === 'number'
+        ? options.initialPitch
+        : this.startAt === 'bottom'
+          ? 0.06
+          : -0.14;
+
+    this._walkBob = 0;
+    this._lastStepPhase = 0;
+
+    // Start the door you just walked through open, then gently close it behind you
+    this._aptDoorPivot = null;
+    this._aptDoorOpen = false;
+    this._aptDoorAngle = this.startAt === 'top' ? -1.32 : 0;
+    this._aptDoorTarget = 0;
+
+    this._streetDoorPivot = null;
+    this._streetDoorOpen = false;
+    this._streetDoorAngle = this.startAt === 'bottom' ? 1.25 : 0;
+    this._streetDoorTarget = 0;
+
+    this._transitioning = false;
+
+    this._joyPointerId = null;
+    this._lookPointerId = null;
+    this._joyOrigin = { x: 0, y: 0 };
+    this._joyVec = { x: 0, y: 0 };
+    this._lastLook = { x: 0, y: 0 };
+    this._keys = {};
+    this._currentInteract = null;
+
+    this._audioCtx = null;
+    this._clock = new THREE.Clock();
+    this._rafId = null;
+
+    this._lastFloor = '';
+    this._lastClock = '';
+
+    this._mount();
+  }
+
+  _lang() {
+    const sample = String(i18n.t('creation.title') || '');
+    if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
+    const raw = String(
+      i18n.lang ||
+      i18n.currentLang ||
+      document.documentElement.lang ||
+      gameState.state.settings?.language ||
+      'ar'
+    ).toLowerCase();
+    if (raw.startsWith('ar') || document.documentElement.dir === 'rtl') return 'ar';
+    if (raw.startsWith('de')) return 'de';
+    return 'en';
+  }
+
+  _tr(ar, de, en) {
+    const l = this._lang();
+    return l === 'de' ? de : l === 'en' ? en : ar;
+  }
+
+  _dayPhase() {
+    const h = timeSystem.getNormalizedDayTime() * 24;
+    if (h >= 6 && h < 10) return 'morning';
+    if (h >= 10 && h < 17) return 'noon';
+    if (h >= 17 && h < 20) return 'sunset';
+    return 'night';
+  }
+
+  _sfx(type) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!this._audioCtx) this._audioCtx = new Ctx();
+      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
+      const ctx = this._audioCtx;
+      const now = ctx.currentTime;
+
+      if (type === 'door') {
+        const len = Math.floor(ctx.sampleRate * 0.45);
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'bandpass';
+        filt.frequency.value = 1600;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.07, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+        src.connect(filt).connect(g).connect(ctx.destination);
+        src.start(now);
+      } else if (type === 'step') {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(120, now);
+        osc.frequency.exponentialRampToValueAtTime(70, now + 0.07);
+        g.gain.setValueAtTime(0.045, now);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.1);
+      }
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  _crossfadeSwap(fn) {
+    const veil = document.createElement('div');
+    veil.style.cssText = `
+      position: fixed; inset: 0; z-index: 9999;
+      background: #0b0e13; opacity: 0; pointer-events: none;
+      transition: opacity 0.13s ease;
+    `;
+    document.body.appendChild(veil);
+    requestAnimationFrame(() => { veil.style.opacity = '0.62'; });
+    setTimeout(() => {
+      fn();
+      veil.style.opacity = '0';
+      setTimeout(() => veil.remove(), 170);
+    }, 130);
+  }
+
+  _injectStyles() {
+    document.getElementById('st-stair-styles')?.remove();
+    const s = document.createElement('style');
+    s.id = 'st-stair-styles';
+    s.textContent = `
+      .st-root {
+        position: fixed; inset: 0; z-index: 9500;
+        background: #0b0e13; overflow: hidden;
+        pointer-events: auto !important;
+        user-select: none; -webkit-user-select: none;
+        touch-action: none;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        color: #f8fafc;
+      }
+      .st-root * { box-sizing: border-box; }
+      .st-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
+      .st-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
+
+      .st-hud-top {
+        position: absolute; top: calc(10px + env(safe-area-inset-top, 0px));
+        left: 12px; right: 12px; z-index: 5;
+        display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
+        pointer-events: none;
+      }
+      .st-chip {
+        background: rgba(15, 23, 42, 0.82);
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        backdrop-filter: blur(10px);
+        padding: 7px 12px; border-radius: 12px;
+        font-size: 0.78rem; font-weight: 700;
+        display: flex; align-items: center; gap: 8px;
+        pointer-events: auto;
+      }
+      .st-objective {
+        background: rgba(15, 23, 42, 0.86);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        backdrop-filter: blur(10px);
+        padding: 7px 14px; border-radius: 999px;
+        font-size: 0.8rem; font-weight: 700; color: #e0f2fe;
+        text-align: center; max-width: 62%;
+      }
+      .st-crosshair {
+        position: absolute; top: 50%; left: 50%;
+        width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px;
+        border-radius: 50%; background: rgba(255, 255, 255, 0.8);
+        box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+        z-index: 4; pointer-events: none;
+      }
+      .st-toast {
+        position: absolute; top: calc(58px + env(safe-area-inset-top, 0px));
+        left: 50%; transform: translateX(-50%);
+        z-index: 9;
+        background: rgba(15, 23, 42, 0.92);
+        border: 1px solid rgba(56, 189, 248, 0.5);
+        color: #f8fafc; padding: 8px 16px; border-radius: 999px;
+        font-size: 0.82rem; font-weight: 700;
+        opacity: 0; transition: opacity 0.25s ease;
+        pointer-events: none; white-space: nowrap;
+      }
+      .st-toast.show { opacity: 1; }
+
+      .st-joy-zone {
+        position: absolute; left: 18px;
+        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+        width: 118px; height: 118px; border-radius: 50%;
+        background: rgba(15, 23, 42, 0.42);
+        border: 2px solid rgba(255, 255, 255, 0.2);
+        z-index: 6; display: flex; align-items: center; justify-content: center;
+        pointer-events: auto !important; touch-action: none;
+      }
+      .st-joy-knob {
+        width: 48px; height: 48px; border-radius: 50%;
+        background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
+        border: 2px solid rgba(255, 255, 255, 0.7);
+        box-shadow: 0 4px 14px rgba(2, 132, 199, 0.45);
+        pointer-events: none; transform: translate(0, 0);
+      }
+
+      .st-action-wrap {
+        position: absolute; right: 18px;
+        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+        z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+        pointer-events: none;
+      }
+      .st-interact-btn {
+        display: none;
+        background: linear-gradient(135deg, #38bdf8, #0284c7);
+        color: #020617;
+        border: 2px solid rgba(255, 255, 255, 0.65);
+        padding: 12px 18px; border-radius: 14px;
+        font-size: 0.88rem; font-weight: 800;
+        box-shadow: 0 8px 24px rgba(14, 165, 233, 0.45);
+        cursor: pointer; pointer-events: auto !important;
+        animation: stPulse 1.4s infinite;
+      }
+      .st-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
+      @keyframes stPulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.04); }
+      }
+    `;
+    document.head.appendChild(s);
+  }
+
+  _mount() {
+    this._injectStyles();
+    const isRtl = this._lang() === 'ar';
+    const objText = this.startAt === 'bottom'
+      ? this._tr(
+          '🚪 اصعد الدرج للطابق الأول (1. OG) وافتح باب شقتك (رقم 14)',
+          '🚪 Treppenhaus hinauf zur Wohnung Nr. 14 (1. OG)',
+          '🚪 Go upstairs to Apartment Nr. 14 (1. OG)'
+        )
+      : this._tr(
+          '🚪 انزل الدرج واخرج من باب العمارة (Haus Nr. 14)',
+          '🚪 Treppenhaus — hinunter zur Haustür (EG)',
+          '🚪 Stairwell — go down to the building entrance (EG)'
+        );
+
+    this.root = document.createElement('div');
+    this.root.className = 'st-root';
+    this.root.innerHTML = `
+      <div class="st-canvas-wrap" id="st-canvas-wrap"></div>
+      <div class="st-crosshair"></div>
+
+      <div class="st-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}">
+        <div class="st-chip">
+          <span>🏢 <span id="st-floor">${this.startAt === 'bottom' ? 'EG' : '1. OG'}</span></span>
+          <span>·</span>
+          <span>🕒 <span id="st-clock">${timeSystem.getFormattedTime()}</span></span>
+        </div>
+        <div class="st-objective">${objText}</div>
+      </div>
+
+      <div class="st-toast" id="st-toast"></div>
+
+      <div class="st-joy-zone" id="st-joy-zone">
+        <div class="st-joy-knob" id="st-joy-knob"></div>
+      </div>
+
+      <div class="st-action-wrap">
+        <button type="button" class="st-interact-btn" id="st-interact-btn"></button>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+
+    this._init3D();
+    this._bindControls();
+    this._clock.start();
+    this._loop();
+  }
+
+  _toast(msg) {
+    const el = this.root?.querySelector('#st-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  _trackTex(t) {
+    if (t) this._textures.push(t);
+    return t;
+  }
+
+  _canvasTex(w, h, draw, repX = 1, repY = 1) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    if (repX > 1 || repY > 1) {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(repX, repY);
+    }
+    const maxAniso = this._renderer?.capabilities?.getMaxAnisotropy?.() || 1;
+    t.anisotropy = Math.min(4, maxAniso);
+    return this._trackTex(t);
+  }
+
+  _init3D() {
+    const wrap = this.root.querySelector('#st-canvas-wrap');
+    const w = Math.max(window.innerWidth, 320);
+    const h = Math.max(window.innerHeight, 240);
+
+    const dp = this._dayPhase();
+    const skyColors = {
+      morning: '#c7e2f7',
+      noon: '#93c5fd',
+      sunset: '#f5b07c',
+      night: '#0b1124'
+    };
+    const skyCol = new THREE.Color(skyColors[dp]);
+
+    this._scene = new THREE.Scene();
+    this._scene.background = skyCol;
+    this._scene.fog = new THREE.Fog(skyCol, 28, 72);
+
+    this._camera = new THREE.PerspectiveCamera(64, w / h, 0.08, 85);
+    this._camera.rotation.order = 'YXZ';
+
+    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this._renderer.setSize(w, h);
+    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMappingExposure = dp === 'night' ? 0.96 : 1.06;
+    wrap.appendChild(this._renderer.domElement);
+
+    this._hands = new FPSHandsModule(this._camera, this._scene);
+
+    this._ambient = new THREE.AmbientLight('#c9d2e0', dp === 'night' ? 0.35 : 0.5);
+    this._hemi = new THREE.HemisphereLight(
+      dp === 'night' ? '#334155' : dp === 'sunset' ? '#fed7aa' : '#dfe8f5',
+      '#2e2c28',
+      dp === 'night' ? 0.42 : 0.65
+    );
+    this._scene.add(this._ambient, this._hemi);
+
+    this._group = new THREE.Group();
+    this._scene.add(this._group);
 
     this._buildMaterials();
-    this._buildShell();
-    this._buildDoors();
-    this._buildDriverAndScanner();
-    this._buildInteriorSeatsAndPoles();
-    this._buildCeilingDisplay();
-    this._buildWheelsAndLights();
-    this._buildInspector();
+    this._buildStructure();
+    this._buildStairs();
+    this._buildCeilings();
+    this._buildApartmentDoor();
+    this._buildApartmentHallPreview();
+    this._buildEntrance();
+    this._buildStreetOutsidePreview(dp);
+    this._buildDetails();
+    this._buildLamps();
   }
 
-  _buildMaterials() {
-    const seatTex = makeTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#1e3a8a';
-      ctx.fillRect(0, 0, w, h);
-      const cols = ['#38bdf8', '#facc15', '#ef4444', '#60a5fa'];
-      for (let i = 0; i < 48; i++) {
-        ctx.fillStyle = cols[i % cols.length];
-        ctx.globalAlpha = 0.55;
-        ctx.fillRect((i * 29) % w, (i * 47) % h, 9, 4);
-        ctx.fillRect((i * 29 + 14) % w, (i * 47 + 8) % h, 4, 9);
-      }
-      ctx.globalAlpha = 1;
-    }, this._textures, 2, 2);
-
-    const floorTex = makeTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 260; i++) {
-        ctx.fillStyle = i % 3 === 0 ? '#64748b' : '#1e293b';
-        ctx.fillRect((i * 37) % w, (i * 53) % h, 3, 3);
-      }
-    }, this._textures, 12, 3);
-
-    this._m = {
-      yellow: new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.36, metalness: 0.16 }),
-      white: new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.48, metalness: 0.08 }),
-      interiorWall: new THREE.MeshStandardMaterial({ color: '#dce3ec', roughness: 0.65 }),
-      dark: new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5, metalness: 0.25 }),
-      metal: new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.55 }),
-      pole: new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.32, metalness: 0.25 }),
-      floor: new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.86 }),
-      seat: new THREE.MeshStandardMaterial({ map: seatTex, roughness: 0.82 }),
-      glass: new THREE.MeshStandardMaterial({
-        color: '#bae6fd',
-        transparent: true,
-        opacity: 0.16,
-        roughness: 0.08,
-        metalness: 0.28,
-        depthWrite: false,
-        side: THREE.DoubleSide
-      }),
-      ledStrip: new THREE.MeshStandardMaterial({
-        color: '#fffbeb',
-        emissive: '#fef3c7',
-        emissiveIntensity: 1.35
-      }),
-      headLight: new THREE.MeshStandardMaterial({
-        color: '#fffbeb',
-        emissive: '#fef9c3',
-        emissiveIntensity: 1.4
-      }),
-      tailLight: new THREE.MeshStandardMaterial({
-        color: '#ef4444',
-        emissive: '#dc2626',
-        emissiveIntensity: 1.0
-      }),
-      blink: new THREE.MeshStandardMaterial({
-        color: '#fb923c',
-        emissive: '#f97316',
-        emissiveIntensity: 0.12
-      })
-    };
-  }
-
-  _box(w, h, d, mat, x, y, z, parent = this.group) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._group) {
+    const m = new THREE.Mesh(geo, mat);
     m.position.set(x, y, z);
+    m.rotation.set(rx, ry, 0);
     parent.add(m);
     return m;
   }
 
-  _buildShell() {
-    const M = this._m;
+  _buildMaterials() {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
 
-    // Low-floor chassis deck (top surface y = 0.34)
-    this._box(10.4, 0.26, 2.48, M.floor, 0, 0.21, 0);
-    // Exterior dark skirt trim
-    this._box(10.44, 0.22, 0.05, M.dark, 0, 0.24, -1.24);
-    this._box(4.32, 0.22, 0.05, M.dark, -3.02, 0.24, 1.24);
-    this._box(2.42, 0.22, 0.05, M.dark, 1.65, 0.24, 1.24);
-    this._box(1.04, 0.22, 0.05, M.dark, 4.68, 0.24, 1.24);
-    // Yellow glowing boarding step strips at both doors
-    const stepMat = new THREE.MeshStandardMaterial({ color: '#fde047', emissive: '#facc15', emissiveIntensity: 0.45 });
-    this._box(1.3, 0.04, 0.14, stepMat, 3.5, 0.33, 1.19);
-    this._box(1.3, 0.04, 0.14, stepMat, -0.2, 0.33, 1.19);
+    const plasterTex = this._trackTex(createPlasterTexture('#e9e4d8', 3, 3));
+    const greenTex = this._trackTex(createPlasterTexture('#75816f', 2, 2));
+    const woodTex = this._trackTex(createWoodTexture('#7a5230', '#4e321a', 1, 2));
+    const aptFloorTex = this._trackTex(createWoodTexture('#c8a073', '#a07a4e', 3, 3));
 
-    // Roof assembly (interior ceiling y = 2.56, exterior top y = 2.82)
-    this._box(10.35, 0.12, 2.48, M.interiorWall, 0, 2.62, 0);
-    const roofCap = new THREE.Mesh(new RoundedBoxGeometry(10.2, 0.2, 2.44, 2, 0.08), M.white);
-    roofCap.position.set(-0.08, 2.78, 0);
-    this.group.add(roofCap);
-    // Roof AC pod
-    const acPod = new THREE.Mesh(new RoundedBoxGeometry(2.6, 0.24, 1.5, 2, 0.08), M.white);
-    acPod.position.set(-0.8, 2.96, 0);
-    this.group.add(acPod);
-
-    // Interior ceiling LED strips + warm PointLights
-    [-0.62, 0.62].forEach((lz) => {
-      this._box(8.4, 0.025, 0.09, M.ledStrip, -0.2, 2.55, lz);
-    });
-    const cabLight1 = new THREE.PointLight('#fff8eb', 1.15, 7.5);
-    cabLight1.position.set(1.8, 2.42, 0);
-    const cabLight2 = new THREE.PointLight('#fff8eb', 1.05, 7.5);
-    cabLight2.position.set(-2.4, 2.42, 0);
-    this.group.add(cabLight1, cabLight2);
-
-    // Rear wall (localX = -5.16)
-    this._box(0.08, 0.84, 2.48, M.yellow, -5.18, 0.76, 0);
-    this._box(0.04, 0.84, 2.38, M.interiorWall, -5.13, 0.76, 0);
-    this._box(0.08, 0.34, 2.48, M.yellow, -5.18, 2.4, 0);
-    this._box(0.03, 1.06, 2.24, M.glass, -5.16, 1.7, 0);
-
-    // Front wall & aerodynamic nose (localX = +5.16)
-    const frontLower = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.86, 2.46, 2, 0.06), M.yellow);
-    frontLower.position.set(5.16, 0.76, 0);
-    this.group.add(frontLower);
-    const frontHeader = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.52, 2.44, 2, 0.08), M.yellow);
-    frontHeader.position.set(5.12, 2.58, 0);
-    this.group.add(frontHeader);
-    // Clear panoramic front windshield
-    this._box(0.04, 1.24, 2.26, M.glass, 5.16, 1.74, 0);
-
-    // Front exterior LED destination display
-    const destLabel = this.destination === 'work' ? 'TECHNOVA IT' : 'BERUFSSCHULE';
-    const frontLedTex = makeTex(512, 96, (ctx, w, h) => {
-      ctx.fillStyle = '#090d16';
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#f59e0b';
-      ctx.font = 'bold 44px monospace';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('42', 18, 48);
-      ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 34px sans-serif';
-      ctx.fillText(destLabel, 96, 50);
-    }, this._textures);
-    const ledFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.92, 0.36),
-      new THREE.MeshBasicMaterial({ map: frontLedTex })
-    );
-    ledFront.rotation.y = Math.PI / 2;
-    ledFront.position.set(5.25, 2.6, 0);
-    this.group.add(ledFront);
-
-    // Side exterior LED number above middle section
-    const sideLed = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.25, 0.24),
-      new THREE.MeshBasicMaterial({ map: frontLedTex })
-    );
-    sideLed.position.set(1.65, 2.44, 1.26);
-    this.group.add(sideLed);
-
-    // EU License Plate
-    const plateTex = makeTex(160, 40, (ctx, w, h) => {
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(0, 0, 22, h);
-      ctx.fillStyle = '#facc15';
-      ctx.font = 'bold 12px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText('D', 11, 31);
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 21px monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('B · VG 420', 90, h / 2 + 1);
-    }, this._textures);
-    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.14), new THREE.MeshBasicMaterial({ map: plateTex }));
-    plate.rotation.y = Math.PI / 2;
-    plate.position.set(5.26, 0.56, 0);
-    this.group.add(plate);
-
-    // LEFT WALL (road side, localZ = -1.22): lower yellow exterior + light interior + upper beam + pillars + glass
-    this._box(10.36, 0.82, 0.06, M.yellow, 0, 0.75, -1.23);
-    this._box(10.28, 0.8, 0.04, M.interiorWall, 0, 0.75, -1.18);
-    this._box(10.36, 0.12, 0.07, M.white, 0, 1.08, -1.24);
-    this._box(10.36, 0.34, 0.08, M.yellow, 0, 2.42, -1.22);
-    this._box(10.2, 1.12, 0.025, M.glass, 0, 1.71, -1.21);
-    [-5.12, -3.4, -1.7, 0.0, 1.7, 3.4, 5.1].forEach((px) => {
-      this._box(0.11, 1.16, 0.09, M.dark, px, 1.71, -1.22);
-    });
-
-    // RIGHT WALL (sidewalk/door side, localZ = +1.22): split cleanly around Front & Mid doors!
-    this._box(10.36, 0.34, 0.08, M.yellow, 0, 2.42, 1.22);
-    const addRightWallSeg = (x0, x1) => {
-      const len = x1 - x0;
-      const cx = (x0 + x1) / 2;
-      this._box(len, 0.82, 0.06, M.yellow, cx, 0.75, 1.23);
-      this._box(len - 0.04, 0.8, 0.04, M.interiorWall, cx, 0.75, 1.18);
-      this._box(len, 0.12, 0.07, M.white, cx, 1.08, 1.24);
-      this._box(len - 0.08, 1.12, 0.025, M.glass, cx, 1.71, 1.21);
-    };
-    addRightWallSeg(-5.18, -0.85); // Rear wall section
-    addRightWallSeg(0.45, 2.85);   // Middle wall section
-    addRightWallSeg(4.15, 5.18);   // Front corner section
-
-    // Right wall pillars framing doors and windows
-    [-5.12, -3.0, -0.85, 0.45, 1.65, 2.85, 4.15, 5.1].forEach((px) => {
-      this._box(0.11, 1.94, 0.09, M.dark, px, 1.32, 1.22);
-    });
-
-    // Exterior side mirrors
-    [-1.4, 1.4].forEach((mz) => {
-      this._box(0.1, 0.06, 0.24, M.dark, 4.85, 2.15, mz * 0.92);
-      const mir = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.5, 0.1, 2, 0.03), M.dark);
-      mir.position.set(4.85, 2.06, mz);
-      this.group.add(mir);
-    });
-  }
-
-  _makeDoorLeaf(width) {
-    const g = new THREE.Group();
-    const M = this._m;
-    // Frame + glass + yellow bottom kickplate
-    this._box(width, 0.32, 0.05, M.yellow, 0, -0.78, 0, g);
-    this._box(width, 0.06, 0.05, M.dark, 0, 0.92, 0, g);
-    this._box(0.06, 1.9, 0.05, M.dark, -width / 2 + 0.03, 0, 0, g);
-    this._box(0.06, 1.9, 0.05, M.dark, width / 2 - 0.03, 0, 0, g);
-    this._box(width - 0.12, 1.48, 0.025, M.glass, 0, 0.12, 0, g);
-    return g;
-  }
-
-  _buildDoors() {
-    // Front door gap: [2.85, 4.15] -> center 3.50
-    this._fDoorL = this._makeDoorLeaf(0.64);
-    this._fDoorL.position.set(3.18, 1.3, 1.24);
-    this._fDoorR = this._makeDoorLeaf(0.64);
-    this._fDoorR.position.set(3.82, 1.3, 1.24);
-
-    // Middle door gap: [-0.85, 0.45] -> center -0.20
-    this._mDoorL = this._makeDoorLeaf(0.64);
-    this._mDoorL.position.set(-0.52, 1.3, 1.24);
-    this._mDoorR = this._makeDoorLeaf(0.64);
-    this._mDoorR.position.set(0.12, 1.3, 1.24);
-
-    this.group.add(this._fDoorL, this._fDoorR, this._mDoorL, this._mDoorR);
-  }
-
-  _buildDriverAndScanner() {
-    const M = this._m;
-
-    // Dashboard & steering column
-    this._box(0.68, 0.72, 1.25, M.dark, 4.78, 0.72, -0.55);
-    const dashGlow = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.42, 0.16),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8' })
-    );
-    dashGlow.rotation.y = -Math.PI / 2;
-    dashGlow.rotation.x = -0.35;
-    dashGlow.position.set(4.43, 1.06, -0.6);
-    this.group.add(dashGlow);
-
-    // Steering wheel
-    this._steeringWheel = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.024, 6, 16), M.dark);
-    this._steeringWheel.position.set(4.46, 1.15, -0.6);
-    this._steeringWheel.rotation.y = Math.PI / 2;
-    this._steeringWheel.rotation.x = 0.55;
-    this.group.add(this._steeringWheel);
-
-    // Glass partition behind driver
-    this._box(0.04, 1.2, 0.92, M.glass, 3.62, 1.56, -0.74);
-    this._box(0.06, 0.7, 0.94, M.dark, 3.62, 0.69, -0.74);
-
-    // Seated Bus Driver (3D character)
-    const driver = new THREE.Group();
-    driver.position.set(4.06, 0.34, -0.6);
-    const drvShirt = new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.8 });
-    const drvSkin = new THREE.MeshStandardMaterial({ color: '#e6b89c', roughness: 0.75 });
-    // Driver seat
-    this._box(0.45, 0.45, 0.48, M.dark, -0.1, 0.25, 0, driver);
-    this._box(0.12, 0.65, 0.48, M.dark, -0.28, 0.75, 0, driver);
-    // Torso, arms, head & cap
-    this._box(0.26, 0.52, 0.4, drvShirt, -0.05, 0.75, 0, driver);
-    this._box(0.36, 0.1, 0.1, drvShirt, 0.16, 0.82, 0.2, driver);
-    this._box(0.36, 0.1, 0.1, drvShirt, 0.16, 0.82, -0.2, driver);
-    this._driverHead = new THREE.Mesh(new THREE.SphereGeometry(0.14, 10, 8), drvSkin);
-    this._driverHead.position.set(0, 1.15, 0);
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.08, 0.26), M.dark);
-    cap.position.set(0.03, 1.26, 0);
-    driver.add(this._driverHead, cap);
-    this.group.add(driver);
-
-    // 3D NFC Ticket Validator (Entwerter) right inside the front door!
-    const scanPole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 2.22, 8), M.pole);
-    scanPole.position.set(3.2, 1.45, 0.48);
-    this.group.add(scanPole);
-
-    const scannerGroup = new THREE.Group();
-    scannerGroup.position.set(3.2, 1.38, 0.48);
-    const housing = new THREE.Mesh(new RoundedBoxGeometry(0.22, 0.34, 0.18, 2, 0.03), M.yellow);
-    scannerGroup.add(housing);
-
-    this._scanCanvas = document.createElement('canvas');
-    this._scanCanvas.width = 256;
-    this._scanCanvas.height = 192;
-    this._scanCtx = this._scanCanvas.getContext('2d');
-    this._scanTex = new THREE.CanvasTexture(this._scanCanvas);
-    this._scanTex.colorSpace = THREE.SRGBColorSpace;
-    this._textures.push(this._scanTex);
-
-    this._scanLedMat = new THREE.MeshStandardMaterial({
-      color: '#38bdf8',
-      emissive: '#0284c7',
-      emissiveIntensity: 1.8
-    });
-    const ledRing = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.02), this._scanLedMat);
-    ledRing.position.set(0, 0.12, 0.095);
-    const screen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.18, 0.18),
-      new THREE.MeshBasicMaterial({ map: this._scanTex })
-    );
-    screen.position.set(0, -0.02, 0.095);
-    scannerGroup.add(ledRing, screen);
-    this.group.add(scannerGroup);
-
-    this._drawScannerScreen(false);
-  }
-
-  _drawScannerScreen(ok) {
-    const ctx = this._scanCtx;
-    if (!ctx) return;
-    ctx.fillStyle = ok ? '#052e16' : '#0f172a';
-    ctx.fillRect(0, 0, 256, 192);
-    ctx.strokeStyle = ok ? '#4ade80' : '#38bdf8';
-    ctx.lineWidth = 8;
-    ctx.strokeRect(6, 6, 244, 180);
-    ctx.fillStyle = ok ? '#4ade80' : '#7dd3fc';
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.fillText(ok ? '✓ GÜLTIG' : 'NFC / QR', 128, 72);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 22px sans-serif';
-    ctx.fillText(ok ? 'Gute Fahrt!' : 'Ticket halten', 128, 128);
-    this._scanTex.needsUpdate = true;
-
-    if (this._scanLedMat) {
-      this._scanLedMat.color.set(ok ? '#4ade80' : '#38bdf8');
-      this._scanLedMat.emissive.set(ok ? '#22c55e' : '#0284c7');
-    }
-  }
-
-  setTicketScanned(ok) {
-    this._scanned = Boolean(ok);
-    this._drawScannerScreen(this._scanned);
-  }
-
-  _addSeatedPassenger(x, z, coatCol, hairCol) {
-    const g = new THREE.Group();
-    g.position.set(x, 0.34, z);
-    const coat = new THREE.MeshStandardMaterial({ color: coatCol, roughness: 0.85 });
-    const pants = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.88 });
-    const skin = new THREE.MeshStandardMaterial({ color: '#e3b28e', roughness: 0.76 });
-    const hair = new THREE.MeshStandardMaterial({ color: hairCol, roughness: 0.85 });
-
-    // Seated torso + thighs + shins + head
-    this._box(0.24, 0.5, 0.36, coat, -0.05, 0.76, 0, g);
-    this._box(0.38, 0.14, 0.3, pants, 0.14, 0.48, 0, g);
-    this._box(0.14, 0.42, 0.28, pants, 0.28, 0.24, 0, g);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 8), skin);
-    head.position.set(-0.02, 1.14, 0);
-    const cap = new THREE.Mesh(
-      new THREE.SphereGeometry(0.135, 10, 6, 0, Math.PI * 2, 0, Math.PI * 0.55),
-      hair
-    );
-    cap.position.set(-0.02, 1.16, 0);
-    g.add(head, cap);
-    this.group.add(g);
-  }
-
-  _buildInteriorSeatsAndPoles() {
-    const M = this._m;
-
-    const addSeat = (lx, lz, occupied = false, id = '') => {
-      const sg = new THREE.Group();
-      sg.position.set(lx, 0.34, lz);
-      // Base pedestal
-      this._box(0.36, 0.36, 0.34, M.dark, 0, 0.18, 0, sg);
-      // Cushion (faces +X)
-      const cush = new THREE.Mesh(new RoundedBoxGeometry(0.46, 0.1, 0.52, 2, 0.03), M.seat);
-      cush.position.set(0.06, 0.4, 0);
-      // Backrest (at -X side of seat)
-      const back = new THREE.Mesh(new RoundedBoxGeometry(0.1, 0.64, 0.52, 2, 0.03), M.seat);
-      back.position.set(-0.18, 0.74, 0);
-      const backShell = new THREE.Mesh(new RoundedBoxGeometry(0.04, 0.66, 0.54, 2, 0.02), M.dark);
-      backShell.position.set(-0.23, 0.74, 0);
-      // Top yellow grab handle on backrest
-      this._box(0.04, 0.04, 0.46, M.pole, -0.18, 1.09, 0, sg);
-      sg.add(cush, back, backShell);
-      this.group.add(sg);
-
-      if (!occupied) {
-        this._seats.push({ id, lx, lz });
+    const terrazzoTex = this._canvasTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#b9b6ae';
+      g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 900; i++) {
+        const c = ['#8f8c85', '#d6d3cc', '#6f6c66', '#a39f97'][i % 4];
+        g.fillStyle = c;
+        g.globalAlpha = 0.45 + Math.random() * 0.35;
+        const s = 1 + Math.random() * 3;
+        g.fillRect(Math.random() * w, Math.random() * h, s, s);
       }
+      g.globalAlpha = 1;
+      g.strokeStyle = '#6e6b64';
+      g.lineWidth = 2;
+      g.strokeRect(1, 1, w - 2, h - 2);
+    }, 2, 8);
+
+    this._m = {
+      wall: S({ map: plasterTex, roughness: 0.94 }),
+      wainscot: S({ map: greenTex, roughness: 0.82 }),
+      trim: S({ color: '#f1ede4', roughness: 0.55 }),
+      ceiling: S({ color: '#f3f1ea', roughness: 0.96 }),
+      floor: S({ map: terrazzoTex, roughness: 0.55 }),
+      aptFloor: S({ map: aptFloorTex, roughness: 0.66 }),
+      step: S({ map: terrazzoTex, color: '#dcd9d2', roughness: 0.6 }),
+      nosing: S({ color: '#3b404c', roughness: 0.35, metalness: 0.7 }),
+      concrete: S({ color: '#95938d', roughness: 0.92 }),
+      rail: S({ color: '#2c3140', roughness: 0.32, metalness: 0.75 }),
+      wood: S({ map: woodTex, roughness: 0.6 }),
+      woodDark: S({ color: '#5b3d24', roughness: 0.7 }),
+      metal: S({ color: '#c9ced6', roughness: 0.28, metalness: 0.85 }),
+      steel: S({ color: '#8d949e', roughness: 0.4, metalness: 0.6 }),
+      doorGlass: S({
+        color: '#bae6fd',
+        transparent: true,
+        opacity: 0.24,
+        roughness: 0.08,
+        metalness: 0.25
+      }),
+      red: S({ color: '#b91c1c', roughness: 0.45 }),
+      black: S({ color: '#111827', roughness: 0.5 }),
+      mat: S({ color: '#2f3a4a', roughness: 0.95 })
     };
 
-    // Left row seats (road side, localZ = -0.86)
-    addSeat(-4.2, -0.86, true);
-    this._addSeatedPassenger(-4.2, -0.86, '#7f1d1d', '#2b1e16');
-    addSeat(-3.1, -0.86, false, 'seat_L2');
-    addSeat(-2.0, -0.86, false, 'seat_L3');
-    addSeat(-0.9, -0.86, false, 'seat_L4');
-    addSeat(0.2,  -0.86, true);
-    this._addSeatedPassenger(0.2, -0.86, '#1f4d3a', '#8c6239');
-    addSeat(1.3,  -0.86, false, 'seat_L6');
-    addSeat(2.4,  -0.86, false, 'seat_L7');
-
-    // Right row seats (sidewalk side, localZ = +0.86, leaving doors clear)
-    addSeat(-4.2, 0.86, false, 'seat_R1');
-    addSeat(-3.1, 0.86, true);
-    this._addSeatedPassenger(-3.1, 0.86, '#334155', '#1f1916');
-    addSeat(-2.0, 0.86, false, 'seat_R3');
-    addSeat(1.1,  0.86, false, 'seat_R4');
-    addSeat(2.1,  0.86, false, 'seat_R5');
-
-    // Overhead horizontal yellow grab rails
-    [-0.46, 0.46].forEach((rz) => {
-      const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 8.2, 8), M.pole);
-      rail.rotation.z = Math.PI / 2;
-      rail.position.set(-0.4, 2.22, rz);
-      this.group.add(rail);
+    this._winMat = S({
+      color: '#d8e6f6',
+      emissive: '#9fc1e8',
+      emissiveIntensity: 0.55,
+      roughness: 0.35
     });
 
-    // Hanging overhead straps (sway dynamically with bus motion!)
-    [-3.2, -1.6, 0.2, 1.8].forEach((sx, idx) => {
-      const sp = new THREE.Group();
-      sp.position.set(sx, 2.22, idx % 2 === 0 ? -0.46 : 0.46);
-      this._box(0.02, 0.24, 0.03, M.dark, 0, -0.12, 0, sp);
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.055, 0.012, 6, 12), M.pole);
-      ring.position.y = -0.27;
-      sp.add(ring);
-      this._straps.push(sp);
-      this.group.add(sp);
-    });
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const isNight = hour < 6 || hour >= 20.5;
+    this._winMat.emissiveIntensity = isNight ? 0.12 : 0.6;
+    this._winMat.color.set(isNight ? '#334155' : '#d8e6f6');
+  }
 
-    // Vertical yellow grab poles + Physical 3D Red STOP Buttons!
-    const poleCoords = [
-      [-3.5, -0.48], [-1.4, -0.48], [0.8, -0.48], [2.7, -0.48],
-      [-2.5, 0.48], [0.7, 0.48], [2.6, 0.48]
-    ];
-    poleCoords.forEach(([px, pz], i) => {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.22, 8), M.pole);
-      p.position.set(px, 1.45, pz);
-      this.group.add(p);
+  _buildStructure() {
+    const M = this._m;
+    const W = HALF_W * 2;
 
-      // Mount a physical 3D red STOP button box on 4 poles along the aisle
-      if (i % 2 === 0) {
-        const stopMat = new THREE.MeshStandardMaterial({
-          color: '#dc2626',
-          emissive: '#ef4444',
-          emissiveIntensity: 0.45
+    this._put(new THREE.BoxGeometry(W, 0.12, TOP_WALL_Z - TOP_Z), M.floor, 0, -0.06, (TOP_Z + TOP_WALL_Z) / 2);
+    this._put(new THREE.BoxGeometry(W, 0.12, MID_DEPTH), M.floor, 0, -FLIGHT_RISE - 0.06, (MID_Z0 + MID_Z1) / 2);
+    this._put(new THREE.BoxGeometry(W, 0.12, BOT_Z0 - CORRIDOR_END_Z), M.floor, 0, GROUND_Y - 0.06, (BOT_Z0 + CORRIDOR_END_Z) / 2);
+
+    // Top wall (1. OG) with REAL doorway cutout at x in [-0.50, 0.50], y in [0, 2.12]
+    this._put(new THREE.BoxGeometry(0.85, 3.4, 0.14), M.wall, -0.925, 1.4, TOP_WALL_Z + 0.07);
+    this._put(new THREE.BoxGeometry(0.85, 3.4, 0.14), M.wall, 0.925, 1.4, TOP_WALL_Z + 0.07);
+    this._put(new THREE.BoxGeometry(1.0, 0.98, 0.14), M.wall, 0, 2.61, TOP_WALL_Z + 0.07);
+
+    // Bottom wall (EG) with REAL doorway + transom cutout at x in [-0.56, 0.56], y in [GROUND_Y, GROUND_Y + 2.52]
+    this._put(new THREE.BoxGeometry(0.79, 3.2, 0.14), M.wall, -0.955, GROUND_Y + 1.5, CORRIDOR_END_Z - 0.07);
+    this._put(new THREE.BoxGeometry(0.79, 3.2, 0.14), M.wall, 0.955, GROUND_Y + 1.5, CORRIDOR_END_Z - 0.07);
+    this._put(new THREE.BoxGeometry(1.12, 0.58, 0.14), M.wall, 0, GROUND_Y + 2.81, CORRIDOR_END_Z - 0.07);
+
+    const wallLen = TOP_WALL_Z - CORRIDOR_END_Z;
+    const wallZ = (TOP_WALL_Z + CORRIDOR_END_Z) / 2;
+    this._put(new THREE.BoxGeometry(0.14, 6.0, wallLen), M.wall, -HALF_W - 0.07, 0, wallZ);
+    this._put(new THREE.BoxGeometry(0.14, 6.0, wallLen), M.wall, HALF_W + 0.07, 0, wallZ);
+
+    const wains = (z0, z1, yFloor) => {
+      const len = z1 - z0;
+      const zc = (z0 + z1) / 2;
+      [-1, 1].forEach((s) => {
+        this._put(new THREE.BoxGeometry(0.02, 1.05, len), M.wainscot, s * (HALF_W - 0.011), yFloor + 0.525, zc);
+        this._put(new THREE.BoxGeometry(0.035, 0.045, len), M.trim, s * (HALF_W - 0.018), yFloor + 1.07, zc);
+      });
+    };
+    wains(TOP_Z, TOP_WALL_Z - 0.07, 0);
+    wains(MID_Z1, MID_Z0, -FLIGHT_RISE);
+    wains(CORRIDOR_END_Z + 0.07, BOT_Z0, GROUND_Y);
+  }
+
+  _buildStairs() {
+    const M = this._m;
+    const W = HALF_W * 2;
+
+    const addStep = (i, zStart, baseY) => {
+      const zc = zStart - (i + 0.5) * STEP_RUN;
+      const topY = baseY - (i + 1) * STEP_RISE;
+      const h = STEP_RISE + 0.02;
+      this._put(new THREE.BoxGeometry(W, h, STEP_RUN + 0.01), M.step, 0, topY - h / 2, zc);
+      this._put(new THREE.BoxGeometry(W, 0.012, 0.05), M.nosing, 0, topY + 0.003, zc - STEP_RUN / 2 + 0.025);
+    };
+
+    for (let i = 0; i < STEPS_PER_FLIGHT; i++) addStep(i, TOP_Z, 0);
+    for (let i = 0; i < STEPS_PER_FLIGHT; i++) addStep(i, MID_Z1, -FLIGHT_RISE);
+
+    const addSlab = (zStart, baseY) => {
+      this._put(
+        new THREE.BoxGeometry(W, 0.12, FLIGHT_LEN + 0.15),
+        M.concrete,
+        0,
+        baseY - FLIGHT_RISE / 2 - 0.13,
+        zStart - FLIGHT_RUN / 2,
+        0,
+        -SLOPE
+      );
+    };
+    addSlab(TOP_Z, 0);
+    addSlab(MID_Z1, -FLIGHT_RISE);
+
+    const addRail = (zStart, baseY) => {
+      [-1, 1].forEach((s) => {
+        this._put(
+          new THREE.BoxGeometry(0.045, 0.05, FLIGHT_LEN + 0.3),
+          M.rail,
+          s * (HALF_W - 0.06),
+          baseY - FLIGHT_RISE / 2 + 0.95,
+          zStart - FLIGHT_RUN / 2,
+          0,
+          -SLOPE
+        );
+        [zStart - 0.25, zStart - FLIGHT_RUN / 2, zStart - FLIGHT_RUN + 0.25].forEach((bz) => {
+          const by = floorYAt(bz) + 0.95;
+          this._put(
+            new THREE.BoxGeometry(0.07, 0.03, 0.03),
+            M.rail,
+            s * (HALF_W - 0.035),
+            by,
+            bz
+          );
         });
-        this._stopLightMats.push(stopMat);
-        const btnBox = new THREE.Mesh(new RoundedBoxGeometry(0.075, 0.16, 0.08, 2, 0.015), M.dark);
-        btnBox.position.set(px, 1.38, pz);
-        const redBtn = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.07, 0.055), stopMat);
-        redBtn.position.set(px, 1.38, pz);
-        this.group.add(btnBox, redBtn);
-      }
+      });
+    };
+    addRail(TOP_Z, 0);
+    addRail(MID_Z1, -FLIGHT_RISE);
+
+    [
+      [TOP_Z + 0.1, TOP_WALL_Z - 0.15, 0],
+      [MID_Z1 + 0.05, MID_Z0 - 0.05, -FLIGHT_RISE]
+    ].forEach(([z0, z1, yF]) => {
+      const len = z1 - z0;
+      [-1, 1].forEach((s) => {
+        this._put(
+          new THREE.BoxGeometry(0.045, 0.05, len),
+          M.rail,
+          s * (HALF_W - 0.06),
+          yF + 0.95,
+          (z0 + z1) / 2
+        );
+      });
     });
   }
 
-  _buildCeilingDisplay() {
-    this._dispCanvas = document.createElement('canvas');
-    this._dispCanvas.width = 512;
-    this._dispCanvas.height = 128;
-    this._dispCtx = this._dispCanvas.getContext('2d');
-    this._dispTex = new THREE.CanvasTexture(this._dispCanvas);
-    this._dispTex.colorSpace = THREE.SRGBColorSpace;
-    this._textures.push(this._dispTex);
-
-    const box = this._box(0.14, 0.34, 1.38, this._m.dark, 3.05, 2.34, 0);
-    const face = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.3, 0.28),
-      new THREE.MeshBasicMaterial({ map: this._dispTex })
-    );
-    face.rotation.y = -Math.PI / 2;
-    face.position.set(2.97, 2.34, 0);
-    this.group.add(box, face);
-
-    const dest = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    this.updateRouteDisplay('Lindenstraße (Einstieg)', dest, 0, false);
-  }
-
-  updateRouteDisplay(currentStop, nextStop, progress = 0, wagenHaelt = false) {
-    const ctx = this._dispCtx;
-    if (!ctx) return;
-    ctx.fillStyle = '#070b14';
-    ctx.fillRect(0, 0, 512, 128);
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(2, 2, 508, 124);
-
-    // Line badge
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(14, 14, 62, 42);
-    ctx.fillStyle = '#090d16';
-    ctx.font = 'bold 30px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('42', 45, 36);
-
-    // Next stop text
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 18px sans-serif';
-    ctx.fillText(`NÄCHSTER HALT:`, 90, 26);
-    ctx.fillStyle = '#fef08a';
-    ctx.font = 'bold 28px sans-serif';
-    ctx.fillText(nextStop, 90, 54);
-
-    // Progress bar along bottom
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(14, 90, 325, 16);
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(14, 90, Math.round(325 * Math.max(0.05, Math.min(1, progress))), 16);
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '14px monospace';
-    ctx.fillText(currentStop, 14, 78);
-
-    // Iconic red "WAGEN HÄLT" indicator on right side
-    ctx.fillStyle = wagenHaelt ? '#dc2626' : '#1e293b';
-    ctx.fillRect(354, 16, 142, 94);
-    ctx.strokeStyle = wagenHaelt ? '#fecaca' : '#334155';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(354, 16, 142, 94);
-    ctx.fillStyle = wagenHaelt ? '#ffffff' : '#475569';
-    ctx.textAlign = 'center';
-    ctx.font = 'bold 24px sans-serif';
-    ctx.fillText('WAGEN', 425, 48);
-    ctx.fillText('HÄLT', 425, 82);
-
-    this._dispTex.needsUpdate = true;
-
-    this._stopRequested = wagenHaelt;
-    this._stopLightMats.forEach((m) => {
-      m.emissiveIntensity = wagenHaelt ? 2.4 : 0.45;
-    });
-  }
-
-  _buildWheelsAndLights() {
+  _buildCeilings() {
     const M = this._m;
+    const W = HALF_W * 2 + 0.2;
 
-    // Headlights, taillights & blinkers
-    [-0.86, 0.86].forEach((lz) => {
-      this._box(0.08, 0.16, 0.42, M.headLight, 5.22, 0.72, lz);
-      this._box(0.08, 0.34, 0.24, M.tailLight, -5.22, 0.96, lz);
-      this._box(0.08, 0.12, 0.18, M.blink, 5.23, 0.9, lz * 1.12);
-      this._box(0.08, 0.14, 0.18, M.blink, -5.23, 1.22, lz * 1.12);
+    const addCeil = (depth, yBottom, z, rx = 0) => {
+      this._put(new THREE.BoxGeometry(W, 0.1, depth), M.ceiling, 0, yBottom + 0.05, z, 0, rx);
+    };
+
+    addCeil(TOP_WALL_Z - TOP_Z + 0.2, CEIL_H, (TOP_Z + TOP_WALL_Z) / 2);
+    addCeil(FLIGHT_LEN + 0.2, CEIL_H - FLIGHT_RISE / 2, TOP_Z - FLIGHT_RUN / 2, -SLOPE);
+    addCeil(MID_DEPTH + 0.2, -FLIGHT_RISE + CEIL_H, (MID_Z0 + MID_Z1) / 2);
+    addCeil(FLIGHT_LEN + 0.2, -FLIGHT_RISE + CEIL_H - FLIGHT_RISE / 2, MID_Z1 - FLIGHT_RUN / 2, -SLOPE);
+    addCeil(BOT_Z0 - CORRIDOR_END_Z + 0.2, 0, (BOT_Z0 + CORRIDOR_END_Z) / 2);
+  }
+
+  _buildApartmentDoor() {
+    const M = this._m;
+    const z = TOP_WALL_Z - 0.02;
+
+    // Deep full-wall door frame
+    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.22), M.trim, -0.56, 1.08, TOP_WALL_Z + 0.04);
+    this._put(new THREE.BoxGeometry(0.12, 2.16, 0.22), M.trim, 0.56, 1.08, TOP_WALL_Z + 0.04);
+    this._put(new THREE.BoxGeometry(1.24, 0.12, 0.22), M.trim, 0, 2.2, TOP_WALL_Z + 0.04);
+
+    this._aptDoorPivot = new THREE.Group();
+    this._aptDoorPivot.position.set(-0.5, 0, z);
+    this._aptDoorPivot.rotation.y = this._aptDoorAngle;
+    this._group.add(this._aptDoorPivot);
+
+    this._put(new THREE.BoxGeometry(1.0, 2.1, 0.06), M.wood, 0.5, 1.05, 0, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 0.62, -0.04, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.76, 0.72, 0.02), M.woodDark, 0.5, 1.5, -0.04, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.BoxGeometry(0.13, 0.025, 0.03), M.metal, 0.86, 1.02, -0.055, 0, 0, this._aptDoorPivot);
+    this._put(new THREE.CylinderGeometry(0.028, 0.028, 0.015, 12), M.metal, 0.9, 1.02, -0.05, 0, Math.PI / 2, this._aptDoorPivot);
+    this._put(new THREE.CylinderGeometry(0.015, 0.015, 0.02, 10), M.metal, 0.5, 1.62, -0.04, 0, Math.PI / 2, this._aptDoorPivot);
+
+    const pName = String(gameState.state.player?.name || 'Azubi').slice(0, 12);
+    const plateTex = this._canvasTex(256, 128, (g, w, h) => {
+      g.fillStyle = '#16357a';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#e5e7eb';
+      g.lineWidth = 6;
+      g.strokeRect(5, 5, w - 10, h - 10);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 52px sans-serif';
+      g.textAlign = 'left';
+      g.textBaseline = 'middle';
+      g.fillText('14', 18, h / 2 + 2);
+      g.font = 'bold 22px sans-serif';
+      g.fillText(pName, 108, h / 2 - 14);
+      g.font = '16px sans-serif';
+      g.fillStyle = '#cbd5e1';
+      g.fillText('Azubi', 108, h / 2 + 18);
     });
+    const plate = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.28, 0.14),
+      new THREE.MeshBasicMaterial({ map: plateTex })
+    );
+    plate.position.set(0.5, 1.84, -0.036);
+    plate.rotation.y = Math.PI;
+    this._aptDoorPivot.add(plate);
 
-    const tireGeo = new THREE.CylinderGeometry(0.49, 0.49, 0.3, 18);
-    const rimGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.32, 12);
-    [[-3.25, 1.16], [-3.25, -1.16], [2.05, 1.16], [2.05, -1.16]].forEach(([wx, wz]) => {
-      const wg = new THREE.Group();
-      wg.position.set(wx, 0.49, wz);
-      const tire = new THREE.Mesh(tireGeo, M.dark);
-      tire.rotation.x = Math.PI / 2;
-      const rim = new THREE.Mesh(rimGeo, M.metal);
-      rim.rotation.x = Math.PI / 2;
-      wg.add(tire, rim);
-      this._wheels.push(wg);
-      this.group.add(wg);
+    const bellTex = this._canvasTex(96, 128, (g, w, h) => {
+      g.fillStyle = '#b9c0c9';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#6b7280';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      g.fillStyle = '#f8fafc';
+      g.fillRect(18, 18, 60, 30);
+      g.fillStyle = '#111827';
+      g.font = 'bold 12px sans-serif';
+      g.textAlign = 'center';
+      g.fillText(pName.slice(0, 8), 48, 37);
+      g.fillStyle = '#374151';
+      g.beginPath();
+      g.arc(48, 78, 14, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#e5e7eb';
+      g.beginPath();
+      g.arc(48, 78, 9, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#22c55e';
+      g.beginPath();
+      g.arc(48, 108, 4, 0, Math.PI * 2);
+      g.fill();
     });
-  }
-
-  _buildInspector() {
-    // 3D Ticket Inspector (Kontrolleur) who walks down the aisle mid-ride!
-    const g = new THREE.Group();
-    g.visible = false;
-    g.position.set(3.4, 0.34, 0);
-
-    const vest = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.75 });
-    const badge = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.7 });
-    const pants = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85 });
-    const skin = new THREE.MeshStandardMaterial({ color: '#e6b89c', roughness: 0.75 });
-
-    this._box(0.22, 0.56, 0.36, vest, 0, 1.04, 0, g);
-    this._box(0.03, 0.1, 0.14, badge, -0.12, 1.15, 0.08, g);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 8), skin);
-    head.position.y = 1.46;
-    g.add(head);
-
-    // Legs & arms
-    const legL = new THREE.Group();
-    legL.position.set(0, 0.76, -0.1);
-    this._box(0.13, 0.68, 0.13, pants, 0, -0.34, 0, legL);
-    const legR = new THREE.Group();
-    legR.position.set(0, 0.76, 0.1);
-    this._box(0.13, 0.68, 0.13, pants, 0, -0.34, 0, legR);
-
-    // Right arm holding handheld NFC reader
-    const armR = new THREE.Group();
-    armR.position.set(0, 1.24, 0.22);
-    this._box(0.1, 0.42, 0.1, vest, 0, -0.18, 0, armR);
-    this._box(0.14, 0.06, 0.09, badge, -0.1, -0.34, 0, armR);
-
-    g.add(legL, legR, armR);
-    this.group.add(g);
-    this._inspector = { group: g, legL, legR, armR, x: 3.4, active: false, state: 'idle' };
-  }
-
-  startInspectorWalk(targetSeatLx) {
-    if (!this._inspector) return;
-    this._inspector.x = 3.2;
-    this._inspector.targetX = targetSeatLx + 0.35;
-    this._inspector.state = 'approaching';
-    this._inspector.group.position.set(3.2, 0.34, 0);
-    this._inspector.group.rotation.y = 0; // facing -X down aisle
-    this._inspector.group.visible = true;
-  }
-
-  finishInspectorWalk() {
-    if (!this._inspector) return;
-    this._inspector.state = 'leaving';
-  }
-
-  getInspectorState() {
-    return this._inspector ? this._inspector.state : 'idle';
-  }
-
-  setDoors(frontOpen, midOpen = false) {
-    this._frontDoorTarget = frontOpen ? 1 : 0;
-    this._midDoorTarget = midOpen ? 1 : 0;
-  }
-
-  isFrontDoorPassable() {
-    return this._frontDoorOpen > 0.55;
-  }
-
-  isMidDoorPassable() {
-    return this._midDoorOpen > 0.55;
-  }
-
-  getAvailableSeats() {
-    return this._seats;
+    this._put(new THREE.BoxGeometry(0.1, 0.14, 0.025), M.steel, 0.78, 1.38, TOP_WALL_Z - 0.015);
+    const bell = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.095, 0.135),
+      new THREE.MeshBasicMaterial({ map: bellTex })
+    );
+    bell.position.set(0.78, 1.38, TOP_WALL_Z - 0.03);
+    bell.rotation.y = Math.PI;
+    this._group.add(bell);
   }
 
   /**
-   * Checks whether world position (x, z) is allowed with respect to the hollow bus.
-   * Allows walking smoothly through open doors into the aisle, while blocking closed doors & walls!
+   * Warm interior hallway of Apartment Nr. 14 visible immediately when opening the apartment door!
    */
-  canMoveAt(x, z, r = 0.26) {
-    const lx = x - this.group.position.x;
-    const lz = z - this.group.position.z;
+  _buildApartmentHallPreview() {
+    const M = this._m;
+    const g = new THREE.Group();
+    g.visible = Math.abs(this._aptDoorAngle) > 0.02;
+    this._group.add(g);
+    this._aptPreviewGroup = g;
 
-    // Completely outside bus bounding box -> free!
-    if (lx < -5.3 - r || lx > 5.3 + r || lz < -1.32 - r || lz > 1.32 + r) {
-      return true;
-    }
+    const zStart = TOP_WALL_Z + 0.14;
+    const depth = 3.8;
+    const zMid = zStart + depth / 2;
 
-    // Inside interior walkable aisle
-    if (lx >= -4.45 + r && lx <= 3.72 - r && lz >= -0.48 + r && lz <= 0.48 - r) {
-      return true;
-    }
+    this._put(new THREE.PlaneGeometry(3.2, depth), M.aptFloor, 0, 0.005, zMid, 0, -Math.PI / 2, g);
+    this._put(new THREE.PlaneGeometry(3.2, depth), M.ceiling, 0, CEIL_H, zMid, 0, Math.PI / 2, g);
+    this._put(new THREE.BoxGeometry(0.12, CEIL_H, depth), M.wall, -1.12, CEIL_H / 2, zMid, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.12, CEIL_H, depth), M.wall, 1.12, CEIL_H / 2, zMid, 0, 0, g);
+    this._put(new THREE.BoxGeometry(2.4, CEIL_H, 0.12), M.wall, 0, CEIL_H / 2, zStart + depth, 0, 0, g);
 
-    // Passing through open Front Door corridor
-    if (this.isFrontDoorPassable() && lx >= 2.86 + r && lx <= 4.14 - r && lz >= 0.15 && lz <= 1.35 + r) {
-      return true;
-    }
+    // Hallway welcome mat & shoe rack + hanging jacket matching ApartmentModule Flur
+    this._put(new THREE.BoxGeometry(0.76, 0.016, 0.46), M.mat, 0, 0.01, zStart + 0.55, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.42, 0.4, 0.28), M.woodDark, -0.72, 0.2, zStart + 0.24, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.12, 0.56, 0.34), M.black, -0.96, 1.4, zStart + 0.52, 0, 0, g);
 
-    // Passing through open Middle Door corridor
-    if (this.isMidDoorPassable() && lx >= -0.84 + r && lx <= 0.44 - r && lz >= 0.15 && lz <= 1.35 + r) {
-      return true;
-    }
-
-    return false;
+    // Warm apartment Flur ceiling light
+    const ledMat = new THREE.MeshStandardMaterial({
+      color: '#fff7e6',
+      emissive: '#fff1d6',
+      emissiveIntensity: 1.0
+    });
+    this._put(new THREE.CylinderGeometry(0.2, 0.2, 0.03, 18), ledMat, 0, CEIL_H - 0.02, zStart + 1.4, 0, 0, g);
+    const flurLight = new THREE.PointLight('#fff1d6', 1.35, 7.5, 1.6);
+    flurLight.position.set(0, CEIL_H - 0.35, zStart + 1.4);
+    g.add(flurLight);
   }
 
-  isPointInsideBus(x, z) {
-    const lx = x - this.group.position.x;
-    const lz = z - this.group.position.z;
-    return lx > -5.1 && lx < 5.0 && lz > -1.2 && lz < 1.2;
+  _buildEntrance() {
+    const M = this._m;
+    const zIn = CORRIDOR_END_Z;
+    const gY = GROUND_Y;
+
+    const doorW = 1.12;
+    const doorH = 2.16;
+
+    // Outer steel frame around doorway & transom
+    this._put(new THREE.BoxGeometry(0.09, doorH + 0.42, 0.18), M.steel, -doorW / 2 - 0.045, gY + (doorH + 0.42) / 2, zIn - 0.02);
+    this._put(new THREE.BoxGeometry(0.09, doorH + 0.42, 0.18), M.steel, doorW / 2 + 0.045, gY + (doorH + 0.42) / 2, zIn - 0.02);
+    this._put(new THREE.BoxGeometry(doorW + 0.24, 0.08, 0.18), M.steel, 0, gY + doorH + 0.04, zIn - 0.02);
+    this._put(new THREE.BoxGeometry(doorW + 0.24, 0.08, 0.18), M.steel, 0, gY + doorH + 0.44, zIn - 0.02);
+
+    this._streetDoorPivot = new THREE.Group();
+    this._streetDoorPivot.position.set(-doorW / 2, 0, zIn - 0.04);
+    this._streetDoorPivot.rotation.y = this._streetDoorAngle;
+    this._group.add(this._streetDoorPivot);
+
+    const leafW = doorW - 0.04;
+    // Clear glass pane framed by sleek steel stiles & bottom kickplate
+    this._put(new THREE.BoxGeometry(leafW - 0.16, doorH - 0.4, 0.03), M.doorGlass, doorW / 2, gY + 1.24, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.08, doorH - 0.04, 0.06), M.steel, 0.06, gY + doorH / 2, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.08, doorH - 0.04, 0.06), M.steel, doorW - 0.06, gY + doorH / 2, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW, 0.1, 0.06), M.steel, doorW / 2, gY + doorH - 0.07, 0, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(leafW, 0.28, 0.06), M.steel, doorW / 2, gY + 0.16, 0, 0, 0, this._streetDoorPivot);
+    // Horizontal push bar
+    this._put(new THREE.BoxGeometry(leafW - 0.12, 0.045, 0.045), M.metal, doorW / 2, gY + 1.05, 0.07, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
+    this._put(new THREE.BoxGeometry(0.04, 0.045, 0.09), M.metal, doorW - 0.14, gY + 1.05, 0.03, 0, 0, this._streetDoorPivot);
+
+    // Clear glass transom window above door
+    this._put(new THREE.BoxGeometry(doorW - 0.06, 0.34, 0.03), M.doorGlass, 0, gY + doorH + 0.24, zIn - 0.02);
+
+    const hausTex = this._canvasTex(512, 96, (g, w, h) => {
+      g.fillStyle = '#1b2432';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#b48a3c';
+      g.lineWidth = 6;
+      g.strokeRect(6, 6, w - 12, h - 12);
+      g.fillStyle = '#e6c67c';
+      g.font = 'bold 46px Georgia, serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('HAUS NR. 14', w / 2, h / 2 + 2);
+    });
+    const plaque = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.0, 0.2),
+      new THREE.MeshBasicMaterial({ map: hausTex })
+    );
+    plaque.position.set(0, gY + doorH + 0.56, zIn + 0.09);
+    this._group.add(plaque);
+
+    const mailTex = this._canvasTex(256, 320, (g, w, h) => {
+      g.fillStyle = '#9aa2ab';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#6b7280';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      for (let r = 0; r < 3; r++) {
+        for (let c = 0; c < 2; c++) {
+          const bx = 14 + c * 120;
+          const by = 14 + r * 100;
+          g.fillStyle = '#c8ced6';
+          g.fillRect(bx, by, 108, 86);
+          g.strokeStyle = '#69707a';
+          g.strokeRect(bx, by, 108, 86);
+          g.fillStyle = '#1f2937';
+          g.fillRect(bx + 10, by + 12, 88, 6);
+          g.fillStyle = '#f8fafc';
+          g.fillRect(bx + 12, by + 28, 80, 22);
+          g.fillStyle = '#334155';
+          g.font = 'bold 14px sans-serif';
+          g.fillText(String(12 + r * 2 + c), bx + 14, by + 44);
+          g.fillStyle = '#374151';
+          g.fillRect(bx + 22, by + 64, 64, 10);
+        }
+      }
+    });
+    this._put(new THREE.BoxGeometry(0.56, 0.8, 0.1), M.steel, -0.87, gY + 1.35, zIn + 0.06);
+    const mailFace = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.54, 0.78),
+      new THREE.MeshBasicMaterial({ map: mailTex })
+    );
+    mailFace.position.set(-0.87, gY + 1.35, zIn + 0.115);
+    this._group.add(mailFace);
+
+    const intercomTex = this._canvasTex(128, 192, (g, w, h) => {
+      g.fillStyle = '#b9c0c9';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#6b7280';
+      g.lineWidth = 4;
+      g.strokeRect(2, 2, w - 4, h - 4);
+      g.fillStyle = '#4b5563';
+      for (let i = 0; i < 5; i++) g.fillRect(22, 22 + i * 8, 84, 4);
+      for (let i = 0; i < 4; i++) {
+        g.fillStyle = '#e5e7eb';
+        g.fillRect(22, 76 + i * 24, 84, 16);
+        g.fillStyle = '#111827';
+        g.font = 'bold 11px sans-serif';
+        g.fillText((12 + i) + '. OG', 28, 88 + i * 24);
+        g.fillStyle = '#22c55e';
+        g.beginPath();
+        g.arc(98, 84 + i * 24, 4, 0, Math.PI * 2);
+        g.fill();
+      }
+    });
+    this._put(new THREE.BoxGeometry(0.2, 0.32, 0.06), M.steel, 0.9, gY + 1.42, zIn + 0.04);
+    const intercom = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.19, 0.3),
+      new THREE.MeshBasicMaterial({ map: intercomTex })
+    );
+    intercom.position.set(0.9, gY + 1.42, zIn + 0.075);
+    this._group.add(intercom);
+
+    const boardTex = this._canvasTex(256, 320, (g, w, h) => {
+      g.fillStyle = '#d9cbb0';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#8a5a2b';
+      g.fillRect(0, 0, w, 26);
+      g.fillStyle = '#fef3c7';
+      g.font = 'bold 15px sans-serif';
+      g.fillText('SCHWARZES BRETT', 10, 18);
+      const notes = [
+        ['#fef9c3', 'Müllabfuhr: Di 7:00', 'Restmüll + Gelber Sack'],
+        ['#dbeafe', 'Treppenhaus putzen', 'Woche: Familie Müller (3. OG)'],
+        ['#fce7f3', 'Paket für Nr. 15', 'beim Nachbarn abgeben!'],
+        ['#dcfce7', 'Fahrradkeller', 'Bitte Tür schließen']
+      ];
+      notes.forEach(([c, t1, t2], i) => {
+        const y = 42 + i * 66;
+        g.fillStyle = c;
+        g.fillRect(14, y, 228, 56);
+        g.strokeStyle = 'rgba(0,0,0,0.15)';
+        g.strokeRect(14, y, 228, 56);
+        g.fillStyle = '#111827';
+        g.font = 'bold 13px sans-serif';
+        g.fillText(t1, 22, y + 22);
+        g.fillStyle = '#374151';
+        g.font = '11px sans-serif';
+        g.fillText(t2, 22, y + 42);
+      });
+    });
+    const board = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.62, 0.78),
+      new THREE.MeshBasicMaterial({ map: boardTex })
+    );
+    board.position.set(HALF_W - 0.012, gY + 1.55, -4.35);
+    board.rotation.y = -Math.PI / 2;
+    this._group.add(board);
+
+    const exitTex = this._canvasTex(256, 96, (g, w, h) => {
+      g.fillStyle = '#15803d';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 5;
+      g.strokeRect(5, 5, w - 10, h - 10);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 32px sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('NOTAUSGANG', w / 2, h / 2 + 2);
+    });
+    const exitSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.5, 0.19),
+      new THREE.MeshBasicMaterial({ map: exitTex })
+    );
+    exitSign.position.set(HALF_W - 0.012, gY + 2.38, -4.35);
+    exitSign.rotation.y = -Math.PI / 2;
+    this._group.add(exitSign);
   }
 
-  getWorldBox() {
-    const bx = this.group.position.x;
-    const bz = this.group.position.z;
-    return { minX: bx - 5.35, maxX: bx + 5.35, minZ: bz - 1.4, maxZ: bz + 1.4 };
-  }
+  /**
+   * Real living German street (sidewalk, Radweg, asphalt road, passing cars, trees & buildings)
+   * visible directly through the transparent glass Haustür as you descend the stairs!
+   */
+  _buildStreetOutsidePreview(dp) {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
+    const g = new THREE.Group();
+    this._group.add(g);
+    this._streetPreviewGroup = g;
 
-  update(deltaX, dt, { braking = false, hazards = false, night = 0, speed = 0, playerSeatLz = 0 } = {}) {
-    // Rotate wheels
-    if (Math.abs(deltaX) > 0.0001) {
-      const ang = deltaX / 0.49;
-      for (const w of this._wheels) w.rotation.z -= ang;
+    const zDoor = CORRIDOR_END_Z - 0.14; // -5.29
+    const gY = GROUND_Y;                 // -2.8
+    const isNight = dp === 'night';
+    const isSunset = dp === 'sunset';
+
+    // Daylight / evening directional sun lighting the street outside
+    const sun = new THREE.DirectionalLight(
+      isNight ? '#93c5fd' : isSunset ? '#fb923c' : '#fffbeb',
+      isNight ? 0.45 : 1.35
+    );
+    sun.position.set(12, 18, -14);
+    g.add(sun);
+
+    const paveMat = S({ color: '#9ca3af', roughness: 0.88 });
+    const curbMat = S({ color: '#cbd5e1', roughness: 0.8 });
+    const radMat = S({ color: '#991b1b', roughness: 0.85 });
+    const roadMat = S({ color: '#374151', roughness: 0.9 });
+    const dashMat = S({ color: '#f3f4f6', roughness: 0.7 });
+    const trunkMat = S({ color: '#5c4033', roughness: 0.9 });
+    const leafMat = S({ color: isNight ? '#1e4620' : '#2f6f3e', roughness: 0.85 });
+    const poleMat = S({ color: '#334155', roughness: 0.45, metalness: 0.4 });
+    const bulbMat = S({
+      color: '#fef9c3',
+      emissive: '#fde047',
+      emissiveIntensity: isNight || isSunset ? 1.8 : 0.12
+    });
+
+    // Near sidewalk outside Haus Nr. 14
+    this._put(new THREE.BoxGeometry(56, 0.14, 4.35), paveMat, 0, gY - 0.07, zDoor - 2.18, 0, 0, g);
+    this._put(new THREE.BoxGeometry(56, 0.16, 0.18), curbMat, 0, gY - 0.06, zDoor - 4.35, 0, 0, g);
+    // Red German Radweg (bike lane)
+    this._put(new THREE.PlaneGeometry(56, 0.95), radMat, 0, gY + 0.008, zDoor - 3.75, 0, -Math.PI / 2, g);
+
+    // Asphalt road + white dashed lane center line
+    this._put(new THREE.PlaneGeometry(56, 8.2), roadMat, 0, gY - 0.14, zDoor - 8.5, 0, -Math.PI / 2, g);
+    for (let x = -22; x <= 22; x += 5.5) {
+      this._put(new THREE.PlaneGeometry(2.4, 0.15), dashMat, x, gY - 0.132, zDoor - 8.5, 0, -Math.PI / 2, g);
     }
 
-    // Smooth hydraulic door sliding
-    const dk = Math.min(1, dt * 6.5);
-    this._frontDoorOpen += (this._frontDoorTarget - this._frontDoorOpen) * dk;
-    this._midDoorOpen += (this._midDoorTarget - this._midDoorOpen) * dk;
+    // Opposite sidewalk & curb
+    this._put(new THREE.BoxGeometry(56, 0.14, 4.4), paveMat, 0, gY - 0.07, zDoor - 14.8, 0, 0, g);
+    this._put(new THREE.BoxGeometry(56, 0.16, 0.18), curbMat, 0, gY - 0.06, zDoor - 12.6, 0, 0, g);
 
-    this._fDoorL.position.x = 3.18 - this._frontDoorOpen * 0.56;
-    this._fDoorL.position.z = 1.24 + this._frontDoorOpen * 0.09;
-    this._fDoorR.position.x = 3.82 + this._frontDoorOpen * 0.56;
-    this._fDoorR.position.z = 1.24 + this._frontDoorOpen * 0.09;
+    // Opposite German apartment buildings across Lindenstraße
+    const bColors = ['#d9c39b', '#c8b898', '#cbd5e1', '#d4a585'];
+    const winDark = S({ color: '#1b2838', roughness: 0.18, metalness: 0.3 });
+    const winLit = S({
+      color: '#fef3c7',
+      emissive: '#f59e0b',
+      emissiveIntensity: isNight ? 0.9 : isSunset ? 0.55 : 0.1
+    });
+    const roofMat = S({ color: '#7c2d12', roughness: 0.85 });
 
-    this._mDoorL.position.x = -0.52 - this._midDoorOpen * 0.56;
-    this._mDoorL.position.z = 1.24 + this._midDoorOpen * 0.09;
-    this._mDoorR.position.x = 0.12 + this._midDoorOpen * 0.56;
-    this._mDoorR.position.z = 1.24 + this._midDoorOpen * 0.09;
+    [-16, -5.2, 5.6, 16.4].forEach((bx, idx) => {
+      const h = 10.5 + (idx % 2) * 1.8;
+      this._put(new THREE.BoxGeometry(10.2, h, 5.4), S({ color: bColors[idx % bColors.length], roughness: 0.88 }), bx, gY + h / 2, zDoor - 19.6, 0, 0, g);
+      this._put(new THREE.BoxGeometry(10.5, 0.55, 5.7), roofMat, bx, gY + h + 0.25, zDoor - 19.6, 0, 0, g);
+      for (let r = 0; r < 3; r++) {
+        for (let c = -1; c <= 1; c++) {
+          this._put(
+            new THREE.PlaneGeometry(1.15, 1.45),
+            (idx + r + c) % 2 === 0 ? winLit : winDark,
+            bx + c * 2.8,
+            gY + 2.2 + r * 2.7,
+            zDoor - 16.86,
+            0, 0, g
+          );
+        }
+      }
+    });
 
-    // Exterior lights & hazards
-    this._m.headLight.emissiveIntensity = 0.8 + night * 1.4;
-    this._m.tailLight.emissiveIntensity = braking ? 2.5 : 0.7 + night * 0.9;
-    if (hazards) {
-      this._blinkAccum += dt;
-      this._m.blink.emissiveIntensity = Math.floor(this._blinkAccum * 2.6) % 2 === 0 ? 2.5 : 0.1;
+    // Trees & streetlamps lining the street
+    [-11, -2.2, 6.8, 15].forEach((tx) => {
+      this._put(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 8), trunkMat, tx, gY + 1.1, zDoor - 13.3, 0, 0, g);
+      this._put(new THREE.SphereGeometry(1.35, 10, 8), leafMat, tx, gY + 2.8, zDoor - 13.3, 0, 0, g);
+
+      this._put(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 8), poleMat, tx - 3.0, gY + 2.3, zDoor - 4.2, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.28, 0.1, 0.45), bulbMat, tx - 3.0, gY + 4.5, zDoor - 4.7, 0, 0, g);
+    });
+
+    // Live passing cars visible right through the glass Haustür!
+    const carSpecs = [
+      { x: -16, z: zDoor - 6.5, dir: 1, speed: 7.2, color: '#1e3a8a' },
+      { x: 18, z: zDoor - 10.4, dir: -1, speed: 8.4, color: '#e2e8f0' }
+    ];
+    const headMat = S({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.4 });
+    const tailMat = S({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.0 });
+
+    carSpecs.forEach((spec) => {
+      const cg = new THREE.Group();
+      const cMat = S({ color: spec.color, roughness: 0.35, metalness: 0.35 });
+      this._put(new THREE.BoxGeometry(4.0, 0.68, 1.68), cMat, 0, 0.56, 0, 0, 0, cg);
+      this._put(new THREE.BoxGeometry(2.0, 0.54, 1.48), cMat, -0.15 * spec.dir, 1.12, 0, 0, 0, cg);
+      this._put(new THREE.BoxGeometry(0.08, 0.16, 1.2), headMat, 2.02 * spec.dir, 0.62, 0, 0, 0, cg);
+      this._put(new THREE.BoxGeometry(0.08, 0.16, 1.2), tailMat, -2.02 * spec.dir, 0.64, 0, 0, 0, cg);
+      cg.position.set(spec.x, gY - 0.14, spec.z);
+      g.add(cg);
+      this._outsideCars.push({ group: cg, ...spec });
+    });
+  }
+
+  _buildDetails() {
+    const M = this._m;
+
+    const winFrame = (y, z) => {
+      this._put(new THREE.BoxGeometry(0.06, 1.5, 1.1), M.trim, -HALF_W + 0.03, y, z);
+      const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.94, 1.34), this._winMat);
+      glass.position.set(-HALF_W + 0.065, y, z);
+      glass.rotation.y = Math.PI / 2;
+      this._group.add(glass);
+      this._put(new THREE.BoxGeometry(0.03, 1.34, 0.05), M.trim, -HALF_W + 0.08, y, z);
+    };
+    winFrame(1.75, 2.95);
+    winFrame(0.35, -0.46);
+
+    const floorTex = (label) =>
+      this._canvasTex(256, 128, (g, w, h) => {
+        g.fillStyle = '#f8fafc';
+        g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#1e3a8a';
+        g.lineWidth = 8;
+        g.strokeRect(6, 6, w - 12, h - 12);
+        g.fillStyle = '#1e3a8a';
+        g.font = 'bold 64px sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(label, w / 2, h / 2 + 4);
+      });
+
+    const ogSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.34, 0.17),
+      new THREE.MeshBasicMaterial({ map: floorTex('1. OG') })
+    );
+    ogSign.position.set(HALF_W - 0.012, 2.0, 2.85);
+    ogSign.rotation.y = -Math.PI / 2;
+    this._group.add(ogSign);
+
+    const egSign = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.34, 0.17),
+      new THREE.MeshBasicMaterial({ map: floorTex('EG') })
+    );
+    egSign.position.set(HALF_W - 0.012, GROUND_Y + 1.9, -3.6);
+    egSign.rotation.y = -Math.PI / 2;
+    this._group.add(egSign);
+
+    this._put(new THREE.BoxGeometry(0.92, 0.02, 0.52), M.mat, 0, 0.012, 3.25);
+
+    this._put(new THREE.CylinderGeometry(0.075, 0.075, 0.5, 16), M.red, 1.0, GROUND_Y + 0.75, -4.82);
+    this._put(new THREE.CylinderGeometry(0.03, 0.03, 0.1, 10), M.black, 1.0, GROUND_Y + 1.05, -4.82);
+    this._put(new THREE.BoxGeometry(0.1, 0.05, 0.08), M.steel, 1.0, GROUND_Y + 0.95, -4.87);
+  }
+
+  _buildLamps() {
+    const M = this._m;
+    const spots = [
+      { x: 0, y: CEIL_H, z: 2.95 },
+      { x: 0, y: -FLIGHT_RISE + CEIL_H, z: (MID_Z0 + MID_Z1) / 2 },
+      { x: 0, y: 0, z: -4.0 }
+    ];
+
+    spots.forEach((s) => {
+      this._put(new THREE.CylinderGeometry(0.16, 0.18, 0.05, 20), M.trim, s.x, s.y - 0.03, s.z);
+
+      const domeMat = new THREE.MeshStandardMaterial({
+        color: '#fff7e0',
+        emissive: '#ffe4b0',
+        emissiveIntensity: 0.12,
+        roughness: 0.35
+      });
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(0.13, 18, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2),
+        domeMat
+      );
+      dome.position.set(s.x, s.y - 0.06, s.z);
+      this._group.add(dome);
+
+      const light = new THREE.PointLight('#ffe6b8', 0.05, 7.5, 1.8);
+      light.position.set(s.x, s.y - 0.35, s.z);
+      this._group.add(light);
+
+      this._lamps.push({
+        light,
+        domeMat,
+        pos: new THREE.Vector3(s.x, s.y, s.z)
+      });
+    });
+  }
+
+  _updateLamps(dt) {
+    const cam = this._camera.position;
+    this._lamps.forEach((l) => {
+      const near = cam.distanceTo(l.pos) < 4.0;
+      const targetI = near ? 1.15 : 0.05;
+      const targetE = near ? 1.1 : 0.12;
+      const k = Math.min(1, dt * 5);
+      l.light.intensity += (targetI - l.light.intensity) * k;
+      l.domeMat.emissiveIntensity += (targetE - l.domeMat.emissiveIntensity) * k;
+    });
+  }
+
+  _bindControls() {
+    const joyZone = this.root.querySelector('#st-joy-zone');
+    const joyKnob = this.root.querySelector('#st-joy-knob');
+    const canvasWrap = this.root.querySelector('#st-canvas-wrap');
+
+    const onJoyDown = (e) => {
+      if (this._transitioning) return;
+      e.stopPropagation();
+      this._joyPointerId = e.pointerId;
+      const r = joyZone.getBoundingClientRect();
+      this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      this._updateJoy(e.clientX, e.clientY, joyKnob);
+    };
+
+    const onPointerMove = (e) => {
+      if (e.pointerId === this._joyPointerId) {
+        this._updateJoy(e.clientX, e.clientY, joyKnob);
+      } else if (e.pointerId === this._lookPointerId) {
+        const dx = e.clientX - this._lastLook.x;
+        const dy = e.clientY - this._lastLook.y;
+        this._lastLook = { x: e.clientX, y: e.clientY };
+        this._yaw -= dx * 0.0045;
+        this._pitch = Math.max(-0.85, Math.min(0.6, this._pitch - dy * 0.0038));
+      }
+    };
+
+    const onPointerUp = (e) => {
+      if (e.pointerId === this._joyPointerId) {
+        this._joyPointerId = null;
+        this._joyVec = { x: 0, y: 0 };
+        joyKnob.style.transform = 'translate(0px, 0px)';
+      }
+      if (e.pointerId === this._lookPointerId) {
+        this._lookPointerId = null;
+      }
+    };
+
+    const onLookDown = (e) => {
+      if (this._transitioning) return;
+      if (e.target.closest('button') || e.target.closest('#st-joy-zone')) return;
+      this._lookPointerId = e.pointerId;
+      this._lastLook = { x: e.clientX, y: e.clientY };
+    };
+
+    joyZone.addEventListener('pointerdown', onJoyDown);
+    canvasWrap.addEventListener('pointerdown', onLookDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+
+    const onKeyDown = (e) => {
+      this._keys[e.code] = true;
+      if (e.code === 'KeyE' && this._currentInteract) {
+        this._triggerInteract(this._currentInteract.id);
+      }
+    };
+    const onKeyUp = (e) => {
+      this._keys[e.code] = false;
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+
+    const onResize = () => {
+      if (!this._renderer || !this._camera) return;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      this._camera.aspect = w / h;
+      this._camera.updateProjectionMatrix();
+      this._renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', onResize);
+
+    this.root.querySelector('#st-interact-btn').addEventListener('click', () => {
+      if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
+    });
+
+    this._unbind = () => {
+      joyZone.removeEventListener('pointerdown', onJoyDown);
+      canvasWrap.removeEventListener('pointerdown', onLookDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('resize', onResize);
+    };
+  }
+
+  _updateJoy(cx, cy, knob) {
+    const maxR = 38;
+    let dx = cx - this._joyOrigin.x;
+    let dy = cy - this._joyOrigin.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxR) {
+      dx = (dx / dist) * maxR;
+      dy = (dy / dist) * maxR;
+    }
+    this._joyVec = { x: dx / maxR, y: dy / maxR };
+    knob.style.transform = `translate(${dx}px,${dy}px)`;
+  }
+
+  _checkInteractables() {
+    if (this._transitioning) {
+      this._currentInteract = null;
+      this.root?.querySelector('#st-interact-btn')?.classList.remove('visible');
+      return;
+    }
+
+    const p = this._playerPos;
+    let found = null;
+
+    if (p.z > 2.85 && Math.abs(p.x) < 0.95) {
+      found = {
+        id: 'aptDoor',
+        label: this._aptDoorOpen
+          ? this._tr('🚪 إغلاق باب الشقة (رقم 14)', '🚪 Wohnungstür schließen', '🚪 Close Apartment Door')
+          : this._tr('🚪 افتح باب شقتك (رقم 14)', '🚪 Wohnung Nr. 14 öffnen', '🚪 Open Apartment Door Nr. 14')
+      };
+    } else if (p.z < CORRIDOR_END_Z + 1.15 && Math.abs(p.x) < 0.95) {
+      found = {
+        id: 'streetDoor',
+        label: this._streetDoorOpen
+          ? this._tr('🚪 إغلاق باب العمارة', '🚪 Haustür schließen', '🚪 Close Building Door')
+          : this._tr('🚪 افتح باب العمارة للشارع (EG)', '🚪 Haustür öffnen (EG)', '🚪 Open Building Door (EG)')
+      };
+    }
+
+    this._currentInteract = found;
+    const btn = this.root?.querySelector('#st-interact-btn');
+    if (btn) {
+      if (found) {
+        btn.textContent = found.label;
+        btn.classList.add('visible');
+      } else {
+        btn.classList.remove('visible');
+      }
+    }
+  }
+
+  _triggerInteract(id) {
+    if (this._transitioning) return;
+
+    if (id === 'aptDoor') {
+      this._aptDoorOpen = !this._aptDoorOpen;
+      this._aptDoorTarget = this._aptDoorOpen ? -1.38 : 0;
+      this._sfx('door');
+      this._toast(
+        this._aptDoorOpen
+          ? this._tr('🚪 الباب مفتوح — امشِ للدخول إلى شقتك', '🚪 Tür offen — geh in deine Wohnung', '🚪 Door open — walk inside your apartment')
+          : this._tr('🚪 أغلقت باب الشقة', '🚪 Wohnungstür geschlossen', '🚪 Closed apartment door')
+      );
+    } else if (id === 'streetDoor') {
+      this._streetDoorOpen = !this._streetDoorOpen;
+      this._streetDoorTarget = this._streetDoorOpen ? 1.32 : 0;
+      this._sfx('door');
+      this._toast(
+        this._streetDoorOpen
+          ? this._tr('🚪 الباب مفتوح — امشِ للخروج إلى الشارع', '🚪 Tür offen — geh raus auf die Straße', '🚪 Door open — walk out to the street')
+          : this._tr('🚪 أغلقت باب العمارة', '🚪 Haustür geschlossen', '🚪 Closed building door')
+      );
+    }
+  }
+
+  _goBack() {
+    if (!this._active) return;
+    const cb = this.onBackToApartment;
+    const ret = { yaw: this._yaw + Math.PI, pitch: this._pitch };
+    this.destroy();
+    cb(ret);
+  }
+
+  _goStreet() {
+    if (!this._active) return;
+    const cb = this.onReachStreet;
+    const exitInfo = { yaw: this._yaw, pitch: this._pitch };
+    this.destroy();
+    cb(exitInfo);
+  }
+
+  _loop() {
+    if (!this._active) return;
+    this._rafId = requestAnimationFrame(() => this._loop());
+    if (document.hidden) return;
+
+    const dt = Math.min(this._clock.getDelta(), 0.05);
+    this._updateDoors(dt);
+    this._updateOutsidePreview(dt);
+    this._updateWalk(dt);
+    this._updateLamps(dt);
+    this._updateHud();
+
+    this._renderer.render(this._scene, this._camera);
+  }
+
+  _updateDoors(dt) {
+    const k = Math.min(1, dt * 6.5);
+    if (this._aptDoorPivot) {
+      this._aptDoorAngle += (this._aptDoorTarget - this._aptDoorAngle) * k;
+      this._aptDoorPivot.rotation.y = this._aptDoorAngle;
+    }
+    if (this._streetDoorPivot) {
+      this._streetDoorAngle += (this._streetDoorTarget - this._streetDoorAngle) * k;
+      this._streetDoorPivot.rotation.y = this._streetDoorAngle;
+    }
+    if (this._aptPreviewGroup) {
+      this._aptPreviewGroup.visible = Math.abs(this._aptDoorAngle) > 0.015 || this._aptDoorOpen;
+    }
+  }
+
+  _updateOutsidePreview(dt) {
+    if (!this._streetPreviewGroup) return;
+    // Zone culling: only render street outside once descending toward EG
+    const showStreet = this._playerPos.z < 1.0 || this._streetDoorOpen || this._streetDoorAngle > 0.02;
+    this._streetPreviewGroup.visible = showStreet;
+    if (!showStreet) return;
+
+    for (const c of this._outsideCars) {
+      c.x += c.dir * c.speed * dt;
+      if (c.dir > 0 && c.x > 26) c.x = -26;
+      if (c.dir < 0 && c.x < -26) c.x = 26;
+      c.group.position.x = c.x;
+    }
+  }
+
+  _updateWalk(dt) {
+    if (this._transitioning) {
+      this._joyVec = { x: 0, y: 0 };
+    }
+
+    let moveZ = this._joyVec.y;
+    let moveX = this._joyVec.x;
+    if (!this._transitioning) {
+      if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
+      if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
+      if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
+      if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
+    }
+
+    const len = Math.hypot(moveX, moveZ);
+    if (len > 0.08 && !this._transitioning) {
+      const nX = moveX / Math.max(1, len);
+      const nZ = moveZ / Math.max(1, len);
+      const speed = 2.6 * dt;
+
+      const sin = Math.sin(this._yaw);
+      const cos = Math.cos(this._yaw);
+      const dx = (-sin * -nZ + cos * nX) * speed;
+      const dz = (-cos * -nZ - sin * nX) * speed;
+
+      let nextX = this._playerPos.x + dx;
+      let nextZ = this._playerPos.z + dz;
+
+      nextX = Math.max(-0.95, Math.min(0.95, nextX));
+
+      const canPassApt = this._aptDoorOpen && this._aptDoorAngle < -0.55 && Math.abs(nextX) < 0.42;
+      const canPassStreet = this._streetDoorOpen && this._streetDoorAngle > 0.55 && Math.abs(nextX) < 0.48;
+
+      const maxZ = canPassApt ? TOP_WALL_Z + 0.55 : TOP_WALL_Z - 0.35;
+      const minZ = canPassStreet ? CORRIDOR_END_Z - 0.55 : CORRIDOR_END_Z + 0.38;
+      nextZ = Math.max(minZ, Math.min(maxZ, nextZ));
+
+      this._playerPos.x = nextX;
+      this._playerPos.z = nextZ;
+      this._walkBob += dt * 8.5 * Math.min(1, len);
+
+      const stepPhase = Math.floor(this._walkBob / Math.PI);
+      if (stepPhase !== this._lastStepPhase) {
+        this._lastStepPhase = stepPhase;
+        this._sfx('step');
+      }
     } else {
-      this._m.blink.emissiveIntensity = 0.1;
+      this._walkBob = 0;
     }
 
-    // Subtle steering wheel & swaying straps during bus movement
-    const t = performance.now() * 0.001;
-    const motionFactor = Math.min(1, Math.abs(speed) / 8);
-    if (this._steeringWheel) {
-      this._steeringWheel.rotation.z = Math.sin(t * 1.4) * 0.15 * motionFactor;
+    // Seamless walk-through triggers!
+    if (!this._transitioning && this._aptDoorOpen && this._playerPos.z > TOP_WALL_Z + 0.16) {
+      this._transitioning = true;
+      this._joyVec = { x: 0, y: 0 };
+      this._crossfadeSwap(() => this._goBack());
+      return;
     }
-    this._straps.forEach((sp, i) => {
-      const sway = Math.sin(t * 3.1 + i) * (0.04 + 0.18 * motionFactor);
-      sp.rotation.z = sway + (braking ? 0.22 : 0);
-      sp.rotation.x = Math.cos(t * 2.2 + i) * 0.06 * motionFactor;
+    if (!this._transitioning && this._streetDoorOpen && this._playerPos.z < CORRIDOR_END_Z - 0.24) {
+      this._transitioning = true;
+      this._joyVec = { x: 0, y: 0 };
+      this._crossfadeSwap(() => this._goStreet());
+      return;
+    }
+
+    this._playerPos.y = floorYAt(this._playerPos.z);
+
+    const bob = len > 0.08 ? Math.sin(this._walkBob) * 0.04 : 0;
+    this._camera.position.set(
+      this._playerPos.x,
+      this._playerPos.y + EYE + bob,
+      this._playerPos.z
+    );
+    this._camera.rotation.y = this._yaw;
+    this._camera.rotation.x = this._pitch;
+
+    this._checkInteractables();
+
+    this._hands?.update(dt, {
+      moving: len > 0.08 && !this._transitioning,
+      speed: len * 2.6,
+      bobTime: this._walkBob
     });
+  }
 
-    // Update 3D Ticket Inspector walking along aisle
-    if (this._inspector && this._inspector.group.visible) {
-      const ins = this._inspector;
-      if (ins.state === 'approaching') {
-        const diff = ins.targetX - ins.x;
-        if (Math.abs(diff) < 0.15) {
-          ins.state = 'waiting';
-          ins.legL.rotation.z = 0;
-          ins.legR.rotation.z = 0;
-          // Turn politely toward the player's seat side
-          ins.group.rotation.y = playerSeatLz > 0 ? Math.PI / 2 : -Math.PI / 2;
-        } else {
-          ins.x += Math.sign(diff) * 1.15 * dt;
-          ins.group.position.x = ins.x;
-          this._inspectorPhase += dt * 7.5;
-          const sw = Math.sin(this._inspectorPhase) * 0.45;
-          ins.legL.rotation.z = sw;
-          ins.legR.rotation.z = -sw;
-        }
-      } else if (ins.state === 'leaving') {
-        ins.group.rotation.y = 0;
-        ins.x -= 1.25 * dt;
-        ins.group.position.x = ins.x;
-        this._inspectorPhase += dt * 7.5;
-        const sw = Math.sin(this._inspectorPhase) * 0.45;
-        ins.legL.rotation.z = sw;
-        ins.legR.rotation.z = -sw;
-        if (ins.x < -4.2) {
-          ins.state = 'done';
-          ins.group.visible = false;
-        }
-      }
+  _updateHud() {
+    const fl =
+      this._playerPos.z >= MID_Z0
+        ? '1. OG'
+        : this._playerPos.z >= MID_Z1
+          ? 'Podest'
+          : 'EG';
+    if (fl !== this._lastFloor) {
+      this._lastFloor = fl;
+      const el = this.root?.querySelector('#st-floor');
+      if (el) el.textContent = fl;
+    }
+
+    const t = timeSystem.getFormattedTime();
+    if (t !== this._lastClock) {
+      this._lastClock = t;
+      const el = this.root?.querySelector('#st-clock');
+      if (el) el.textContent = t;
     }
   }
 
-  dispose() {
-    const geos = new Set();
-    const mats = new Set(Object.values(this._m));
-    this.group.traverse((o) => {
-      if (o.geometry) geos.add(o.geometry);
-      if (o.material) {
-        if (Array.isArray(o.material)) o.material.forEach((m) => mats.add(m));
-        else mats.add(o.material);
-      }
-    });
-    geos.forEach((g) => g.dispose());
-    mats.forEach((m) => m.dispose());
-    if (this.group.parent) this.group.parent.remove(this.group);
+  destroy() {
+    this._active = false;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    if (this._unbind) {
+      this._unbind();
+      this._unbind = null;
+    }
+    if (this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
+    this._hands?.dispose();
+    if (this._scene) {
+      this._scene.traverse((obj) => {
+        if (obj.geometry) safeDisposeGeo(obj.geometry);
+        if (obj.material) {
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => safeDisposeMat(m, false));
+          else safeDisposeMat(obj.material, false);
+        }
+      });
+      this._scene = null;
+    }
+    this._textures.forEach((t) => safeDisposeTex(t));
+    this._textures = [];
+    this._outsideCars = [];
+    if (this._renderer) {
+      this._renderer.dispose();
+      this._renderer.forceContextLoss();
+      this._renderer = null;
+    }
+    this.root?.remove();
+    document.getElementById('st-stair-styles')?.remove();
   }
+}
+
+/* ==================================================================== */
+/*  Launcher                                                             */
+/* ==================================================================== */
+
+let activeStairwell = null;
+
+export function destroyStairwell() {
+  if (activeStairwell) {
+    activeStairwell.destroy();
+    activeStairwell = null;
+  }
+}
+
+export function launchStairwell({
+  startAt = 'top',
+  initialYaw = null,
+  initialPitch = null,
+  onBackToApartment = () => {},
+  onReachStreet = () => {}
+} = {}) {
+  destroyStairwell();
+  activeStairwell = new StairwellScene({
+    startAt,
+    initialYaw,
+    initialPitch,
+    onBackToApartment: (ret) => {
+      activeStairwell = null;
+      onBackToApartment(ret);
+    },
+    onReachStreet: (exitInfo) => {
+      activeStairwell = null;
+      onReachStreet(exitInfo);
+    }
+  });
 }
 

@@ -1,1550 +1,873 @@
 ==========================================
-=== FILE: src/systems/GermanSoundscapeSystem.js ===
+=== FILE: src/systems/GermanMailboxSystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-
-/* ============================================================================
- * GermanSoundscapeSystem.js
- * Zero-MB procedural Web Audio ambient soundscapes tailored per 3D location:
- *  - 'shop' (EDEKA): Chiller aisle hum + distant scanner beeps + German PA chime
- *  - 'office' (TechNova / School): Server/HVAC drone + subtle colleague typing
- *  - 'interior' (Apartment): Soft warm lo-fi study chord pad + cozy room tone
- *  - 'street' (Lindenstraße): Airy city breeze + distant traffic + daytime birds
- * Respects settings volume/mute & unlocks cleanly on first mobile touch.
- * ============================================================================ */
-
-function getAmbienceGain() {
-  const s = gameState.state?.settings || {};
-  if (s.muted) return 0;
-  const norm = (v, def) => {
-    if (typeof v !== 'number' || Number.isNaN(v)) return def;
-    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
-  };
-  const master = norm(s.masterVolume ?? s.master ?? s.volumeMaster ?? s.volume, 0.8);
-  const music = norm(s.musicVolume ?? s.music ?? s.volumeMusic, 0.55);
-  return master * music;
-}
-
-function createPinkNoiseBuffer(ctx, seconds = 3) {
-  const len = Math.floor(ctx.sampleRate * seconds);
-  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-  const data = buf.getChannelData(0);
-  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-  for (let i = 0; i < len; i++) {
-    const w = Math.random() * 2 - 1;
-    b0 = 0.99886 * b0 + w * 0.0555179;
-    b1 = 0.99332 * b1 + w * 0.0750759;
-    b2 = 0.96900 * b2 + w * 0.1538520;
-    b3 = 0.86650 * b3 + w * 0.3104856;
-    b4 = 0.55000 * b4 + w * 0.5329522;
-    b5 = -0.7616 * b5 - w * 0.0168980;
-    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.06;
-    b6 = w * 0.115926;
-  }
-  return buf;
-}
-
-export function attachGermanSoundscape(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  let disposed = false;
-  let started = false;
-  let ctx = null;
-  let masterGain = null;
-  let noiseBuf = null;
-  const activeNodes = [];
-  const timers = [];
-
-  const scheduleLoop = (minMs, maxMs, fn) => {
-    const run = () => {
-      if (disposed) return;
-      const delay = minMs + Math.random() * (maxMs - minMs);
-      const id = setTimeout(() => {
-        if (disposed) return;
-        if (ctx && ctx.state === 'running' && getAmbienceGain() > 0.01) {
-          try { fn(); } catch { /* ignore */ }
-        }
-        run();
-      }, delay);
-      timers.push(id);
-    };
-    run();
-  };
-
-  const syncVolume = () => {
-    if (!ctx || !masterGain || disposed) return;
-    const base =
-      preset === 'shop' ? 0.22 :
-      preset === 'office' ? 0.19 :
-      preset === 'street' ? 0.20 :
-      0.16;
-    const target = Math.max(0.0001, getAmbienceGain() * base);
-    masterGain.gain.setTargetAtTime(target, ctx.currentTime, 0.35);
-  };
-
-  const playTone = (freq, dur, vol, wave = 'sine', delay = 0, freqEnd = null) => {
-    if (!ctx || !masterGain) return;
-    const t0 = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t0 + Math.min(0.04, dur * 0.25));
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(g).connect(masterGain);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.03);
-  };
-
-  const playNoiseBurst = ({ dur = 0.06, freq = 1400, q = 1.2, vol = 0.12, delay = 0, type = 'bandpass', freqEnd = null }) => {
-    if (!ctx || !masterGain || !noiseBuf) return;
-    const t0 = ctx.currentTime + delay;
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuf;
-    const f = ctx.createBiquadFilter();
-    f.type = type;
-    f.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) f.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    f.Q.value = q;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, vol), t0 + Math.min(0.02, dur * 0.2));
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(f).connect(g).connect(masterGain);
-    src.start(t0, Math.random() * 1.5);
-    src.stop(t0 + dur + 0.04);
-  };
-
-  const addContinuousBed = ({ noiseFreq = 420, noiseQ = 0.7, noiseGain = 0.28, humFreq = 0, humGain = 0 }) => {
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuf;
-    src.loop = true;
-    const flt = ctx.createBiquadFilter();
-    flt.type = 'lowpass';
-    flt.frequency.value = noiseFreq;
-    flt.Q.value = noiseQ;
-    const g = ctx.createGain();
-    g.gain.value = noiseGain;
-    src.connect(flt).connect(g).connect(masterGain);
-    src.start();
-    activeNodes.push(src);
-
-    if (humFreq > 0 && humGain > 0) {
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.value = humFreq;
-      const hg = ctx.createGain();
-      hg.gain.value = humGain;
-      osc.connect(hg).connect(masterGain);
-      osc.start();
-      activeNodes.push(osc);
-    }
-  };
-
-  const startSoundscape = () => {
-    if (disposed) return;
-    if (started) {
-      if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-      return;
-    }
-
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-
-    try {
-      ctx = new Ctx();
-    } catch {
-      return;
-    }
-    started = true;
-
-    masterGain = ctx.createGain();
-    masterGain.gain.value = 0.0001;
-    masterGain.connect(ctx.destination);
-    noiseBuf = createPinkNoiseBuffer(ctx, 3);
-
-    if (preset === 'shop') {
-      // EDEKA: Supermarket chiller hum + distant checkout beeps + 3-note German PA chime
-      addContinuousBed({ noiseFreq: 380, noiseGain: 0.36, humFreq: 98, humGain: 0.05 });
-
-      scheduleLoop(5500, 12000, () => {
-        // Distant Kasse barcode scanner beep
-        playTone(2240, 0.075, 0.07, 'sine', 0);
-        if (Math.random() > 0.55) playTone(2240, 0.075, 0.06, 'sine', 0.22);
-      });
-
-      scheduleLoop(18000, 32000, () => {
-        // Classic soft German supermarket intercom chime (G4 - B4 - D5)
-        playTone(392.0, 0.35, 0.09, 'triangle', 0.0);
-        playTone(493.88, 0.35, 0.09, 'triangle', 0.26);
-        playTone(587.33, 0.55, 0.10, 'triangle', 0.52);
-      });
-    } else if (preset === 'office') {
-      // TechNova IT / Berufsschule: Quiet HVAC + server hum + subtle keyboard typing bursts
-      addContinuousBed({ noiseFreq: 460, noiseGain: 0.26, humFreq: 118, humGain: 0.045 });
-
-      scheduleLoop(3500, 8500, () => {
-        const keys = 4 + Math.floor(Math.random() * 6);
-        for (let i = 0; i < keys; i++) {
-          playNoiseBurst({
-            dur: 0.025,
-            freq: 2100 + Math.random() * 1100,
-            q: 2.2,
-            vol: 0.08 + Math.random() * 0.05,
-            delay: i * (0.075 + Math.random() * 0.04)
-          });
-        }
-      });
-    } else if (preset === 'street') {
-      // German Neighborhood Street: Soft breeze + occasional distant car whoosh + daytime birds
-      addContinuousBed({ noiseFreq: 620, noiseGain: 0.28 });
-
-      scheduleLoop(9000, 17000, () => {
-        // Distant passing car soft whoosh
-        playNoiseBurst({
-          dur: 1.8,
-          freq: 220,
-          freqEnd: 520,
-          q: 0.9,
-          vol: 0.16,
-          type: 'bandpass'
-        });
-      });
-
-      scheduleLoop(6000, 13000, () => {
-        const hour = timeSystem.getNormalizedDayTime() * 24;
-        if (hour < 6 || hour > 19.5) return; // Birds sing during daytime only
-        const f0 = 2600 + Math.random() * 900;
-        playTone(f0, 0.09, 0.045, 'sine', 0, f0 * 1.24);
-        playTone(f0 * 1.15, 0.11, 0.04, 'sine', 0.13, f0 * 0.92);
-      });
-    } else {
-      // Apartment: Cozy room tone + ultra-soft warm lo-fi study chord progression
-      addContinuousBed({ noiseFreq: 280, noiseGain: 0.14 });
-
-      const chords = [
-        [220.0, 261.63, 329.63, 392.0], // Am7
-        [174.61, 220.0, 261.63, 329.63], // Fmaj7
-        [261.63, 329.63, 392.0, 493.88], // Cmaj7
-        [196.0, 246.94, 293.66, 392.0]   // G6
-      ];
-      let chordIdx = 0;
-
-      const playWarmChord = () => {
-        if (disposed || !ctx || ctx.state !== 'running') return;
-        const notes = chords[chordIdx % chords.length];
-        chordIdx++;
-        notes.forEach((hz, i) => {
-          playTone(hz, 5.8, 0.042, 'sine', i * 0.14);
-        });
-      };
-
-      const firstId = setTimeout(playWarmChord, 1200);
-      timers.push(firstId);
-      scheduleLoop(6800, 7600, playWarmChord);
-    }
-
-    syncVolume();
-  };
-
-  const onGesture = () => startSoundscape();
-  window.addEventListener('pointerdown', onGesture, { passive: true });
-  window.addEventListener('keydown', onGesture, { passive: true });
-
-  const unsubSettings = eventBus.on('settings:changed', syncVolume);
-
-  // Attempt immediate start if audio context is already unlocked by prior interaction
-  startSoundscape();
-
-  return {
-    syncVolume,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      window.removeEventListener('pointerdown', onGesture);
-      window.removeEventListener('keydown', onGesture);
-      unsubSettings?.();
-      timers.forEach((id) => clearTimeout(id));
-      timers.length = 0;
-
-      activeNodes.forEach((n) => {
-        try { n.stop(); } catch { /* ignore */ }
-      });
-      activeNodes.length = 0;
-
-      if (ctx) {
-        const cRef = ctx;
-        ctx = null;
-        try {
-          if (masterGain) masterGain.gain.setTargetAtTime(0.0001, cRef.currentTime, 0.05);
-        } catch { /* ignore */ }
-        setTimeout(() => cRef.close().catch(() => {}), 120);
-      }
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/GermanWeatherSystem.js ===
-==========================================
-import * as THREE from 'three';
-import { gameState } from '../core/GameState.js';
-
-/* ============================================================================
- * GermanWeatherSystem.js
- * Dynamic 3D German weather for street scenes (zero edits to GermanStreetScene):
- *  - Single draw-call 3D slanted rain streaks following the player camera
- *  - Automatic wet reflective asphalt + glossy road puddles during rain
- *  - Sky/fog/sun mood adaptation + PostFX bloom sync
- *  - Gentle procedural Web Audio rain ambience (respects settings volume/mute)
- *  - Minimal bottom-center weather chip (tap to cycle Clear / Overcast / Rain)
- * ============================================================================ */
-
-const WEATHER_MODES = ['clear', 'overcast', 'rainy'];
-const WEATHER_META = {
-  clear:    { icon: '☀️', label: 'صافي', temp: '17°C', color: '#fde047' },
-  overcast: { icon: '☁️', label: 'غائم', temp: '12°C', color: '#cbd5e1' },
-  rainy:    { icon: '🌧️', label: 'ماطر', temp: '8°C',  color: '#38bdf8' }
-};
-
-const _camPos = new THREE.Vector3();
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-
-function pickInitialWeather() {
-  const day = Number(gameState.state?.time?.day) || 1;
-  const msgs = gameState.state?.career?.messages || [];
-  const hasRainNotice = msgs.some((m) => m && m.day === day && String(m.from || '').includes('الطقس'));
-  if (hasRainNotice) return 'rainy';
-
-  const mod = day % 3;
-  if (mod === 0) return 'rainy';
-  if (mod === 2) return 'overcast';
-  return 'clear';
-}
-
-function getRainVolume() {
-  const s = gameState.state?.settings || {};
-  if (s.muted) return 0;
-  const norm = (v, def) => {
-    if (typeof v !== 'number' || Number.isNaN(v)) return def;
-    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
-  };
-  const master = norm(s.masterVolume ?? s.master ?? s.volume, 0.8);
-  const music = norm(s.musicVolume ?? s.music ?? s.sfxVolume, 0.6);
-  return master * music * 0.18;
-}
-
-export function attachGermanWeather(scene, renderer = null, { postFX = null } = {}) {
-  if (!scene) return { dispose() {} };
-
-  let disposed = false;
-  let currentMode = 'clear';
-  let rafId = null;
-  let lastTime = performance.now();
-  let cameraRef = null;
-
-  /* ---------------- Snapshot Original Street Atmosphere ---------------- */
-
-  const origBg = scene.background instanceof THREE.Color ? scene.background.clone() : null;
-  const origFog = scene.fog
-    ? { color: scene.fog.color.clone(), near: scene.fog.near, far: scene.fog.far }
-    : null;
-
-  const sunLights = [];
-  const wetTargets = [];
-
-  const captureSceneTargets = () => {
-    const seenMat = new Set();
-    scene.traverse((obj) => {
-      if (obj.isCamera && !cameraRef) cameraRef = obj;
-
-      if (obj.isDirectionalLight && sunLights.length < 2) {
-        sunLights.push({
-          light: obj,
-          origIntensity: obj.intensity,
-          origColor: obj.color.clone()
-        });
-      }
-
-      // Detect street asphalt / sidewalk meshes near y = 0 for wet reflections
-      if (obj.isMesh && obj.geometry && obj.material && !Array.isArray(obj.material)) {
-        const m = obj.material;
-        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
-        if (seenMat.has(m)) return;
-
-        obj.updateWorldMatrix(true, false);
-        _box.setFromObject(obj);
-        _box.getSize(_size);
-
-        const isGroundSurface =
-          _size.y <= 0.35 &&
-          _box.max.y <= 0.32 &&
-          _box.min.y >= -0.6 &&
-          _size.x * _size.z >= 14;
-
-        if (isGroundSurface) {
-          seenMat.add(m);
-          wetTargets.push({
-            mat: m,
-            roughness: Number.isFinite(m.roughness) ? m.roughness : 0.85,
-            metalness: Number.isFinite(m.metalness) ? m.metalness : 0.05,
-            envMapIntensity: Number.isFinite(m.envMapIntensity) ? m.envMapIntensity : 0.8,
-            color: m.color ? m.color.clone() : null
-          });
-        }
-      }
-    });
-  };
-  captureSceneTargets();
-
-  /* ---------------- 3D Slanted Rain Streaks (1 Draw Call!) ---------------- */
-
-  const DROP_COUNT = 620;
-  const VOL_XZ = 24;
-  const VOL_Y = 13.5;
-
-  const positions = new Float32Array(DROP_COUNT * 6);
-  const speeds = new Float32Array(DROP_COUNT);
-  const offsets = new Float32Array(DROP_COUNT * 3);
-
-  for (let i = 0; i < DROP_COUNT; i++) {
-    offsets[i * 3 + 0] = (Math.random() - 0.5) * VOL_XZ;
-    offsets[i * 3 + 1] = Math.random() * VOL_Y;
-    offsets[i * 3 + 2] = (Math.random() - 0.5) * VOL_XZ;
-    speeds[i] = 13.5 + Math.random() * 5.0;
-  }
-
-  const rainGeo = new THREE.BufferGeometry();
-  rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const rainMat = new THREE.LineBasicMaterial({
-    color: '#dbeafe',
-    transparent: true,
-    opacity: 0.44,
-    depthWrite: false
-  });
-  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
-  rainLines.frustumCulled = false;
-  rainLines.visible = false;
-  scene.add(rainLines);
-
-  /* ---------------- Glossy Rain Puddle Decals ---------------- */
-
-  const puddlesGroup = new THREE.Group();
-  puddlesGroup.visible = false;
-  const puddleGeo = new THREE.CircleGeometry(1, 20);
-  const puddleMat = new THREE.MeshStandardMaterial({
-    color: '#1e293b',
-    roughness: 0.04,
-    metalness: 0.28,
-    envMapIntensity: 1.9,
-    transparent: true,
-    opacity: 0.52,
-    depthWrite: false
-  });
-
-  const puddleCoords = [
-    [-1.8, 2.2, 0.95], [2.4, 3.8, 1.15], [-4.5, 6.2, 1.3], [5.2, 1.5, 1.0],
-    [-8.5, 3.4, 1.25], [9.4, 4.1, 1.1], [-12.0, 2.0, 1.35], [14.0, 3.0, 1.2],
-    [0.6, 8.2, 1.4], [-6.2, -1.5, 1.05], [7.8, -1.2, 1.15], [-16.0, 4.5, 1.3]
-  ];
-  for (const [px, pz, rad] of puddleCoords) {
-    const p = new THREE.Mesh(puddleGeo, puddleMat);
-    p.rotation.x = -Math.PI / 2;
-    p.position.set(px, 0.016, pz);
-    p.scale.set(rad, rad * 0.72, 1);
-    puddlesGroup.add(p);
-  }
-  scene.add(puddlesGroup);
-
-  /* ---------------- Procedural Rain Ambience (Web Audio) ---------------- */
-
-  let audioCtx = null;
-  let rainGain = null;
-  let rainSource = null;
-
-  const ensureRainAudio = () => {
-    if (audioCtx) {
-      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-      return;
-    }
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx = new Ctx();
-
-      const len = Math.floor(audioCtx.sampleRate * 2.5);
-      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
-      const data = buf.getChannelData(0);
-      let b0 = 0;
-      let b1 = 0;
-      let b2 = 0;
-      for (let i = 0; i < len; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + white * 0.029;
-        b1 = 0.985 * b1 + white * 0.032;
-        b2 = 0.95 * b2 + white * 0.048;
-        data[i] = (b0 + b1 + b2 + white * 0.14) * 0.6;
-      }
-
-      rainSource = audioCtx.createBufferSource();
-      rainSource.buffer = buf;
-      rainSource.loop = true;
-
-      const lowFilter = audioCtx.createBiquadFilter();
-      lowFilter.type = 'lowpass';
-      lowFilter.frequency.value = 1850;
-
-      const highFilter = audioCtx.createBiquadFilter();
-      highFilter.type = 'highpass';
-      highFilter.frequency.value = 260;
-
-      rainGain = audioCtx.createGain();
-      rainGain.gain.value = 0.0001;
-
-      rainSource.connect(lowFilter);
-      lowFilter.connect(highFilter);
-      highFilter.connect(rainGain);
-      rainGain.connect(audioCtx.destination);
-      rainSource.start();
-    } catch {
-      // Ignore Web Audio failures
-    }
-  };
-
-  const syncRainSound = (rainy) => {
-    if (rainy) ensureRainAudio();
-    if (!audioCtx || !rainGain) return;
-    const targetVol = rainy ? Math.max(0.0001, getRainVolume()) : 0.0001;
-    rainGain.gain.setTargetAtTime(targetVol, audioCtx.currentTime, 0.35);
-  };
-
-  /* ---------------- Compact Bottom-Center Weather Pill ---------------- */
-
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const pill = document.createElement('button');
-  pill.type = 'button';
-  pill.dir = 'rtl';
-  pill.style.cssText = `
-    position: absolute;
-    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 9;
-    background: rgba(15, 23, 42, 0.78);
-    border: 1px solid rgba(148, 163, 184, 0.36);
-    backdrop-filter: blur(8px);
-    color: #f8fafc;
-    padding: 5px 11px;
-    border-radius: 999px;
-    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    font-size: 0.71rem;
-    font-weight: 800;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: pointer;
-    pointer-events: auto !important;
-    touch-action: manipulation;
-    white-space: nowrap;
-  `;
-  pill.addEventListener('pointerdown', (e) => e.stopPropagation());
-  pill.addEventListener('click', (e) => {
-    e.stopPropagation();
-    const nextIdx = (WEATHER_MODES.indexOf(currentMode) + 1) % WEATHER_MODES.length;
-    setMode(WEATHER_MODES[nextIdx]);
-  });
-  hostParent.appendChild(pill);
-
-  const onUserGesture = () => {
-    if (!disposed && currentMode === 'rainy') syncRainSound(true);
-  };
-  window.addEventListener('pointerdown', onUserGesture, { passive: true });
-
-  /* ---------------- Apply Weather State ---------------- */
-
-  const setMode = (mode) => {
-    if (disposed) return;
-    currentMode = WEATHER_MODES.includes(mode) ? mode : 'clear';
-    const isRain = currentMode === 'rainy';
-    const isCloudy = currentMode === 'overcast';
-    const meta = WEATHER_META[currentMode];
-
-    pill.innerHTML = `<span>${meta.icon}</span><span style="color:${meta.color};">${meta.label} · ${meta.temp}</span>`;
-    pill.style.borderColor = isRain ? 'rgba(56, 189, 248, 0.65)' : 'rgba(148, 163, 184, 0.35)';
-
-    rainLines.visible = isRain;
-    puddlesGroup.visible = isRain;
-
-    // 1. Sky & Fog atmosphere
-    if (origBg && scene.background instanceof THREE.Color) {
-      if (isRain) scene.background.set('#5f7086');
-      else if (isCloudy) scene.background.set('#8999ad');
-      else scene.background.copy(origBg);
-    }
-    if (origFog && scene.fog) {
-      if (isRain) {
-        scene.fog.color.set('#64768c');
-        scene.fog.near = Math.min(origFog.near, 8);
-        scene.fog.far = Math.min(origFog.far, 46);
-      } else if (isCloudy) {
-        scene.fog.color.set('#96a5b8');
-        scene.fog.near = origFog.near;
-        scene.fog.far = Math.min(origFog.far, 64);
-      } else {
-        scene.fog.color.copy(origFog.color);
-        scene.fog.near = origFog.near;
-        scene.fog.far = origFog.far;
-      }
-    }
-
-    // 2. Sunlight adaptation
-    for (const s of sunLights) {
-      if (isRain) {
-        s.light.intensity = s.origIntensity * 0.44;
-        s.light.color.set('#b8cbe0');
-      } else if (isCloudy) {
-        s.light.intensity = s.origIntensity * 0.68;
-        s.light.color.set('#dce6f2');
-      } else {
-        s.light.intensity = s.origIntensity;
-        s.light.color.copy(s.origColor);
-      }
-    }
-
-    // 3. Wet reflective asphalt & sidewalks
-    for (const t of wetTargets) {
-      if (isRain) {
-        t.mat.roughness = Math.min(t.roughness, 0.18);
-        t.mat.metalness = Math.max(t.metalness, 0.14);
-        t.mat.envMapIntensity = Math.max(t.envMapIntensity, 1.55);
-        if (t.color && t.mat.color) {
-          t.mat.color.copy(t.color).multiplyScalar(0.76);
-        }
-      } else {
-        t.mat.roughness = t.roughness;
-        t.mat.metalness = t.metalness;
-        t.mat.envMapIntensity = t.envMapIntensity;
-        if (t.color && t.mat.color) {
-          t.mat.color.copy(t.color);
-        }
-      }
-      t.mat.needsUpdate = true;
-    }
-
-    postFX?.setWeatherMood?.({ rainy: isRain });
-    syncRainSound(isRain);
-  };
-
-  /* ---------------- Animation Loop ---------------- */
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-    const dt = Math.min((now - lastTime) / 1000, 0.05);
-    lastTime = now;
-
-    if (!rainLines.visible) return;
-
-    if (!cameraRef) {
-      scene.traverse((o) => {
-        if (o.isCamera && !cameraRef) cameraRef = o;
-      });
-    }
-
-    if (cameraRef) cameraRef.getWorldPosition(_camPos);
-    else _camPos.set(0, 1.6, 0);
-
-    const posAttr = rainGeo.attributes.position;
-    const arr = posAttr.array;
-
-    for (let i = 0; i < DROP_COUNT; i++) {
-      let ox = offsets[i * 3 + 0];
-      let oy = offsets[i * 3 + 1];
-      let oz = offsets[i * 3 + 2];
-
-      oy -= speeds[i] * dt;
-      ox += 0.9 * dt;
-      if (oy < 0.05) {
-        oy = VOL_Y - Math.random() * 1.5;
-        ox = (Math.random() - 0.5) * VOL_XZ;
-        oz = (Math.random() - 0.5) * VOL_XZ;
-      }
-
-      offsets[i * 3 + 0] = ox;
-      offsets[i * 3 + 1] = oy;
-      offsets[i * 3 + 2] = oz;
-
-      const wx = _camPos.x + ox;
-      const wy = oy;
-      const wz = _camPos.z + oz;
-
-      const pIdx = i * 6;
-      arr[pIdx + 0] = wx;
-      arr[pIdx + 1] = wy;
-      arr[pIdx + 2] = wz;
-      arr[pIdx + 3] = wx + 0.055;
-      arr[pIdx + 4] = wy - 0.52;
-      arr[pIdx + 5] = wz + 0.035;
-    }
-    posAttr.needsUpdate = true;
-  };
-
-  setMode(pickInitialWeather());
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    setMode,
-    getMode: () => currentMode,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      window.removeEventListener('pointerdown', onUserGesture);
-      pill.remove();
-
-      // Restore original street materials & atmosphere cleanly
-      for (const t of wetTargets) {
-        t.mat.roughness = t.roughness;
-        t.mat.metalness = t.metalness;
-        t.mat.envMapIntensity = t.envMapIntensity;
-        if (t.color && t.mat.color) t.mat.color.copy(t.color);
-        t.mat.needsUpdate = true;
-      }
-
-      scene.remove(rainLines);
-      scene.remove(puddlesGroup);
-      rainGeo.dispose();
-      rainMat.dispose();
-      puddleGeo.dispose();
-      puddleMat.dispose();
-
-      if (rainSource) {
-        try { rainSource.stop(); } catch { /* ignore */ }
-      }
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-        audioCtx = null;
-      }
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/GrabAndPlace3DSystem.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { isUIBlocking, getActionStack } from '../core/SceneRegistry.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
-import { addFridgeMeals } from './LifeEconomyModule.js';
 
-const _camPos = new THREE.Vector3();
-const _camQuat = new THREE.Quaternion();
-const _camDir = new THREE.Vector3();
-const _prevCamPos = new THREE.Vector3();
-const _tmpVec = new THREE.Vector3();
-const _offsetVec = new THREE.Vector3();
-const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+/* ============================================================================
+ * GermanMailboxSystem.js
+ * Authentic German "Briefkasten" (Physical Postal Mailbox) for your WG:
+ *  - Sealed Deutsche Post envelopes with 0,85 € stamps addressed to your WG
+ *  - Tactile paper-tear opening sound + official German DIN-5008 style letters:
+ *      * Bürgeramt Anmeldung (Meldebestätigung)
+ *      * Techniker Krankenkasse (TK Gesundheitskarte & Bonus)
+ *      * ARD ZDF Rundfunkbeitrag (GEZ — split with WG roommate or pay full!)
+ *      * TechNova IT Early Feedback Bonus from Herr Schneider
+ *      * Finanzamt Steuererklärung (German Tax Refund scaling with your gear!)
+ *      * IHK Ausbildungsnachweis Confirmation & Energy Credit Rebate
+ *  - Unread badge updates automatically every game day — ZERO edits to scenes!
+ * ============================================================================ */
 
-let foleyAudio = null;
+let activeMailEl = null;
+let mailAudio = null;
 
-function playFoleySfx(type) {
+function playPaperSfx(type) {
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return;
-    if (!foleyAudio) foleyAudio = new Ctx();
-    if (foleyAudio.state === 'suspended') foleyAudio.resume();
-    const ctx = foleyAudio;
+    if (!mailAudio) mailAudio = new Ctx();
+    if (mailAudio.state === 'suspended') mailAudio.resume();
+    const ctx = mailAudio;
     const now = ctx.currentTime;
 
-    const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
+    if (type === 'tear') {
+      const len = Math.floor(ctx.sampleRate * 0.22);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const flt = ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(1900, now);
+      flt.frequency.exponentialRampToValueAtTime(3400, now + 0.2);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      src.connect(flt).connect(g).connect(ctx.destination);
+      src.start(now);
+    } else if (type === 'stamp') {
       const o = ctx.createOscillator();
       const g = ctx.createGain();
-      o.type = wave;
-      o.frequency.setValueAtTime(f0, now + delay);
-      o.frequency.exponentialRampToValueAtTime(f1, now + delay + dur);
-      g.gain.setValueAtTime(0.0001, now + delay);
-      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(520, now);
+      o.frequency.exponentialRampToValueAtTime(780, now + 0.14);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
       o.connect(g).connect(ctx.destination);
-      o.start(now + delay);
-      o.stop(now + delay + dur + 0.02);
-    };
-
-    if (type === 'pickup') {
-      tone(180, 340, 0.08, 0.08, 'triangle', 0);
-      tone(420, 520, 0.06, 0.05, 'sine', 0.04);
-    } else if (type === 'place') {
-      tone(220, 95, 0.11, 0.11, 'triangle', 0);
-      tone(587, 880, 0.12, 0.08, 'triangle', 0.07);
-      tone(880, 1174, 0.16, 0.08, 'triangle', 0.16);
-    } else if (type === 'drop') {
-      tone(170, 82, 0.10, 0.09, 'triangle', 0);
-    } else if (type === 'sip') {
-      tone(340, 560, 0.12, 0.06, 'sine', 0);
-      tone(520, 410, 0.10, 0.05, 'sine', 0.12);
+      o.start(now);
+      o.stop(now + 0.18);
     }
   } catch {
     // Ignore audio errors
   }
 }
 
-function injectGrabStyles() {
-  if (document.getElementById('azubi-grab3d-styles')) return;
+const GERMAN_LETTERS = [
+  {
+    id: 'buergeramt_anmeldung',
+    unlockDay: 1,
+    senderDe: 'Bürgeramt Berlin-Mitte',
+    subjectDe: 'Amtliche Meldebestätigung (Anmeldung)',
+    subjectAr: 'تأكيد تسجيل السكن الرسمي (Anmeldung)',
+    stampColor: '#1d4ed8',
+    icon: '🏛️',
+    bodyAr: 'تم تسجيل عنوان سكنك بنجاح في Lindenstraße 14! هي أهم ورقة ببداية حياتك بألمانيا لفتح الحساب البنكي واستلام الرقم الضريبي (Steuer-ID).',
+    choices: [
+      {
+        label: '✅ حفظ الورقة وتفعيل الرقم الضريبي (+25 € مكافأة بداية · +20 XP)',
+        money: 25,
+        xp: 20,
+        mood: 8,
+        tx: '🏛️ تأكيد Anmeldung والرقم الضريبي'
+      }
+    ]
+  },
+  {
+    id: 'tk_krankenkasse',
+    unlockDay: 1,
+    senderDe: 'Techniker Krankenkasse (TK)',
+    subjectDe: 'Ihre elektronische Gesundheitskarte (eGK)',
+    subjectAr: 'وصول بطاقة التأمين الصحي الألماني (TK)',
+    stampColor: '#0284c7',
+    icon: '🏥',
+    bodyAr: 'وصلت بطاقة التأمين الصحي الخاصة بك بالبريد! برنامج المكافآت في TK بيعطيك بونص سنوي إذا حافظت على صحتك ونشاطك.',
+    choices: [
+      {
+        label: '💳 تفعيل البطاقة وبرنامج المكافآت (+15 € بونص صحي · +10 مزاج)',
+        money: 15,
+        xp: 12,
+        mood: 10,
+        tx: '🏥 بونص التأمين الصحي TK'
+      }
+    ]
+  },
+  {
+    id: 'gez_rundfunk',
+    unlockDay: 2,
+    senderDe: 'ARD ZDF Deutschlandradio',
+    subjectDe: 'Rundfunkbeitrag — Beitragsservice Köln',
+    subjectAr: 'رسالة رسوم التلفزيون والإذاعة الشهيرة (GEZ)',
+    stampColor: '#dc2626',
+    icon: '📺',
+    bodyAr: 'أشهر ظرف بيوصل لكل ساكن جديد بألمانيا! الرسم الشهري 18,36 € للشقة كاملة — بس لأنك ساكن بـ WG بتقدر تقسمها مع زميلك بالنص.',
+    choices: [
+      {
+        label: '🤝 تقسيم الفاتورة مع زميل الـ WG (-9,18 € · +15 XP ذكاء معيشي)',
+        money: -9.18,
+        xp: 15,
+        mood: 4,
+        tx: '📺 حصة Rundfunkbeitrag (WG)'
+      },
+      {
+        label: '💶 دفع الفاتورة كاملة لوحدك (-18,36 € · +10 XP)',
+        money: -18.36,
+        xp: 10,
+        mood: 0,
+        tx: '📺 فاتورة Rundfunkbeitrag كاملة'
+      }
+    ]
+  },
+  {
+    id: 'technova_praise',
+    unlockDay: 3,
+    senderDe: 'TechNova IT GmbH — Personalabteilung',
+    subjectDe: 'Zwischenfeedback & Leistungsprämie',
+    subjectAr: 'تقييم إيجابي ومكافأة أداء من Herr Schneider',
+    stampColor: '#15803d',
+    icon: '🏢',
+    bodyAr: 'Herr Schneider لاحظ التزامك وحماسك بمهام الشبكة والصيانة، وبعتلك عرض تستلم مهمة توثيق إضافية مقابل مكافأة فورية!',
+    choices: [
+      {
+        label: '⚡ قبول التوثيق الإضافي (+55 € · +25 XP · +6% ثقة الشركة)',
+        money: 55,
+        xp: 25,
+        trust: 6,
+        energy: -10,
+        tx: '🏢 مكافأة أداء TechNova IT'
+      },
+      {
+        label: '🙏 شكر المدير والتركيز عالدراسة (+20 € · +10 طاقة)',
+        money: 20,
+        xp: 10,
+        trust: 2,
+        energy: 10,
+        tx: '🏢 تقدير TechNova IT'
+      }
+    ]
+  },
+  {
+    id: 'finanzamt_tax',
+    unlockDay: 5,
+    senderDe: 'Finanzamt Berlin — Einkommensteuer',
+    subjectDe: 'Steuerbescheid — Rückerstattung (Werbungskosten)',
+    subjectAr: 'استرجاع ضريبي من مصلحة الضرائب (Finanzamt)!',
+    stampColor: '#7c3aed',
+    icon: '💶',
+    bodyAr: 'قدّمت إقرارك الضريبي (Steuererklärung) وحسبت مصاريف اللابتوب وتذكرة التنقل! مصلحة الضرائب وافقت على تحويل مبلغ الاسترجاع لحسابك فوراً.',
+    dynamicBonus: () => {
+      const ups = gameState.state.career?.upgrades?.length || 0;
+      return 125 + Math.min(85, ups * 25);
+    },
+    choices: [
+      {
+        label: '🏦 تحويل الاسترجاع الضريبي لحسابك فوراً (+XP +مزاج)',
+        useDynamicMoney: true,
+        xp: 35,
+        mood: 14,
+        tx: '💶 استرجاع ضريبي Finanzamt'
+      }
+    ]
+  },
+  {
+    id: 'strom_rebate',
+    unlockDay: 7,
+    senderDe: 'Vattenfall Strom — Jahresabrechnung',
+    subjectDe: 'Guthaben aus Ihrer Stromabrechnung',
+    subjectAr: 'رصيد مسترجع من شركة الكهرباء (Guthaben)',
+    stampColor: '#0f766e',
+    icon: '⚡',
+    bodyAr: 'استهلاكك للكهرباء هالفترة كان اقتصادي ومنظّم — شركة الكهرباء رجّعتلك فرق الفاتورة كرصيد مباشر.',
+    choices: [
+      {
+        label: '💰 استلام رصيد الكهرباء (+48 € · +8 مزاج)',
+        money: 48,
+        xp: 12,
+        mood: 8,
+        tx: '⚡ استرجاع فاتورة الكهرباء'
+      }
+    ]
+  },
+  {
+    id: 'ihk_letter',
+    unlockDay: 9,
+    senderDe: 'IHK — Industrie- und Handelskammer',
+    subjectDe: 'Bestätigung Ausbildungsnachweis & Prüfungsvorbereitung',
+    subjectAr: 'رسالة رسمية من غرفة التجارة والصناعة (IHK)',
+    stampColor: '#b45309',
+    icon: '🎓',
+    bodyAr: 'غرفة IHK أكدت تسجيل ملف تدريبك بنجاح وأرسلتلك حزمة نماذج تدريبية رسمية بتساعدك تتفوّق بالامتحان النهائي.',
+    choices: [
+      {
+        label: '📘 دراسة حزمة IHK الرسمية (+45 XP · +5% ثقة الشركة)',
+        money: 0,
+        xp: 45,
+        trust: 5,
+        mood: 10,
+        tx: ''
+      }
+    ]
+  }
+];
+
+function ensureMailState() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (!Array.isArray(meta.mailOpened)) meta.mailOpened = [];
+  if (!Array.isArray(meta.mailHandled)) meta.mailHandled = [];
+  return meta;
+}
+
+function getUnlockedLetters() {
+  const day = Number(gameState.state.time?.day) || 1;
+  return GERMAN_LETTERS.filter((l) => day >= l.unlockDay);
+}
+
+export function getUnreadMailCount() {
+  const meta = ensureMailState();
+  const handled = new Set(meta.mailHandled);
+  return getUnlockedLetters().filter((l) => !handled.has(l.id)).length;
+}
+
+function injectMailStyles() {
+  if (document.getElementById('azubi-mailbox-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-grab3d-styles';
+  s.id = 'azubi-mailbox-styles';
   s.textContent = `
-    .gp-prompt-bar {
-      display: none;
-      align-items: center;
-      gap: 7px;
-      pointer-events: none;
+    .mb-btn {
+      position: fixed;
+      left: 144px;
+      top: 158px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(251, 191, 36, 0.56);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #fef3c7;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    }
-    .gp-prompt-bar.show {
-      display: inline-flex;
-    }
-    .gp-btn {
-      border: 1.5px solid rgba(56, 189, 248, 0.8);
-      background: rgba(9, 16, 30, 0.92);
-      color: #f8fafc;
-      padding: 8px 14px;
-      border-radius: 12px;
-      font-size: 0.80rem;
-      font-weight: 900;
+      font-size: 0.73rem;
+      font-weight: 800;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       cursor: pointer;
       pointer-events: auto !important;
       touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
       white-space: nowrap;
-      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.52);
     }
-    .gp-btn:active { transform: scale(0.94); }
-    .gp-btn.place {
-      background: linear-gradient(135deg, #22c55e, #15803d);
-      border-color: #86efac;
-      color: #022c22;
-      box-shadow: 0 0 18px rgba(74, 222, 128, 0.55);
+    .mb-badge {
+      position: absolute; top: -5px; right: -5px;
+      min-width: 17px; height: 17px; padding: 0 4px;
+      border-radius: 999px; background: #ef4444; color: #fff;
+      font-size: 0.64rem; font-weight: 900;
+      display: none; align-items: center; justify-content: center;
     }
-    .gp-btn.sip {
-      background: rgba(120, 53, 15, 0.92);
-      border-color: #fbbf24;
-      color: #fef3c7;
-    }
-    .gp-btn.drop {
-      background: rgba(30, 41, 59, 0.92);
-      border-color: rgba(148, 163, 184, 0.5);
-      color: #cbd5e1;
-      padding: 8px 11px;
+    body.azubi-clean-hud .mb-btn {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
     }
 
-    .gp-carry-chip {
-      position: fixed;
-      left: 50%;
-      top: calc(82px + env(safe-area-inset-top, 0px));
-      transform: translateX(-50%);
-      z-index: 20;
-      background: rgba(8, 15, 28, 0.86);
-      border: 1px solid rgba(74, 222, 128, 0.55);
-      color: #dcfce7;
-      padding: 5px 12px;
-      border-radius: 999px;
+    .mb-backdrop {
+      position: fixed; inset: 0; z-index: 9725;
+      background: rgba(2, 6, 23, 0.84);
+      backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 10px;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.72rem;
-      font-weight: 800;
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 0.18s ease;
-      white-space: nowrap;
+      color: #f8fafc;
     }
-    .gp-carry-chip.show { opacity: 1; }
+    .mb-backdrop * { box-sizing: border-box; }
+    .mb-shell {
+      width: min(560px, 96vw);
+      max-height: 90dvh;
+      display: flex; flex-direction: column;
+      background: linear-gradient(155deg, #0b1220 0%, #16223c 100%);
+      border: 1.5px solid rgba(251, 191, 36, 0.5);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 26px 66px rgba(0, 0, 0, 0.82);
+    }
+    .mb-head {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 14px;
+      background: #060b16;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .mb-list {
+      padding: 11px 13px; overflow-y: auto; flex: 1;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+
+    /* Sealed German Envelope Card */
+    .mb-envelope {
+      position: relative;
+      background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+      color: #0f172a;
+      border: 2px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 11px 12px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    }
+    .mb-envelope.done {
+      opacity: 0.62;
+      background: #1e293b;
+      color: #cbd5e1;
+      border-color: #334155;
+    }
+    .mb-stamp {
+      display: inline-block;
+      padding: 2px 6px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.85);
+      border-radius: 4px;
+      color: #fff;
+      font-size: 0.6rem;
+      font-weight: 900;
+      direction: ltr;
+    }
+    .mb-open-btn {
+      margin-top: 8px; width: 100%; border: none; border-radius: 9px;
+      padding: 8px 12px; font-weight: 900; font-size: 0.78rem;
+      cursor: pointer; touch-action: manipulation;
+      background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b;
+    }
+
+    /* Opened Official Paper Letter */
+    .mb-paper {
+      background: #fffdf8;
+      color: #0f172a;
+      border: 2px solid #94a3b8;
+      border-radius: 12px;
+      padding: 13px 14px;
+    }
+    .mb-choice-btn {
+      width: 100%; text-align: right; border: none; border-radius: 9px;
+      padding: 9px 11px; margin-top: 6px;
+      font-weight: 800; font-size: 0.76rem;
+      cursor: pointer; touch-action: manipulation;
+      background: linear-gradient(135deg, #0284c7, #0369a1); color: #ffffff;
+    }
   `;
   document.head.appendChild(s);
 }
 
-function createHoldingHandsRig(width, helpers, singleRightHand = false) {
-  const { put, mTrack } = helpers;
-  const g = new THREE.Group();
-  g.visible = false;
-
-  const mSkin = mTrack({ color: '#e5b896', roughness: 0.72 });
-  const mSleeve = mTrack({ color: '#1e293b', roughness: 0.8 });
-
-  const sides = singleRightHand ? [1] : [-1, 1];
-  for (const s of sides) {
-    const x = s * (width * 0.5 + 0.032);
-    put(new RoundedBoxGeometry(0.055, 0.07, 0.11, 2, 0.018), mSkin, x, -0.01, 0.03, g);
-    put(new RoundedBoxGeometry(0.068, 0.076, 0.22, 2, 0.02), mSleeve, x + s * 0.015, -0.03, 0.19, g, [0.08, -s * 0.12, 0]);
+export function closeMailboxModal() {
+  if (activeMailEl) {
+    activeMailEl.remove();
+    activeMailEl = null;
   }
-  return g;
 }
 
-function buildDhlParcelMesh(helpers) {
-  const { put, mTrack, bTrack, makeTex } = helpers;
-  const g = new THREE.Group();
+export function openMailboxModal({ onBadgeChange = () => {} } = {}) {
+  closeMailboxModal();
+  injectMailStyles();
+  ausbildungSystem.ensure();
 
-  const mCardboard = mTrack({ color: '#c89b63', roughness: 0.86 });
-  const mTape = mTrack({ color: '#b48349', roughness: 0.48 });
+  const backdrop = document.createElement('div');
+  backdrop.className = 'mb-backdrop';
+  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeMailboxModal();
+  });
 
-  put(new RoundedBoxGeometry(0.36, 0.24, 0.28, 2, 0.012), mCardboard, 0, 0.12, 0, g);
-  put(new THREE.BoxGeometry(0.365, 0.008, 0.055), mTape, 0, 0.241, 0, g);
+  const shell = document.createElement('div');
+  shell.className = 'mb-shell';
+  shell.dir = 'rtl';
+  backdrop.appendChild(shell);
+  document.body.appendChild(backdrop);
+  activeMailEl = backdrop;
 
-  const labelTex = makeTex(256, 160, (c, w, h) => {
-    c.fillStyle = '#facc15'; c.fillRect(0, 0, w, 54);
-    c.fillStyle = '#dc2626'; c.font = 'italic 900 34px sans-serif'; c.fillText('DHL PAKET', 16, 40);
-    c.fillStyle = '#ffffff'; c.fillRect(0, 54, w, h - 54);
-    c.fillStyle = '#0f172a'; c.font = 'bold 18px sans-serif';
-    c.fillText('Lindenstraße 14 · WG', 14, 84);
-    c.font = '14px monospace';
-    c.fillText('DE-10115 BERLIN · IT-PARTS', 14, 108);
-    for (let x = 14; x < 236; x += 7) {
-      c.fillRect(x, 120, x % 14 === 0 ? 4 : 2, 28);
+  const render = () => {
+    const meta = ensureMailState();
+    const openedSet = new Set(meta.mailOpened);
+    const handledSet = new Set(meta.mailHandled);
+    const letters = getUnlockedLetters();
+    const pName = gameState.state.player?.name || 'Azubi IT';
+
+    const itemsHtml = letters
+      .slice()
+      .reverse()
+      .map((l) => {
+        const isHandled = handledSet.has(l.id);
+        const isOpened = openedSet.has(l.id);
+        const dynAmt = typeof l.dynamicBonus === 'function' ? l.dynamicBonus() : null;
+
+        if (isHandled) {
+          return `
+            <div class="mb-envelope done">
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.76rem;">
+                <strong>${l.icon} ${l.subjectAr}</strong>
+                <span style="color:#4ade80; font-weight:800;">✓ مُعالَج</span>
+              </div>
+              <div style="font-size:0.67rem; opacity:0.8; margin-top:2px;" dir="ltr">${l.senderDe}</div>
+            </div>
+          `;
+        }
+
+        if (!isOpened) {
+          return `
+            <div class="mb-envelope">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                <div>
+                  <div style="font-size:0.66rem; color:#475569; font-weight:700;" dir="ltr">Absender: ${l.senderDe}</div>
+                  <div style="font-size:0.84rem; font-weight:900; margin-top:2px;">${l.icon} ${l.subjectAr}</div>
+                  <div style="font-size:0.68rem; color:#334155; margin-top:2px;" dir="ltr">An: ${pName} · Lindenstraße 14 (WG)</div>
+                </div>
+                <span class="mb-stamp" style="background:${l.stampColor};">DEUTSCHE POST<br>0,85 €</span>
+              </div>
+              <button type="button" class="mb-open-btn" data-open="${l.id}">✉️ فتح الظرف وقراءة الرسالة</button>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="mb-paper">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #1e3a8a; padding-bottom:6px; margin-bottom:7px;">
+              <div>
+                <div style="font-weight:900; color:#1e3a8a; font-size:0.8rem;" dir="ltr">${l.senderDe}</div>
+                <div style="font-size:0.7rem; color:#475569;" dir="ltr">${l.subjectDe}</div>
+              </div>
+              <span style="font-size:1.25rem;">${l.icon}</span>
+            </div>
+            <div style="font-size:0.82rem; font-weight:800; margin-bottom:4px;">${l.subjectAr}</div>
+            <div style="font-size:0.75rem; color:#334155; line-height:1.5; margin-bottom:7px;">
+              ${l.bodyAr}
+              ${dynAmt ? `<br><strong style="color:#15803d;">مبلغ الاسترجاع المحتسب لك: +${dynAmt} €</strong>` : ''}
+            </div>
+            ${l.choices
+              .map((ch, ci) => {
+                const lbl = ch.useDynamicMoney && dynAmt
+                  ? `🏦 استلام الاسترجاع الضريبي (+${dynAmt} € · +${ch.xp} XP)`
+                  : ch.label;
+                return `<button type="button" class="mb-choice-btn" data-act-mail="${l.id}" data-cidx="${ci}">${lbl}</button>`;
+              })
+              .join('')}
+          </div>
+        `;
+      })
+      .join('');
+
+    shell.innerHTML = `
+      <div class="mb-head">
+        <div>
+          <strong style="font-size:0.92rem; color:#fde047;">📬 صندوق البريد الألماني (Briefkasten)</strong>
+          <div style="font-size:0.68rem; color:#94a3b8;">Lindenstraße 14 · ${timeSystem.getFormattedDate()}</div>
+        </div>
+        <button type="button" id="mb-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+      </div>
+      <div class="mb-list">
+        ${itemsHtml || '<div style="text-align:center; color:#94a3b8; padding:24px;">صندوق البريد فارغ حالياً — تفقّده بالأيام القادمة!</div>'}
+      </div>
+    `;
+
+    shell.querySelector('#mb-close')?.addEventListener('click', closeMailboxModal);
+
+    shell.querySelectorAll('[data-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.open;
+        const m = ensureMailState();
+        if (!m.mailOpened.includes(id)) m.mailOpened.push(id);
+        playPaperSfx('tear');
+        render();
+      });
+    });
+
+    shell.querySelectorAll('[data-act-mail]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.actMail;
+        const ci = Number(btn.dataset.cidx);
+        const letter = GERMAN_LETTERS.find((x) => x.id === id);
+        if (!letter) return;
+        const ch = letter.choices[ci];
+        if (!ch) return;
+
+        const m = ensureMailState();
+        if (m.mailHandled.includes(id)) return;
+
+        const p = gameState.state.player;
+        const c = ausbildungSystem.ensure();
+        const deltaMoney = ch.useDynamicMoney && typeof letter.dynamicBonus === 'function'
+          ? letter.dynamicBonus()
+          : Number(ch.money) || 0;
+
+        if (deltaMoney < 0 && (p.money || 0) < Math.abs(deltaMoney)) {
+          eventBus.emit('ui:toast', `💸 تحتاج ${Math.abs(deltaMoney).toFixed(2)} € لدفع هذه الفاتورة`);
+          return;
+        }
+
+        m.mailHandled.push(id);
+        if (deltaMoney !== 0) {
+          p.money = Math.round(((p.money || 0) + deltaMoney) * 100) / 100;
+          if (ch.tx) ausbildungSystem.addTransaction(ch.tx, deltaMoney);
+        }
+        if (ch.xp) {
+          c.xp += ch.xp;
+          m.ausbildungXp = c.xp;
+        }
+        if (ch.trust) {
+          c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
+        }
+        if (p.needs) {
+          if (ch.mood) p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 75) + ch.mood));
+          if (ch.energy) p.needs.energy = Math.max(5, Math.min(100, (p.needs.energy ?? 80) + ch.energy));
+        }
+
+        playPaperSfx('stamp');
+        eventBus.emit('hud:refresh');
+        eventBus.emit('phone:badge');
+        const moneyTxt = deltaMoney > 0 ? `+${deltaMoney} €` : deltaMoney < 0 ? `${deltaMoney} €` : '';
+        const xpTxt = ch.xp ? `+${ch.xp} XP` : '';
+        eventBus.emit('ui:toast', `📬 تمت معالجة رسالة ${letter.senderDe} (${[moneyTxt, xpTxt].filter(Boolean).join(' · ')})`);
+        onBadgeChange();
+        render();
+      });
+    });
+  };
+
+  render();
+}
+
+export function attachGermanMailboxHUD(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || preset !== 'interior') return { dispose() {} };
+
+  injectMailStyles();
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'mb-btn';
+  btn.dir = 'rtl';
+  btn.innerHTML = '<span>📬 البريد</span><span class="mb-badge" id="mb-badge">0</span>';
+
+  const badge = btn.querySelector('#mb-badge');
+  const syncBadge = () => {
+    if (!badge) return;
+    const cnt = getUnreadMailCount();
+    if (cnt > 0) {
+      badge.textContent = String(cnt);
+      badge.style.display = 'inline-flex';
+    } else {
+      badge.style.display = 'none';
     }
+  };
+
+  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMailboxModal({ onBadgeChange: syncBadge });
   });
-  put(new THREE.PlaneGeometry(0.24, 0.15), bTrack({ map: labelTex }), 0, 0.243, 0.02, g, [-Math.PI / 2, 0, 0]);
-  put(new THREE.PlaneGeometry(0.22, 0.13), bTrack({ map: labelTex }), 0, 0.12, 0.142, g);
+  hostParent.appendChild(btn);
 
-  const hands = createHoldingHandsRig(0.36, helpers, false);
-  hands.position.y = 0.11;
-  g.add(hands);
+  const unsubHud = eventBus.on('hud:refresh', syncBadge);
+  const unsubDay = eventBus.on('time:newDay', syncBadge);
+  syncBadge();
 
-  return { group: g, hands, size: [0.38, 0.26, 0.30] };
+  return {
+    dispose() {
+      unsubHud?.();
+      unsubDay?.();
+      closeMailboxModal();
+      btn.remove();
+    }
+  };
 }
 
-function buildCoffeeMugMesh(helpers) {
-  const { put, mTrack } = helpers;
-  const g = new THREE.Group();
+==========================================
+=== FILE: src/systems/GermanNightAtmosphere.js ===
+==========================================
+import * as THREE from 'three';
+import { timeSystem } from './TimeSystem.js';
+import { SCENE_ANCHORS } from '../core/SceneRegistry.js';
 
-  const mCeramic = mTrack({ color: '#f8fafc', roughness: 0.22, metalness: 0.08 });
-  const mCoffee = mTrack({ color: '#3b1d0c', roughness: 0.18 });
-  const mBand = mTrack({ color: '#0284c7', roughness: 0.35 });
-  const mSteam = mTrack({ color: '#ffffff', transparent: true, opacity: 0.38, depthWrite: false });
+const TIME_MODES = ['auto', 'dusk', 'night'];
+const TIME_MODE_LABELS = {
+  auto:  { icon: '🕒', text: 'جو تلقائي', col: '#e2e8f0' },
+  dusk:  { icon: '🌆', text: 'غروب ألماني', col: '#fb923c' },
+  night: { icon: '🌙', text: 'ليل وإنارة', col: '#93c5fd' }
+};
 
-  const pts = [
-    new THREE.Vector2(0.0, 0.0),
-    new THREE.Vector2(0.044, 0.0),
-    new THREE.Vector2(0.048, 0.015),
-    new THREE.Vector2(0.050, 0.115),
-    new THREE.Vector2(0.046, 0.118),
-    new THREE.Vector2(0.042, 0.095)
-  ];
-  put(new THREE.LatheGeometry(pts, 18), mCeramic, 0, 0, 0, g);
-  put(new THREE.CylinderGeometry(0.043, 0.043, 0.008, 16), mCoffee, 0, 0.098, 0, g);
-  put(new THREE.CylinderGeometry(0.0505, 0.0505, 0.024, 18, 1, true), mBand, 0, 0.058, 0, g);
-  put(new THREE.TorusGeometry(0.026, 0.006, 8, 14, Math.PI), mCeramic, 0.048, 0.06, 0, g, [0, 0, -Math.PI / 2]);
+const _duskSky = new THREE.Color('#c87659');
+const _nightSky = new THREE.Color('#0b1428');
+const _rainNightSky = new THREE.Color('#0d1726');
+const _duskFog = new THREE.Color('#b06c5c');
+const _nightFog = new THREE.Color('#0f1a33');
+const _duskSun = new THREE.Color('#ff9a52');
+const _nightSun = new THREE.Color('#4f74b8');
+const _tmpCol = new THREE.Color();
 
-  const steamGroup = new THREE.Group();
-  const puffs = [];
-  for (let i = 0; i < 3; i++) {
-    const p = put(new THREE.SphereGeometry(0.014, 7, 6), mSteam, (i - 1) * 0.012, 0.13 + i * 0.035, 0, steamGroup);
-    puffs.push(p);
-  }
-  g.add(steamGroup);
-
-  const hands = createHoldingHandsRig(0.11, helpers, true);
-  hands.position.set(0.02, 0.05, 0.02);
-  g.add(hands);
-
-  return { group: g, hands, puffs, size: [0.14, 0.14, 0.14] };
+function createLightPoolTex() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const g = c.getContext('2d');
+  const rad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
+  rad.addColorStop(0.0, 'rgba(255, 224, 150, 0.82)');
+  rad.addColorStop(0.38, 'rgba(251, 191, 36, 0.34)');
+  rad.addColorStop(0.75, 'rgba(245, 158, 11, 0.08)');
+  rad.addColorStop(1.0, 'rgba(245, 158, 11, 0.0)');
+  g.fillStyle = rad;
+  g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }
 
-function buildTechCrateMesh(helpers, { title = 'IT-LIEFERUNG', accent = '#38bdf8', bodyCol = '#1e293b' } = {}) {
-  const { put, mTrack, bTrack, makeTex } = helpers;
-  const g = new THREE.Group();
-
-  const mCrate = mTrack({ color: bodyCol, roughness: 0.5, metalness: 0.28 });
-  const mTrim = mTrack({ color: accent, roughness: 0.4, metalness: 0.3 });
-
-  put(new RoundedBoxGeometry(0.42, 0.28, 0.32, 2, 0.016), mCrate, 0, 0.14, 0, g);
-  put(new THREE.BoxGeometry(0.43, 0.028, 0.33), mTrim, 0, 0.26, 0, g);
-  put(new THREE.BoxGeometry(0.43, 0.022, 0.33), mTrim, 0, 0.02, 0, g);
-
-  const tex = makeTex(256, 96, (c, w, h) => {
-    c.fillStyle = '#0f172a'; c.fillRect(0, 0, w, h);
-    c.strokeStyle = accent; c.lineWidth = 6; c.strokeRect(4, 4, w - 8, h - 8);
-    c.fillStyle = '#ffffff'; c.font = 'bold 28px sans-serif'; c.textAlign = 'center';
-    c.fillText(title, w / 2, 46);
-    c.fillStyle = accent; c.font = 'bold 17px monospace';
-    c.fillText('FRAGILE · HANDLE WITH CARE', w / 2, 76);
-  });
-  put(new THREE.PlaneGeometry(0.32, 0.12), bTrack({ map: tex }), 0, 0.14, 0.163, g);
-  put(new THREE.PlaneGeometry(0.32, 0.12), bTrack({ map: tex }), 0, 0.14, -0.163, g, [0, Math.PI, 0]);
-
-  const hands = createHoldingHandsRig(0.42, helpers, false);
-  hands.position.y = 0.13;
-  g.add(hands);
-
-  return { group: g, hands, size: [0.44, 0.30, 0.34] };
+function createStarTex() {
+  const c = document.createElement('canvas');
+  c.width = 32;
+  c.height = 32;
+  const g = c.getContext('2d');
+  const rad = g.createRadialGradient(16, 16, 1, 16, 16, 14);
+  rad.addColorStop(0, 'rgba(255, 255, 255, 1)');
+  rad.addColorStop(0.45, 'rgba(219, 234, 254, 0.65)');
+  rad.addColorStop(1, 'rgba(219, 234, 254, 0)');
+  g.fillStyle = rad;
+  g.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(c);
 }
 
-function createPlacementGhost(sizeArr, pos, helpers) {
-  const { gTrack, mTrack, bTrack } = helpers;
-  const g = new THREE.Group();
-  g.position.copy(pos);
-  g.visible = false;
+function computeAtmosphereFactors(hour) {
+  let dusk = 0;
+  let night = 0;
 
-  const boxGeo = gTrack(new RoundedBoxGeometry(sizeArr[0], sizeArr[1], sizeArr[2], 2, 0.015));
-  const fillMat = mTrack({
-    color: '#4ade80',
-    emissive: '#22c55e',
-    emissiveIntensity: 0.9,
-    transparent: true,
-    opacity: 0.26,
-    depthWrite: false
-  });
-  const fill = new THREE.Mesh(boxGeo, fillMat);
-  fill.position.y = sizeArr[1] * 0.5;
-  g.add(fill);
-
-  const edgesGeo = gTrack(new THREE.EdgesGeometry(new THREE.BoxGeometry(sizeArr[0] * 1.02, sizeArr[1] * 1.02, sizeArr[2] * 1.02)));
-  const wireMat = new THREE.LineBasicMaterial({ color: '#86efac', transparent: true, opacity: 0.92 });
-  helpers.mats.push(wireMat);
-  const wire = new THREE.LineSegments(edgesGeo, wireMat);
-  wire.position.y = sizeArr[1] * 0.5;
-  g.add(wire);
-
-  const arrowMat = bTrack({ color: '#4ade80', transparent: true, opacity: 0.9 });
-  const cone = new THREE.Mesh(gTrack(new THREE.ConeGeometry(0.08, 0.16, 4)), arrowMat);
-  cone.rotation.x = Math.PI;
-  cone.position.y = sizeArr[1] + 0.24;
-  g.add(cone);
-
-  return { group: g, fillMat, cone, baseY: sizeArr[1] + 0.24 };
-}
-
-export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene || (preset !== 'interior' && preset !== 'office' && preset !== 'shop')) {
-    return { dispose() {} };
+  if (hour >= 17.5 && hour < 19.2) {
+    dusk = (hour - 17.5) / 1.7;
+  } else if (hour >= 19.2 && hour < 20.8) {
+    const t = (hour - 19.2) / 1.6;
+    dusk = 1 - t;
+    night = t;
+  } else if (hour >= 20.8 || hour < 5.2) {
+    night = 1;
+  } else if (hour >= 5.2 && hour < 6.5) {
+    const t = (hour - 5.2) / 1.3;
+    night = 1 - t;
+    dusk = t * 0.7;
+  } else if (hour >= 6.5 && hour < 7.6) {
+    dusk = (1 - (hour - 6.5) / 1.1) * 0.7;
   }
 
-  injectGrabStyles();
+  return {
+    dusk: Math.max(0, Math.min(1, dusk)),
+    night: Math.max(0, Math.min(1, night))
+  };
+}
+
+export function attachGermanNightAtmosphere(scene, renderer = null, { preset = 'street', weather = null } = {}) {
+  if (!scene || preset !== 'street') return { dispose() {} };
 
   let disposed = false;
-  let camera = null;
+  let mode = 'auto';
   let rafId = null;
-  let lastNow = performance.now();
-  let lastModalCheck = 0;
-  let modalBlocked = true;
-  let isBerufsschule = false;
-  let hasPrevCam = false;
-  let walkPhase = 0;
-  let swayX = 0;
-  let swayY = 0;
+  let lastEval = 0;
 
   const geos = [];
   const mats = [];
   const texs = [];
-  const helpers = {
-    geos,
-    mats,
-    texs,
-    gTrack: (g) => { geos.push(g); return g; },
-    mTrack: (opts) => { const m = new THREE.MeshStandardMaterial(opts); mats.push(m); return m; },
-    bTrack: (opts) => { const m = new THREE.MeshBasicMaterial(opts); mats.push(m); return m; },
-    makeTex: (w, h, draw) => {
-      const c = document.createElement('canvas');
-      c.width = w; c.height = h;
-      draw(c.getContext('2d'), w, h);
-      const t = new THREE.CanvasTexture(c);
-      t.colorSpace = THREE.SRGBColorSpace;
-      texs.push(t);
-      return t;
-    },
-    put: (geo, mat, x, y, z, parent, rot = null) => {
-      const m = new THREE.Mesh(geo, mat);
-      geos.push(geo);
-      m.position.set(x, y, z);
-      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-      parent.add(m);
-      return m;
+  const gTrack = (g) => { geos.push(g); return g; };
+  const mTrack = (m) => { mats.push(m); return m; };
+
+  const origBg = scene.background instanceof THREE.Color ? scene.background.clone() : new THREE.Color('#8ec5f5');
+  const origFogColor = scene.fog?.color ? scene.fog.color.clone() : null;
+
+  const dirLights = [];
+  const ambLights = [];
+  scene.traverse((obj) => {
+    if (obj.isDirectionalLight) {
+      dirLights.push({ light: obj, intensity: obj.intensity, color: obj.color.clone() });
+    } else if (obj.isAmbientLight || obj.isHemisphereLight) {
+      ambLights.push({ light: obj, intensity: obj.intensity });
     }
-  };
+  });
 
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const root = new THREE.Group();
-  root.name = `azubi-grab3d-${preset}`;
-  scene.add(root);
+  const nightGroup = new THREE.Group();
+  nightGroup.name = 'azubi-german-night-atmosphere';
+  scene.add(nightGroup);
 
-  const items = [];
-  let heldItem = null;
-  let lookedItem = null;
-  let lookingAtGhost = false;
+  const STAR_COUNT = 240;
+  const starPos = new Float32Array(STAR_COUNT * 3);
+  for (let i = 0; i < STAR_COUNT; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const r = 28 + Math.random() * 44;
+    starPos[i * 3 + 0] = Math.cos(theta) * r;
+    starPos[i * 3 + 1] = 24 + Math.random() * 24;
+    starPos[i * 3 + 2] = Math.sin(theta) * r;
+  }
+  const starGeo = gTrack(new THREE.BufferGeometry());
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+  const starTex = createStarTex();
+  texs.push(starTex);
+  const starMat = mTrack(new THREE.PointsMaterial({
+    map: starTex,
+    color: '#e0f2fe',
+    size: 0.72,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  }));
+  const stars = new THREE.Points(starGeo, starMat);
+  stars.frustumCulled = false;
+  nightGroup.add(stars);
 
-  const today = Number(gameState.state?.time?.day) || 1;
-  const meta = (gameState.state.meta = gameState.state.meta || {});
+  const moonMat = mTrack(new THREE.MeshBasicMaterial({
+    color: '#fef3c7',
+    transparent: true,
+    opacity: 0,
+    fog: false
+  }));
+  const moon = new THREE.Mesh(gTrack(new THREE.SphereGeometry(2.1, 16, 12)), moonMat);
+  moon.position.set(-28, 32, -38);
+  nightGroup.add(moon);
 
-  if (preset === 'interior') {
-    if (meta.dhlDeliveredDay !== today) {
-      const dhlBuilt = buildDhlParcelMesh(helpers);
-      const startPos = new THREE.Vector3(0.22, 0.01, 2.86);
-      const targetPos = new THREE.Vector3(2.50, 0.762, -1.82);
+  // Align ground light pools directly under the REAL streetlamp fixtures (no floating spheres!)
+  const poolTex = createLightPoolTex();
+  texs.push(poolTex);
 
-      dhlBuilt.group.position.copy(startPos);
-      dhlBuilt.group.rotation.y = -0.25;
-      root.add(dhlBuilt.group);
+  const poolMat = mTrack(new THREE.MeshBasicMaterial({
+    map: poolTex,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending
+  }));
+  const poolGeo = gTrack(new THREE.PlaneGeometry(5.6, 5.6));
 
-      const ghost = createPlacementGhost(dhlBuilt.size, targetPos, helpers);
-      root.add(ghost.group);
-
-      items.push({
-        id: 'dhl_paket',
-        mesh: dhlBuilt.group,
-        hands: dhlBuilt.hands,
-        ghost,
-        startPos,
-        targetPos,
-        targetRotY: -Math.PI / 2,
-        aimYOffset: 0.14,
-        minDot: 0.84,
-        holdOffset: new THREE.Vector3(0.0, -0.25, -0.62),
-        holdRot: new THREE.Euler(0.12, 0.0, 0.0),
-        grabLabel: '📦 حمل طرد DHL من المدخل',
-        carryHint: '📦 احمل طرد DHL وضعه فوق الشبح الأخضر على مكتبك',
-        placeLabel: '📦 وضع وفتح طرد DHL على المكتب',
-        range: 2.0,
-        placeRange: 2.5,
-        placed: false,
-        onPlaced() {
-          meta.dhlDeliveredDay = today;
-          const p = gameState.state.player;
-          const c = ausbildungSystem.ensure();
-          p.money = Math.round(((p.money || 0) + 25) * 100) / 100;
-          c.xp += 15;
-          meta.ausbildungXp = c.xp;
-          addFridgeMeals(1);
-          ausbildungSystem.addTransaction('📦 استلام وفتح طرد DHL ألماني', 25);
-          eventBus.emit('hud:refresh');
-          eventBus.emit('ui:toast', '📦 فتحت طرد DHL على مكتبك! (+25 € · +15 XP · +1 وجبة ثلاجة)');
-        }
-      });
-    }
-
-    const mugBuilt = buildCoffeeMugMesh(helpers);
-    const mugStart = new THREE.Vector3(2.48, 0.902, 3.04);
-    const mugTarget = new THREE.Vector3(2.58, 0.762, -0.80);
-
-    mugBuilt.group.position.copy(mugStart);
-    root.add(mugBuilt.group);
-
-    const mugGhost = createPlacementGhost(mugBuilt.size, mugTarget, helpers);
-    root.add(mugGhost.group);
-
-    let sipsLeft = 2;
-    items.push({
-      id: 'coffee_mug',
-      mesh: mugBuilt.group,
-      hands: mugBuilt.hands,
-      puffs: mugBuilt.puffs,
-      ghost: mugGhost,
-      startPos: mugStart,
-      targetPos: mugTarget,
-      targetRotY: -0.4,
-      aimYOffset: 0.06,
-      minDot: 0.88,
-      holdOffset: new THREE.Vector3(0.20, -0.18, -0.46),
-      holdRot: new THREE.Euler(0.05, -0.35, 0.0),
-      grabLabel: '☕ حمل كوب القهوة الساخن',
-      carryHint: '☕ يمكنك شرب القهوة بيدك أو وضعها على مكتبك',
-      placeLabel: '☕ وضع الكوب على المكتب',
-      range: 1.9,
-      placeRange: 2.4,
-      placed: false,
-      canSip: () => sipsLeft > 0,
-      onSip() {
-        if (sipsLeft <= 0) return;
-        sipsLeft--;
-        playFoleySfx('sip');
-        const needs = gameState.state.player?.needs;
-        if (needs) {
-          needs.energy = Math.min(100, (needs.energy ?? 75) + 12);
-          needs.focus = Math.min(100, (needs.focus ?? 70) + 14);
-          needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
-        }
-        eventBus.emit('hud:refresh');
-        eventBus.emit('ui:toast', sipsLeft > 0 ? '☕ رشفة قهوة ألمانية دافئة! (+12 طاقة · +14 تركيز)' : '☕ أنهيت القهوة — ضع الكوب على مكتبك!');
-      },
-      onPlaced() {
-        eventBus.emit('ui:toast', '☕ وضعت كوب القهوة على مكتبك — جاهز للبرمجة!');
-      }
-    });
-  } else if (preset === 'office') {
-    if (meta.officeCrateDay !== today) {
-      const crateBuilt = buildTechCrateMesh(helpers, {
-        title: 'PC-LIEFERUNG',
-        accent: '#4ade80',
-        bodyCol: '#1e293b'
-      });
-      const startPos = new THREE.Vector3(-2.85, 0.01, 4.35);
-      const targetPos = new THREE.Vector3(2.18, 0.01, 5.20);
-
-      crateBuilt.group.position.copy(startPos);
-      root.add(crateBuilt.group);
-
-      const ghost = createPlacementGhost(crateBuilt.size, targetPos, helpers);
-      root.add(ghost.group);
-
-      items.push({
-        id: 'office_pc_crate',
-        mesh: crateBuilt.group,
-        hands: crateBuilt.hands,
-        ghost,
-        startPos,
-        targetPos,
-        targetRotY: Math.PI,
-        aimYOffset: 0.16,
-        minDot: 0.78,
-        holdOffset: new THREE.Vector3(0.0, -0.26, -0.66),
-        holdRot: new THREE.Euler(0.10, 0.0, 0.0),
-        grabLabel: '🖥️ حمل شحنة كمبيوتر العميل',
-        carryHint: '🖥️ احمل الشحنة وضعها بجانب طاولة الصيانة (الشبح الأخضر)',
-        placeLabel: '🖥️ إنزال الشحنة بمكان الصيانة (+35 €)',
-        range: 2.35,
-        placeRange: 2.8,
-        placed: false,
-        onPlaced() {
-          meta.officeCrateDay = today;
-          const p = gameState.state.player;
-          const c = ausbildungSystem.ensure();
-          p.money = Math.round(((p.money || 0) + 35) * 100) / 100;
-          c.xp += 18;
-          c.trust = Math.min(100, c.trust + 3);
-          meta.ausbildungXp = c.xp;
-          ausbildungSystem.addTransaction('🖥️ استلام ونقل شحنة هاردوير TechNova', 35);
-          timeSystem.advanceMinutes(10);
-          eventBus.emit('hud:refresh');
-          eventBus.emit('ui:toast', '🖥️ سلمت جهاز العميل لطاولة الصيانة! (+35 € · +18 XP · +3% ثقة)');
-        }
-      });
-    }
-  } else if (preset === 'shop') {
-    if (meta.edekaRestockDay !== today) {
-      const crateBuilt = buildTechCrateMesh(helpers, {
-        title: 'EDEKA NACHSCHUB',
-        accent: '#facc15',
-        bodyCol: '#1d4ed8'
-      });
-      const startPos = new THREE.Vector3(-0.15, 0.01, -4.6);
-      const targetPos = new THREE.Vector3(2.95, 0.01, -1.1);
-
-      crateBuilt.group.position.copy(startPos);
-      root.add(crateBuilt.group);
-
-      const ghost = createPlacementGhost(crateBuilt.size, targetPos, helpers);
-      root.add(ghost.group);
-
-      items.push({
-        id: 'edeka_crate',
-        mesh: crateBuilt.group,
-        hands: crateBuilt.hands,
-        ghost,
-        startPos,
-        targetPos,
-        targetRotY: 0,
-        aimYOffset: 0.16,
-        minDot: 0.78,
-        holdOffset: new THREE.Vector3(0.0, -0.26, -0.66),
-        holdRot: new THREE.Euler(0.10, 0.0, 0.0),
-        grabLabel: '📦 مساعدة تعبئة رفوف EDEKA (+16 €)',
-        carryHint: '📦 احمل صندوق البضاعة وضعه عند الرف (الشبح الأخضر)',
-        placeLabel: '📦 إنزال البضاعة عند الرف (+16 €)',
-        range: 2.35,
-        placeRange: 2.8,
-        placed: false,
-        onPlaced() {
-          meta.edekaRestockDay = today;
-          const p = gameState.state.player;
-          const c = ausbildungSystem.ensure();
-          p.money = Math.round(((p.money || 0) + 16) * 100) / 100;
-          c.xp += 10;
-          meta.ausbildungXp = c.xp;
-          ausbildungSystem.addTransaction('📦 مساعدة تعبئة رفوف EDEKA', 16);
-          timeSystem.advanceMinutes(10);
-          eventBus.emit('hud:refresh');
-          eventBus.emit('ui:toast', '📦 يعطيك العافية! عبّيت رفوف EDEKA (+16 € · +10 XP)');
-        }
-      });
-    }
+  const lampXs = SCENE_ANCHORS.street.lampXs;
+  const lampHeadZ = SCENE_ANCHORS.street.lampHeadZ;
+  for (const lx of lampXs) {
+    const pool = new THREE.Mesh(poolGeo, poolMat);
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(lx, 0.022, lampHeadZ);
+    pool.renderOrder = 2;
+    nightGroup.add(pool);
   }
 
-  const promptBar = document.createElement('div');
-  promptBar.className = 'gp-prompt-bar';
-  promptBar.dataset.gpOwn = '1';
-  promptBar.dir = 'rtl';
+  // Warm additive ground pools already sit under every streetlamp; keep PointLights
+  // owned solely by AtmosphereModule so street stays <= 2 PointLights on mobile.
+  const warmLights = [];
 
-  const actBtn = document.createElement('button');
-  actBtn.type = 'button';
-  actBtn.className = 'gp-btn';
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.dir = 'rtl';
+  chip.style.display = 'none';
+  hostParent.appendChild(chip);
 
-  const sipBtn = document.createElement('button');
-  sipBtn.type = 'button';
-  sipBtn.className = 'gp-btn sip';
-  sipBtn.textContent = '☕ شرب رشفة';
-  sipBtn.style.display = 'none';
-
-  const dropBtn = document.createElement('button');
-  dropBtn.type = 'button';
-  dropBtn.className = 'gp-btn drop';
-  dropBtn.textContent = '⬇ إنزال';
-  dropBtn.style.display = 'none';
-
-  promptBar.append(actBtn, sipBtn, dropBtn);
-  getActionStack(hostParent).appendChild(promptBar);
-
-  const carryChip = document.createElement('div');
-  carryChip.className = 'gp-carry-chip';
-  carryChip.dataset.gpOwn = '1';
-  carryChip.dir = 'rtl';
-  hostParent.appendChild(carryChip);
-
-  const ownEls = new Set([promptBar, carryChip]);
-
-  const stopProp = (e) => e.stopPropagation();
-  actBtn.addEventListener('pointerdown', stopProp);
-  sipBtn.addEventListener('pointerdown', stopProp);
-  dropBtn.addEventListener('pointerdown', stopProp);
-
-  const pickUp = (item) => {
-    if (!item || item.placed || heldItem) return;
-    heldItem = item;
-    if (item.hands) item.hands.visible = true;
-    if (item.ghost) item.ghost.group.visible = true;
-    carryChip.textContent = item.carryHint;
-    carryChip.classList.add('show');
-    playFoleySfx('pickup');
+  const updateChipLabel = () => {
+    const m = TIME_MODE_LABELS[mode];
+    chip.textContent = `${m.icon} ${m.text}`;
   };
+  updateChipLabel();
 
-  const placeHeld = () => {
-    if (!heldItem) return;
-    const it = heldItem;
-    heldItem = null;
-    it.placed = true;
-    if (it.hands) it.hands.visible = false;
-    if (it.ghost) it.ghost.group.visible = false;
-    it.mesh.position.copy(it.targetPos);
-    it.mesh.rotation.set(0, it.targetRotY || 0, 0);
-    carryChip.classList.remove('show');
-    playFoleySfx('place');
-    it.onPlaced?.();
-  };
+  let wasActiveOverride = false;
 
-  const dropHeld = () => {
-    if (!heldItem) return;
-    const it = heldItem;
-    heldItem = null;
-    if (it.hands) it.hands.visible = false;
-    if (it.ghost) it.ghost.group.visible = false;
-    it.mesh.position.copy(it.startPos);
-    it.mesh.rotation.set(0, 0, 0);
-    carryChip.classList.remove('show');
-    playFoleySfx('drop');
-  };
+  const applyAtmosphere = (now, force = false) => {
+    if (disposed) return;
+    if (!force && now - lastEval < 180) return;
+    lastEval = now;
 
-  actBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (modalBlocked) return;
-    if (heldItem && lookingAtGhost) placeHeld();
-    else if (!heldItem && lookedItem) pickUp(lookedItem);
-  });
+    const hour =
+      mode === 'dusk' ? 18.85 :
+      mode === 'night' ? 22.5 :
+      timeSystem.getNormalizedDayTime() * 24;
 
-  sipBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!modalBlocked && heldItem?.onSip) heldItem.onSip();
-  });
+    const { dusk, night } = computeAtmosphereFactors(hour);
+    const lampStrength = Math.min(1, dusk * 0.65 + night * 1.0);
+    const isRainy = weather?.getMode?.() === 'rainy';
 
-  dropBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!modalBlocked && heldItem) dropHeld();
-  });
+    const showNightLayer = lampStrength > 0.04;
+    nightGroup.visible = showNightLayer;
 
-  const onKeyDown = (e) => {
-    if (modalBlocked || e.repeat) return;
-    if (e.code === 'KeyF') {
-      if (heldItem && lookingAtGhost) placeHeld();
-      else if (!heldItem && lookedItem) pickUp(lookedItem);
-    } else if (e.code === 'KeyQ' && heldItem) {
-      dropHeld();
-    }
-  };
-  window.addEventListener('keydown', onKeyDown);
+    if (showNightLayer) {
+      const twinkle = 0.88 + Math.sin(now * 0.0024) * 0.12;
+      starMat.opacity = isRainy ? night * 0.15 : night * 0.85 * twinkle;
+      moonMat.opacity = isRainy ? night * 0.25 : night * 0.92;
+      poolMat.opacity = lampStrength * (isRainy ? 0.65 : 0.42);
 
-  let lastUiKey = '';
-  let lastReticle = '';
+      const lightIntensity = lampStrength * (isRainy ? 2.4 : 1.9);
+      for (let i = 0; i < warmLights.length; i++) {
+        warmLights[i].intensity = lightIntensity;
+      }
 
-  const setReticle = (m) => {
-    if (m !== lastReticle) {
-      lastReticle = m;
-      eventBus.emit('reticle:mode', m);
+      if (scene.background instanceof THREE.Color) {
+        _tmpCol.copy(origBg);
+        if (dusk > 0.01) _tmpCol.lerp(_duskSky, dusk * 0.85);
+        if (night > 0.01) _tmpCol.lerp(isRainy ? _rainNightSky : _nightSky, night);
+        scene.background.copy(_tmpCol);
+      }
+
+      if (scene.fog?.color && origFogColor) {
+        _tmpCol.copy(origFogColor);
+        if (dusk > 0.01) _tmpCol.lerp(_duskFog, dusk * 0.82);
+        if (night > 0.01) _tmpCol.lerp(_nightFog, night);
+        scene.fog.color.copy(_tmpCol);
+      }
+
+      for (const d of dirLights) {
+        _tmpCol.copy(d.color);
+        if (dusk > 0.01) _tmpCol.lerp(_duskSun, dusk * 0.85);
+        if (night > 0.01) _tmpCol.lerp(_nightSun, night * 0.9);
+        d.light.color.copy(_tmpCol);
+        const mult = (1 - night * 0.72) * (isRainy ? 0.65 : 1);
+        d.light.intensity = d.intensity * Math.max(0.18, mult);
+      }
+      for (const a of ambLights) {
+        a.light.intensity = a.intensity * (1 - night * 0.56);
+      }
+      wasActiveOverride = true;
+    } else if (wasActiveOverride) {
+      wasActiveOverride = false;
+      for (const d of dirLights) {
+        d.light.color.copy(d.color);
+        d.light.intensity = d.intensity;
+      }
+      for (const a of ambLights) {
+        a.light.intensity = a.intensity;
+      }
+      if (weather?.setMode && weather?.getMode) {
+        weather.setMode(weather.getMode());
+      } else {
+        if (scene.background instanceof THREE.Color) scene.background.copy(origBg);
+        if (scene.fog?.color && origFogColor) scene.fog.color.copy(origFogColor);
+      }
     }
   };
 
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
-
-    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
-    lastNow = now;
-
-    if (now - lastModalCheck >= 160) {
-      lastModalCheck = now;
-      modalBlocked = isUIBlocking(preset, hostParent, ownEls);
-      if (preset === 'office') {
-        const hudTxt = (hostParent.querySelector('.wi-hud-top')?.textContent || '').trim();
-        isBerufsschule = hudTxt.includes('المدرسة') || hudTxt.includes('Berufsschule') || hudTxt.includes('R204');
-        root.visible = !isBerufsschule;
-      }
-    }
-
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (it.puffs) {
-        for (let p = 0; p < it.puffs.length; p++) {
-          const cycle = (now * 0.0007 + p * 0.33) % 1;
-          it.puffs[p].position.y = 0.12 + cycle * 0.12;
-          it.puffs[p].scale.setScalar(0.65 + cycle * 0.85);
-        }
-      }
-      if (it.ghost && it.ghost.group.visible) {
-        it.ghost.cone.position.y = it.ghost.baseY + Math.sin(now * 0.006) * 0.055;
-        it.ghost.fillMat.opacity = 0.22 + Math.sin(now * 0.005) * 0.08;
-      }
-    }
-
-    if (modalBlocked || (preset === 'office' && isBerufsschule) || items.length === 0) {
-      promptBar.classList.remove('show');
-      carryChip.classList.remove('show');
-      setReticle('');
-      return;
-    }
-
-    if (!camera) {
-      scene.traverse((o) => {
-        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
-      });
-      if (!camera) return;
-    }
-
-    camera.updateMatrixWorld(true);
-    camera.getWorldPosition(_camPos);
-    camera.getWorldQuaternion(_camQuat);
-    camera.getWorldDirection(_camDir);
-
-    const fLen = Math.hypot(_camDir.x, _camDir.z) || 1;
-    const fx = _camDir.x / fLen;
-    const fz = _camDir.z / fLen;
-
-    if (heldItem) {
-      let speed = 0;
-      if (hasPrevCam) {
-        const moveDist = _camPos.distanceTo(_prevCamPos);
-        speed = Math.min(6, moveDist / dt);
-      }
-      walkPhase += dt * (speed > 0.25 ? 7.8 : 1.8);
-      const bobAmp = speed > 0.25 ? 0.016 : 0.004;
-      const targetSwayX = Math.sin(walkPhase) * bobAmp;
-      const targetSwayY = Math.abs(Math.cos(walkPhase)) * bobAmp * 1.1;
-      swayX += (targetSwayX - swayX) * Math.min(1, dt * 10);
-      swayY += (targetSwayY - swayY) * Math.min(1, dt * 10);
-
-      _offsetVec.copy(heldItem.holdOffset);
-      _offsetVec.x += swayX;
-      _offsetVec.y += swayY;
-      _offsetVec.applyQuaternion(_camQuat);
-
-      _tmpVec.copy(_camPos).add(_offsetVec);
-      heldItem.mesh.position.lerp(_tmpVec, Math.min(1, dt * 20));
-      heldItem.mesh.quaternion.copy(_camQuat);
-      _euler.copy(heldItem.holdRot);
-      heldItem.mesh.rotateX(_euler.x);
-      heldItem.mesh.rotateY(_euler.y);
-
-      const dx = heldItem.targetPos.x - _camPos.x;
-      const dz = heldItem.targetPos.z - _camPos.z;
-      const dist = Math.hypot(dx, dz);
-      const dot = dist > 0.01 ? (dx / dist) * fx + (dz / dist) * fz : 1;
-      lookingAtGhost = dist <= heldItem.placeRange && (dot >= 0.48 || dist <= 1.1);
-
-      carryChip.classList.add('show');
-      setReticle(lookingAtGhost ? 'place' : '');
-
-      const canSipNow = typeof heldItem.canSip === 'function' && heldItem.canSip();
-      const uiKey = `HOLD|${heldItem.id}|${lookingAtGhost ? 1 : 0}|${canSipNow ? 1 : 0}`;
-      if (uiKey !== lastUiKey) {
-        lastUiKey = uiKey;
-        if (lookingAtGhost) {
-          actBtn.style.display = 'inline-flex';
-          actBtn.className = 'gp-btn place';
-          actBtn.textContent = heldItem.placeLabel;
-        } else {
-          actBtn.style.display = 'none';
-        }
-        sipBtn.style.display = canSipNow ? 'inline-flex' : 'none';
-        dropBtn.style.display = 'inline-flex';
-      }
-      promptBar.classList.add('show');
-    } else {
-      lookingAtGhost = false;
-      let best = null;
-      let bestScore = Infinity;
-
-      for (let i = 0; i < items.length; i++) {
-        const it = items[i];
-        if (it.placed) continue;
-        const dx = it.mesh.position.x - _camPos.x;
-        const dy = (it.mesh.position.y + (it.aimYOffset || 0.12)) - _camPos.y;
-        const dz = it.mesh.position.z - _camPos.z;
-        const dist2D = Math.hypot(dx, dz);
-        const dist3D = Math.hypot(dx, dy, dz) || 1;
-        const dot3D = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / dist3D;
-        const reqDot = it.minDot ?? 0.84;
-
-        if (dist2D <= it.range && dot3D >= reqDot) {
-          const sc = dist2D - dot3D * 1.1;
-          if (sc < bestScore) {
-            bestScore = sc;
-            best = it;
-          }
-        }
-      }
-
-      lookedItem = best;
-      setReticle(best ? 'grab' : '');
-
-      if (best) {
-        const uiKey = `GRAB|${best.id}`;
-        if (uiKey !== lastUiKey) {
-          lastUiKey = uiKey;
-          actBtn.style.display = 'inline-flex';
-          actBtn.className = 'gp-btn';
-          actBtn.textContent = best.grabLabel;
-          sipBtn.style.display = 'none';
-          dropBtn.style.display = 'none';
-        }
-        promptBar.classList.add('show');
-      } else {
-        promptBar.classList.remove('show');
-      }
-    }
-
-    _prevCamPos.copy(_camPos);
-    hasPrevCam = true;
+    if (document.hidden || document.querySelector('.ed-root')) return;
+    applyAtmosphere(now, false);
   };
 
+  applyAtmosphere(performance.now(), true);
   rafId = requestAnimationFrame(tick);
 
   return {
+    setMode(next) {
+      if (!TIME_MODES.includes(next)) return;
+      mode = next;
+      updateChipLabel();
+      applyAtmosphere(performance.now(), true);
+    },
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -1552,14 +875,667 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
         cancelAnimationFrame(rafId);
         rafId = null;
       }
-      window.removeEventListener('keydown', onKeyDown);
-      eventBus.emit('reticle:mode', '');
-      promptBar.remove();
-      carryChip.remove();
-      root.parent?.remove(root);
-      geos.forEach((g) => g?.dispose?.());
-      mats.forEach((m) => m?.dispose?.());
-      texs.forEach((t) => t?.dispose?.());
+      chip.remove();
+      nightGroup.parent?.remove(nightGroup);
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+      texs.forEach((t) => t.dispose());
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/GermanPBRMaterials.js ===
+==========================================
+import * as THREE from 'three';
+import { markShared } from '../core/GraphicsCache.js';
+
+const _pbrCache = new Map();
+
+/* ============================================================================
+ * GermanPBRMaterials.js
+ * Procedural German Architectural PBR Engine (Color + Sobel Normal + Roughness):
+ *  - Street: Berliner Gehweg (granite slabs + Kopfsteinpflaster cobbles),
+ *            weathered German bitumen asphalt with wheel-track roughness,
+ *            Gründerzeit Altbau stucco plaster & Terracotta Dachziegel roofs
+ *  - Apartment: Authentic German Raufasertapete wallpaper, Eichenparkett oak
+ *               planks with bevel joints, and bevelled kitchen ceramics
+ *  - Shop / Office: Architectural terrazzo stone tiles & matte architectural plaster
+ * Preserves all custom signage, screens, glass & product labels automatically.
+ * ============================================================================ */
+
+const _box = new THREE.Box3();
+const _size = new THREE.Vector3();
+const _center = new THREE.Vector3();
+
+/* ---------------- Fast Seeded Noise & Sobel Normal Map Builder ---------------- */
+
+function makeRng(seed = 4219) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/**
+ * Converts a grayscale Float32Array heightmap (0..1) into a true Tangent-Space
+ * Normal Map CanvasTexture using a wrap-around Sobel kernel.
+ */
+function buildNormalMapFromHeight(height, w, h, strength = 2.4) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  const img = g.createImageData(w, h);
+  const d = img.data;
+
+  const at = (x, y) => height[((y + h) % h) * w + ((x + w) % w)];
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = at(x - 1, y - 1);
+      const t  = at(x,     y - 1);
+      const tr = at(x + 1, y - 1);
+      const l  = at(x - 1, y);
+      const r  = at(x + 1, y);
+      const bl = at(x - 1, y + 1);
+      const b  = at(x,     y + 1);
+      const br = at(x + 1, y + 1);
+
+      const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+      const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+
+      let nx = -dx * strength;
+      let ny = -dy * strength;
+      let nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      const idx = (y * w + x) * 4;
+      d[idx + 0] = Math.round((nx * 0.5 + 0.5) * 255);
+      d[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      d[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      d[idx + 3] = 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function makeCanvasTex(canvas, isColor = true, repX = 1, repY = 1) {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repX, repY);
+  if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/* ---------------- 1. Authentic German Gründerzeit Altbau Stucco ---------------- */
+
+function createAltbauStuccoPBR(pool, repX = 2.5, repY = 2.5) {
+  const S = 256;
+  const rng = makeRng(1888);
+  const height = new Float32Array(S * S);
+
+  const colC = document.createElement('canvas');
+  colC.width = colC.height = S;
+  const cg = colC.getContext('2d');
+
+  const roughC = document.createElement('canvas');
+  roughC.width = roughC.height = S;
+  const rg = roughC.getContext('2d');
+
+  // Neutral white base so each building's existing vertex/material tint shines through!
+  const colImg = cg.createImageData(S, S);
+  const rImg = rg.createImageData(S, S);
+
+  for (let y = 0; y < S; y++) {
+    // Subtle German Bossierung (horizontal stone rustication grooves)
+    const bandMod = y % 64;
+    const isGroove = bandMod < 3;
+    // Slight realistic rain-streak darkening near top/bottom of each repeat band
+    const weatherShade = 1.0 - Math.sin((y / S) * Math.PI) * 0.03;
+
+    for (let x = 0; x < S; x++) {
+      const grain = (rng() - 0.5) * 0.16;
+      const hVal = isGroove ? 0.18 + grain * 0.3 : 0.68 + grain;
+      height[y * S + x] = Math.max(0, Math.min(1, hVal));
+
+      const lum = Math.max(175, Math.min(255, Math.round((isGroove ? 208 : 244 + grain * 55) * weatherShade)));
+      const roughVal = isGroove ? 242 : Math.round(212 + grain * 45);
+
+      const i = (y * S + x) * 4;
+      colImg.data[i] = lum;
+      colImg.data[i + 1] = lum;
+      colImg.data[i + 2] = Math.max(170, lum - 3);
+      colImg.data[i + 3] = 255;
+
+      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = roughVal;
+      rImg.data[i + 3] = 255;
+    }
+  }
+  cg.putImageData(colImg, 0, 0);
+  rg.putImageData(rImg, 0, 0);
+
+  const map = makeCanvasTex(colC, true, repX, repY);
+  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
+  const normalMap = buildNormalMapFromHeight(height, S, S, 2.2);
+  normalMap.repeat.set(repX, repY);
+  pool.push(map, roughnessMap, normalMap);
+
+  return { map, roughnessMap, normalMap, normalScale: new THREE.Vector2(0.45, 0.45) };
+}
+
+/* ---------------- 2. Berliner Gehweg (Granite Slabs + Kopfsteinpflaster) ---------------- */
+
+function createBerlinerSidewalkPBR(pool, repX = 18, repY = 3.5) {
+  const S = 256;
+  const rng = makeRng(1904);
+  const height = new Float32Array(S * S);
+
+  const colC = document.createElement('canvas');
+  colC.width = colC.height = S;
+  const cg = colC.getContext('2d');
+  const colImg = cg.createImageData(S, S);
+
+  const roughC = document.createElement('canvas');
+  roughC.width = roughC.height = S;
+  const rg = roughC.getContext('2d');
+  const rImg = rg.createImageData(S, S);
+
+  for (let y = 0; y < S; y++) {
+    // Classic Berlin pattern: outer mosaic cobblestones (Kopfsteinpflaster) + central big Gehwegplatten slabs!
+    const inCenterSlab = y >= 54 && y <= 202;
+
+    for (let x = 0; x < S; x++) {
+      let hVal = 0.72;
+      let baseR = 166, baseG = 169, baseB = 172;
+      let rough = 205;
+
+      const speckle = (rng() - 0.5) * 18;
+
+      if (inCenterSlab) {
+        const localY = y - 54;
+        const slabSeamX = x % 128 < 4 || x % 128 > 125;
+        const slabSeamY = localY < 4 || localY > 144 || Math.abs(localY - 74) < 2;
+        if (slabSeamX || slabSeamY) {
+          hVal = 0.22;
+          baseR = 96; baseG = 100; baseB = 105;
+          rough = 245;
+        } else {
+          // Subtle granite variation per slab
+          const slabId = Math.floor(x / 128) + (localY > 74 ? 2 : 0);
+          const toneShift = (slabId % 2 === 0 ? 5 : -4);
+          hVal = 0.76 + (rng() - 0.5) * 0.08;
+          baseR = 178 + toneShift + speckle;
+          baseG = 180 + toneShift + speckle;
+          baseB = 184 + toneShift + speckle;
+          rough = 192 + speckle;
+        }
+      } else {
+        // Mosaic cobblestone strips (Kopfsteinpflaster)
+        const row = Math.floor(y / 18);
+        const cx = (x + (row % 2) * 9) % 18;
+        const cy = y % 18;
+        const isMortar = cx < 3 || cy < 3;
+        if (isMortar) {
+          hVal = 0.16;
+          baseR = 84; baseG = 88; baseB = 92;
+          rough = 248;
+        } else {
+          const stoneHash = ((row * 31 + Math.floor((x + (row % 2) * 9) / 18) * 17) % 11) - 5;
+          // Slightly domed cobble top
+          const dx = (cx - 10.5) / 7.5;
+          const dy = (cy - 10.5) / 7.5;
+          const dome = Math.max(0, 1 - (dx * dx + dy * dy) * 0.45);
+          hVal = 0.56 + dome * 0.32 + (rng() - 0.5) * 0.06;
+          baseR = 148 + stoneHash * 4 + speckle * 0.6;
+          baseG = 146 + stoneHash * 3 + speckle * 0.6;
+          baseB = 144 + stoneHash * 3 + speckle * 0.6;
+          rough = 175 + speckle;
+        }
+      }
+
+      height[y * S + x] = Math.max(0, Math.min(1, hVal));
+      const i = (y * S + x) * 4;
+      colImg.data[i + 0] = Math.max(40, Math.min(240, Math.round(baseR)));
+      colImg.data[i + 1] = Math.max(40, Math.min(240, Math.round(baseG)));
+      colImg.data[i + 2] = Math.max(40, Math.min(240, Math.round(baseB)));
+      colImg.data[i + 3] = 255;
+
+      const rv = Math.max(120, Math.min(255, Math.round(rough)));
+      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = rv;
+      rImg.data[i + 3] = 255;
+    }
+  }
+  cg.putImageData(colImg, 0, 0);
+  rg.putImageData(rImg, 0, 0);
+
+  const map = makeCanvasTex(colC, true, repX, repY);
+  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
+  const normalMap = buildNormalMapFromHeight(height, S, S, 3.0);
+  normalMap.repeat.set(repX, repY);
+  pool.push(map, roughnessMap, normalMap);
+
+  return { map, roughnessMap, normalMap, normalScale: new THREE.Vector2(0.58, 0.58) };
+}
+
+/* ---------------- 3. Weathered German Asphalt with Wheel-Track Sheen ---------------- */
+
+function createGermanAsphaltPBR(pool, repX = 16, repY = 3) {
+  const S = 256;
+  const rng = makeRng(2026);
+  const height = new Float32Array(S * S);
+
+  const roughC = document.createElement('canvas');
+  roughC.width = roughC.height = S;
+  const rg = roughC.getContext('2d');
+  const rImg = rg.createImageData(S, S);
+
+  for (let y = 0; y < S; y++) {
+    // Subtle polished tire wear paths along both lanes
+    const vNorm = y / S;
+    const trackA = Math.exp(-Math.pow((vNorm - 0.28) / 0.08, 2));
+    const trackB = Math.exp(-Math.pow((vNorm - 0.72) / 0.08, 2));
+    const wear = Math.max(trackA, trackB);
+
+    for (let x = 0; x < S; x++) {
+      const fine = rng();
+      const pebble = fine > 0.88 ? 0.92 : fine < 0.12 ? 0.25 : 0.5 + (fine - 0.5) * 0.4;
+      height[y * S + x] = pebble;
+
+      // Worn wheel tracks are slightly smoother than outer bitumen
+      const rv = Math.max(125, Math.min(248, Math.round(226 - wear * 46 + (fine - 0.5) * 32)));
+      const i = (y * S + x) * 4;
+      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = rv;
+      rImg.data[i + 3] = 255;
+    }
+  }
+  rg.putImageData(rImg, 0, 0);
+
+  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
+  const normalMap = buildNormalMapFromHeight(height, S, S, 2.0);
+  normalMap.repeat.set(repX, repY);
+  pool.push(roughnessMap, normalMap);
+
+  return { roughnessMap, normalMap, normalScale: new THREE.Vector2(0.42, 0.42) };
+}
+
+/* ---------------- 4. German Terracotta Roof Tiles (Dachziegel) ---------------- */
+
+function createRoofTilesPBR(pool, repX = 6, repY = 4) {
+  const S = 256;
+  const rng = makeRng(771);
+  const height = new Float32Array(S * S);
+
+  const colC = document.createElement('canvas');
+  colC.width = colC.height = S;
+  const cg = colC.getContext('2d');
+  const colImg = cg.createImageData(S, S);
+
+  for (let y = 0; y < S; y++) {
+    const row = Math.floor(y / 32);
+    const ry = y % 32;
+    for (let x = 0; x < S; x++) {
+      const rx = (x + (row % 2) * 16) % 32;
+      const arch = Math.sin((rx / 32) * Math.PI);
+      const stepLip = ry < 4 ? 0.2 : 0.5 + (ry / 32) * 0.25;
+      const hVal = Math.max(0, Math.min(1, stepLip * 0.65 + arch * 0.35));
+      height[y * S + x] = hVal;
+
+      const shade = 0.72 + hVal * 0.34 + (rng() - 0.5) * 0.06;
+      const i = (y * S + x) * 4;
+      colImg.data[i + 0] = Math.min(255, Math.round(235 * shade));
+      colImg.data[i + 1] = Math.min(255, Math.round(220 * shade));
+      colImg.data[i + 2] = Math.min(255, Math.round(212 * shade));
+      colImg.data[i + 3] = 255;
+    }
+  }
+  cg.putImageData(colImg, 0, 0);
+
+  const map = makeCanvasTex(colC, true, repX, repY);
+  const normalMap = buildNormalMapFromHeight(height, S, S, 3.2);
+  normalMap.repeat.set(repX, repY);
+  pool.push(map, normalMap);
+
+  return { map, normalMap, normalScale: new THREE.Vector2(0.62, 0.62) };
+}
+
+/* ---------------- 5. German Raufasertapete (Iconic WG Woodchip Wallpaper) ---------------- */
+
+function createRaufaserPBR(pool, repX = 4, repY = 2.5) {
+  const S = 256;
+  const rng = makeRng(309);
+  const height = new Float32Array(S * S);
+
+  const roughC = document.createElement('canvas');
+  roughC.width = roughC.height = S;
+  const rg = roughC.getContext('2d');
+  const rImg = rg.createImageData(S, S);
+
+  // Base smooth paper with subtle scattered organic woodchip flecks
+  for (let i = 0; i < S * S; i++) {
+    height[i] = 0.45 + (rng() - 0.5) * 0.08;
+  }
+  for (let k = 0; k < 520; k++) {
+    const cx = Math.floor(rng() * S);
+    const cy = Math.floor(rng() * S);
+    const rad = 1 + Math.floor(rng() * 2.4);
+    const bump = 0.24 + rng() * 0.22;
+    for (let dy = -rad; dy <= rad; dy++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        if (dx * dx + dy * dy <= rad * rad) {
+          const px = (cx + dx + S) % S;
+          const py = (cy + dy + S) % S;
+          height[py * S + px] = Math.min(1, height[py * S + px] + bump);
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < S * S; i++) {
+    const rv = Math.round(218 + (height[i] - 0.5) * 32);
+    rImg.data[i * 4 + 0] = rImg.data[i * 4 + 1] = rImg.data[i * 4 + 2] = Math.max(190, Math.min(250, rv));
+    rImg.data[i * 4 + 3] = 255;
+  }
+  rg.putImageData(rImg, 0, 0);
+
+  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
+  const normalMap = buildNormalMapFromHeight(height, S, S, 1.55);
+  normalMap.repeat.set(repX, repY);
+  pool.push(roughnessMap, normalMap);
+
+  return { roughnessMap, normalMap, normalScale: new THREE.Vector2(0.32, 0.32) };
+}
+
+/* ---------------- 6. German Eichenparkett (Oak Wood Planks with Satin Sheen) ---------------- */
+
+function createOakParquetPBR(pool, repX = 4.5, repY = 4.5) {
+  const S = 256;
+  const rng = makeRng(812);
+  const height = new Float32Array(S * S);
+
+  const colC = document.createElement('canvas');
+  colC.width = colC.height = S;
+  const cg = colC.getContext('2d');
+  const colImg = cg.createImageData(S, S);
+
+  const roughC = document.createElement('canvas');
+  roughC.width = roughC.height = S;
+  const rg = roughC.getContext('2d');
+  const rImg = rg.createImageData(S, S);
+
+  const plankH = 32;
+  const plankOffsets = [0, 96, 174, 48, 132, 210, 72, 160];
+  const plankTones = [1.02, 0.94, 0.98, 1.05, 0.91, 1.0, 0.95, 1.03];
+
+  for (let y = 0; y < S; y++) {
+    const pRow = Math.floor(y / plankH);
+    const py = y % plankH;
+    const isHSeam = py === 0 || py === plankH - 1;
+    const offX = plankOffsets[pRow % plankOffsets.length];
+    const tone = plankTones[pRow % plankTones.length];
+
+    for (let x = 0; x < S; x++) {
+      const px = (x + offX) % 128;
+      const isVSeam = px === 0 || px === 127;
+      const seam = isHSeam || isVSeam;
+
+      const grainWave =
+        Math.sin((y * 0.42 + Math.sin(x * 0.04 + pRow) * 2.8)) * 0.5 +
+        Math.sin(y * 1.15 + pRow * 3.1) * 0.25;
+      const hVal = seam ? 0.14 : 0.72 + grainWave * 0.08 + (rng() - 0.5) * 0.03;
+      height[y * S + x] = Math.max(0, Math.min(1, hVal));
+
+      const i = (y * S + x) * 4;
+      if (seam) {
+        colImg.data[i + 0] = 115;
+        colImg.data[i + 1] = 88;
+        colImg.data[i + 2] = 62;
+        rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = 240;
+      } else {
+        const gShift = grainWave * 14;
+        colImg.data[i + 0] = Math.min(255, Math.round((214 + gShift) * tone));
+        colImg.data[i + 1] = Math.min(255, Math.round((176 + gShift * 0.85) * tone));
+        colImg.data[i + 2] = Math.min(255, Math.round((132 + gShift * 0.65) * tone));
+        const rv = Math.round(118 + grainWave * 22 + (pRow % 2) * 14);
+        rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = Math.max(85, Math.min(185, rv));
+      }
+      colImg.data[i + 3] = 255;
+      rImg.data[i + 3] = 255;
+    }
+  }
+  cg.putImageData(colImg, 0, 0);
+  rg.putImageData(rImg, 0, 0);
+
+  const map = makeCanvasTex(colC, true, repX, repY);
+  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
+  const normalMap = buildNormalMapFromHeight(height, S, S, 2.3);
+  normalMap.repeat.set(repX, repY);
+  pool.push(map, roughnessMap, normalMap);
+
+  return { map, roughnessMap, normalMap, normalScale: new THREE.Vector2(0.45, 0.45) };
+}
+
+/* ---------------- 7. Architectural Stone / Terrazzo Tile (EDEKA / Kitchen) ---------------- */
+
+function createStoneTilePBR(pool, repX = 8, repY = 8) {
+  const S = 256;
+  const rng = makeRng(519);
+  const height = new Float32Array(S * S);
+
+  const roughC = document.createElement('canvas');
+  roughC.width = roughC.height = S;
+  const rg = roughC.getContext('2d');
+  const rImg = rg.createImageData(S, S);
+
+  for (let y = 0; y < S; y++) {
+    const ty = y % 64;
+    for (let x = 0; x < S; x++) {
+      const tx = x % 64;
+      const grout = tx < 3 || ty < 3;
+      const bevel = !grout && (tx === 3 || ty === 3 || tx === 63 || ty === 63);
+      const hVal = grout ? 0.16 : bevel ? 0.58 : 0.84 + (rng() - 0.5) * 0.04;
+      height[y * S + x] = hVal;
+
+      const rv = grout ? 242 : Math.round(108 + (rng() - 0.5) * 28);
+      const i = (y * S + x) * 4;
+      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = rv;
+      rImg.data[i + 3] = 255;
+    }
+  }
+  rg.putImageData(rImg, 0, 0);
+
+  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
+  const normalMap = buildNormalMapFromHeight(height, S, S, 2.6);
+  normalMap.repeat.set(repX, repY);
+  pool.push(roughnessMap, normalMap);
+
+  return { roughnessMap, normalMap, normalScale: new THREE.Vector2(0.48, 0.48) };
+}
+
+/* ---------------- Apply PBR Material Upgrades Safely Per Scene ---------------- */
+
+function applyPbrPatch(mat, pbr, savedList, { applyMap = true, baseRoughness = null } = {}) {
+  if (!mat || (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial)) return;
+  if (mat.userData?._germanPbrDone) return;
+
+  savedList.push({
+    mat,
+    map: mat.map,
+    normalMap: mat.normalMap,
+    normalScale: mat.normalScale ? mat.normalScale.clone() : null,
+    roughnessMap: mat.roughnessMap,
+    roughness: mat.roughness,
+    bumpMap: mat.bumpMap
+  });
+
+  mat.userData = mat.userData || {};
+  mat.userData._germanPbrDone = true;
+
+  if (applyMap && pbr.map && !mat.map) {
+    mat.map = pbr.map;
+  }
+  if (pbr.normalMap) {
+    mat.normalMap = pbr.normalMap;
+    mat.normalScale.copy(pbr.normalScale || new THREE.Vector2(0.45, 0.45));
+    // Clear micro-bump so real Sobel normalMap renders cleanly without double-bumping
+    mat.bumpMap = null;
+  }
+  if (pbr.roughnessMap) {
+    mat.roughnessMap = pbr.roughnessMap;
+    mat.roughness = baseRoughness !== null ? baseRoughness : 1.0;
+  } else if (baseRoughness !== null) {
+    mat.roughness = baseRoughness;
+  }
+  mat.needsUpdate = true;
+}
+
+function getCachedPBR(preset, key, builder) {
+  const fullKey = `${preset}:${key}`;
+  const found = _pbrCache.get(fullKey);
+  if (found) return found;
+  const created = [];
+  const pbr = builder(created);
+  created.forEach((t) => {
+    if (t) {
+      t.anisotropy = Math.min(t.anisotropy || 1, 2);
+      markShared(t);
+    }
+  });
+  _pbrCache.set(fullKey, pbr);
+  return pbr;
+}
+
+export function attachGermanPBRMaterials(scene, { preset = 'interior' } = {}) {
+  if (!scene) return { dispose() {} };
+
+  const savedMats = [];
+
+  try {
+    if (preset === 'street') {
+      const stucco = getCachedPBR(preset, 'stucco', (p) => createAltbauStuccoPBR(p, 2.5, 2.5));
+      const sidewalk = getCachedPBR(preset, 'sidewalk', (p) => createBerlinerSidewalkPBR(p, 18, 3.2));
+      const asphalt = getCachedPBR(preset, 'asphalt', (p) => createGermanAsphaltPBR(p, 16, 3));
+      const roofTiles = getCachedPBR(preset, 'roofTiles', (p) => createRoofTilesPBR(p, 6, 3.5));
+
+      const hsl = { h: 0, s: 0, l: 0 };
+
+      scene.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
+        const m = obj.material;
+        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
+        if (m.transparent || (Number(m.emissiveIntensity) || 0) > 0.35) return;
+
+        obj.updateWorldMatrix(true, false);
+        _box.setFromObject(obj);
+        _box.getSize(_size);
+        _box.getCenter(_center);
+        m.color.getHSL(hsl);
+
+        // 1. Wide Road Asphalt
+        const isGround = _size.y <= 0.42 && _box.max.y <= 0.36 && _box.min.y >= -0.6 && _size.x * _size.z >= 18;
+        if (isGround) {
+          if (hsl.l < 0.36) {
+            applyPbrPatch(m, asphalt, savedMats, { applyMap: false, baseRoughness: 0.92 });
+          } else if (hsl.s < 0.22 && hsl.l >= 0.36) {
+            applyPbrPatch(m, sidewalk, savedMats, { applyMap: !m.map, baseRoughness: 0.95 });
+          }
+          return;
+        }
+
+        // 2. Tall German Building Walls (preserve custom signs/maps)
+        if (!m.map && _size.y >= 4.0 && (_size.x >= 3.0 || _size.z >= 3.0) && Math.abs(_center.z) >= 4.2) {
+          applyPbrPatch(m, stucco, savedMats, { applyMap: true, baseRoughness: 0.96 });
+          return;
+        }
+
+        // 3. Elevated Roof Slabs / Pitched Roofs
+        if (!m.map && _box.min.y >= 4.8 && _size.y <= 3.6 && _size.x * _size.z >= 10) {
+          applyPbrPatch(m, roofTiles, savedMats, { applyMap: true, baseRoughness: 0.86 });
+        }
+      });
+    } else if (preset === 'interior') {
+      const raufaser = getCachedPBR(preset, 'raufaser', (p) => createRaufaserPBR(p, 4.5, 2.5));
+      const oakFloor = getCachedPBR(preset, 'oakFloor', (p) => createOakParquetPBR(p, 4.5, 4.5));
+      const tile = getCachedPBR(preset, 'tile', (p) => createStoneTilePBR(p, 6, 6));
+      const hsl = { h: 0, s: 0, l: 0 };
+
+      scene.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
+        const m = obj.material;
+        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
+        if (m.transparent || (Number(m.emissiveIntensity) || 0) > 0.35) return;
+
+        obj.updateWorldMatrix(true, false);
+        _box.setFromObject(obj);
+        _box.getSize(_size);
+        m.color.getHSL(hsl);
+
+        // Floor surfaces near y = 0
+        if (_size.y <= 0.18 && Math.abs(_box.max.y) <= 0.16 && _size.x * _size.z >= 2.2) {
+          if (hsl.l > 0.72 && hsl.s < 0.22) {
+            // Kitchen / Bath ceramic tile zone
+            applyPbrPatch(m, tile, savedMats, { applyMap: false, baseRoughness: 0.75 });
+          } else {
+            // Main WG warm German oak floor
+            applyPbrPatch(m, oakFloor, savedMats, { applyMap: !m.map, baseRoughness: 0.85 });
+          }
+          return;
+        }
+
+        // Tall Room Walls -> Iconic German Raufasertapete wallpaper!
+        if (!m.map && _size.y >= 2.15 && (_size.x >= 1.6 || _size.z >= 1.6) && Math.min(_size.x, _size.z) <= 0.45) {
+          if (hsl.l > 0.55) {
+            applyPbrPatch(m, raufaser, savedMats, { applyMap: false, baseRoughness: 0.96 });
+          }
+        }
+      });
+    } else {
+      // EDEKA Shop & TechNova IT Office: clean stone tile & matte plaster normals
+      const tile = getCachedPBR(preset, 'tile', (p) => createStoneTilePBR(p, 10, 10));
+      const plaster = getCachedPBR(preset, 'plaster', (p) => createRaufaserPBR(p, 6, 3));
+
+      scene.traverse((obj) => {
+        if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
+        const m = obj.material;
+        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
+        if (m.transparent || (Number(m.emissiveIntensity) || 0) > 0.35) return;
+
+        obj.updateWorldMatrix(true, false);
+        _box.setFromObject(obj);
+        _box.getSize(_size);
+
+        if (_size.y <= 0.2 && Math.abs(_box.max.y) <= 0.2 && _size.x * _size.z >= 12) {
+          applyPbrPatch(m, tile, savedMats, { applyMap: false, baseRoughness: 0.72 });
+        } else if (!m.map && _size.y >= 2.5 && (_size.x >= 4.0 || _size.z >= 4.0) && Math.min(_size.x, _size.z) <= 0.55) {
+          applyPbrPatch(m, plaster, savedMats, { applyMap: false, baseRoughness: 0.94 });
+        }
+      });
+    }
+  } catch {
+    // Non-fatal visual enhancement
+  }
+
+  return {
+    dispose() {
+      for (const s of savedMats) {
+        if (!s.mat) continue;
+        s.mat.map = s.map;
+        s.mat.normalMap = s.normalMap;
+        if (s.normalScale && s.mat.normalScale) s.mat.normalScale.copy(s.normalScale);
+        s.mat.roughnessMap = s.roughnessMap;
+        s.mat.roughness = s.roughness;
+        s.mat.bumpMap = s.bumpMap;
+        if (s.mat.userData) delete s.mat.userData._germanPbrDone;
+        s.mat.needsUpdate = true;
+      }
     }
   };
 }
