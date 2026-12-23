@@ -101,7 +101,7 @@ src/world/WeatherModule.js
   - package.json
   - src/Tuning.js
 
-[part_2.txt] (62.6 KB):
+[part_2.txt] (63.5 KB):
   - src/apartment/ApartmentModule.js
 
 [part_3.txt] (35.3 KB):
@@ -142,7 +142,7 @@ src/world/WeatherModule.js
   - src/player/HeldItems.js
   - src/player/InventoryModule.js
 
-[part_11.txt] (59.0 KB):
+[part_11.txt] (60.4 KB):
   - src/scenes/BedroomScene.js
   - src/scenes/CharacterBuilder.js
   - src/scenes/CharacterPreviewScene.js
