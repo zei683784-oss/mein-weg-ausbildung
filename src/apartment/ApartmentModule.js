@@ -9,6 +9,11 @@ import {
 import { WindowBackdrop } from './WindowBackdrop.js';
 import { audioModule } from '../world/AudioModule.js';
 import { timeSystem } from '../systems/TimeSystem.js';
+import {
+  createContactShadowMesh,
+  safeDisposeGeo,
+  safeDisposeMat
+} from '../core/GraphicsCache.js';
 
 const PI = Math.PI;
 const H = 2.8;
@@ -66,6 +71,7 @@ export class ApartmentModule {
     this._buildLifeDetails();
     this._buildLights();
     this._buildStairwellPreview();
+    this._buildContactShadows();
     this._mergeStatics();
 
     // Backdrop خارجي وراء النافذة (منظر الشارع)
@@ -1079,11 +1085,12 @@ export class ApartmentModule {
     const M = this._mats;
     // Dedicated fridge interior materials stored on this._mats so dispose() cleans them automatically
     M.fridgeLiner = new THREE.MeshStandardMaterial({
-      color: '#edf5fc',
+      color: '#e8f1f8',
       emissive: '#dbeafe',
       emissiveIntensity: 0,
-      roughness: 0.72
+      roughness: 0.78
     });
+    M.fridgeLiner.userData = { _isFridgeLiner: true };
     M.fridgeGlass = new THREE.MeshStandardMaterial({
       color: '#d7eeff',
       transparent: true,
@@ -1283,11 +1290,44 @@ export class ApartmentModule {
     return true;
   }
 
+  _buildContactShadows() {
+    // Grounded fake AO decals under key apartment furniture (1 shared texture/geo)
+    const sg = this._group(0, 0, 0, 0, true);
+    sg.name = 'apartment-contact-shadows';
+    const decals = [
+      // Bed + nightstand
+      [1.72, 2.38, 0.56, -2.15, 0.009, -2.28],
+      [0.64, 0.62, 0.52, -3.12, 0.009, -3.05],
+      // Wardrobe + backpack
+      [1.56, 0.92, 0.52, 2.7, 0.009, -2.9],
+      [0.54, 0.44, 0.46, 1.78, 0.009, -2.82],
+      // Desk + office chair + indoor plant
+      [1.15, 2.02, 0.54, 2.75, 0.009, -1.15],
+      [0.86, 0.86, 0.48, 1.85, 0.009, -1.15],
+      [0.62, 0.62, 0.46, 1.2, 0.009, -3.05],
+      // Kitchen counter, fridge, dining table + chairs, bins
+      [1.92, 0.94, 0.56, 2.525, 0.011, 3.2],
+      [0.88, 0.92, 0.54, 3.03, 0.011, 1.6],
+      [1.22, 1.02, 0.52, 1.6, 0.011, 1.45],
+      [0.64, 0.64, 0.44, 1.6, 0.011, 0.98],
+      [0.64, 0.64, 0.44, 1.6, 0.011, 1.92],
+      [1.05, 0.48, 0.44, 1.31, 0.011, 3.3],
+      // Bathroom toilet + basket + vanity
+      [0.72, 0.72, 0.44, -3.05, 0.011, 2.35],
+      [0.52, 0.52, 0.42, -1.45, 0.011, 1.0],
+      [0.82, 0.62, 0.46, -1.65, 0.011, 3.37]
+    ];
+    for (let i = 0; i < decals.length; i++) {
+      const [w, d, op, x, y, z] = decals[i];
+      sg.add(createContactShadowMesh(w, d, op, x, y, z));
+    }
+  }
+
   dispose() {
     this.group.traverse((obj) => {
-      if (obj.geometry) obj.geometry.dispose();
+      safeDisposeGeo(obj.geometry);
     });
-    Object.values(this._mats).forEach((m) => m.dispose());
+    Object.values(this._mats).forEach((m) => safeDisposeMat(m, false));
     this.scene.remove(this.group);
     this._windowBackdrop?.dispose?.();
   }

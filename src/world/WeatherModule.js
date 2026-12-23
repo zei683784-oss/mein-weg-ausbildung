@@ -443,7 +443,14 @@ export class WeatherModule {
       return;
     }
 
+    this._rafId = requestAnimationFrame(this._tick);
+
     const now = performance.now();
+    if (document.hidden || document.querySelector('.ed-root')) {
+      this._lastTick = now;
+      return;
+    }
+
     const dt = Math.min((now - this._lastTick) / 1000, 0.05);
     this._lastTick = now;
 
@@ -467,8 +474,6 @@ export class WeatherModule {
     this._updateRain(dt);
     this._updateSnow(dt);
     this._updateRainSound(dt);
-
-    this._rafId = requestAnimationFrame(() => this._tick());
   }
 
   dispose() {

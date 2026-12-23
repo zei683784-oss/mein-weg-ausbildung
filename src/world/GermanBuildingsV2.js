@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { AtmosphereModule } from './AtmosphereModule.js';
 import {
   createPutzTexture,
@@ -87,20 +87,16 @@ class GeometryBatcher {
   }
 
   flushInto(parent) {
-    const merge =
-      BufferGeometryUtils.mergeGeometries ||
-      BufferGeometryUtils.mergeBufferGeometries;
-
     for (const [mat, geos] of this._buckets.entries()) {
       if (!geos.length) continue;
       let merged = null;
       try {
-        merged = merge(geos, false);
+        merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
       } catch {
         merged = null;
       }
       if (merged) {
-        geos.forEach((g) => g.dispose());
+        if (merged !== geos[0]) geos.forEach((g) => g.dispose());
         parent.add(new THREE.Mesh(merged, mat));
       } else {
         geos.forEach((g) => parent.add(new THREE.Mesh(g, mat)));

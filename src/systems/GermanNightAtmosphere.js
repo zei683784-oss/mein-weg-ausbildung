@@ -165,16 +165,9 @@ export function attachGermanNightAtmosphere(scene, renderer = null, { preset = '
     nightGroup.add(pool);
   }
 
-  const warmLights = [
-    { x: -9.0, y: 4.1, z: 1.33 },
-    { x: 1.0,  y: 4.1, z: 1.33 },
-    { x: 17.0, y: 4.1, z: 1.33 }
-  ].map(({ x, y, z }) => {
-    const pt = new THREE.PointLight('#ffb84d', 0, 17, 1.45);
-    pt.position.set(x, y, z);
-    nightGroup.add(pt);
-    return pt;
-  });
+  // Warm additive ground pools already sit under every streetlamp; keep PointLights
+  // owned solely by AtmosphereModule so street stays <= 2 PointLights on mobile.
+  const warmLights = [];
 
   const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
   const chip = document.createElement('button');
@@ -266,6 +259,7 @@ export function attachGermanNightAtmosphere(scene, renderer = null, { preset = '
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
+    if (document.hidden || document.querySelector('.ed-root')) return;
     applyAtmosphere(now, false);
   };
 

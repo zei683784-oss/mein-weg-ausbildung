@@ -32,7 +32,8 @@ const ROOM_AIM_PROFILE = {
 };
 
 export class BedroomScene {
-  constructor() {
+  constructor(renderer = null) {
+    this._renderer = renderer;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color('#cfd8e3');
 
@@ -110,7 +111,7 @@ export class BedroomScene {
     this._setupLighting();
     this._apartment = new ApartmentModule(this.scene, this._textures);
     this._props = new ApartmentPropsManager(this.scene, this._apartment);
-    this._visualUpgrade = applyVisualUpgrade(this.scene, null, { preset: 'interior' });
+    this._visualUpgrade = applyVisualUpgrade(this.scene, this._renderer, { preset: 'interior' });
     this._fridgeCtrl = new Fridge3DController(this._apartment);
     this._hands = new FPSHandsModule(this.camera, this.scene);
     this._heldItem = new HeldItemRig(this.camera);
@@ -195,17 +196,13 @@ export class BedroomScene {
   }
 
   _setupLighting() {
-    this._sunLight = new THREE.DirectionalLight('#fff2d6', 1.35);
-    this._sunLight.position.set(1.2, 3.4, -5.2);
+    // Reuse LightingRig's single window DirectionalLight & cool HemisphereLight
+    // so mobile GPUs never render two shadow maps or wash out white cabinets.
+    this._sunLight = this._lighting.sunLight;
     this._sunLight.target.position.set(0, 0.2, 0.8);
-    this._sunLight.castShadow = true;
-    this._sunLight.shadow.mapSize.set(1024, 1024);
-    this._sunLight.shadow.bias = -0.0008;
-    this.scene.add(this._sunLight);
-    this.scene.add(this._sunLight.target);
-
-    const fillLight = new THREE.HemisphereLight('#fffaf0', '#b89f82', 0.65);
-    this.scene.add(fillLight);
+    if (!this._sunLight.target.parent) {
+      this.scene.add(this._sunLight.target);
+    }
   }
 
   _holdTempCoffee() {
@@ -296,16 +293,21 @@ export class BedroomScene {
 
     if (hour >= 6 && hour < 10) {
       this._sunLight.color.set('#fde68a');
-      this._sunLight.intensity = 1.25;
+      this._sunLight.intensity = 1.08;
     } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#fffbeb');
-      this._sunLight.intensity = 1.6;
+      this._sunLight.color.set('#fff9ec');
+      this._sunLight.intensity = 1.28;
     } else if (hour >= 17 && hour < 20.5) {
-      this._sunLight.color.set('#fb923c');
-      this._sunLight.intensity = 0.85;
+      this._sunLight.color.set('#fb9f58');
+      this._sunLight.intensity = 0.86;
     } else {
-      this._sunLight.color.set('#3b82f6');
-      this._sunLight.intensity = lampActive ? 0.25 : 0.08;
+      this._sunLight.color.set('#5a8bd6');
+      this._sunLight.intensity = lampActive ? 0.26 : 0.1;
+    }
+    if (this._lighting?.lampLight) {
+      this._lighting.lampLight.intensity = lampActive
+        ? (hour >= 6 && hour < 19 ? 0.34 : 0.92)
+        : 0.12;
     }
   }
 
@@ -1202,7 +1204,11 @@ export class BedroomScene {
     if (canvasEl) canvasEl.style.filter = 'none';
     this._routineBox?.remove();
     this._apartment?.dispose();
-    this._textures.forEach((t) => t.dispose());
+    this._lighting?.dispose?.();
+    this._textures.forEach((t) => {
+      if (t && !t.userData?._sharedCache && typeof t.dispose === 'function') t.dispose();
+    });
+    this._textures = [];
   }
 
   dispose() {

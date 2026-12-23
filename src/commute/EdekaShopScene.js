@@ -13,6 +13,12 @@ import {
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
 import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
+import {
+  safeDisposeGeo,
+  safeDisposeMat,
+  safeDisposeTex,
+  disposeRendererPMREM
+} from '../core/GraphicsCache.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.2;
@@ -1506,6 +1512,7 @@ export class EdekaShopScene {
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
+    if (document.hidden) return;
     const dt = Math.min(this._clock.getDelta(), 0.05);
     const t = performance.now() * 0.001;
 
@@ -1650,9 +1657,9 @@ export class EdekaShopScene {
       });
       this._scene = null;
     }
-    geos.forEach((g) => g?.dispose?.());
-    mats.forEach((m) => m?.dispose?.());
-    texs.forEach((t) => t?.dispose?.());
+    geos.forEach((g) => safeDisposeGeo(g));
+    mats.forEach((m) => safeDisposeMat(m, false));
+    texs.forEach((t) => safeDisposeTex(t));
 
     this._geometries.clear();
     this._materials.clear();
@@ -1674,6 +1681,7 @@ export class EdekaShopScene {
     this._world = null;
     this._handsPivot = null;
     if (this._renderer) {
+      disposeRendererPMREM(this._renderer);
       this._renderer.dispose();
       this._renderer.forceContextLoss();
       this._renderer = null;

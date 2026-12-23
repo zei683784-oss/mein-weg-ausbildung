@@ -7,9 +7,15 @@ import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
 import { AtmosphereModule } from '../world/AtmosphereModule.js';
-import { StreetLivingTraffic } from '../world/StreetLivingTraffic.js';
+import { StreetLivingTraffic, createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } from '../world/StreetLivingTraffic.js';
 import { StreetPedestrians } from '../world/StreetPedestrians.js';
 import { WalkableGermanBus } from './WalkableGermanBus.js';
+import {
+  safeDisposeGeo,
+  safeDisposeMat,
+  safeDisposeTex,
+  disposeRendererPMREM
+} from '../core/GraphicsCache.js';
 import {
   createAsphaltTexture,
   createSidewalkTexture,
@@ -744,14 +750,15 @@ export class GermanStreetScene {
     this._scene = new THREE.Scene();
     const dp = this._dayPhase();
     const skyColors = {
-      morning: '#c7e2f7',
-      noon: '#93c5fd',
-      sunset: '#f5b07c',
-      night: '#0b1124'
+      morning: '#d9ecfb',
+      noon: '#cce3f8',
+      sunset: '#f59c5b',
+      night: '#0e1a33'
     };
     const skyCol = new THREE.Color(skyColors[dp]);
     this._scene.background = skyCol;
-    this._scene.fog = new THREE.Fog(skyCol, 28, 86);
+    const fogDensities = { morning: 0.010, noon: 0.0075, sunset: 0.0115, night: 0.014 };
+    this._scene.fog = new THREE.FogExp2(skyCol, fogDensities[dp] ?? 0.009);
 
     this._camera = new THREE.PerspectiveCamera(62, w / h, 0.08, 120);
     this._camera.rotation.order = 'YXZ';
@@ -762,7 +769,7 @@ export class GermanStreetScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = dp === 'night' ? 0.95 : 1.1;
+    this._renderer.toneMappingExposure = dp === 'night' ? 1.0 : 1.1;
     wrap.appendChild(this._renderer.domElement);
 
     const camBefore = new Set(this._camera.children);
@@ -783,16 +790,17 @@ export class GermanStreetScene {
 
     const isNight = dp === 'night';
     const isSunset = dp === 'sunset';
+    const isMorning = dp === 'morning';
     const hemi = new THREE.HemisphereLight(
-      isNight ? '#334155' : isSunset ? '#fed7aa' : '#e0f2fe',
-      '#475569',
-      isNight ? 0.62 : 1.0
+      isNight ? '#2e3c5c' : isSunset ? '#f5c09e' : isMorning ? '#cfe1f5' : '#deecfc',
+      isNight ? '#14161d' : isSunset ? '#4f403b' : '#5e5a50',
+      isNight ? 0.42 : isSunset ? 0.74 : 0.96
     );
     this._scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(
-      isNight ? '#93c5fd' : isSunset ? '#fb923c' : '#fffbeb',
-      isNight ? 0.48 : 1.35
+      isNight ? '#93b0e0' : isSunset ? '#ff9e4a' : isMorning ? '#ffe8bd' : '#fffaf0',
+      isNight ? 0.42 : isSunset ? 0.98 : 1.32
     );
     sun.position.set(16, 22, 12);
     this._scene.add(sun);
@@ -1325,23 +1333,12 @@ export class GermanStreetScene {
       this._addCircleCollider(x + 3.5, -6.8, 0.38);
     });
 
-    const car = new THREE.Group();
-    car.userData._newTree = true;
-    car.position.set(-12, 0, -5.25);
-    const carMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.42 });
-    const cBody = new THREE.Mesh(new RoundedBoxGeometry(3.8, 0.72, 1.65, 3, 0.12), carMat);
-    cBody.position.y = 0.62;
-    const cTop = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.58, 1.48, 3, 0.12), carMat);
-    cTop.position.set(-0.15, 1.18, 0);
-    const wMat = new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.85 });
-    [[-1.15, 0.82], [1.15, 0.82], [-1.15, -0.82], [1.15, -0.82]].forEach(([wx, wz]) => {
-      const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.2, 14), wMat);
-      wh.rotation.x = Math.PI / 2;
-      wh.position.set(wx, 0.32, wz);
-      car.add(wh);
+    const parkedRig = createEuropeanCarRig('sedan', EUROPEAN_PAINT_PALETTE.steel, {
+      dynamicLights: false,
+      includeBeam: false
     });
-    car.add(cBody, cTop);
-    this._streetGroup.add(car);
+    parkedRig.group.position.set(-12, 0, -5.25);
+    this._streetGroup.add(parkedRig.group);
     this._addBoxCollider(-14.0, -10.0, -6.12, -4.38);
   }
 
@@ -1531,32 +1528,22 @@ export class GermanStreetScene {
     sideOffice.position.set(182, 6.25, 10.6);
     g.add(sideOffice);
 
-    const carColors = ['#1e3a8a', '#e2e8f0', '#991b1b', '#334155'];
-    const tGlass = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.4 });
-    const tHead = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.4 });
-    const tTail = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.0 });
-
-    carColors.forEach((col, i) => {
-      const cg = new THREE.Group();
-      const cMat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.34, metalness: 0.35 });
-      const b1 = new THREE.Mesh(new RoundedBoxGeometry(4.2, 0.68, 1.72, 2, 0.1), cMat);
-      b1.position.y = 0.62;
-      const b2 = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.56, 1.5, 2, 0.1), cMat);
-      b2.position.set(0.15, 1.16, 0);
-      const wb = new THREE.Mesh(new THREE.BoxGeometry(2.14, 0.4, 1.54), tGlass);
-      wb.position.set(0.15, 1.16, 0);
-      [-0.58, 0.58].forEach((lz) => {
-        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.28), tHead);
-        hl.position.set(-2.1, 0.7, lz);
-        const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.28), tTail);
-        tl.position.set(2.1, 0.72, lz);
-        cg.add(hl, tl);
+    const transitSpecs = [
+      { type: 'sedan', color: EUROPEAN_PAINT_PALETTE.navy },
+      { type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.silver },
+      { type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.burgundy },
+      { type: 'sedan', color: EUROPEAN_PAINT_PALETTE.anthracite }
+    ];
+    transitSpecs.forEach((sp, i) => {
+      const rig = createEuropeanCarRig(sp.type, sp.color, {
+        dynamicLights: false,
+        includeBeam: false
       });
-      cg.add(b1, b2, wb);
       const startX = 55 + i * 38;
-      cg.position.set(startX, 0, -3.15);
-      g.add(cg);
-      this._transitCars.push({ group: cg, x: startX, speed: 9.5 + (i % 2) * 2.2 });
+      rig.group.position.set(startX, 0, -3.15);
+      rig.group.rotation.y = Math.PI;
+      g.add(rig.group);
+      this._transitCars.push({ group: rig.group, wheels: rig.wheels, x: startX, speed: 9.5 + (i % 2) * 2.2 });
     });
   }
 
@@ -2232,10 +2219,16 @@ export class GermanStreetScene {
   }
 
   _updateTransitCars(dt) {
-    for (const tc of this._transitCars) {
-      tc.x -= tc.speed * dt;
+    for (let i = 0; i < this._transitCars.length; i++) {
+      const tc = this._transitCars[i];
+      const dx = tc.speed * dt;
+      tc.x -= dx;
       if (tc.x < 38) tc.x = 204;
       tc.group.position.x = tc.x;
+      if (tc.wheels) {
+        const rot = dx / 0.315;
+        for (let w = 0; w < tc.wheels.length; w++) tc.wheels[w].rotation.z -= rot;
+      }
     }
   }
 
@@ -2259,6 +2252,8 @@ export class GermanStreetScene {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
     const dt = Math.min(this._clock.getDelta(), 0.05);
+
+    if (document.hidden || document.querySelector('.ed-root')) return;
 
     this._updateTransitCars(dt);
 
@@ -2571,22 +2566,20 @@ export class GermanStreetScene {
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        safeDisposeGeo(obj.geometry);
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => {
-            if (m.map) m.map.dispose();
-            m.dispose();
-          });
+          mats.forEach((m) => safeDisposeMat(m, true));
         }
       });
       this._scene = null;
     }
-    this._textures.forEach((t) => t?.dispose());
+    this._textures.forEach((t) => safeDisposeTex(t));
     this._textures = [];
     this._lampGlowMats = [];
     this._transitCars = [];
     if (this._renderer) {
+      disposeRendererPMREM(this._renderer);
       this._renderer.dispose();
       this._renderer.forceContextLoss();
       this._renderer = null;

@@ -1,5 +1,12 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
+import {
+  getSharedContactShadowTexture,
+  safeDisposeGeo,
+  safeDisposeMat,
+  safeDisposeTex
+} from '../core/GraphicsCache.js';
 
 /* ============================================================================
  * LivingWorldEnhancer.js
@@ -11,20 +18,6 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
  *  - Apartment ('interior'): Warm sunlit drifting dust motes in the room
  *  - Street ('street'): Circling animated sky birds + slow drifting clouds
  * ============================================================================ */
-
-function makeSoftShadowTex() {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const g = c.getContext('2d');
-  const r = g.createRadialGradient(32, 32, 4, 32, 32, 30);
-  r.addColorStop(0, 'rgba(10, 15, 28, 0.62)');
-  r.addColorStop(0.6, 'rgba(10, 15, 28, 0.24)');
-  r.addColorStop(1, 'rgba(10, 15, 28, 0.0)');
-  g.fillStyle = r;
-  g.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(c);
-}
 
 function makeGlowMoteTex() {
   const c = document.createElement('canvas');
@@ -44,130 +37,48 @@ function createRoamingNPC(
   { jacketCol, pantsCol, hairCol, skinCol = '#ebc3a1', prop = 'basket' },
   pool
 ) {
-  const mat = (opts) => {
-    const m = new THREE.MeshStandardMaterial(opts);
-    pool.mats.push(m);
-    return m;
-  };
-  const geo = (g) => {
-    pool.geos.push(g);
-    return g;
-  };
-
-  const root = new THREE.Group();
-  const body = new THREE.Group();
-  root.add(body);
-
-  const mSkin = mat({ color: skinCol, roughness: 0.72 });
-  const mJacket = mat({ color: jacketCol, roughness: 0.76 });
-  const mPants = mat({ color: pantsCol, roughness: 0.84 });
-  const mHair = mat({ color: hairCol, roughness: 0.82 });
-  const mShoe = mat({ color: '#111827', roughness: 0.58 });
-  const mEye = mat({ color: '#0f172a', roughness: 0.35 });
-
-  // Grounded moving shadow disc
-  const shMat = new THREE.MeshBasicMaterial({
-    map: pool.shadowTex,
-    transparent: true,
-    opacity: 0.55,
-    depthWrite: false
+  const rig = buildStylizedNPC({
+    shirtCol: jacketCol,
+    pantsCol,
+    hairCol,
+    skinCol,
+    hasTablet: prop === 'tablet',
+    hasLaptopBag: prop === 'tablet',
+    hairStyle: prop === 'tablet' ? 1 : 2,
+    includeShadow: true
   });
-  pool.mats.push(shMat);
-  const sh = new THREE.Mesh(geo(new THREE.PlaneGeometry(0.76, 0.76)), shMat);
-  sh.rotation.x = -Math.PI / 2;
-  sh.position.y = 0.012;
-  sh.renderOrder = 2;
-  root.add(sh);
 
-  // Legs with hip pivots for natural walking stride
-  const makeLeg = (x) => {
-    const piv = new THREE.Group();
-    piv.position.set(x, 0.78, 0);
-    const leg = new THREE.Mesh(geo(new RoundedBoxGeometry(0.135, 0.72, 0.145, 2, 0.04)), mPants);
-    leg.position.y = -0.36;
-    leg.castShadow = true;
-    const shoe = new THREE.Mesh(geo(new RoundedBoxGeometry(0.14, 0.075, 0.23, 2, 0.02)), mShoe);
-    shoe.position.set(0, -0.74, 0.04);
-    piv.add(leg, shoe);
-    body.add(piv);
-    return piv;
-  };
-  const legL = makeLeg(-0.095);
-  const legR = makeLeg(0.095);
-
-  // Torso
-  const torso = new THREE.Mesh(geo(new RoundedBoxGeometry(0.38, 0.56, 0.21, 2, 0.07)), mJacket);
-  torso.position.y = 1.09;
-  torso.castShadow = true;
-  body.add(torso);
-
-  // Neck + Head pivot
-  const neck = new THREE.Mesh(geo(new THREE.CylinderGeometry(0.05, 0.056, 0.09, 10)), mSkin);
-  neck.position.y = 1.4;
-  body.add(neck);
-
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.53, 0);
-  const skull = new THREE.Mesh(geo(new THREE.SphereGeometry(0.138, 14, 12)), mSkin);
-  skull.castShadow = true;
-  const hair = new THREE.Mesh(
-    geo(new THREE.SphereGeometry(0.145, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58)),
-    mHair
-  );
-  hair.position.set(0, 0.02, -0.014);
-  headPivot.add(skull, hair);
-  [-0.046, 0.046].forEach((ex) => {
-    const eye = new THREE.Mesh(geo(new THREE.SphereGeometry(0.014, 8, 6)), mEye);
-    eye.position.set(ex, 0.012, 0.128);
-    headPivot.add(eye);
-  });
-  body.add(headPivot);
-
-  // Arms with shoulder pivots
-  const makeArm = (x) => {
-    const piv = new THREE.Group();
-    piv.position.set(x, 1.32, 0);
-    const arm = new THREE.Mesh(geo(new RoundedBoxGeometry(0.1, 0.46, 0.11, 2, 0.04)), mJacket);
-    arm.position.y = -0.22;
-    arm.castShadow = true;
-    const hand = new THREE.Mesh(geo(new THREE.SphereGeometry(0.045, 8, 6)), mSkin);
-    hand.position.y = -0.46;
-    piv.add(arm, hand);
-    body.add(piv);
-    return piv;
-  };
-  const armL = makeArm(-0.245);
-  const armR = makeArm(0.245);
-
-  // Hand-held realistic prop
   if (prop === 'basket') {
-    const mYel = mat({ color: '#facc15', roughness: 0.48 });
-    const mBlue = mat({ color: '#1d4ed8', roughness: 0.5 });
-    const mVeg = mat({ color: '#16a34a', roughness: 0.72 });
+    const mYel = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.48 });
+    const mBlue = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.5 });
+    const mVeg = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.72 });
+    const gTub = new RoundedBoxGeometry(0.22, 0.18, 0.32, 2, 0.02);
+    const gHandle = new THREE.BoxGeometry(0.24, 0.025, 0.03);
+    const gItem = new THREE.BoxGeometry(0.12, 0.14, 0.14);
+    pool.mats.push(mYel, mBlue, mVeg);
+    pool.geos.push(gTub, gHandle, gItem);
     const basket = new THREE.Group();
     basket.position.set(0, -0.56, 0.06);
-    const tub = new THREE.Mesh(geo(new RoundedBoxGeometry(0.22, 0.18, 0.32, 2, 0.02)), mYel);
-    const handle = new THREE.Mesh(geo(new THREE.BoxGeometry(0.24, 0.025, 0.03)), mBlue);
+    const tub = new THREE.Mesh(gTub, mYel);
+    const handle = new THREE.Mesh(gHandle, mBlue);
     handle.position.y = 0.11;
-    const item = new THREE.Mesh(geo(new THREE.BoxGeometry(0.12, 0.14, 0.14)), mVeg);
+    const item = new THREE.Mesh(gItem, mVeg);
     item.position.set(0, 0.05, -0.04);
     basket.add(tub, handle, item);
-    armR.add(basket);
-  } else if (prop === 'tablet') {
-    const mSlate = mat({ color: '#1e293b', roughness: 0.35, metalness: 0.45 });
-    const mScr = mat({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.75 });
-    const tab = new THREE.Group();
-    tab.position.set(0, -0.44, 0.12);
-    tab.rotation.x = -0.7;
-    tab.add(new THREE.Mesh(geo(new RoundedBoxGeometry(0.22, 0.018, 0.28, 2, 0.005)), mSlate));
-    const scr = new THREE.Mesh(geo(new THREE.PlaneGeometry(0.18, 0.23)), mScr);
-    scr.rotation.x = -Math.PI / 2;
-    scr.position.y = 0.011;
-    tab.add(scr);
-    armR.add(tab);
+    rig.armR.add(basket);
   }
 
-  return { root, body, legL, legR, armL, armR, headPivot, hasProp: prop };
+  return {
+    root: rig.group,
+    body: rig.torso,
+    legL: rig.legL,
+    legR: rig.legR,
+    armL: rig.armL,
+    armR: rig.armR,
+    headPivot: rig.headPivot,
+    baseTorsoY: rig.baseY,
+    hasProp: prop
+  };
 }
 
 /* ---------------- Floating Sunbeam / Ambient Dust Motes ---------------- */
@@ -328,9 +239,8 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
     geos: [],
     mats: [],
     texs: [],
-    shadowTex: makeSoftShadowTex()
+    shadowTex: getSharedContactShadowTexture()
   };
-  pool.texs.push(pool.shadowTex);
 
   const rootGroup = new THREE.Group();
   rootGroup.name = `azubi-living-world-${preset}`;
@@ -435,7 +345,7 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
         n.legR.rotation.x *= 1 - relax;
         n.armL.rotation.x *= 1 - relax;
         n.armR.rotation.x += ((n.hasProp === 'tablet' ? -0.55 : 0) - n.armR.rotation.x) * relax;
-        n.body.position.y *= 1 - relax;
+        n.body.position.y = n.baseTorsoY + Math.sin(t * 1.9 + i) * 0.008;
         n.headPivot.rotation.y = Math.sin(t * 1.1 + i * 2.0) * 0.28;
         continue;
       }
@@ -463,11 +373,12 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
       // Walking limb swing & stride bounce
       w.stride += dt * w.speed * 5.6;
       const swing = Math.sin(w.stride);
+      const bob = Math.abs(Math.cos(w.stride)) * 0.024;
       n.legL.rotation.x = swing * 0.44;
       n.legR.rotation.x = -swing * 0.44;
       n.armL.rotation.x = -swing * 0.34;
       n.armR.rotation.x = n.hasProp === 'tablet' ? -0.55 + swing * 0.06 : swing * 0.22;
-      n.body.position.y = Math.abs(Math.cos(w.stride)) * 0.026;
+      n.body.position.y = n.baseTorsoY + bob;
       n.headPivot.rotation.y *= Math.max(0, 1 - dt * 5);
     }
   };
@@ -475,6 +386,10 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
+    if (document.hidden || (preset === 'street' && document.querySelector('.ed-root'))) {
+      lastNow = now;
+      return;
+    }
     const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
     lastNow = now;
     elapsed += dt;
@@ -495,9 +410,9 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
         rafId = null;
       }
       rootGroup.parent?.remove(rootGroup);
-      pool.geos.forEach((g) => g?.dispose?.());
-      pool.mats.forEach((m) => m?.dispose?.());
-      pool.texs.forEach((t) => t?.dispose?.());
+      pool.geos.forEach((g) => safeDisposeGeo(g));
+      pool.mats.forEach((m) => safeDisposeMat(m));
+      pool.texs.forEach((t) => safeDisposeTex(t));
     }
   };
 }

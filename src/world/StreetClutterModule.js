@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import * as BufferGeometryUtils from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { markShared } from '../core/GraphicsCache.js';
 
 /* ==================================================================== */
 /*  Helpers                                                              */
@@ -126,27 +127,63 @@ function createBarkTexture() {
   return t;
 }
 
+function normalizeGeo(rawGeo) {
+  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+  if (!g.attributes.normal) g.computeVertexNormals();
+  if (!g.attributes.uv) {
+    const count = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  for (const key of Object.keys(g.attributes)) {
+    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+      g.deleteAttribute(key);
+    }
+  }
+  return g;
+}
+
+function mergeNormalizedParts(parts) {
+  if (!parts.length) return null;
+  const normalized = parts.map((p) => {
+    const n = normalizeGeo(p);
+    p.dispose();
+    return n;
+  });
+  let merged = null;
+  try {
+    merged = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized, false);
+  } catch {
+    merged = null;
+  }
+  if (merged) {
+    if (merged !== normalized[0]) normalized.forEach((n) => n.dispose());
+    return merged;
+  }
+  normalized.forEach((n) => n.dispose());
+  return null;
+}
+
 function getSharedLeafMat() {
   if (!_sharedLeafMat) {
-    const tex = createLeafTexture();
-    _sharedLeafMat = new THREE.MeshStandardMaterial({
+    const tex = markShared(createLeafTexture());
+    _sharedLeafMat = markShared(new THREE.MeshStandardMaterial({
       map: tex,
       alphaTest: 0.5,
       side: THREE.DoubleSide,
       roughness: 0.85,
       color: '#ffffff'
-    });
+    }));
   }
   return _sharedLeafMat;
 }
 
 function getSharedTrunkMat() {
   if (!_sharedTrunkMat) {
-    const tex = createBarkTexture();
-    _sharedTrunkMat = new THREE.MeshStandardMaterial({
+    const tex = markShared(createBarkTexture());
+    _sharedTrunkMat = markShared(new THREE.MeshStandardMaterial({
       map: tex,
       roughness: 0.95
-    });
+    }));
   }
   return _sharedTrunkMat;
 }
@@ -158,10 +195,6 @@ function getSharedTrunkMat() {
 function createProperTree(seed = 1) {
   const g = new THREE.Group();
   const rng = makeRng(seed);
-
-  const merge =
-    BufferGeometryUtils.mergeGeometries ||
-    BufferGeometryUtils.mergeBufferGeometries;
 
   /* ---------- Trunk + branches (merged) ---------- */
   const trunkParts = [];
@@ -186,24 +219,12 @@ function createProperTree(seed = 1) {
     trunkParts.push(branch);
   }
 
-  let mergedTrunk = null;
-  try {
-    mergedTrunk = merge(trunkParts, false);
-  } catch (e) {
-    mergedTrunk = null;
-  }
-
+  const mergedTrunk = mergeNormalizedParts(trunkParts);
   if (mergedTrunk) {
-    trunkParts.forEach((p) => p.dispose());
     const trunkMesh = new THREE.Mesh(mergedTrunk, getSharedTrunkMat());
     trunkMesh.castShadow = false;
     trunkMesh.receiveShadow = false;
     g.add(trunkMesh);
-  } else {
-    trunkParts.forEach((geo) => {
-      const mesh = new THREE.Mesh(geo, getSharedTrunkMat());
-      g.add(mesh);
-    });
   }
 
   /* ---------- Foliage (merged cross-planes) ---------- */
@@ -249,24 +270,12 @@ function createProperTree(seed = 1) {
     leafPlanes.push(hGeo);
   });
 
-  let mergedLeaves = null;
-  try {
-    mergedLeaves = merge(leafPlanes, false);
-  } catch (e) {
-    mergedLeaves = null;
-  }
-
+  const mergedLeaves = mergeNormalizedParts(leafPlanes);
   if (mergedLeaves) {
-    leafPlanes.forEach((p) => p.dispose());
     const leafMesh = new THREE.Mesh(mergedLeaves, getSharedLeafMat());
     leafMesh.castShadow = false;
     leafMesh.receiveShadow = false;
     g.add(leafMesh);
-  } else {
-    leafPlanes.forEach((geo) => {
-      const mesh = new THREE.Mesh(geo, getSharedLeafMat());
-      g.add(mesh);
-    });
   }
 
   return g;

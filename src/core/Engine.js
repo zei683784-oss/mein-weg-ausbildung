@@ -24,7 +24,7 @@ export class Engine {
 
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -57,7 +57,7 @@ export class Engine {
       this.renderer.setPixelRatio(Math.min(dpr, 1));
       this.renderer.shadowMap.enabled = false;
     } else if (quality === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
       this.renderer.shadowMap.enabled = true;
     } else {
       // medium
@@ -107,6 +107,8 @@ export class Engine {
 
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
+
+    if (document.hidden) return;
 
     if (this.activeScene) {
       if (typeof this.activeScene.update === 'function') {

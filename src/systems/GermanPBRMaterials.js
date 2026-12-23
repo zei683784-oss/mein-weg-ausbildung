@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { markShared } from '../core/GraphicsCache.js';
+
+const _pbrCache = new Map();
 
 /* ============================================================================
  * GermanPBRMaterials.js
@@ -505,18 +508,33 @@ function applyPbrPatch(mat, pbr, savedList, { applyMap = true, baseRoughness = n
   mat.needsUpdate = true;
 }
 
+function getCachedPBR(preset, key, builder) {
+  const fullKey = `${preset}:${key}`;
+  const found = _pbrCache.get(fullKey);
+  if (found) return found;
+  const created = [];
+  const pbr = builder(created);
+  created.forEach((t) => {
+    if (t) {
+      t.anisotropy = Math.min(t.anisotropy || 1, 2);
+      markShared(t);
+    }
+  });
+  _pbrCache.set(fullKey, pbr);
+  return pbr;
+}
+
 export function attachGermanPBRMaterials(scene, { preset = 'interior' } = {}) {
   if (!scene) return { dispose() {} };
 
-  const createdTexs = [];
   const savedMats = [];
 
   try {
     if (preset === 'street') {
-      const stucco = createAltbauStuccoPBR(createdTexs, 2.5, 2.5);
-      const sidewalk = createBerlinerSidewalkPBR(createdTexs, 18, 3.2);
-      const asphalt = createGermanAsphaltPBR(createdTexs, 16, 3);
-      const roofTiles = createRoofTilesPBR(createdTexs, 6, 3.5);
+      const stucco = getCachedPBR(preset, 'stucco', (p) => createAltbauStuccoPBR(p, 2.5, 2.5));
+      const sidewalk = getCachedPBR(preset, 'sidewalk', (p) => createBerlinerSidewalkPBR(p, 18, 3.2));
+      const asphalt = getCachedPBR(preset, 'asphalt', (p) => createGermanAsphaltPBR(p, 16, 3));
+      const roofTiles = getCachedPBR(preset, 'roofTiles', (p) => createRoofTilesPBR(p, 6, 3.5));
 
       const hsl = { h: 0, s: 0, l: 0 };
 
@@ -555,9 +573,9 @@ export function attachGermanPBRMaterials(scene, { preset = 'interior' } = {}) {
         }
       });
     } else if (preset === 'interior') {
-      const raufaser = createRaufaserPBR(createdTexs, 4.5, 2.5);
-      const oakFloor = createOakParquetPBR(createdTexs, 4.5, 4.5);
-      const tile = createStoneTilePBR(createdTexs, 6, 6);
+      const raufaser = getCachedPBR(preset, 'raufaser', (p) => createRaufaserPBR(p, 4.5, 2.5));
+      const oakFloor = getCachedPBR(preset, 'oakFloor', (p) => createOakParquetPBR(p, 4.5, 4.5));
+      const tile = getCachedPBR(preset, 'tile', (p) => createStoneTilePBR(p, 6, 6));
       const hsl = { h: 0, s: 0, l: 0 };
 
       scene.traverse((obj) => {
@@ -592,8 +610,8 @@ export function attachGermanPBRMaterials(scene, { preset = 'interior' } = {}) {
       });
     } else {
       // EDEKA Shop & TechNova IT Office: clean stone tile & matte plaster normals
-      const tile = createStoneTilePBR(createdTexs, 10, 10);
-      const plaster = createRaufaserPBR(createdTexs, 6, 3);
+      const tile = getCachedPBR(preset, 'tile', (p) => createStoneTilePBR(p, 10, 10));
+      const plaster = getCachedPBR(preset, 'plaster', (p) => createRaufaserPBR(p, 6, 3));
 
       scene.traverse((obj) => {
         if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
@@ -629,7 +647,6 @@ export function attachGermanPBRMaterials(scene, { preset = 'interior' } = {}) {
         if (s.mat.userData) delete s.mat.userData._germanPbrDone;
         s.mat.needsUpdate = true;
       }
-      createdTexs.forEach((t) => t.dispose());
     }
   };
 }

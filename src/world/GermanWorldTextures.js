@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { markShared } from '../core/GraphicsCache.js';
+
+const _worldCanvasCache = new Map();
+const _worldTexCache = new Map();
 
 function makeRng(seed) {
   let s = seed;
@@ -16,7 +20,7 @@ export function createCanvasTexture(w, h, draw, repeatX = 1, repeatY = 1, sink =
   draw(g, w, h);
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 2;
   if (repeatX !== 1 || repeatY !== 1) {
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.repeat.set(repeatX, repeatY);
@@ -25,8 +29,33 @@ export function createCanvasTexture(w, h, draw, repeatX = 1, repeatY = 1, sink =
   return t;
 }
 
+function getCachedWorldTex(baseKey, w, h, draw, repeatX = 1, repeatY = 1) {
+  const fullKey = `${baseKey}|${repeatX}|${repeatY}`;
+  const found = _worldTexCache.get(fullKey);
+  if (found) return found;
+
+  let c = _worldCanvasCache.get(baseKey);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    _worldCanvasCache.set(baseKey, c);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 2;
+  if (repeatX !== 1 || repeatY !== 1) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
+  }
+  markShared(t);
+  _worldTexCache.set(fullKey, t);
+  return t;
+}
+
 export function createAsphaltTexture(repeatX = 1, repeatY = 10) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex('asphalt', 256, 256, (g, w, h) => {
     // Realistic medium-dark German asphalt so grain reads clearly in daylight
     g.fillStyle = '#474c55';
     g.fillRect(0, 0, w, h);
@@ -59,7 +88,7 @@ export function createAsphaltTexture(repeatX = 1, repeatY = 10) {
 }
 
 export function createSidewalkTexture(repeatX = 3, repeatY = 24) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex('sidewalk', 256, 256, (g, w, h) => {
     g.fillStyle = '#8b8780';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(202);
@@ -97,7 +126,7 @@ export function createSidewalkTexture(repeatX = 3, repeatY = 24) {
 }
 
 export function createBikeLaneTexture(repeatX = 1, repeatY = 28) {
-  return createCanvasTexture(128, 256, (g, w, h) => {
+  return getCachedWorldTex('bikelane', 128, 256, (g, w, h) => {
     g.fillStyle = '#8c2626';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(303);
@@ -113,7 +142,7 @@ export function createBikeLaneTexture(repeatX = 1, repeatY = 28) {
 }
 
 export function createCurbTexture(repeatX = 1, repeatY = 18) {
-  return createCanvasTexture(128, 128, (g, w, h) => {
+  return getCachedWorldTex('curb', 128, 128, (g, w, h) => {
     g.fillStyle = '#9ca3af';
     g.fillRect(0, 0, w, h);
     g.strokeStyle = '#4b5563';
@@ -125,7 +154,7 @@ export function createCurbTexture(repeatX = 1, repeatY = 18) {
 }
 
 export function createPutzTexture(baseHex = '#d8c8a8', repeatX = 4, repeatY = 4) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex(`putz|${baseHex}`, 256, 256, (g, w, h) => {
     g.fillStyle = baseHex;
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(404);
@@ -146,7 +175,7 @@ export function createPutzTexture(baseHex = '#d8c8a8', repeatX = 4, repeatY = 4)
 }
 
 export function createRoofTileTexture(repeatX = 6, repeatY = 3) {
-  return createCanvasTexture(256, 256, (g, w, h) => {
+  return getCachedWorldTex('rooftile', 256, 256, (g, w, h) => {
     g.fillStyle = '#7c2d12';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(505);
@@ -168,7 +197,7 @@ export function createRoofTileTexture(repeatX = 6, repeatY = 3) {
 }
 
 export function createStoneBaseTexture(repeatX = 4, repeatY = 1) {
-  return createCanvasTexture(256, 128, (g, w, h) => {
+  return getCachedWorldTex('stonebase', 256, 128, (g, w, h) => {
     g.fillStyle = '#6b665e';
     g.fillRect(0, 0, w, h);
     const rnd = makeRng(606);

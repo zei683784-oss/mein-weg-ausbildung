@@ -30,11 +30,14 @@ class App {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.setSize(window.innerWidth, window.innerHeight);
 
     this.activeScene = null;
     this.activeUI = null;
     this._lastTime = performance.now();
+    this._rafId = null;
 
     this._fpsEl = null;
     this._fpsFrames = 0;
@@ -74,7 +77,8 @@ class App {
 
   _applyGraphicsSettings(settings) {
     const quality = settings.graphicsQuality || 'medium';
-    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(window.devicePixelRatio, 2) : 1.5;
+    const dpr = window.devicePixelRatio || 1;
+    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(dpr, 1.75) : Math.min(dpr, 1.5);
     this.renderer.setPixelRatio(maxDpr);
     this.renderer.shadowMap.enabled = quality !== 'low';
 
@@ -114,11 +118,11 @@ class App {
     this._clearActive();
 
     if (screen === 'menu') {
-      this.activeScene = new BedroomScene();
+      this.activeScene = new BedroomScene(this.renderer);
       this.activeUI = new MainMenu(this.uiRoot);
       this.activeUI.render();
     } else if (screen === 'settings') {
-      this.activeScene = new BedroomScene();
+      this.activeScene = new BedroomScene(this.renderer);
       this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
       this.activeUI.render();
     } else if (screen === 'creation') {
@@ -126,7 +130,7 @@ class App {
       this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
       this.activeUI.render();
     } else if (screen === 'gameplay') {
-      this.activeScene = new BedroomScene();
+      this.activeScene = new BedroomScene(this.renderer);
       this.activeUI = new HUD(this.uiRoot);
       this.activeUI.render();
     }
@@ -151,11 +155,13 @@ class App {
   }
 
   _loop() {
-    requestAnimationFrame(() => this._loop());
+    this._rafId = requestAnimationFrame(() => this._loop());
 
     const now = performance.now();
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
+
+    if (document.hidden) return;
 
     if (this.activeScene && !this._isOverlayWebGLActive()) {
       this.activeScene.update(dt);

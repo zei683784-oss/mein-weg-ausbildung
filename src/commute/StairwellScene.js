@@ -7,6 +7,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
+import { safeDisposeGeo, safeDisposeMat, safeDisposeTex } from '../core/GraphicsCache.js';
 
 /* ==================================================================== */
 /*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
@@ -1306,6 +1307,7 @@ export class StairwellScene {
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
+    if (document.hidden) return;
 
     const dt = Math.min(this._clock.getDelta(), 0.05);
     this._updateDoors(dt);
@@ -1469,15 +1471,15 @@ export class StairwellScene {
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.geometry) safeDisposeGeo(obj.geometry);
         if (obj.material) {
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => safeDisposeMat(m, false));
+          else safeDisposeMat(obj.material, false);
         }
       });
       this._scene = null;
     }
-    this._textures.forEach((t) => t?.dispose());
+    this._textures.forEach((t) => safeDisposeTex(t));
     this._textures = [];
     this._outsideCars = [];
     if (this._renderer) {

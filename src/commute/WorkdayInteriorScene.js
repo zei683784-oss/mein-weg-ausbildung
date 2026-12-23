@@ -9,6 +9,13 @@ import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { openWorkdayMiniGame, getStationTaskMeta } from './WorkdayMiniGames.js';
 import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
 import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
+import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
+import {
+  safeDisposeGeo,
+  safeDisposeMat,
+  safeDisposeTex,
+  disposeRendererPMREM
+} from '../core/GraphicsCache.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.5;
@@ -484,7 +491,7 @@ export class WorkdayInteriorScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 0.96;
+    this._renderer.toneMappingExposure = 1.06;
     this._renderer.shadowMap.enabled = true;
     this._renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     wrap.appendChild(this._renderer.domElement);
@@ -505,10 +512,14 @@ export class WorkdayInteriorScene {
       this._handsPivot = pivot;
     }
 
-    // Balanced architectural lighting with real soft shadows (eliminates washed-out white!)
-    const amb = new THREE.AmbientLight('#f1f5f9', 0.34);
-    const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.44);
-    const sun = new THREE.DirectionalLight('#fff6e5', 1.08);
+    // Crisp 2-light architectural setup: cool fluorescent R204 classroom vs warm-balanced IT office
+    const isSchool = this.destination === 'school';
+    const hemi = new THREE.HemisphereLight(
+      isSchool ? '#e4f0ff' : '#eff5ff',
+      isSchool ? '#525c6b' : '#6c5f4e',
+      isSchool ? 0.74 : 0.68
+    );
+    const sun = new THREE.DirectionalLight(isSchool ? '#f3f8ff' : '#fff5e2', isSchool ? 1.08 : 1.12);
     sun.position.set(-5.2, 6.8, 2.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
@@ -520,10 +531,7 @@ export class WorkdayInteriorScene {
     sun.shadow.camera.bottom = -8.5;
     sun.shadow.bias = -0.0008;
     sun.shadow.normalBias = 0.02;
-
-    const fill = new THREE.PointLight('#eef6ff', 0.44, 17, 1.5);
-    fill.position.set(1.8, ROOM_H - 0.5, 0.8);
-    this._scene.add(amb, hemi, sun, fill);
+    this._scene.add(hemi, sun);
 
     this._world = new THREE.Group();
     this._scene.add(this._world);
@@ -732,61 +740,31 @@ export class WorkdayInteriorScene {
     seated = false,
     glasses = false
   }) {
-    const g = new THREE.Group();
+    const lower = String(name || '').toLowerCase();
+    const hairStyle =
+      lower.includes('mia') ? 2 :
+      lower.includes('weber') ? 2 :
+      lower.includes('becker') || lower.includes('schneider') ? 1 :
+      lower.includes('youssef') ? 3 :
+      0;
+    const hashIdx = lower.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+
+    const npc = buildStylizedNPC({
+      idx: hashIdx,
+      shirtCol,
+      hairCol,
+      skinCol,
+      seated,
+      glasses,
+      hairStyle,
+      hasLaptopBag: !seated && (lower.includes('becker') || lower.includes('schneider')),
+      includeShadow: true
+    });
+
+    const g = npc.group;
     g.position.set(x, 0, z);
     g.rotation.y = ry;
-
-    const skinMat = this._mat({ color: skinCol, roughness: 0.7 });
-    const shirtMat = this._mat({ color: shirtCol, roughness: 0.75 });
-    const collarMat = this._mat({ color: '#f8fafc', roughness: 0.8 });
-    const pantsMat = this._mat({ color: '#1e293b', roughness: 0.84 });
-    const hairMat = this._mat({ color: hairCol, roughness: 0.82 });
-    const shoeMat = this._mat({ color: '#0f172a', roughness: 0.55 });
     const yOff = seated ? -0.34 : 0;
-
-    if (seated) {
-      [-0.095, 0.095].forEach((lx) => {
-        this._put(new RoundedBoxGeometry(0.13, 0.13, 0.4, 2, 0.03), pantsMat, lx, 0.46, 0.14, 0, 0, g, true);
-        this._put(new RoundedBoxGeometry(0.12, 0.38, 0.12, 2, 0.03), pantsMat, lx, 0.24, 0.29, 0, 0, g, true);
-        this._put(new RoundedBoxGeometry(0.12, 0.07, 0.21, 2, 0.02), shoeMat, lx, 0.038, 0.33, 0, 0, g);
-      });
-    } else {
-      [-0.095, 0.095].forEach((lx) => {
-        this._put(new RoundedBoxGeometry(0.14, 0.78, 0.15, 2, 0.04), pantsMat, lx, 0.44, 0, 0, 0, g, true);
-        this._put(new RoundedBoxGeometry(0.14, 0.075, 0.24, 2, 0.02), shoeMat, lx, 0.04, 0.04, 0, 0, g);
-      });
-    }
-
-    const torso = this._put(new RoundedBoxGeometry(0.38, 0.56, 0.21, 2, 0.07), shirtMat, 0, 1.12 + yOff, 0, 0, 0, g, true);
-    this._put(new THREE.CylinderGeometry(0.068, 0.085, 0.07, 12), collarMat, 0, 1.4 + yOff, 0, 0, 0, g);
-    this._put(new THREE.CylinderGeometry(0.052, 0.058, 0.1, 10), skinMat, 0, 1.44 + yOff, 0, 0, 0, g);
-
-    [-0.245, 0.245].forEach((ax) => {
-      this._put(new RoundedBoxGeometry(0.105, 0.48, 0.115, 2, 0.04), shirtMat, ax, 1.09 + yOff, seated ? 0.12 : 0, 0, seated ? -0.55 : 0, g, true);
-      this._put(new THREE.SphereGeometry(0.048, 8, 6), skinMat, ax, 0.82 + yOff + (seated ? 0.08 : 0), seated ? 0.24 : 0, 0, 0, g);
-    });
-
-    const headPivot = new THREE.Group();
-    headPivot.position.set(0, 1.56 + yOff, 0);
-    this._put(new THREE.SphereGeometry(0.142, 16, 14), skinMat, 0, 0, 0, 0, 0, headPivot, true);
-    this._put(new THREE.SphereGeometry(0.149, 14, 12, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat, 0, 0.022, -0.014, 0, 0, headPivot);
-    const eyeMat = this._mat({ color: '#0f172a', roughness: 0.35 });
-    [-0.048, 0.048].forEach((ex) => {
-      this._put(new THREE.SphereGeometry(0.015, 8, 6), eyeMat, ex, 0.014, 0.132, 0, 0, headPivot);
-    });
-    const smileMat = this._mat({ color: '#b4705d', roughness: 0.7 });
-    this._put(new THREE.BoxGeometry(0.048, 0.01, 0.01), smileMat, 0, -0.048, 0.132, 0, 0, headPivot);
-
-    if (glasses) {
-      const rimMat = this._mat({ color: '#334155', roughness: 0.28, metalness: 0.7 });
-      const lensMat = this._mat({ color: '#e0f2fe', transparent: true, opacity: 0.28, roughness: 0.1 });
-      [-0.048, 0.048].forEach((gx) => {
-        this._put(new THREE.TorusGeometry(0.03, 0.0045, 6, 14), rimMat, gx, 0.015, 0.138, 0, 0, headPivot);
-        this._put(new THREE.CircleGeometry(0.027, 12), lensMat, gx, 0.015, 0.137, 0, 0, headPivot);
-      });
-      this._put(new THREE.BoxGeometry(0.032, 0.005, 0.005), rimMat, 0, 0.017, 0.14, 0, 0, headPivot);
-    }
-    g.add(headPivot);
 
     const tagTex = this._canvasTex(256, 64, (ctx, w, h) => {
       ctx.clearRect(0, 0, w, h);
@@ -811,8 +789,13 @@ export class WorkdayInteriorScene {
     g.add(sprite);
 
     this._world.add(g);
-    this._shadows.add(x, z, 0.78, 0.78, 0.48);
-    this._npcs.push({ group: g, torso, headPivot, baseY: 1.12 + yOff, phase: Math.random() * 6.28 });
+    this._npcs.push({
+      group: g,
+      torso: npc.torso,
+      headPivot: npc.headPivot,
+      baseY: npc.baseY,
+      phase: (hashIdx % 13) * 0.48
+    });
     return g;
   }
 
@@ -891,9 +874,76 @@ export class WorkdayInteriorScene {
     this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, 0.76, 1.3, DOOR_Z);
 
     this._put(new THREE.BoxGeometry(2.8, 0.015, 1.15), mDark, 0, 0.008, 5.18);
+    // Subtle clean Feierabend threshold strip (visible only when all tasks are done)
+    this._exitMatHighlightMat = this._basicMat({
+      color: '#4ade80',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false
+    });
+    this._exitMatHighlight = this._put(
+      new THREE.PlaneGeometry(2.6, 0.14),
+      this._exitMatHighlightMat,
+      0,
+      0.017,
+      5.68,
+      0,
+      -Math.PI / 2
+    );
+    this._exitMatHighlight.visible = false;
 
-    const exitTex = this._makeSignTex('AUSGANG · EXIT', 'Bus 42 → Lindenstraße', '#15803d', '#ffffff', '#86efac', 512, 112);
-    this._put(new THREE.PlaneGeometry(1.45, 0.32), this._basicMat({ map: exitTex }), 0, 2.94, DOOR_Z - 0.09, Math.PI);
+    // Grounded German illuminated overhead AUSGANG exit sign box above the glass door
+    const exitTex = this._canvasTex(512, 160, (g, w, h) => {
+      g.fillStyle = '#0f5132';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 8;
+      g.strokeRect(8, 8, w - 16, h - 16);
+      // Left ISO doorway + arrow motif
+      g.fillStyle = '#f8fafc';
+      g.fillRect(36, 30, 56, 100);
+      g.fillStyle = '#15803d';
+      g.beginPath();
+      g.arc(68, 54, 10, 0, Math.PI * 2);
+      g.fill();
+      g.fillRect(60, 68, 16, 30);
+      g.beginPath();
+      g.moveTo(46, 114); g.lineTo(62, 92); g.lineTo(74, 92); g.lineTo(84, 114);
+      g.lineTo(76, 114); g.lineTo(68, 99); g.lineTo(54, 114); g.closePath();
+      g.fill();
+      // Right direction arrow
+      g.fillStyle = '#ffffff';
+      g.beginPath();
+      g.moveTo(426, 80); g.lineTo(458, 48); g.lineTo(458, 66); g.lineTo(482, 66);
+      g.lineTo(482, 94); g.lineTo(458, 94); g.lineTo(458, 112); g.closePath();
+      g.fill();
+      // Crisp German label
+      g.fillStyle = '#ffffff';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = 'bold 54px sans-serif';
+      g.fillText('AUSGANG', 256, 70);
+      g.fillStyle = '#bbf7d0';
+      g.font = 'bold 21px sans-serif';
+      g.fillText('Bus 42 · Ausgang', 256, 118);
+    });
+    const exitHousingMat = this._mat({ color: '#cbd5e1', roughness: 0.34, metalness: 0.62 });
+    this._exitSignMat = this._mat({
+      map: exitTex,
+      color: '#d1fae5',
+      emissive: '#16a34a',
+      emissiveMap: exitTex,
+      emissiveIntensity: 0.52,
+      roughness: 0.25
+    });
+    const exitSignGroup = new THREE.Group();
+    exitSignGroup.position.set(0, 2.93, DOOR_Z - 0.16);
+    this._put(new THREE.BoxGeometry(1.18, 0.34, 0.11), exitHousingMat, 0, 0, 0, 0, 0, exitSignGroup);
+    this._put(new THREE.BoxGeometry(0.05, 0.2, 0.05), exitHousingMat, -0.44, 0.26, 0, 0, 0, exitSignGroup);
+    this._put(new THREE.BoxGeometry(0.05, 0.2, 0.05), exitHousingMat, 0.44, 0.26, 0, 0, 0, exitSignGroup);
+    this._put(new THREE.PlaneGeometry(1.12, 0.29), this._exitSignMat, 0, 0, -0.058, Math.PI, 0, exitSignGroup);
+    this._world.add(exitSignGroup);
+    this._feierabendActive = false;
 
     const outWalk = this._mat({ color: '#64748b', roughness: 0.9 });
     this._put(new THREE.BoxGeometry(14, 0.1, 4.5), outWalk, 0, -0.05, DOOR_Z + 2.3);
@@ -1437,12 +1487,22 @@ export class WorkdayInteriorScene {
         '🎉 Feierabend! Geh durch die Glastür zum Bus 42',
         '🎉 Shift complete! Walk out the glass door to Bus 42'
       );
+      this._feierabendActive = true;
       if (this._beaconGroup) {
-        this._beaconGroup.position.set(0, 0, 5.05);
-        this._beaconRingMat.color.set('#22c55e');
-        this._beaconBeamMat.color.set('#22c55e');
+        this._beaconGroup.visible = false;
+      }
+      if (this._exitMatHighlight) {
+        this._exitMatHighlight.visible = true;
       }
       return;
+    }
+
+    this._feierabendActive = false;
+    if (this._exitMatHighlight) {
+      this._exitMatHighlight.visible = false;
+    }
+    if (this._exitSignMat) {
+      this._exitSignMat.emissiveIntensity = 0.45;
     }
 
     objEl.classList.remove('done');
@@ -1456,6 +1516,7 @@ export class WorkdayInteriorScene {
       `Task ${this._step + 1}/${this._taskQueue.length}: ${title}`
     );
     if (this._beaconGroup && st) {
+      this._beaconGroup.visible = true;
       this._beaconGroup.position.set(st.x, 0, st.z);
       this._beaconRingMat.color.set('#38bdf8');
       this._beaconBeamMat.color.set('#38bdf8');
@@ -1748,6 +1809,7 @@ export class WorkdayInteriorScene {
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
+    if (document.hidden) return;
     const dt = Math.min(this._clock.getDelta(), 0.05);
     const t = performance.now() * 0.001;
 
@@ -1864,10 +1926,19 @@ export class WorkdayInteriorScene {
   }
 
   _updateBeaconAndLeds(t) {
-    if (this._beaconGroup) {
+    if (this._beaconGroup && this._beaconGroup.visible) {
       this._beaconGroup.rotation.y = t * 0.85;
       const s = 0.92 + Math.sin(t * 4.2) * 0.08;
       this._beaconGroup.scale.set(s, 1, s);
+    }
+    if (this._feierabendActive) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 3.4);
+      if (this._exitSignMat) {
+        this._exitSignMat.emissiveIntensity = 0.85 + pulse * 0.55;
+      }
+      if (this._exitMatHighlightMat) {
+        this._exitMatHighlightMat.opacity = 0.22 + pulse * 0.26;
+      }
     }
     if (this._serverHasError && this._serverAlarmMat && this._serverAlarmLight) {
       const pulse = 0.55 + Math.abs(Math.sin(t * 4.8)) * 1.35;
@@ -1899,24 +1970,25 @@ export class WorkdayInteriorScene {
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.geometry) safeDisposeGeo(obj.geometry);
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => {
-            if (m.map && m.map.dispose) m.map.dispose();
-            m.dispose();
-          });
+          mats.forEach((m) => safeDisposeMat(m, true));
         }
       });
       this._scene = null;
     }
-    this._materials.forEach((m) => m?.dispose?.());
+    this._materials.forEach((m) => safeDisposeMat(m, false));
     this._materials.clear();
-    this._textures.forEach((t) => t?.dispose?.());
+    this._textures.forEach((t) => safeDisposeTex(t));
     this._textures = [];
     this._npcs = [];
     this._rackLeds = [];
+    this._exitSignMat = null;
+    this._exitMatHighlight = null;
+    this._exitMatHighlightMat = null;
     if (this._renderer) {
+      disposeRendererPMREM(this._renderer);
       this._renderer.dispose();
       this._renderer.forceContextLoss();
       this._renderer = null;
