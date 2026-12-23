@@ -124,7 +124,7 @@ src/world/WeatherModule.js
   - src/core/EventBus.js
   - src/core/GameState.js
 
-[part_9.txt] (62.2 KB):
+[part_9.txt] (62.6 KB):
   - src/core/SceneRegistry.js
   - src/main.js
   - src/player/FPSHandsModule.js
