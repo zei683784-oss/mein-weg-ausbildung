@@ -477,7 +477,7 @@ class GermanMailbox3DSession {
 
       <div class="mb3d-top">
         <div class="mb3d-pill">
-          <span style="color:#fde047;">📬 صندوق البريد الألماني (3D)</span>
+          <span style="color:#fde047;">📬 صندوق البريد الألماني</span>
           <span>·</span>
           <span id="mb3d-count"></span>
         </div>
@@ -803,29 +803,33 @@ class GermanMailbox3DSession {
       this._targetLookAt.set(0, 0.02, -0.08);
       if (hintEl) {
         hintEl.textContent = pending.length > 0
-          ? '1️⃣ اضغط على باب صندوق البريد الـ 3D لفتحه وتفقّد الظروف'
+          ? '1️⃣ اضغط على باب صندوق البريد لفتحه وتفقّد الظروف'
           : '📭 صندوق البريد فارغ حالياً — تفقّده في الأيام القادمة!';
       }
     } else if (this._stage === 'open_box') {
       this._inspectGroup.visible = false;
+      this._flapPivot.visible = true;
+      this._sheetMesh.position.z = 0.004;
       this._targetDist = 1.02; this._targetYaw = 0.0; this._targetPitch = 0.14;
       this._targetLookAt.set(0, -0.06, -0.06);
       if (hintEl) {
         hintEl.textContent = pending.length > 0
-          ? `2️⃣ اضغط على أي ظرف بريد 3D داخل الصندوق لسحبه (${pending.length} متبقي)`
+          ? `2️⃣ اضغط على أي ظرف بريد داخل الصندوق لسحبه (${pending.length} متبقي)`
           : '✅ تم التعامل مع جميع رسائل اليوم — يمكنك إغلاق الصندوق!';
       }
     } else if (this._stage === 'envelope' && this._activeLetter) {
       this._inspectGroup.visible = true;
+      this._flapPivot.visible = true;
       this._sheetMesh.visible = false;
+      this._sheetMesh.position.z = 0.004;
       this._targetDist = 0.92; this._targetYaw = 0.0; this._targetPitch = 0.0;
       this._targetLookAt.set(0, -0.02, 0.42);
-      if (hintEl) hintEl.textContent = '3️⃣ اضغط على لسان الظرف الـ 3D لتمزيقه وسحب الرسالة الرسمية';
+      if (hintEl) hintEl.textContent = '3️⃣ اضغط على لسان الظرف لتمزيقه وسحب الرسالة الرسمية';
     } else if ((this._stage === 'reading' || this._stage === 'stamped') && this._activeLetter) {
       this._inspectGroup.visible = true;
       this._sheetMesh.visible = true;
-      this._targetDist = 0.96; this._targetYaw = 0.0; this._targetPitch = 0.02;
-      this._targetLookAt.set(0, 0.13, 0.42);
+      this._targetDist = 0.98; this._targetYaw = 0.0; this._targetPitch = 0.02;
+      this._targetLookAt.set(0, 0.18, 0.48);
 
       if (this._stage === 'reading') {
         if (hintEl) hintEl.textContent = `📄 ${this._activeLetter.senderDe} — اختر الإجراء المناسب للختم:`;
@@ -857,7 +861,9 @@ class GermanMailbox3DSession {
               this._stage = 'open_box';
               this._activeLetter = null;
               this._flapAngle = 0;
+              this._flapPivot.visible = true;
               this._sheetSlide = 0;
+              this._sheetMesh.position.z = 0.004;
               this._refreshStackAndUI();
             } else {
               this.destroy();
@@ -1049,19 +1055,22 @@ class GermanMailbox3DSession {
     this._boxLedMat.emissiveIntensity = unread > 0 ? 1.2 + Math.sin(t * 6) * 0.7 : 0;
 
     // 3. Smooth 3D Envelope Flap Tear & Official Letter Slide-Out
-    const targetFlap = this._stage === 'reading' || this._stage === 'stamped' ? -2.65 : 0;
+    const opening = this._stage === 'reading' || this._stage === 'stamped';
+    const targetFlap = opening ? 2.65 : 0;
     this._flapAngle += (targetFlap - this._flapAngle) * Math.min(1, dt * 10);
     this._flapPivot.rotation.x = this._flapAngle;
+    this._flapPivot.visible = !(opening && this._flapAngle > 1.25);
 
-    const targetSlide = this._stage === 'reading' || this._stage === 'stamped' ? 0.23 : 0;
+    const targetSlide = opening ? 0.23 : 0;
     this._sheetSlide += (targetSlide - this._sheetSlide) * Math.min(1, dt * 8.5);
     this._sheetMesh.position.y = this._sheetSlide;
-    this._sheetMesh.position.z = 0.012 + (this._sheetSlide > 0.05 ? 0.012 : 0);
+    const targetSheetZ = opening ? 0.065 : 0.004;
+    this._sheetMesh.position.z += (targetSheetZ - this._sheetMesh.position.z) * Math.min(1, dt * 10);
 
     // Subtle floating breath on the active envelope/paper
     if (this._inspectGroup.visible) {
       this._inspectGroup.rotation.y = Math.sin(t * 1.4) * 0.035;
-      this._sealMat.emissiveIntensity = this._stage === 'envelope' ? 0.6 + Math.sin(t * 6) * 0.5 : 0.1;
+      this._sealMat.emissiveIntensity = this._stage === 'envelope' ? 0.6 + Math.sin(t * 6) * 0.5 : 0.0;
     }
 
     this._renderer.render(this._scene, this._camera);

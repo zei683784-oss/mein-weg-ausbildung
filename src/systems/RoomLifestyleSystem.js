@@ -441,7 +441,7 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
               background:${owned ? '#14532d' : canAfford ? 'linear-gradient(135deg,#c084fc,#9333ea)' : '#334155'};
               color:${owned ? '#86efac' : '#fff'};
             ">
-              ${owned ? '✓ مُركَّب 3D' : `${d.price} €`}
+              ${owned ? '✓ مُركَّب' : `${d.price} €`}
             </button>
           </div>
         `;
@@ -451,7 +451,7 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
         <div class="rd-head">
           <div>
             <strong style="font-size:0.94rem; color:#e9d5ff;">🛋️ تحويل غرفتك لاستوديو IT (${ownedCount}/${STUDIO_DECOR_CATALOG.length})</strong>
-            <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">كل قطعة تشتريها بتنزل 3D بغرفتك فوراً · رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong></div>
+            <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">كل قطعة تشتريها بتنزل بغرفتك فوراً · رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong></div>
           </div>
           <button type="button" id="rd-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
         </div>

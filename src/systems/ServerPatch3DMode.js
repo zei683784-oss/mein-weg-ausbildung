@@ -296,8 +296,8 @@ class ServerPatch3DSession {
     this._termLines = [
       `$ ssh admin@${this._contract.pingHost}`,
       `> 1. Tap Switch Port -> Tap Patch Jack`,
-      `> 2. Flip 3D Firewall Switches`,
-      `> 3. Press Green 3D PING Button`
+      `> 2. Flip Firewall Switches`,
+      `> 3. Press Green PING Button`
     ];
 
     // Smooth camera orbit framing both 19" Rack (left) & 3D Terminal Console (right)
@@ -1007,8 +1007,8 @@ class ServerPatch3DSession {
       ];
       this._setHint(
         badRule.required
-          ? `🛡️ المنفذ :${badRule.port} (${badRule.name}) لازم يكون مفتوح ALLOW بالـ 3D!`
-          : `🛡️ المنفذ :${badRule.port} (${badRule.name}) خطر أمني — أغلقه BLOCK بالـ 3D!`,
+          ? `🛡️ المنفذ :${badRule.port} (${badRule.name}) لازم يكون مفتوح ALLOW!`
+          : `🛡️ المنفذ :${badRule.port} (${badRule.name}) خطر أمني — أغلقه BLOCK!`,
         'err'
       );
       this._updateTerminalCanvas();
@@ -1037,7 +1037,7 @@ class ServerPatch3DSession {
       c.xp += earnedXp;
       c.trust = Math.min(100, c.trust + ct.trust);
       meta.ausbildungXp = c.xp;
-      ausbildungSystem.addTransaction(`🌐 شبكة وسيرفر 3D (${ct.code})`, earnedPay);
+      ausbildungSystem.addTransaction(`🌐 شبكة وسيرفر (${ct.code})`, earnedPay);
 
       if (p.needs) {
         p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 10);
@@ -1052,8 +1052,8 @@ class ServerPatch3DSession {
         `✓ 0% packet loss · UFW ACTIVE`,
         `✓ REWARD: +${earnedPay} EUR · +${earnedXp} XP!`
       ];
-      this._setHint(`✅ عقد ${ct.code} ناجح بالـ 3D! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`, 'ok');
-      eventBus.emit('ui:toast', `🌐 عقد شبكة 3D (${ct.code}) ناجح! +${earnedPay} € · +${earnedXp} XP`);
+      this._setHint(`✅ عقد ${ct.code} ناجح! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`, 'ok');
+      eventBus.emit('ui:toast', `🌐 عقد شبكة (${ct.code}) ناجح! +${earnedPay} € · +${earnedXp} XP`);
     } else {
       c.xp += 10;
       meta.ausbildungXp = c.xp;
@@ -1063,7 +1063,7 @@ class ServerPatch3DSession {
         `✓ LAB PRACTICE COMPLETE (+10 XP)`
       ];
       this._setHint('✅ فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!', 'ok');
-      eventBus.emit('ui:toast', '🌐 فحص الشبكة 3D ناجح (+10 XP)');
+      eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP)');
     }
 
     this.root.querySelector('#sp3d-actions')?.classList.add('show');
@@ -1096,7 +1096,7 @@ class ServerPatch3DSession {
       this._updateTerminalCanvas();
       if (this._selectedTop !== null) {
         const tp = this._contract.topPorts[this._selectedTop];
-        this._setHint(`🔌 اختر مخرج الـ Patch Panel المطابق لـ ${tp.label} (${tp.vlan}) بالـ 3D`);
+        this._setHint(`🔌 اختر مخرج الـ Patch Panel المطابق لـ ${tp.label} (${tp.vlan})`);
       }
     } else if (hit.kind === 'bot') {
       const bi = hit.idx;

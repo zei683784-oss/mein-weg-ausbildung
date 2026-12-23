@@ -2317,15 +2317,36 @@ export class GermanStreetScene {
     this._groundY += (targetGround - this._groundY) * Math.min(1, dt * 14);
     this._playerPos.y = 1.65 + this._groundY;
 
-    if (inBus && this._busState === 'boarding' && !this._ticketScanned) {
-      this._setObjective(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق', '📲 Scanne dein Ticket am Gerät vorne', '📲 Scan your ticket at the 3D validator'));
-    }
-
-    if (this._busState === 'returnUnload' && !inBus && this._playerPos.z > 2.25) {
+    if (this._busState === 'boarding') {
+      if (inBus) {
+        if (!this._ticketScanned) {
+          this._setObjective(this._tr('📲 امسح بطاقة Deutschlandticket على الجهاز بجانب السائق', '📲 Scanne dein Ticket am Gerät vorne', '📲 Scan your ticket at the validator'));
+        } else {
+          this._setObjective(this._tr('💺 امشِ بالممر واختر مقعداً فارغاً للجلوس', '💺 Such dir einen freien Sitzplatz', '💺 Walk down the aisle & pick an empty seat'));
+        }
+      } else {
+        const destLabel =
+          this.destination === 'work'
+            ? this._tr('شركة TechNova IT', 'TechNova IT-Park', 'TechNova IT')
+            : this._tr('المدرسة المهنية (Berufsschule)', 'Berufsschule IT', 'Vocational School');
+        this._setObjective(this._tr(`🚌 امشِ لموقف الباص 42 واصعد إليه (${destLabel})`, `🚌 Geh zu Bus 42 & steig ein (${destLabel})`, `🚌 Walk to Bus 42 & board (${destLabel})`));
+      }
+    } else if (this._busState === 'returnUnload' && !inBus && (this._playerPos.z > 2.25 || this._playerPos.z < -0.75 || Math.abs(this._playerPos.x - this._busX) > 6.0)) {
       this._busState = 'departing';
       this._busRig.setDoors(false, false);
       this._sfx('door');
       this._setObjective(this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh nach Hause (Haus Nr. 14)', '🏠 Walk home to Building Nr. 14'));
+    } else if (!inBus && (this._busState === 'departing' || this._busState === 'hidden')) {
+      if (this.mode === 'freewalk') {
+        this._setObjective(this._tr('🚶 جولة حرة بالشارع — أنهيت دوامك اليوم!', '🚶 Freier Spaziergang — Schicht erledigt!', '🚶 Free Street Walk — Shift done!'));
+      } else if (this.mode === 'return') {
+        this._setObjective(this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh nach Hause (Haus Nr. 14)', '🏠 Walk home to Building Nr. 14'));
+      }
+    } else if (this._busState === 'arrivedDest' && !inBus) {
+      const destLabel = this.destination === 'work'
+        ? this._tr('شركة TechNova IT', 'TechNova IT', 'TechNova IT')
+        : this._tr('المدرسة المهنية', 'Berufsschule IT', 'Vocational School');
+      this._setObjective(this._tr(`🚶 امشِ لمدخل ${destLabel}`, `🚶 Geh zum Eingang von ${destLabel}`, `🚶 Walk to ${destLabel} entrance`));
     }
 
     this._updateAmpel(dt);

@@ -337,7 +337,7 @@ class KitchenCook3DSession {
 
       <div class="kc3d-top">
         <div class="kc3d-pill">
-          <span style="color:#fdba74;">🍳 مطبخ الغاز 3D</span>
+          <span style="color:#fdba74;">🍳 مطبخ الغاز</span>
           <span>·</span>
           <span id="kc3d-meals"></span>
           <span>·</span>
@@ -724,7 +724,7 @@ class KitchenCook3DSession {
         hEl.textContent = customMsg;
       } else if (this._state === 'ready') {
         hEl.textContent = meals > 0
-          ? '1️⃣ اختر وعاء المكونات (يسار) ثم اضغط مفتاح الغاز (🔥 START) بالـ 3D'
+          ? '1️⃣ اختر وعاء المكونات (يسار) ثم اضغط مفتاح الغاز (🔥 START)'
           : '🧊 الثلاجة فاضية — اشترِ وجبات من سوبرماركت EDEKA أولاً!';
       } else if (this._state === 'cooking') {
         hEl.textContent = '2️⃣ اضغط المقلاة للتقليب — واضغط الصحن (يمين) فور وصول العقرب للأخضر!';

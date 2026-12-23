@@ -299,8 +299,8 @@ export function openFridgeModal({
                 hasEspresso
                   ? brewedToday
                     ? 'شربت فنجانك اليومي — متاح مجدداً غداً!'
-                    : 'مجاناً يومياً · +24 طاقة · +15 تركيز (أو وجّه النقطة عالماكينة 3D!)'
-                  : '🔒 اشترِ ماكينة الإسبريسو من الهاتف (140 €) لتظهر 3D بمطبخك!'
+                    : 'مجاناً يومياً · +24 طاقة · +15 تركيز (أو وجّه النقطة عالماكينة!)'
+                  : '🔒 اشترِ ماكينة الإسبريسو من الهاتف (140 €) لتظهر بمطبخك!'
               }
             </div>
           </div>
@@ -575,7 +575,7 @@ export function enhanceStreetScene(street, deps = {}) {
         const lbl = this._tr(
           `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
           `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-          `🚪 Enter 3D EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
+          `🚪 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
         );
         target = { ...target, style: 'success', label: lbl };
       }

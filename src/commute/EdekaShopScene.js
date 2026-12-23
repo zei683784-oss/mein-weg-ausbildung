@@ -127,6 +127,16 @@ export class EdekaShopScene {
 
     this._textures = [];
     this._materials = new Set();
+    this._geometries = new Set();
+    this._matCache = new Map();
+    this._texCache = new Map();
+    this._kasseCanvas = null;
+    this._kasseCtx = null;
+    this._kasseTex = null;
+    this._lastKasseText = null;
+    this._beltGeo = null;
+    this._pendingTimers = [];
+    this._toastTimer = null;
     this._colliders = [];
     this._beltItems = [];
     this._shadows = null;
@@ -227,18 +237,61 @@ export class EdekaShopScene {
 
   /* ---------------- 3D Helpers ---------------- */
 
+  _later(fn, ms) {
+    const id = setTimeout(() => {
+      const idx = this._pendingTimers.indexOf(id);
+      if (idx !== -1) this._pendingTimers.splice(idx, 1);
+      if (this._active) fn();
+    }, ms);
+    this._pendingTimers.push(id);
+    return id;
+  }
+
   _trackTex(t) {
-    if (t) this._textures.push(t);
+    if (t && !this._textures.includes(t)) this._textures.push(t);
     return t;
   }
 
-  _mat(opts) {
+  _geo(geo) {
+    if (geo) this._geometries.add(geo);
+    return geo;
+  }
+
+  _matKey(kind, opts) {
+    const parts = [kind];
+    const keys = Object.keys(opts).sort();
+    for (const k of keys) {
+      const v = opts[k];
+      parts.push(`${k}:${v && v.isTexture ? v.uuid : v}`);
+    }
+    return parts.join('|');
+  }
+
+  _mat(opts, cache = true) {
+    if (cache) {
+      const key = this._matKey('std', opts);
+      const hit = this._matCache.get(key);
+      if (hit) return hit;
+      const m = new THREE.MeshStandardMaterial(opts);
+      this._materials.add(m);
+      this._matCache.set(key, m);
+      return m;
+    }
     const m = new THREE.MeshStandardMaterial(opts);
     this._materials.add(m);
     return m;
   }
 
-  _basicMat(opts) {
+  _basicMat(opts, cache = true) {
+    if (cache) {
+      const key = this._matKey('bas', opts);
+      const hit = this._matCache.get(key);
+      if (hit) return hit;
+      const m = new THREE.MeshBasicMaterial(opts);
+      this._materials.add(m);
+      this._matCache.set(key, m);
+      return m;
+    }
     const m = new THREE.MeshBasicMaterial(opts);
     this._materials.add(m);
     return m;
@@ -261,7 +314,10 @@ export class EdekaShopScene {
   }
 
   _signTex(title, sub, bg, fg, border = '#facc15', w = 512, h = 128) {
-    return this._canvasTex(w, h, (g) => {
+    const key = `sign|${title}|${sub}|${bg}|${fg}|${border}|${w}|${h}`;
+    const hit = this._texCache.get(key);
+    if (hit) return hit;
+    const t = this._canvasTex(w, h, (g) => {
       g.fillStyle = bg;
       g.fillRect(0, 0, w, h);
       g.strokeStyle = border;
@@ -278,15 +334,42 @@ export class EdekaShopScene {
         g.fillText(sub, w / 2, h * 0.76);
       }
     });
+    this._texCache.set(key, t);
+    return t;
+  }
+
+  _instanced(geo, mat, items, parent = this._world) {
+    if (!items.length) return null;
+    const im = new THREE.InstancedMesh(this._geo(geo), mat, items.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+    let hasColor = false;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      dummy.position.set(it.x, it.y, it.z);
+      dummy.rotation.set(it.rx || 0, it.ry || 0, it.rz || 0);
+      dummy.scale.set(it.sx ?? 1, it.sy ?? 1, it.sz ?? 1);
+      dummy.updateMatrix();
+      im.setMatrixAt(i, dummy.matrix);
+      if (it.color) {
+        col.set(it.color);
+        im.setColorAt(i, col);
+        hasColor = true;
+      }
+    }
+    im.instanceMatrix.needsUpdate = true;
+    if (hasColor && im.instanceColor) im.instanceColor.needsUpdate = true;
+    parent.add(im);
+    return im;
   }
 
   _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._world, shadow = false) {
-    const m = new THREE.Mesh(geo, mat);
+    const m = new THREE.Mesh(this._geo(geo), mat);
     m.position.set(x, y, z);
     m.rotation.set(rx, ry, 0);
     if (shadow) {
-      m.castShadow = true;
-      m.receiveShadow = true;
+      m.castShadow = false;
+      m.receiveShadow = false;
     }
     parent.add(m);
     return m;
@@ -518,13 +601,12 @@ export class EdekaShopScene {
     this._scene.add(this._camera);
 
     this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 0.96;
-    this._renderer.shadowMap.enabled = true;
-    this._renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this._renderer.toneMappingExposure = 0.98;
+    this._renderer.shadowMap.enabled = false;
     wrap.appendChild(this._renderer.domElement);
 
     const camBefore = new Set(this._camera.children);
@@ -540,24 +622,11 @@ export class EdekaShopScene {
     }
     this._heldItem = new HeldItemRig(this._camera);
 
-    const amb = new THREE.AmbientLight('#f1f5f9', 0.34);
-    const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.44);
-    const keyLight = new THREE.DirectionalLight('#fffaf0', 1.05);
+    const amb = new THREE.AmbientLight('#f1f5f9', 0.48);
+    const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.56);
+    const keyLight = new THREE.DirectionalLight('#fffaf0', 0.92);
     keyLight.position.set(2.8, 6.8, 2.4);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 18;
-    keyLight.shadow.camera.left = -8.2;
-    keyLight.shadow.camera.right = 8.2;
-    keyLight.shadow.camera.top = 8.2;
-    keyLight.shadow.camera.bottom = -8.2;
-    keyLight.shadow.bias = -0.0008;
-    keyLight.shadow.normalBias = 0.02;
-
-    const warmFill = new THREE.PointLight('#fff3db', 0.48, 16, 1.5);
-    warmFill.position.set(-2.6, 2.9, -2.5);
-    this._scene.add(amb, hemi, keyLight, warmFill);
+    this._scene.add(amb, hemi, keyLight);
 
     this._world = new THREE.Group();
     this._scene.add(this._world);
@@ -622,39 +691,44 @@ export class EdekaShopScene {
     const mLed = this._mat({ color: '#ffffff', emissive: '#f8fafc', emissiveIntensity: 1.4 });
     const mGlass = this._mat({ color: '#93c5fd', transparent: true, opacity: 0.26, roughness: 0.08, metalness: 0.28 });
 
-    const floorMesh = this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
-    floorMesh.receiveShadow = true;
+    this._put(new THREE.PlaneGeometry(W, D), mFloor, 0, 0, zC, 0, -Math.PI / 2);
     this._put(new THREE.PlaneGeometry(W, D), mCeil, 0, ROOM_H, zC, 0, Math.PI / 2);
 
-    [-3.6, 0, 3.6].forEach((lx) => {
-      this._put(new THREE.BoxGeometry(0.36, 0.06, D - 1.8), mKick, lx, ROOM_H - 0.03, zC);
-      this._put(new THREE.PlaneGeometry(0.24, D - 2.0), mLed, lx, ROOM_H - 0.064, zC, 0, Math.PI / 2);
-    });
+    const railBoxGeo = new THREE.BoxGeometry(0.36, 0.06, D - 1.8);
+    const ledPlaneGeo = new THREE.PlaneGeometry(0.24, D - 2.0);
+    this._instanced(railBoxGeo, mKick, [-3.6, 0, 3.6].map((lx) => ({ x: lx, y: ROOM_H - 0.03, z: zC })));
+    this._instanced(ledPlaneGeo, mLed, [-3.6, 0, 3.6].map((lx) => ({ x: lx, y: ROOM_H - 0.064, z: zC, rx: Math.PI / 2 })));
 
-    const backW = this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
-    const rightW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
-    const leftW = this._put(new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3), mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
-    backW.receiveShadow = rightW.receiveShadow = leftW.receiveShadow = true;
+    this._put(new THREE.BoxGeometry(W + 0.3, ROOM_H, 0.16), mWall, 0, ROOM_H / 2, ROOM_MIN_Z - 0.08);
+    const sideWallGeo = new THREE.BoxGeometry(0.16, ROOM_H, D + 0.3);
+    this._put(sideWallGeo, mWall, ROOM_HALF_W + 0.08, ROOM_H / 2, zC);
+    this._put(sideWallGeo, mWall, -ROOM_HALF_W - 0.08, ROOM_H / 2, zC);
 
     this._put(new THREE.BoxGeometry(W, 0.16, 0.04), mKick, 0, 0.08, ROOM_MIN_Z + 0.02);
-    this._put(new THREE.BoxGeometry(0.04, 0.16, D), mKick, -ROOM_HALF_W + 0.02, 0.08, zC);
-    this._put(new THREE.BoxGeometry(0.04, 0.16, D), mKick, ROOM_HALF_W - 0.02, 0.08, zC);
+    const sideKickGeo = new THREE.BoxGeometry(0.04, 0.16, D);
+    this._put(sideKickGeo, mKick, -ROOM_HALF_W + 0.02, 0.08, zC);
+    this._put(sideKickGeo, mKick, ROOM_HALF_W - 0.02, 0.08, zC);
 
     this._put(new THREE.BoxGeometry(W, 0.22, 0.04), mEdekaYel, 0, ROOM_H - 0.34, ROOM_MIN_Z + 0.02);
     this._put(new THREE.BoxGeometry(W, 0.12, 0.04), mEdekaBlue, 0, ROOM_H - 0.51, ROOM_MIN_Z + 0.02);
-    this._put(new THREE.BoxGeometry(0.04, 0.22, D), mEdekaYel, -ROOM_HALF_W + 0.02, ROOM_H - 0.34, zC);
-    this._put(new THREE.BoxGeometry(0.04, 0.1, D), mEdekaBlue, -ROOM_HALF_W + 0.02, ROOM_H - 0.5, zC);
-    this._put(new THREE.BoxGeometry(0.04, 0.22, D), mEdekaYel, ROOM_HALF_W - 0.02, ROOM_H - 0.34, zC);
-    this._put(new THREE.BoxGeometry(0.04, 0.1, D), mEdekaBlue, ROOM_HALF_W - 0.02, ROOM_H - 0.5, zC);
+    const sideYelGeo = new THREE.BoxGeometry(0.04, 0.22, D);
+    const sideBlueGeo = new THREE.BoxGeometry(0.04, 0.1, D);
+    this._put(sideYelGeo, mEdekaYel, -ROOM_HALF_W + 0.02, ROOM_H - 0.34, zC);
+    this._put(sideBlueGeo, mEdekaBlue, -ROOM_HALF_W + 0.02, ROOM_H - 0.5, zC);
+    this._put(sideYelGeo, mEdekaYel, ROOM_HALF_W - 0.02, ROOM_H - 0.34, zC);
+    this._put(sideBlueGeo, mEdekaBlue, ROOM_HALF_W - 0.02, ROOM_H - 0.5, zC);
 
-    this._put(new THREE.BoxGeometry(4.6, ROOM_H, 0.16), mWall, -3.9, ROOM_H / 2, ROOM_MAX_Z);
-    this._put(new THREE.BoxGeometry(4.6, ROOM_H, 0.16), mWall, 3.9, ROOM_H / 2, ROOM_MAX_Z);
+    const frontWallGeo = new THREE.BoxGeometry(4.6, ROOM_H, 0.16);
+    this._put(frontWallGeo, mWall, -3.9, ROOM_H / 2, ROOM_MAX_Z);
+    this._put(frontWallGeo, mWall, 3.9, ROOM_H / 2, ROOM_MAX_Z);
     this._put(new THREE.BoxGeometry(3.2, 0.62, 0.16), mEdekaBlue, 0, ROOM_H - 0.31, ROOM_MAX_Z);
 
-    this._put(new THREE.BoxGeometry(0.12, 2.74, 0.22), mAlu, -1.6, 1.37, DOOR_Z);
-    this._put(new THREE.BoxGeometry(0.12, 2.74, 0.22), mAlu, 1.6, 1.37, DOOR_Z);
-    this._slideDoorL = this._put(new THREE.BoxGeometry(1.52, 2.66, 0.05), mGlass, -0.76, 1.33, DOOR_Z);
-    this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.66, 0.05), mGlass, 0.76, 1.33, DOOR_Z);
+    const doorFrameGeo = new THREE.BoxGeometry(0.12, 2.74, 0.22);
+    const doorGlassGeo = new THREE.BoxGeometry(1.52, 2.66, 0.05);
+    this._put(doorFrameGeo, mAlu, -1.6, 1.37, DOOR_Z);
+    this._put(doorFrameGeo, mAlu, 1.6, 1.37, DOOR_Z);
+    this._slideDoorL = this._put(doorGlassGeo, mGlass, -0.76, 1.33, DOOR_Z);
+    this._slideDoorR = this._put(doorGlassGeo, mGlass, 0.76, 1.33, DOOR_Z);
 
     this._put(new THREE.BoxGeometry(2.8, 0.015, 1.25), mKick, 0, 0.008, 4.9);
 
@@ -681,36 +755,44 @@ export class EdekaShopScene {
 
     const mWood = this._mat({ map: woodTex, roughness: 0.68 });
     const mDark = this._mat({ color: '#1e293b', roughness: 0.52 });
-    const mRed = this._mat({ color: '#dc2626', roughness: 0.4 });
-    const mGreen = this._mat({ color: '#16a34a', roughness: 0.5 });
-    const mOrange = this._mat({ color: '#f97316', roughness: 0.46 });
-    const mPasta = this._mat({ color: '#eab308', roughness: 0.55 });
+    const mProduce = this._mat({ color: '#ffffff', roughness: 0.44 });
+    const mBox = this._mat({ color: '#ffffff', roughness: 0.5 });
     const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
 
     const g = new THREE.Group();
     g.position.set(-2.2, 0, -1.1);
 
-    this._put(new RoundedBoxGeometry(1.55, 0.86, 2.75, 2, 0.03), mWood, 0, 0.43, 0, 0, 0, g, true);
-    this._put(new THREE.BoxGeometry(1.62, 0.07, 2.82), mDark, 0, 0.88, 0, 0, 0, g, true);
+    this._put(new RoundedBoxGeometry(1.55, 0.86, 2.75, 2, 0.03), mWood, 0, 0.43, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(1.62, 0.07, 2.82), mDark, 0, 0.88, 0, 0, 0, g);
 
+    const crates = [];
+    const produce = [];
+    const boxes = [];
     for (let rz = -0.95; rz <= 0.95; rz += 0.63) {
-      this._put(new THREE.BoxGeometry(0.62, 0.14, 0.52), mDark, -0.36, 0.96, rz, 0, 0, g, true);
-      this._put(new THREE.BoxGeometry(0.62, 0.14, 0.52), mDark, 0.36, 0.96, rz, 0, 0, g, true);
+      crates.push({ x: -0.36, y: 0.96, z: rz }, { x: 0.36, y: 0.96, z: rz });
       for (let i = 0; i < 4; i++) {
         const ox = i % 2 ? 0.13 : -0.13;
         const oz = i < 2 ? -0.1 : 0.1;
-        this._put(new THREE.SphereGeometry(0.085, 10, 8), rz < 0 ? mRed : mGreen, -0.36 + ox, 1.06, rz + oz, 0, 0, g, true);
-        this._put(new RoundedBoxGeometry(0.18, 0.18, 0.13, 2, 0.015), rz < 0 ? mPasta : mOrange, 0.36 + ox, 1.09, rz + oz, 0, 0, g, true);
+        produce.push({ x: -0.36 + ox, y: 1.06, z: rz + oz, color: rz < 0 ? '#dc2626' : '#16a34a' });
+        boxes.push({ x: 0.36 + ox, y: 1.09, z: rz + oz, color: rz < 0 ? '#eab308' : '#f97316' });
       }
     }
+    this._instanced(new THREE.BoxGeometry(0.62, 0.14, 0.52), mDark, crates, g);
+    this._instanced(new THREE.SphereGeometry(0.085, 8, 6), mProduce, produce, g);
+    this._instanced(new RoundedBoxGeometry(0.18, 0.18, 0.13, 1, 0.015), mBox, boxes, g);
 
-    [-0.58, 0.58].forEach((rx) => {
-      this._put(new THREE.CylinderGeometry(0.01, 0.01, 1.0, 6), mCable, rx, 2.84, 0, 0, 0, g);
-    });
+    this._instanced(
+      new THREE.CylinderGeometry(0.01, 0.01, 1.0, 6),
+      mCable,
+      [{ x: -0.58, y: 2.84, z: 0 }, { x: 0.58, y: 2.84, z: 0 }],
+      g
+    );
     const pTex = this._signTex('WOCHENEINKAUF · 13 €', '4 وجبات ثلاجة + 2 Pfand', '#facc15', '#0f172a', '#1d4ed8');
+    const signPlaneGeo = new THREE.PlaneGeometry(1.48, 0.38);
+    const signMat = this._basicMat({ map: pTex });
     this._put(new THREE.BoxGeometry(1.52, 0.41, 0.03), mDark, 0, 2.15, 0, 0, 0, g);
-    this._put(new THREE.PlaneGeometry(1.48, 0.38), this._basicMat({ map: pTex }), 0, 2.15, 0.018, 0, 0, g);
-    this._put(new THREE.PlaneGeometry(1.48, 0.38), this._basicMat({ map: pTex }), 0, 2.15, -0.018, Math.PI, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.15, 0.018, 0, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.15, -0.018, Math.PI, 0, g);
 
     this._world.add(g);
     this._shadows.add(-2.2, -1.1, 2.2, 3.35, 0.58);
@@ -720,40 +802,51 @@ export class EdekaShopScene {
   _buildDrinksAisle() {
     const mAnth = this._mat({ color: '#273240', roughness: 0.45, metalness: 0.42 });
     const mRail = this._mat({ color: '#eab308', roughness: 0.45 });
-    const mBlue = this._mat({ color: '#0284c7', roughness: 0.2, metalness: 0.15 });
-    const mGreen = this._mat({ color: '#16a34a', roughness: 0.2, metalness: 0.15 });
-    const mCola = this._mat({ color: '#b91c1c', roughness: 0.28 });
-    const mOrange = this._mat({ color: '#ea580c', roughness: 0.28 });
+    const mBottle = this._mat({ color: '#ffffff', roughness: 0.24, metalness: 0.12 });
     const mCap = this._mat({ color: '#f8fafc', roughness: 0.4 });
     const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
 
     const g = new THREE.Group();
     g.position.set(2.1, 0, -1.1);
 
-    this._put(new THREE.BoxGeometry(0.16, 1.98, 2.86), mAnth, 0, 0.99, 0, 0, 0, g, true);
-    this._put(new THREE.BoxGeometry(1.06, 0.26, 2.9), mAnth, 0, 0.13, 0, 0, 0, g, true);
+    this._put(new THREE.BoxGeometry(0.16, 1.98, 2.86), mAnth, 0, 0.99, 0, 0, 0, g);
+    this._put(new THREE.BoxGeometry(1.06, 0.26, 2.9), mAnth, 0, 0.13, 0, 0, 0, g);
+
+    const shelves = [];
+    const rails = [];
+    const bottles = [];
+    const caps = [];
+    const bottleColors = ['#0284c7', '#16a34a', '#b91c1c', '#ea580c'];
 
     [0.36, 0.86, 1.36, 1.84].forEach((sy, si) => {
-      this._put(new THREE.BoxGeometry(1.08, 0.045, 2.92), mAnth, 0, sy, 0, 0, 0, g, true);
-      this._put(new THREE.BoxGeometry(0.02, 0.032, 2.9), mRail, -0.545, sy, 0, 0, 0, g);
-      this._put(new THREE.BoxGeometry(0.02, 0.032, 2.9), mRail, 0.545, sy, 0, 0, 0, g);
-
+      shelves.push({ x: 0, y: sy, z: 0 });
+      rails.push({ x: -0.545, y: sy, z: 0 }, { x: 0.545, y: sy, z: 0 });
       for (let rz = -1.2; rz <= 1.2; rz += 0.3) {
-        const colMat = [mBlue, mGreen, mCola, mOrange][(si + Math.abs(Math.round(rz * 4))) % 4];
+        const col = bottleColors[(si + Math.abs(Math.round(rz * 4))) % 4];
         [-0.32, 0.32].forEach((bx) => {
-          this._put(new THREE.CylinderGeometry(0.058, 0.058, 0.24, 10), colMat, bx, sy + 0.145, rz, 0, 0, g);
-          this._put(new THREE.CylinderGeometry(0.024, 0.024, 0.045, 8), mCap, bx, sy + 0.285, rz, 0, 0, g);
+          bottles.push({ x: bx, y: sy + 0.145, z: rz, color: col });
+          caps.push({ x: bx, y: sy + 0.285, z: rz });
         });
       }
     });
 
-    [-0.58, 0.58].forEach((rx) => {
-      this._put(new THREE.CylinderGeometry(0.01, 0.01, 0.8, 6), mCable, rx, 2.96, 0, 0, 0, g);
-    });
+    this._instanced(new THREE.BoxGeometry(1.08, 0.045, 2.92), mAnth, shelves, g);
+    this._instanced(new THREE.BoxGeometry(0.02, 0.032, 2.9), mRail, rails, g);
+    this._instanced(new THREE.CylinderGeometry(0.058, 0.058, 0.24, 8), mBottle, bottles, g);
+    this._instanced(new THREE.CylinderGeometry(0.024, 0.024, 0.045, 6), mCap, caps, g);
+
+    this._instanced(
+      new THREE.CylinderGeometry(0.01, 0.01, 0.8, 6),
+      mCable,
+      [{ x: -0.58, y: 2.96, z: 0 }, { x: 0.58, y: 2.96, z: 0 }],
+      g
+    );
     const pTex = this._signTex('GETRÄNKE 6er · 6 €', 'مشروبات + 4 قناني Pfand', '#1d4ed8', '#facc15', '#ffffff');
+    const signPlaneGeo = new THREE.PlaneGeometry(1.48, 0.38);
+    const signMat = this._basicMat({ map: pTex });
     this._put(new THREE.BoxGeometry(1.52, 0.41, 0.03), mAnth, 0, 2.38, 0, 0, 0, g);
-    this._put(new THREE.PlaneGeometry(1.48, 0.38), this._basicMat({ map: pTex }), 0, 2.38, 0.018, 0, 0, g);
-    this._put(new THREE.PlaneGeometry(1.48, 0.38), this._basicMat({ map: pTex }), 0, 2.38, -0.018, Math.PI, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.38, 0.018, 0, 0, g);
+    this._put(signPlaneGeo, signMat, 0, 2.38, -0.018, Math.PI, 0, g);
 
     this._world.add(g);
     this._shadows.add(2.1, -1.1, 1.75, 3.45, 0.56);
@@ -761,19 +854,24 @@ export class EdekaShopScene {
 
     const eg = new THREE.Group();
     eg.position.set(5.78, 0, -2.4);
-    const mBrown = this._mat({ color: '#6b2f10', roughness: 0.58 });
-    const mGold = this._mat({ color: '#d97706', roughness: 0.36, metalness: 0.3 });
-    const mPurple = this._mat({ color: '#6d28d9', roughness: 0.5 });
+    const mPack = this._mat({ color: '#ffffff', roughness: 0.48, metalness: 0.12 });
 
-    this._put(new THREE.BoxGeometry(0.65, 2.08, 2.26), mAnth, 0, 1.04, 0, 0, 0, eg, true);
+    this._put(new THREE.BoxGeometry(0.65, 2.08, 2.26), mAnth, 0, 1.04, 0, 0, 0, eg);
+    const endShelves = [];
+    const endRails = [];
+    const endPacks = [];
     [0.48, 0.98, 1.48].forEach((sy, row) => {
-      this._put(new THREE.BoxGeometry(0.7, 0.04, 2.22), mAnth, -0.04, sy, 0, 0, 0, eg);
-      this._put(new THREE.BoxGeometry(0.02, 0.03, 2.2), mRail, -0.39, sy, 0, 0, 0, eg);
+      endShelves.push({ x: -0.04, y: sy, z: 0 });
+      endRails.push({ x: -0.39, y: sy, z: 0 });
+      const col = row === 2 ? '#d97706' : row === 1 ? '#6b2f10' : '#6d28d9';
       for (let rz = -0.84; rz <= 0.84; rz += 0.33) {
-        const pm = row === 2 ? mGold : row === 1 ? mBrown : mPurple;
-        this._put(new RoundedBoxGeometry(0.24, 0.27, 0.2, 2, 0.012), pm, -0.22, sy + 0.155, rz, 0, 0, eg);
+        endPacks.push({ x: -0.22, y: sy + 0.155, z: rz, color: col });
       }
     });
+    this._instanced(new THREE.BoxGeometry(0.7, 0.04, 2.22), mAnth, endShelves, eg);
+    this._instanced(new THREE.BoxGeometry(0.02, 0.03, 2.2), mRail, endRails, eg);
+    this._instanced(new RoundedBoxGeometry(0.24, 0.27, 0.2, 1, 0.012), mPack, endPacks, eg);
+
     const kTex = this._signTex('KAFFEE & SCHOKO · 7 €', '+28 طاقة · +18 تركيز', '#78350f', '#fef3c7', '#facc15');
     this._put(new THREE.PlaneGeometry(1.58, 0.38), this._basicMat({ map: kTex }), -0.36, 2.34, 0, -Math.PI / 2, 0, eg);
     this._world.add(eg);
@@ -786,28 +884,32 @@ export class EdekaShopScene {
     const mBack = this._mat({ color: '#dbeafe', emissive: '#93c5fd', emissiveIntensity: 0.28, roughness: 0.5 });
     const mShelf = this._mat({ color: '#cbd5e1', roughness: 0.35, metalness: 0.5 });
     const mGlass = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.2, roughness: 0.06, metalness: 0.25 });
-    const mGreen = this._mat({ color: '#16a34a', roughness: 0.5 });
-    const mYel = this._mat({ color: '#eab308', roughness: 0.5 });
-    const mMilk = this._mat({ color: '#f8fafc', roughness: 0.4 });
-    const mRed = this._mat({ color: '#dc2626', roughness: 0.45 });
+    const mPack = this._mat({ color: '#ffffff', roughness: 0.46 });
 
     const g = new THREE.Group();
     g.position.set(-5.78, 0, -1.5);
 
-    this._put(new THREE.BoxGeometry(0.78, 2.2, 3.3), mFrame, 0, 1.1, 0, 0, 0, g, true);
+    this._put(new THREE.BoxGeometry(0.78, 2.2, 3.3), mFrame, 0, 1.1, 0, 0, 0, g);
     this._put(new THREE.PlaneGeometry(3.04, 1.62), mBack, 0.395, 1.24, 0, Math.PI / 2, 0, g);
 
+    const shelves = [];
+    const items = [];
     [0.62, 1.14, 1.64].forEach((sy, row) => {
-      this._put(new THREE.BoxGeometry(0.32, 0.03, 3.04), mShelf, 0.24, sy, 0, 0, 0, g);
+      shelves.push({ x: 0.24, y: sy, z: 0 });
       for (let rz = -1.24; rz <= 1.24; rz += 0.41) {
-        const pm = row === 2 ? mMilk : row === 1 ? (rz > 0 ? mGreen : mRed) : mYel;
-        this._put(new RoundedBoxGeometry(0.22, 0.24, 0.28, 2, 0.014), pm, 0.28, sy + 0.135, rz, 0, 0, g);
+        const col = row === 2 ? '#f8fafc' : row === 1 ? (rz > 0 ? '#16a34a' : '#dc2626') : '#eab308';
+        items.push({ x: 0.28, y: sy + 0.135, z: rz, color: col });
       }
     });
+    this._instanced(new THREE.BoxGeometry(0.32, 0.03, 3.04), mShelf, shelves, g);
+    this._instanced(new RoundedBoxGeometry(0.22, 0.24, 0.28, 1, 0.014), mPack, items, g);
 
-    [-1.52, -0.5, 0.5, 1.52].forEach((dz) => {
-      this._put(new THREE.BoxGeometry(0.06, 1.72, 0.06), mFrame, 0.42, 1.24, dz, 0, 0, g);
-    });
+    this._instanced(
+      new THREE.BoxGeometry(0.06, 1.72, 0.06),
+      mFrame,
+      [-1.52, -0.5, 0.5, 1.52].map((dz) => ({ x: 0.42, y: 1.24, z: dz })),
+      g
+    );
     this._put(new THREE.PlaneGeometry(3.04, 1.66), mGlass, 0.425, 1.24, 0, Math.PI / 2, 0, g);
 
     const sign = this._signTex('GROSSEINKAUF · 19 €', '7 وجبات ثلاجة + 3 Pfand', '#15803d', '#ffffff', '#facc15');
@@ -828,21 +930,27 @@ export class EdekaShopScene {
     const g = new THREE.Group();
     g.position.set(0, 0, -6.1);
 
-    this._put(new RoundedBoxGeometry(4.2, 0.96, 1.0, 2, 0.03), mWarm, 0, 0.48, 0, 0, 0, g, true);
+    this._put(new RoundedBoxGeometry(4.2, 0.96, 1.0, 2, 0.03), mWarm, 0, 0.48, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(4.24, 0.14, 1.02), mSlate, 0, 0.07, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(4.24, 0.06, 1.04), mSlate, 0, 0.98, 0, 0, 0, g);
 
     this._put(new THREE.BoxGeometry(4.1, 0.56, 0.88), mGlass, 0, 1.29, 0.04, 0, 0, g);
-    [-2.04, 0, 2.04].forEach((fx) => {
-      this._put(new THREE.BoxGeometry(0.05, 0.58, 0.05), mAlu, fx, 1.29, 0.48, 0, 0, g);
-    });
+    this._instanced(
+      new THREE.BoxGeometry(0.05, 0.58, 0.05),
+      mAlu,
+      [-2.04, 0, 2.04].map((fx) => ({ x: fx, y: 1.29, z: 0.48 })),
+      g
+    );
     this._put(new THREE.BoxGeometry(4.14, 0.045, 0.92), mAlu, 0, 1.58, 0.04, 0, 0, g);
 
+    const trays = [];
+    const loaves = [];
     for (let bx = -1.5; bx <= 1.5; bx += 0.6) {
-      this._put(new THREE.BoxGeometry(0.44, 0.05, 0.56), mWood, bx, 1.04, 0.04, 0, 0, g);
-      this._put(new THREE.SphereGeometry(0.11, 10, 8), mBread, bx - 0.09, 1.13, 0.06, 0, 0, g);
-      this._put(new THREE.SphereGeometry(0.11, 10, 8), mBread, bx + 0.1, 1.13, 0.06, 0, 0, g);
+      trays.push({ x: bx, y: 1.04, z: 0.04 });
+      loaves.push({ x: bx - 0.09, y: 1.13, z: 0.06 }, { x: bx + 0.1, y: 1.13, z: 0.06 });
     }
+    this._instanced(new THREE.BoxGeometry(0.44, 0.05, 0.56), mWood, trays, g);
+    this._instanced(new THREE.SphereGeometry(0.11, 8, 6), mBread, loaves, g);
 
     const sign = this._signTex('BACKSHOP · 4,50 €', 'ساندويش طازج + عصير (أكل فوري)', '#78350f', '#fef3c7', '#facc15');
     this._put(new THREE.PlaneGeometry(2.15, 0.44), this._basicMat({ map: sign }), 0, 2.04, 0.48, 0, 0, g);
@@ -856,26 +964,26 @@ export class EdekaShopScene {
     const mDark = this._mat({ color: '#0b1220', roughness: 0.55 });
     const mSteel = this._mat({ color: '#94a3b8', roughness: 0.3, metalness: 0.72 });
     const mScreen = this._mat({ color: '#064e3b', emissive: '#10b981', emissiveIntensity: 0.55 });
-    this._pfandRingMat = this._mat({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.35 });
+    this._pfandRingMat = this._mat({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.35 }, false);
 
     const g = new THREE.Group();
     g.position.set(-5.78, 0, 3.15);
 
-    this._put(new RoundedBoxGeometry(0.76, 2.1, 1.28, 2, 0.04), mGreen, 0, 1.05, 0, 0, 0, g, true);
+    this._put(new RoundedBoxGeometry(0.76, 2.1, 1.28, 2, 0.04), mGreen, 0, 1.05, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.78, 0.14, 1.3), mDark, 0, 0.07, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.03, 0.92, 0.92), mSteel, 0.38, 1.22, 0, 0, 0, g);
 
-    const tunnel = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 24), mDark);
+    const tunnel = new THREE.Mesh(this._geo(new THREE.CylinderGeometry(0.16, 0.16, 0.08, 18)), mDark);
     tunnel.position.set(0.37, 1.22, -0.14);
     tunnel.rotation.z = Math.PI / 2;
     g.add(tunnel);
 
-    const darkHole = new THREE.Mesh(new THREE.CircleGeometry(0.155, 24), mDark);
+    const darkHole = new THREE.Mesh(this._geo(new THREE.CircleGeometry(0.155, 18)), mDark);
     darkHole.position.set(0.412, 1.22, -0.14);
     darkHole.rotation.y = Math.PI / 2;
     g.add(darkHole);
 
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.165, 0.022, 10, 26), this._pfandRingMat);
+    const ring = new THREE.Mesh(this._geo(new THREE.TorusGeometry(0.165, 0.022, 8, 20)), this._pfandRingMat);
     ring.position.set(0.414, 1.22, -0.14);
     ring.rotation.y = Math.PI / 2;
     g.add(ring);
@@ -892,22 +1000,33 @@ export class EdekaShopScene {
   }
 
   _refreshKasseScreen(text) {
-    if (!this._kasseScreenMat) return;
-    const tex = this._canvasTex(256, 96, (g, w, h) => {
-      g.fillStyle = '#06281c';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#22c55e';
-      g.lineWidth = 4;
-      g.strokeRect(2, 2, w - 4, h - 4);
-      g.fillStyle = '#4ade80';
-      g.font = 'bold 21px monospace';
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.fillText(text, w / 2, h / 2);
-    });
-    if (this._kasseScreenMat.map) this._kasseScreenMat.map.dispose();
-    this._kasseScreenMat.map = tex;
-    this._kasseScreenMat.needsUpdate = true;
+    if (!this._kasseScreenMat || text === this._lastKasseText) return;
+    this._lastKasseText = text;
+    if (!this._kasseCanvas) {
+      this._kasseCanvas = document.createElement('canvas');
+      this._kasseCanvas.width = 256;
+      this._kasseCanvas.height = 96;
+      this._kasseCtx = this._kasseCanvas.getContext('2d');
+      this._kasseTex = new THREE.CanvasTexture(this._kasseCanvas);
+      this._kasseTex.colorSpace = THREE.SRGBColorSpace;
+      this._trackTex(this._kasseTex);
+      this._kasseScreenMat.map = this._kasseTex;
+      this._kasseScreenMat.needsUpdate = true;
+    }
+    const g = this._kasseCtx;
+    const w = this._kasseCanvas.width;
+    const h = this._kasseCanvas.height;
+    g.fillStyle = '#06281c';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#22c55e';
+    g.lineWidth = 4;
+    g.strokeRect(2, 2, w - 4, h - 4);
+    g.fillStyle = '#4ade80';
+    g.font = 'bold 21px monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, w / 2, h / 2);
+    this._kasseTex.needsUpdate = true;
   }
 
   _buildKasseCheckout() {
@@ -920,21 +1039,24 @@ export class EdekaShopScene {
     const g = new THREE.Group();
     g.position.set(3.45, 0, 2.55);
 
-    this._put(new RoundedBoxGeometry(1.15, 0.88, 2.75, 2, 0.03), mBlue, 0, 0.44, 0, 0, 0, g, true);
+    this._put(new RoundedBoxGeometry(1.15, 0.88, 2.75, 2, 0.03), mBlue, 0, 0.44, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(1.18, 0.12, 2.78), mDark, 0, 0.06, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.62, 0.04, 1.85), mDark, -0.18, 0.9, -0.35, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.32, 0.02, 0.26), mSteel, -0.18, 0.91, 0.72, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.24, 0.015, 0.025), mLaser, -0.18, 0.925, 0.72, 0, 0, g);
 
-    this._put(new THREE.CylinderGeometry(0.022, 0.026, 0.44, 12), mSteel, 0.22, 1.1, 0.72, 0, 0, g);
+    this._put(new THREE.CylinderGeometry(0.022, 0.026, 0.44, 10), mSteel, 0.22, 1.1, 0.72, 0, 0, g);
     this._put(new RoundedBoxGeometry(0.055, 0.25, 0.58, 2, 0.01), mDark, 0.22, 1.44, 0.72, 0, 0, g);
-    this._kasseScreenMat = this._basicMat({ color: '#ffffff' });
+    this._kasseScreenMat = this._basicMat({ color: '#ffffff' }, false);
     this._put(new THREE.PlaneGeometry(0.53, 0.2), this._kasseScreenMat, 0.19, 1.44, 0.72, -Math.PI / 2, 0, g);
     this._refreshKasseScreen('KASSE 1 · GEÖFFNET');
 
-    [-0.45, 0.45].forEach((rz) => {
-      this._put(new THREE.CylinderGeometry(0.01, 0.01, 0.75, 6), mCable, 0, 2.98, rz, 0, 0, g);
-    });
+    this._instanced(
+      new THREE.CylinderGeometry(0.01, 0.01, 0.75, 6),
+      mCable,
+      [{ x: 0, y: 2.98, z: -0.45 }, { x: 0, y: 2.98, z: 0.45 }],
+      g
+    );
     const sign = this._signTex('KASSE 1', 'الدفع هنا · EC-Karte & Bar', '#1d4ed8', '#facc15', '#4ade80');
     this._put(new THREE.BoxGeometry(0.04, 0.39, 1.38), mDark, 0, 2.45, 0, 0, 0, g);
     this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: sign }), -0.024, 2.45, 0, -Math.PI / 2, 0, g);
@@ -947,14 +1069,15 @@ export class EdekaShopScene {
     const mCollar = this._mat({ color: '#facc15', roughness: 0.7 });
     const mHair = this._mat({ color: '#5c3a21', roughness: 0.82 });
     const mEye = this._mat({ color: '#0f172a', roughness: 0.35 });
-    this._cashierTorso = this._put(new RoundedBoxGeometry(0.36, 0.54, 0.2, 2, 0.06), mPolo, 0, 1.08, 0, 0, 0, npc, true);
-    this._put(new THREE.CylinderGeometry(0.068, 0.082, 0.065, 12), mCollar, 0, 1.36, 0, 0, 0, npc);
-    this._put(new THREE.CylinderGeometry(0.05, 0.055, 0.09, 10), mSkin, 0, 1.4, 0, 0, 0, npc);
+    this._cashierTorso = this._put(new RoundedBoxGeometry(0.36, 0.54, 0.2, 2, 0.06), mPolo, 0, 1.08, 0, 0, 0, npc);
+    this._put(new THREE.CylinderGeometry(0.068, 0.082, 0.065, 10), mCollar, 0, 1.36, 0, 0, 0, npc);
+    this._put(new THREE.CylinderGeometry(0.05, 0.055, 0.09, 8), mSkin, 0, 1.4, 0, 0, 0, npc);
     const head = new THREE.Group();
     head.position.set(0, 1.52, 0);
-    this._put(new THREE.SphereGeometry(0.138, 14, 12), mSkin, 0, 0, 0, 0, 0, head);
-    this._put(new THREE.SphereGeometry(0.145, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), mHair, 0, 0.02, -0.015, 0, 0, head);
-    [-0.045, 0.045].forEach((ex) => this._put(new THREE.SphereGeometry(0.014, 8, 6), mEye, ex, 0.012, 0.13, 0, 0, head));
+    this._put(new THREE.SphereGeometry(0.138, 12, 10), mSkin, 0, 0, 0, 0, 0, head);
+    this._put(new THREE.SphereGeometry(0.145, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), mHair, 0, 0.02, -0.015, 0, 0, head);
+    const eyeGeo = new THREE.SphereGeometry(0.014, 6, 5);
+    [-0.045, 0.045].forEach((ex) => this._put(eyeGeo, mEye, ex, 0.012, 0.13, 0, 0, head));
     npc.add(head);
     this._cashierHead = head;
     g.add(npc);
@@ -967,7 +1090,7 @@ export class EdekaShopScene {
     bg.position.set(1.95, 0.025, 2.55);
     bg.visible = false;
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.42, 0.54, 28),
+      this._geo(new THREE.RingGeometry(0.42, 0.54, 24)),
       this._basicMat({ color: '#4ade80', transparent: true, opacity: 0.88, side: THREE.DoubleSide })
     );
     ring.rotation.x = -Math.PI / 2;
@@ -981,15 +1104,20 @@ export class EdekaShopScene {
     const mBlue = this._mat({ color: '#1d4ed8', roughness: 0.5 });
     const mSteel = this._mat({ color: '#cbd5e1', roughness: 0.25, metalness: 0.78 });
 
-    for (let i = 0; i < 4; i++) {
-      this._put(new RoundedBoxGeometry(0.42, 0.18, 0.3, 2, 0.02), mYel, -2.55, 0.12 + i * 0.11, 5.15, 0.06 * i, 0, this._world, true);
-    }
+    this._instanced(
+      new RoundedBoxGeometry(0.42, 0.18, 0.3, 1, 0.02),
+      mYel,
+      [0, 1, 2, 3].map((i) => ({ x: -2.55, y: 0.12 + i * 0.11, z: 5.15, ry: 0.06 * i }))
+    );
     this._put(new THREE.BoxGeometry(0.44, 0.03, 0.04), mBlue, -2.55, 0.56, 5.15);
     this._shadows.add(-2.55, 5.15, 0.72, 0.62, 0.45);
 
-    this._put(new THREE.CylinderGeometry(0.025, 0.025, 0.92, 10), mSteel, -1.9, 0.46, 3.85);
-    this._put(new THREE.CylinderGeometry(0.025, 0.025, 0.92, 10), mSteel, -1.9, 0.46, 2.75);
-    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 1.15, 10), mSteel);
+    this._instanced(
+      new THREE.CylinderGeometry(0.025, 0.025, 0.92, 8),
+      mSteel,
+      [{ x: -1.9, y: 0.46, z: 3.85 }, { x: -1.9, y: 0.46, z: 2.75 }]
+    );
+    const bar = new THREE.Mesh(this._geo(new THREE.CylinderGeometry(0.022, 0.022, 1.15, 8)), mSteel);
     bar.position.set(-1.9, 0.88, 3.3);
     bar.rotation.x = Math.PI / 2;
     this._world.add(bar);
@@ -1033,14 +1161,15 @@ export class EdekaShopScene {
     this._refreshKasseScreen('SCANNEN...');
 
     itemsToScan.forEach((it, idx) => {
-      setTimeout(() => {
-        if (!this._active) return;
+      this._later(() => {
         this._sfx('beep');
+        if (!this._beltGeo) {
+          this._beltGeo = this._geo(new RoundedBoxGeometry(0.18, 0.14, 0.22, 1, 0.015));
+        }
         const box = new THREE.Mesh(
-          new RoundedBoxGeometry(0.18, 0.14, 0.22, 2, 0.015),
+          this._beltGeo,
           this._mat({ color: it.boxCol || '#facc15', roughness: 0.52 })
         );
-        box.castShadow = true;
         box.position.set(3.27, 0.99, 1.45);
         this._world.add(box);
         this._beltItems.push({ mesh: box, zEnd: 3.32 });
@@ -1048,8 +1177,7 @@ export class EdekaShopScene {
     });
 
     const waitMs = itemsToScan.length * 240 + 420;
-    setTimeout(() => {
-      if (!this._active) return;
+    this._later(() => {
       p.money = roundEuro((p.money || 0) - total);
 
       let totalMeals = 0;
@@ -1103,15 +1231,13 @@ export class EdekaShopScene {
 
     const pulses = Math.min(count, 4);
     for (let i = 0; i < pulses; i++) {
-      setTimeout(() => {
-        if (!this._active) return;
+      this._later(() => {
         this._heldItem?.playAction('deposit', 0.34);
         this._sfx('bottle');
       }, i * 300);
     }
 
-    setTimeout(() => {
-      if (!this._active) return;
+    this._later(() => {
       const cash = roundEuro(count * 0.25);
       addPfandBottles(-count);
       const p = gameState.state.player;
@@ -1461,7 +1587,6 @@ export class EdekaShopScene {
       b.mesh.position.z += dt * 1.35;
       if (b.mesh.position.z >= b.zEnd) {
         this._world.remove(b.mesh);
-        b.mesh.geometry?.dispose?.();
         this._beltItems.splice(i, 1);
       }
     }
@@ -1488,6 +1613,10 @@ export class EdekaShopScene {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    clearTimeout(this._toastTimer);
+    this._toastTimer = null;
+    this._pendingTimers.forEach((id) => clearTimeout(id));
+    this._pendingTimers = [];
     if (this._unbind) {
       this._unbind();
       this._unbind = null;
@@ -1501,23 +1630,49 @@ export class EdekaShopScene {
     this._shadows?.dispose();
     this._heldItem?.dispose();
     this._hands?.dispose();
+
+    const geos = new Set(this._geometries);
+    const mats = new Set(this._materials);
+    const texs = new Set(this._textures);
     if (this._scene) {
       this._scene.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.geometry) geos.add(obj.geometry);
         if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => {
-            if (m.map && m.map.dispose) m.map.dispose();
-            m.dispose();
+          const list = Array.isArray(obj.material) ? obj.material : [obj.material];
+          list.forEach((m) => {
+            if (!m) return;
+            mats.add(m);
+            ['map', 'bumpMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'].forEach((k) => {
+              if (m[k]) texs.add(m[k]);
+            });
           });
         }
       });
       this._scene = null;
     }
-    this._materials.forEach((m) => m?.dispose?.());
+    geos.forEach((g) => g?.dispose?.());
+    mats.forEach((m) => m?.dispose?.());
+    texs.forEach((t) => t?.dispose?.());
+
+    this._geometries.clear();
     this._materials.clear();
-    this._textures.forEach((t) => t?.dispose?.());
+    this._matCache.clear();
+    this._texCache.clear();
     this._textures = [];
+    this._beltItems = [];
+    this._beltGeo = null;
+    this._kasseCanvas = null;
+    this._kasseCtx = null;
+    this._kasseTex = null;
+    this._kasseScreenMat = null;
+    this._pfandRingMat = null;
+    this._kasseBeacon = null;
+    this._slideDoorL = null;
+    this._slideDoorR = null;
+    this._cashierHead = null;
+    this._cashierTorso = null;
+    this._world = null;
+    this._handsPivot = null;
     if (this._renderer) {
       this._renderer.dispose();
       this._renderer.forceContextLoss();

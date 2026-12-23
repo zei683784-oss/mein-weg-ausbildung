@@ -97,7 +97,7 @@ const REPAIR_ORDERS = [
   {
     id: 'dead_gpu',
     ticketNo: '#IT-422',
-    client: 'CAD & 3D Grafik-PC (Studio Berlin)',
+    client: 'CAD & Grafik-PC (Studio Berlin)',
     symptomAr: 'خطوط غريبة عالشاشة وكرت الشاشة ما عم يدور — لمبة VGA شغالة.',
     debugLed: 'VGA',
     faultSlot: 'gpu',

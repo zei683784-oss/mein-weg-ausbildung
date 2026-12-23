@@ -173,7 +173,7 @@ export class FPSHandsModule {
     );
 
     this.root.add(this.rightHand, this.leftHand);
-    this.root.visible = this._opts.visible !== false;
+    this._syncHandVisibility();
 
     this._rBasePos = this.rightHand.position.clone();
     this._lBasePos = this.leftHand.position.clone();
@@ -192,6 +192,15 @@ export class FPSHandsModule {
         }
       }
     });
+  }
+
+  _syncHandVisibility() {
+    const hasRight = Boolean(this._heldRight);
+    const hasLeft = Boolean(this._heldLeft);
+    const allow = this._opts.visible !== false;
+    if (this.rightHand) this.rightHand.visible = allow && hasRight;
+    if (this.leftHand) this.leftHand.visible = allow && hasLeft;
+    if (this.root) this.root.visible = allow && (hasRight || hasLeft);
   }
 
   _triggerFootstep() {
@@ -224,6 +233,7 @@ export class FPSHandsModule {
     if (mesh) anchor.add(mesh);
     if (hand === 'left') this._heldLeft = mesh;
     else this._heldRight = mesh;
+    this._syncHandVisibility();
   }
 
   clearHeld(hand) {
