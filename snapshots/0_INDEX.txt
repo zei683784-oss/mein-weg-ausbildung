@@ -103,16 +103,16 @@ src/world/WeatherModule.js
 [part_2.txt] (62.0 KB):
   - src/apartment/ApartmentModule.js
 
-[part_3.txt] (34.2 KB):
+[part_3.txt] (35.3 KB):
   - src/apartment/AtmosphereAddon.js
   - src/apartment/Fridge3DController.js
   - src/apartment/WindowBackdrop.js
   - src/assets/ProceduralTextures.js
 
-[part_4.txt] (65.0 KB):
+[part_4.txt] (65.1 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (98.3 KB):
+[part_5.txt] (98.5 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (54.8 KB):
@@ -121,7 +121,7 @@ src/world/WeatherModule.js
 [part_7.txt] (30.7 KB):
   - src/commute/WalkableGermanBus.js
 
-[part_8.txt] (76.7 KB):
+[part_8.txt] (75.8 KB):
   - src/commute/WorkdayInteriorScene.js
 
 [part_9.txt] (59.3 KB):
@@ -140,14 +140,14 @@ src/world/WeatherModule.js
   - src/player/HeldItems.js
   - src/player/InventoryModule.js
 
-[part_11.txt] (61.3 KB):
+[part_11.txt] (59.0 KB):
   - src/scenes/BedroomScene.js
   - src/scenes/CharacterBuilder.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
-  - src/src/core/SceneRegistry.js
 
-[part_12.txt] (37.5 KB):
+[part_12.txt] (44.4 KB):
+  - src/src/core/SceneRegistry.js
   - src/systems/AudioAndPhone.js
 
 [part_13.txt] (61.2 KB):
@@ -184,7 +184,7 @@ src/world/WeatherModule.js
   - src/systems/KitchenCookBench.js
   - src/systems/LaptopHubModule.js
 
-[part_20.txt] (52.3 KB):
+[part_20.txt] (52.0 KB):
   - src/systems/LifeEconomyModule.js
   - src/systems/LivingWorldEnhancer.js
   - src/systems/MeinWegJourneySystem.js
@@ -218,7 +218,7 @@ src/world/WeatherModule.js
   - src/systems/TimeSystem.js
   - src/systems/VehicleDriveSystem.js
 
-[part_27.txt] (41.5 KB):
+[part_27.txt] (41.6 KB):
   - src/systems/VisualUpgradePipeline.js
   - src/systems/WorldStationsSystem.js
   - src/ui/AutoSave.js

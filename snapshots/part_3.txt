@@ -337,8 +337,9 @@ export class Fridge3DController {
     return mesh;
   }
 
-  _registerPick(mesh, payload) {
+  _registerPick(mesh, payload, itemKey = '') {
     mesh.userData.fridgePick = payload;
+    if (itemKey) mesh.userData.fridgeItemKey = itemKey;
     this._pickTargets.push(mesh);
     return mesh;
   }
@@ -346,11 +347,17 @@ export class Fridge3DController {
   _addItem(meta, parent, pos, builder) {
     const group = new THREE.Group();
     group.position.set(pos[0], pos[1], pos[2]);
+    group.userData.fridgeItemKey = meta.id;
     parent.add(group);
 
     const primaryMat = builder(group);
-    // Invisible slightly larger tap hitbox for comfortable mobile raycasting
-    const hitSize = meta.hitSize || [0.16, 0.16, 0.16];
+    // Generous invisible tap hitbox for reliable mobile touch raycasting
+    const baseHit = meta.hitSize || [0.18, 0.18, 0.18];
+    const hitSize = [
+      Math.max(baseHit[0], 0.18),
+      Math.max(baseHit[1], 0.15),
+      Math.max(baseHit[2], 0.18)
+    ];
     const hitMesh = this._put(
       new THREE.BoxGeometry(hitSize[0], hitSize[1], hitSize[2]),
       this._mHitbox(),
@@ -359,6 +366,7 @@ export class Fridge3DController {
       0,
       group
     );
+    hitMesh.userData.fridgeItemKey = meta.id;
 
     const item = {
       ...meta,
@@ -368,16 +376,28 @@ export class Fridge3DController {
       basePos: new THREE.Vector3(pos[0], pos[1], pos[2]),
       isDoorChild: parent === this._doorExtras
     };
-    this._registerPick(hitMesh, { kind: 'item', item });
+    this._registerPick(hitMesh, { kind: 'item', item }, meta.id);
     this._items.push(item);
     return item;
   }
 
   _mHitbox() {
     if (!this._hitMat) {
-      this._hitMat = this._bm({ visible: false });
+      // Never use visible:false because raycasting may skip invisible materials;
+      // transparent opacity:0 keeps hitboxes invisible visually while fully pickable.
+      this._hitMat = this._bm({
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        colorWrite: false,
+        side: THREE.DoubleSide
+      });
     }
     return this._hitMat;
+  }
+
+  getVisibleItems() {
+    return this._items.filter((it) => it && it.group && it.group.visible);
   }
 
   _buildItems() {
@@ -593,8 +613,9 @@ export class Fridge3DController {
     this._put(new THREE.CylinderGeometry(0.025, 0.027, 0.13, 10), mWater, 0, 0.065, 0, wg);
     this._put(new THREE.CylinderGeometry(0.012, 0.022, 0.028, 8), mWater, 0, 0.142, 0, wg);
     this._put(new THREE.CylinderGeometry(0.013, 0.013, 0.014, 8), mCap, 0, 0.16, 0, wg);
-    const waterHit = this._put(new THREE.BoxGeometry(0.11, 0.2, 0.11), this._mHitbox(), 0, 0.09, 0, wg);
-    this._registerPick(waterHit, { kind: 'water' });
+    const waterHit = this._put(new THREE.BoxGeometry(0.16, 0.24, 0.16), this._mHitbox(), 0, 0.1, 0, wg);
+    wg.userData.fridgeItemKey = '__water__';
+    this._registerPick(waterHit, { kind: 'water' }, '__water__');
 
     // 2. Slightly tilted yellow sticky note on the inside of the open upper fridge door reading "EDEKA 🛒"
     const noteTex = this._tex(256, 256, (g, w, h) => {
@@ -623,7 +644,7 @@ export class Fridge3DController {
     note.rotation.set(0, Math.PI / 2, -0.09);
     this._doorExtras.add(note);
     this._stickyNote = note;
-    this._registerPick(note, { kind: 'sticky' });
+    this._registerPick(note, { kind: 'sticky' }, '__sticky__');
   }
 
   sync() {
@@ -684,8 +705,10 @@ export class Fridge3DController {
   }
 
   pick(raycaster, ndc, camera) {
+    camera.updateMatrixWorld();
     raycaster.setFromCamera(ndc, camera);
-    const activeTargets = [];
+    // Raycast ONLY against itemPickTargets so fridge body/door can never block mobile taps
+    const itemPickTargets = [];
     for (let i = 0; i < this._pickTargets.length; i++) {
       const obj = this._pickTargets[i];
       if (!obj) continue;
@@ -693,18 +716,25 @@ export class Fridge3DController {
       for (let p = obj; p; p = p.parent) {
         if (!p.visible) { vis = false; break; }
       }
-      if (vis) activeTargets.push(obj);
+      if (vis) itemPickTargets.push(obj);
     }
-    const hits = raycaster.intersectObjects(activeTargets, false);
-    if (hits.length > 0 && hits[0].object?.userData?.fridgePick) {
-      return hits[0].object.userData.fridgePick;
-    }
-
-    // Fallback: tapping the open fridge door itself closes the fridge
-    const doorTargets = this._apartment?.getFridgeDoorMeshes?.() || [];
-    if (doorTargets.length > 0) {
-      const doorHits = raycaster.intersectObjects(doorTargets, false);
-      if (doorHits.length > 0) return { kind: 'door' };
+    if (itemPickTargets.length === 0) return null;
+    const hits = raycaster.intersectObjects(itemPickTargets, false);
+    for (let i = 0; i < hits.length; i++) {
+      let cur = hits[i].object;
+      while (cur) {
+        if (cur.userData?.fridgePick) {
+          return cur.userData.fridgePick;
+        }
+        const key = cur.userData?.fridgeItemKey;
+        if (key) {
+          if (key === '__water__') return { kind: 'water' };
+          if (key === '__sticky__') return { kind: 'sticky' };
+          const found = this._items.find((it) => it.id === key && it.group.visible);
+          if (found) return { kind: 'item', item: found };
+        }
+        cur = cur.parent;
+      }
     }
     return null;
   }

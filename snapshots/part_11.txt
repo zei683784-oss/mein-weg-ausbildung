@@ -295,22 +295,30 @@ export class BedroomScene {
     const lampActive = this._apartment?.lampOn ?? true;
 
     if (hour >= 6 && hour < 10) {
-      this._sunLight.color.set('#fde2ad');
-      this._sunLight.intensity = 0.85;
+      this._sunLight.color.set('#ffe6bd');
+      this._sunLight.intensity = 0.95;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 1.05;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.4;
     } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#fff3dc');
-      this._sunLight.intensity = 0.98;
+      this._sunLight.color.set('#fff6e4');
+      this._sunLight.intensity = 1.05;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 1.12;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.42;
     } else if (hour >= 17 && hour < 20.5) {
-      this._sunLight.color.set('#fb9f58');
-      this._sunLight.intensity = 0.72;
+      this._sunLight.color.set('#ffbb7c');
+      this._sunLight.intensity = 0.8;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 0.98;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.4;
     } else {
-      this._sunLight.color.set('#5a8bd6');
-      this._sunLight.intensity = lampActive ? 0.22 : 0.08;
+      this._sunLight.color.set('#7fa8dc');
+      this._sunLight.intensity = lampActive ? 0.36 : 0.24;
+      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = lampActive ? 0.95 : 0.7;
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = lampActive ? 0.4 : 0.34;
     }
     if (this._lighting?.lampLight) {
       this._lighting.lampLight.intensity = lampActive
-        ? (hour >= 6 && hour < 19 ? 0.24 : 0.72)
-        : 0.08;
+        ? (hour >= 6 && hour < 19 ? 0.48 : 0.82)
+        : 0.22;
     }
   }
 
@@ -431,7 +439,7 @@ export class BedroomScene {
 
     const needs = gameState.state.player?.needs;
     const blurPx = this._active && (needs?.energy ?? 90) < 20 ? 1.8 : 0;
-    const canvasEl = document.querySelector('#app canvas');
+    const canvasEl = this._getCanvasEl();
     if (canvasEl) {
       canvasEl.style.filter = blurPx ? `blur(${blurPx}px)` : 'none';
     }
@@ -722,6 +730,10 @@ export class BedroomScene {
     }
   }
 
+  _getCanvasEl() {
+    return this._renderer?.domElement || document.getElementById('game-canvas');
+  }
+
   _setFridgeHudSuppressed(suppressed) {
     const joy = document.getElementById('joy-base');
     const dot = document.getElementById('fp-crosshair');
@@ -744,7 +756,59 @@ export class BedroomScene {
     }
     this._fridgeCloseBtn = null;
     this._fridgeActionBtn = null;
+    this._fridgeChipsEl = null;
     this._fridgeHintEl = null;
+  }
+
+  _renderFridgeItemChips(selectedItem) {
+    if (!this._fridgeChipsEl) return;
+    const items = this._fridgeCtrl?.getVisibleItems?.() || [];
+    if (items.length === 0) {
+      this._fridgeChipsEl.innerHTML = '';
+      this._fridgeChipsEl.style.display = 'none';
+      return;
+    }
+    const shortLabels = {
+      pasta_box: '🍝 باستا',
+      egg_carton: '🥚 بيض',
+      milk_carton: '🥛 حليب',
+      chicken_box: '🍗 دجاج',
+      apfelschorle: '🧃 عصير',
+      yogurt_cup: '🥄 زبادي',
+      gouda_cheese: '🧀 جبنة'
+    };
+    this._fridgeChipsEl.style.display = 'flex';
+    this._fridgeChipsEl.innerHTML = items.map((it) => {
+      const active = selectedItem && selectedItem.id === it.id;
+      const lbl = shortLabels[it.id] || it.titleAr || it.id;
+      return `<button type="button" data-fridge-chip="${it.id}" style="
+        pointer-events: auto;
+        border: 1.5px solid ${active ? '#38bdf8' : 'rgba(148,163,184,0.45)'};
+        background: ${active ? 'rgba(2,132,199,0.92)' : 'rgba(15,23,42,0.86)'};
+        color: #f8fafc;
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 0.76rem;
+        font-weight: 800;
+        cursor: pointer;
+        white-space: nowrap;
+        flex: 0 0 auto;
+        touch-action: manipulation;
+        box-shadow: ${active ? '0 0 12px rgba(56,189,248,0.55)' : '0 4px 12px rgba(0,0,0,0.3)'};
+      ">${lbl}</button>`;
+    }).join('');
+
+    this._fridgeChipsEl.querySelectorAll('[data-fridge-chip]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.fridgeChip;
+        const found = items.find((it) => it.id === key);
+        if (!found) return;
+        audioAndPhone.playTone('click');
+        this._fridgeCtrl?.selectItem?.(found);
+        this._updateFridgeUIState(getFridgeMeals(), found);
+      });
+    });
   }
 
   _mountFridgeUI(meals) {
@@ -782,13 +846,14 @@ export class BedroomScene {
       <div id="fridge-bottom-bar" style="
         position: fixed;
         left: 50%;
-        bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(86px + env(safe-area-inset-bottom, 0px));
         transform: translateX(-50%);
         display: flex;
         flex-direction: column;
         align-items: center;
         gap: 8px;
-        max-width: 92vw;
+        max-width: 96vw;
+        pointer-events: none;
       ">
         <button type="button" id="fridge-action-btn" style="
           display: none;
@@ -805,6 +870,16 @@ export class BedroomScene {
           touch-action: manipulation;
           white-space: nowrap;
         "></button>
+        <div id="fridge-item-chips" style="
+          display: none;
+          flex-wrap: nowrap;
+          gap: 6px;
+          max-width: 94vw;
+          overflow-x: auto;
+          padding: 2px 4px;
+          pointer-events: auto;
+          -webkit-overflow-scrolling: touch;
+        "></div>
         <div id="fridge-hint-pill" style="
           background: rgba(15, 23, 42, 0.84);
           border: 1px solid rgba(148, 163, 184, 0.35);
@@ -815,6 +890,7 @@ export class BedroomScene {
           font-weight: 700;
           white-space: nowrap;
           backdrop-filter: blur(6px);
+          pointer-events: none;
         "></div>
       </div>
     `;
@@ -822,6 +898,7 @@ export class BedroomScene {
     this._fridgeUI = wrap;
     this._fridgeCloseBtn = wrap.querySelector('#fridge-close-btn');
     this._fridgeActionBtn = wrap.querySelector('#fridge-action-btn');
+    this._fridgeChipsEl = wrap.querySelector('#fridge-item-chips');
     this._fridgeHintEl = wrap.querySelector('#fridge-hint-pill');
 
     this._fridgeCloseBtn.addEventListener('click', (e) => {
@@ -846,6 +923,7 @@ export class BedroomScene {
         this._fridgeActionBtn.style.display = 'none';
       }
     }
+    this._renderFridgeItemChips(selectedItem);
     if (this._fridgeHintEl) {
       if (selectedItem) {
         this._fridgeHintEl.textContent =
@@ -874,6 +952,8 @@ export class BedroomScene {
     this._velocity.set(0, 0);
     this._isDragging = false;
     this._dragPointerId = null;
+    this._fridgeTapStart = null;
+    this._lastFridgeTapAt = 0;
     this._activeInteractId = null;
     this._lastInteractLabel = '';
     eventBus.emit('interaction:available', null);
@@ -973,14 +1053,21 @@ export class BedroomScene {
 
   _handleFridgeTap(e) {
     if (this._fridgeMode !== 'opening' && this._fridgeMode !== 'inspecting') return;
-    if (e.target.closest('button, #azubi-gta-phone, #azubi-routine-box, #fridge-inspect-ui')) return;
-    const canvasEl = document.querySelector('#app canvas');
+    if (e.target?.closest?.('button, #azubi-gta-phone, #azubi-routine-box, #fridge-item-chips, #fridge-close-btn, #fridge-action-btn')) return;
+    const now = performance.now();
+    if (this._lastFridgeTapAt && now - this._lastFridgeTapAt < 220) return;
+    const canvasEl = this._getCanvasEl();
     if (!canvasEl || !this._fridgeCtrl) return;
 
     const rect = canvasEl.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    this._fridgeNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-    this._fridgeNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    const clientX = e.clientX ?? e.changedTouches?.[0]?.clientX;
+    const clientY = e.clientY ?? e.changedTouches?.[0]?.clientY;
+    if (typeof clientX !== 'number' || typeof clientY !== 'number') return;
+
+    this._lastFridgeTapAt = now;
+    this._fridgeNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this._fridgeNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     const hit = this._fridgeCtrl.pick(this._fridgeRaycaster, this._fridgeNdc, this.camera);
     if (!hit) return;
@@ -1065,9 +1152,10 @@ export class BedroomScene {
 
     this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
       this._props?.sync();
-      this._fridgeCtrl?.sync?.();
+      const meals = this._fridgeCtrl?.sync?.();
       if (this._fridgeMode !== 'closed') {
         this._setFridgeHudSuppressed(true);
+        this._updateFridgeUIState(typeof meals === 'number' ? meals : getFridgeMeals(), this._fridgeCtrl?.getSelectedItem?.() || null);
       }
     });
 
@@ -1091,7 +1179,7 @@ export class BedroomScene {
 
     this._onPointerDown = (e) => {
       if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
-        this._handleFridgeTap(e);
+        this._fridgeTapStart = { x: e.clientX, y: e.clientY };
         return;
       }
       if (this._modalOpen) return;
@@ -1114,15 +1202,30 @@ export class BedroomScene {
     };
 
     this._onPointerUp = (e) => {
+      if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
+        const st = this._fridgeTapStart;
+        this._fridgeTapStart = null;
+        if (!st || Math.hypot(e.clientX - st.x, e.clientY - st.y) < 28) {
+          this._handleFridgeTap(e);
+        }
+        return;
+      }
       if (e.pointerId !== this._dragPointerId) return;
       this._isDragging = false;
       this._dragPointerId = null;
+    };
+
+    this._onCanvasClick = (e) => {
+      if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
+        this._handleFridgeTap(e);
+      }
     };
 
     window.addEventListener('pointerdown', this._onPointerDown);
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
     window.addEventListener('pointercancel', this._onPointerUp);
+    window.addEventListener('click', this._onCanvasClick);
   }
 
   update(dt = 0.016) {
@@ -1203,7 +1306,8 @@ export class BedroomScene {
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerUp);
-    const canvasEl = document.querySelector('#app canvas');
+    window.removeEventListener('click', this._onCanvasClick);
+    const canvasEl = this._getCanvasEl();
     if (canvasEl) canvasEl.style.filter = 'none';
     this._routineBox?.remove();
     this._apartment?.dispose();
@@ -1529,13 +1633,17 @@ export class LightingRig {
   constructor(scene) {
     this.scene = scene;
 
-    // Cool window-side hemisphere light vs warm wood bounce for natural depth
-    this.hemiLight = new THREE.HemisphereLight(0xcfe4ff, 0x5a4636, 0.46);
+    // Warm window-side hemisphere light + bright floor bounce so ceilings receive upward light
+    this.hemiLight = new THREE.HemisphereLight('#fff6e8', '#c8b8a4', 1.05);
     this.hemiLight.position.set(0, 8, -3);
     this.scene.add(this.hemiLight);
 
+    // Balanced ambient fill so indoor shadows never crush to pure #000000
+    this.ambientLight = new THREE.AmbientLight('#ffffff', 0.4);
+    this.scene.add(this.ambientLight);
+
     // Main directional sunlight coming from the North window (single shadow caster)
-    this.sunLight = new THREE.DirectionalLight(0xfff1d6, 0.94);
+    this.sunLight = new THREE.DirectionalLight('#fff4e0', 1.0);
     this.sunLight.position.set(1.4, 4.2, -5.0);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = 1024;
@@ -1551,14 +1659,14 @@ export class LightingRig {
     this.scene.add(this.sunLight);
 
     // Gentle warm indoor ceiling fill (no shadow map)
-    this.lampLight = new THREE.PointLight(0xffcf96, 0.28, 9.0, 1.65);
+    this.lampLight = new THREE.PointLight('#ffdfba', 0.45, 9.5, 1.5);
     this.lampLight.position.set(0.15, 2.45, 0.35);
     this.scene.add(this.lampLight);
 
-    this._daySky = new THREE.Color(0xc8dcf0);
-    this._morningSky = new THREE.Color(0xe6d6c3);
-    this._sunsetSky = new THREE.Color(0xdc9972);
-    this._nightSky = new THREE.Color(0x0b1220);
+    this._daySky = new THREE.Color('#c8dcf0');
+    this._morningSky = new THREE.Color('#efe2cf');
+    this._sunsetSky = new THREE.Color('#e5aa84');
+    this._nightSky = new THREE.Color('#1a2438');
     this._currentSky = new THREE.Color();
     this._sunColorTmp = new THREE.Color();
   }
@@ -1576,236 +1684,39 @@ export class LightingRig {
     );
 
     if (hour >= 6 && hour < 10) {
-      this._sunColorTmp.set('#ffe2b0');
-      this.sunLight.intensity = 0.85;
-      this.hemiLight.intensity = 0.42;
+      this._sunColorTmp.set('#ffe6bd');
+      this.sunLight.intensity = 0.95;
+      this.hemiLight.intensity = 1.05;
+      this.ambientLight.intensity = 0.4;
       this._currentSky.copy(this._morningSky);
     } else if (hour >= 10 && hour < 17) {
-      this._sunColorTmp.set('#fff3dc');
-      this.sunLight.intensity = 0.98;
-      this.hemiLight.intensity = 0.48;
+      this._sunColorTmp.set('#fff6e4');
+      this.sunLight.intensity = 1.05;
+      this.hemiLight.intensity = 1.12;
+      this.ambientLight.intensity = 0.42;
       this._currentSky.copy(this._daySky);
     } else if (hour >= 17 && hour < 20.5) {
-      this._sunColorTmp.set('#ffaa66');
-      this.sunLight.intensity = 0.72;
-      this.hemiLight.intensity = 0.36;
+      this._sunColorTmp.set('#ffbb7c');
+      this.sunLight.intensity = 0.8;
+      this.hemiLight.intensity = 0.98;
+      this.ambientLight.intensity = 0.4;
       this._currentSky.copy(this._sunsetSky);
     } else {
-      this._sunColorTmp.set('#6d9ad6');
-      this.sunLight.intensity = 0.20;
-      this.hemiLight.intensity = 0.22;
+      this._sunColorTmp.set('#7fa8dc');
+      this.sunLight.intensity = 0.35;
+      this.hemiLight.intensity = 0.95;
+      this.ambientLight.intensity = 0.4;
       this._currentSky.copy(this._nightSky);
     }
     this.sunLight.color.copy(this._sunColorTmp);
 
     // Gentle warm indoor fill balances cabinets & wood floors without bleaching walls
-    this.lampLight.intensity = 0.26 + (1 - sunFactor) * 0.56;
+    this.lampLight.intensity = 0.42 + (1 - sunFactor) * 0.46;
     this.scene.background = this._currentSky;
   }
 
   dispose() {
-    this.scene.remove(this.hemiLight, this.sunLight, this.lampLight);
+    this.scene.remove(this.hemiLight, this.ambientLight, this.sunLight, this.lampLight);
   }
-}
-
-==========================================
-=== FILE: src/src/core/SceneRegistry.js ===
-==========================================
-import { eventBus } from './EventBus.js';
-
-/* ============================================================================
- * SceneRegistry.js
- * Single Source of Truth for verified 3D coordinates & global UI blocking.
- * Every add-on system reads anchors and modal/menu state from here so nothing
- * drifts, overlaps, or floats over the Main Menu.
- * ============================================================================ */
-
-export const SCENE_ANCHORS = {
-  interior: {
-    // Verified from ApartmentModule.js:
-    // Floor x[-3.45..3.45], z[-3.45..3.65] | Door at (-0.15, 3.55)
-    // Kitchen worktop x[1.74..3.31], z[2.88..3.52], top y=0.90
-    // Desk x[2.37..3.13], z[-1.98..-0.32], top y=0.76
-    mailbox:      { x: -0.97, y: 1.34, z: 2.75, ry: Math.PI / 2 },
-    stovePan:     { x: 3.12,  y: 0.915, z: 3.31, ry: 0 },
-    meinWegBoard: { x: 3.36,  y: 1.54, z: 0.35, ry: -Math.PI / 2 },
-    studioTablet: { x: 2.94,  y: 0.762, z: -0.52, ry: -Math.PI / 2 },
-
-    dhlStart:     { x: 0.22,  y: 0.01, z: 2.86, ry: -0.25 },
-    dhlTarget:    { x: 2.56,  y: 0.762, z: -1.55, ry: -Math.PI / 2 },
-    mugStart:     { x: 2.48,  y: 0.902, z: 3.04, ry: 0 },
-    mugTarget:    { x: 2.52,  y: 0.762, z: -1.05, ry: -0.4 },
-
-    // Tile floor zones for footsteps (Kitchen + Bathroom)
-    isTileFloor: (x, z) => (x >= 0.85 && z >= 0.2) || (x <= -1.05 && z >= 0.7)
-  },
-
-  street: {
-    // Verified from GermanStreetScene.js:
-    // South sidewalk z[2.02..6.40], y=0.14 | Red Radweg z=2.58
-    // Bus 42 lane z=0.62 | North curb parking z=-5.25, y=0.0
-    // Streetlamps at x=[-32,-20,-9,1,17,27,38], head at y=4.56, z=1.33
-    scooter:      { x: -11.2, y: 0.14, z: 4.95, ry: -Math.PI / 2 },
-    car:          { x: -5.5,  y: 0.0,  z: -5.25, ry: Math.PI / 2 },
-    lampXs:       [-32, -20, -9, 1, 17, 27, 38],
-    lampHeadZ:    1.33,
-    lampHeadY:    4.56
-  },
-
-  office: {
-    // Verified from WorkdayInteriorScene.js (TechNova IT):
-    // Room x[-6.5..6.5], z[-7.5..6.0] | Exit door x[-1.6..1.6], z=5.95
-    // Reception (Sabine) x[-4.08..-1.62], z[2.88..3.82]
-    // AZUBI PC x[-5.14..-2.96], z[-1.1..-0.1] | Server room x[-6.5..-1.25], z[-7.5..-3.4]
-    pcBench:      { x: 3.25,  y: 0.0,  z: 4.65, ry: Math.PI },
-    serverRack:   { x: -1.96, y: 0.0,  z: -6.70, ry: 0 },
-    crateStart:   { x: -2.85, y: 0.01, z: 4.45, ry: 0 },
-    crateTarget:  { x: 2.18,  y: 0.01, z: 4.65, ry: Math.PI }
-  },
-
-  shop: {
-    crateStart:   { x: -0.15, y: 0.01, z: -4.6, ry: 0 },
-    crateTarget:  { x: 2.95,  y: 0.01, z: -1.1, ry: 0 }
-  }
-};
-
-const BLOCKING_SELECTORS = [
-  '.pc3d-root',
-  '.sp3d-root',
-  '.kc3d-root',
-  '.mb3d-root',
-  '.vd-drive-root',
-  '.lh-backdrop',
-  '.le-backdrop',
-  '.ihk-backdrop',
-  '.wd-backdrop',
-  '.sfx-sum-bg',
-  '.spb-backdrop',
-  '.pcb-backdrop',
-  '.mw-backdrop',
-  '.mb-backdrop',
-  '.kc-backdrop',
-  '.rd-backdrop',
-  '#azubi-os-overlay',
-  '#cc-studio-root',
-  '.gs-modal.open',
-  '.wi-modal.open'
-].join(', ');
-
-export function ensureGlobalUILayers() {
-  if (document.getElementById('azubi-core-layers')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-core-layers';
-  s.textContent = `
-    /* Keep global toasts above Street (9500), Workday (9550), and EDEKA (9580) */
-    .toast {
-      z-index: 9920 !important;
-      pointer-events: none !important;
-    }
-    /* Never show floating backpack button over Main Menu / Settings / Creation */
-    body.azubi-menu-open #fps-inv-btn,
-    body.azubi-menu-open #fps-inv-panel,
-    body.azubi-menu-open .sch-dock,
-    body.azubi-menu-open .gp-prompt-bar,
-    body.azubi-menu-open .gp-carry-chip,
-    body.azubi-menu-open .ws-prompt-wrap {
-      display: none !important;
-      opacity: 0 !important;
-      visibility: hidden !important;
-      pointer-events: none !important;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-function isOwnEl(el, ownEls) {
-  if (!el || !ownEls) return false;
-  if (ownEls instanceof Set) return ownEls.has(el);
-  if (Array.isArray(ownEls)) return ownEls.includes(el);
-  return el === ownEls;
-}
-
-/**
- * Reliable unified check: returns true whenever Main Menu, Settings,
- * Character Creation, another 3D scene overlay, or any modal is covering the view.
- */
-export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = null) {
-  ensureGlobalUILayers();
-
-  const hasMenuScreen = Boolean(document.querySelector('#ui-root .screen'));
-  document.body.classList.toggle('azubi-menu-open', hasMenuScreen);
-
-  if (hasMenuScreen) return true;
-
-  if (preset === 'interior') {
-    if (!document.getElementById('hud-interact-btn')) return true;
-    if (document.querySelector('.gs-root, .st-root, .wi-root, .ed-root')) return true;
-  }
-
-  if (document.querySelector(BLOCKING_SELECTORS)) return true;
-
-  const vw = window.innerWidth || 360;
-  const vh = window.innerHeight || 640;
-  const roots = [document.body];
-  if (hostParent && hostParent !== document.body) roots.push(hostParent);
-
-  for (const r of roots) {
-    if (!r || !r.children) continue;
-    for (const child of r.children) {
-      if (!child || child.nodeType !== 1 || isOwnEl(child, ownEls)) continue;
-      if (child.dataset?.gpOwn === '1' || child.dataset?.schOwn === '1' || child.dataset?.wsOwn === '1') continue;
-      if (child.id === 'ui-root' || child.id === 'fps-inv-btn' || child.id === 'fps-inv-panel') continue;
-
-      const tag = child.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
-      if (
-        child.classList?.contains('sim-compass') ||
-        child.classList?.contains('sfx-layer') ||
-        child.classList?.contains('cf-zoom-veil') ||
-        child.classList?.contains('toast') ||
-        (child.id && child.id.startsWith('azubi-cinematic-vig-'))
-      ) {
-        continue;
-      }
-      if (child.querySelector?.('canvas')) continue;
-
-      const cs = window.getComputedStyle(child);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.08) continue;
-      if (cs.pointerEvents === 'none') continue;
-
-      const rect = child.getBoundingClientRect();
-      if (rect.width >= vw * 0.42 && rect.height >= vh * 0.42 && (child.textContent || '').trim().length >= 4) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-/**
- * Displays a toast guaranteed to be visible on whichever 3D scene is active.
- */
-let _sceneToastTimer = null;
-export function showSceneToast(msg, durationMs = 2900) {
-  ensureGlobalUILayers();
-  const text = String(msg || '');
-  if (!text) return;
-
-  const activeLocal =
-    document.querySelector('.ed-root #ed-toast') ||
-    document.querySelector('.wi-root #wi-toast') ||
-    document.querySelector('.gs-root #gs-toast') ||
-    document.querySelector('.st-root #st-toast');
-
-  if (activeLocal) {
-    activeLocal.textContent = text;
-    activeLocal.classList.add('show');
-    clearTimeout(_sceneToastTimer);
-    _sceneToastTimer = setTimeout(() => activeLocal.classList.remove('show'), durationMs);
-    return;
-  }
-
-  eventBus.emit('ui:toast', text);
 }
 

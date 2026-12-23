@@ -518,11 +518,12 @@ export class WorkdayInteriorScene {
     // Crisp 2-light architectural setup: cool fluorescent R204 classroom vs warm-balanced IT office
     const isSchool = this.destination === 'school';
     const hemi = new THREE.HemisphereLight(
-      isSchool ? '#e4f0ff' : '#eff5ff',
-      isSchool ? '#525c6b' : '#6c5f4e',
-      isSchool ? 0.74 : 0.68
+      isSchool ? '#eef5ff' : '#fff6e8',
+      isSchool ? '#c2c8d1' : '#c8b8a4',
+      isSchool ? 1.05 : 1.02
     );
-    const sun = new THREE.DirectionalLight(isSchool ? '#f3f8ff' : '#fff5e2', isSchool ? 1.08 : 1.12);
+    const amb = new THREE.AmbientLight('#ffffff', 0.4);
+    const sun = new THREE.DirectionalLight(isSchool ? '#f3f8ff' : '#fff5e2', isSchool ? 1.0 : 1.05);
     sun.position.set(-5.2, 6.8, 2.2);
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
@@ -534,7 +535,7 @@ export class WorkdayInteriorScene {
     sun.shadow.camera.bottom = -8.5;
     sun.shadow.bias = -0.0008;
     sun.shadow.normalBias = 0.02;
-    this._scene.add(hemi, sun);
+    this._scene.add(hemi, amb, sun);
 
     this._world = new THREE.Group();
     this._scene.add(this._world);
@@ -877,23 +878,8 @@ export class WorkdayInteriorScene {
     this._slideDoorR = this._put(new THREE.BoxGeometry(1.52, 2.6, 0.05), mDoorGlass, 0.76, 1.3, DOOR_Z);
 
     this._put(new THREE.BoxGeometry(2.8, 0.015, 1.15), mDark, 0, 0.008, 5.18);
-    // Subtle clean Feierabend threshold strip (visible only when all tasks are done)
-    this._exitMatHighlightMat = this._basicMat({
-      color: '#4ade80',
-      transparent: true,
-      opacity: 0,
-      depthWrite: false
-    });
-    this._exitMatHighlight = this._put(
-      new THREE.PlaneGeometry(2.6, 0.14),
-      this._exitMatHighlightMat,
-      0,
-      0.017,
-      5.68,
-      0,
-      -Math.PI / 2
-    );
-    this._exitMatHighlight.visible = false;
+    this._exitMatHighlightMat = null;
+    this._exitMatHighlight = null;
 
     // Grounded German illuminated overhead AUSGANG exit sign box above the glass door
     const exitTex = this._canvasTex(512, 160, (g, w, h) => {
@@ -1416,29 +1402,10 @@ export class WorkdayInteriorScene {
   }
 
   _buildGuidanceBeacon() {
-    this._beaconGroup = new THREE.Group();
-    this._beaconRingMat = this._basicMat({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.88,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    this._beaconBeamMat = this._basicMat({
-      color: '#38bdf8',
-      transparent: true,
-      opacity: 0.12,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.4, 0.52, 28), this._beaconRingMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.025;
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.43, 0.43, 1.05, 20, 1, true), this._beaconBeamMat);
-    beam.position.y = 0.55;
-    this._beaconGroup.add(ring, beam);
-    this._world.add(this._beaconGroup);
+    // Arcade floor ring and glowing blue cylinder intentionally removed for realistic R204/office look
+    this._beaconGroup = null;
+    this._beaconRingMat = null;
+    this._beaconBeamMat = null;
   }
 
   _handleStationVisualUpdate(stationId, state) {

@@ -635,7 +635,7 @@ export class EdekaShopScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 0.98;
+    this._renderer.toneMappingExposure = 1.05;
     this._renderer.shadowMap.enabled = false;
     wrap.appendChild(this._renderer.domElement);
 
@@ -652,9 +652,9 @@ export class EdekaShopScene {
     }
     this._heldItem = new HeldItemRig(this._camera);
 
-    const amb = new THREE.AmbientLight('#f1f5f9', 0.48);
-    const hemi = new THREE.HemisphereLight('#ffffff', '#64748b', 0.56);
-    const keyLight = new THREE.DirectionalLight('#fffaf0', 0.92);
+    const amb = new THREE.AmbientLight('#ffffff', 0.48);
+    const hemi = new THREE.HemisphereLight('#fff6e8', '#c8b8a4', 1.08);
+    const keyLight = new THREE.DirectionalLight('#fffaf0', 1.02);
     keyLight.position.set(2.8, 6.8, 2.4);
     this._scene.add(amb, hemi, keyLight);
 
@@ -717,7 +717,7 @@ export class EdekaShopScene {
     const mFloor = this._mat({ map: tileFloorTex, roughness: 0.42, metalness: 0.06 });
     const mCeil = this._mat({ map: ceilTex, color: '#eef2f6', emissive: '#cbd5e1', emissiveIntensity: 0.14, roughness: 0.92 });
     const mWall = this._mat({ color: '#dddad2', roughness: 0.88 });
-    const mKick = this._mat({ color: '#273240', roughness: 0.65 });
+    const mKick = this._mat({ color: '#475569', roughness: 0.65 });
     const mEdekaBlue = this._mat({ color: '#1d4ed8', roughness: 0.52 });
     const mEdekaYel = this._mat({ color: '#eab308', roughness: 0.48 });
     const mAlu = this._mat({ color: '#94a3b8', roughness: 0.28, metalness: 0.72 });
@@ -787,7 +787,7 @@ export class EdekaShopScene {
     }, 2, 1);
 
     const mWood = this._mat({ map: woodTex, roughness: 0.68 });
-    const mDark = this._mat({ color: '#1e293b', roughness: 0.52 });
+    const mDark = this._mat({ color: '#475569', roughness: 0.56 });
     const mProduce = this._mat({ color: '#ffffff', roughness: 0.44 });
     const mBox = this._mat({ color: '#ffffff', roughness: 0.5 });
     const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
@@ -852,7 +852,7 @@ export class EdekaShopScene {
   }
 
   _buildDrinksAisle() {
-    const mAnth = this._mat({ color: '#273240', roughness: 0.45, metalness: 0.42 });
+    const mAnth = this._mat({ color: '#4b5563', roughness: 0.52, metalness: 0.16 });
     const mRail = this._mat({ color: '#eab308', roughness: 0.45 });
     const mBottle = this._mat({ color: '#ffffff', roughness: 0.24, metalness: 0.12 });
     const mCap = this._mat({ color: '#f8fafc', roughness: 0.4 });
@@ -951,7 +951,7 @@ export class EdekaShopScene {
   }
 
   _buildChilledWall() {
-    const mFrame = this._mat({ color: '#1e293b', roughness: 0.42, metalness: 0.45 });
+    const mFrame = this._mat({ color: '#475569', roughness: 0.48, metalness: 0.16 });
     const mBack = this._mat({ color: '#dbeafe', emissive: '#93c5fd', emissiveIntensity: 0.28, roughness: 0.5 });
     const mShelf = this._mat({ color: '#cbd5e1', roughness: 0.35, metalness: 0.5 });
     const mGlass = this._mat({ color: '#bae6fd', transparent: true, opacity: 0.2, roughness: 0.06, metalness: 0.25 });
@@ -991,7 +991,7 @@ export class EdekaShopScene {
   }
 
   _buildBackshopCounter() {
-    const mSlate = this._mat({ color: '#273240', roughness: 0.52 });
+    const mSlate = this._mat({ color: '#4b5563', roughness: 0.56 });
     const mWarm = this._mat({ color: '#9a5b2c', roughness: 0.65 });
     const mWood = this._mat({ color: '#c28546', roughness: 0.6 });
     const mGlass = this._mat({ color: '#fef9c3', transparent: true, opacity: 0.26, roughness: 0.08, metalness: 0.2 });
@@ -1047,7 +1047,7 @@ export class EdekaShopScene {
 
   _buildInStorePfandautomat() {
     const mGreen = this._mat({ color: '#15803d', roughness: 0.42 });
-    const mDark = this._mat({ color: '#0b1220', roughness: 0.55 });
+    const mDark = this._mat({ color: '#334155', roughness: 0.55 });
     const mSteel = this._mat({ color: '#94a3b8', roughness: 0.3, metalness: 0.72 });
     const mScreen = this._mat({ color: '#064e3b', emissive: '#10b981', emissiveIntensity: 0.55 });
     this._pfandRingMat = this._mat({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.35 }, false);
@@ -1117,7 +1117,8 @@ export class EdekaShopScene {
 
   _buildKasseCheckout() {
     const mBlue = this._mat({ color: '#1e3a8a', roughness: 0.46 });
-    const mDark = this._mat({ color: '#111827', roughness: 0.58 });
+    const mDark = this._mat({ color: '#3f4752', roughness: 0.58, metalness: 0.08 });
+    const mBelt = this._mat({ color: '#4b5563', roughness: 0.72, metalness: 0.05 });
     const mSteel = this._mat({ color: '#cbd5e1', roughness: 0.22, metalness: 0.78 });
     const mLaser = this._mat({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.6 });
     const mCable = this._mat({ color: '#475569', roughness: 0.35, metalness: 0.7 });
@@ -1127,7 +1128,7 @@ export class EdekaShopScene {
 
     this._put(new RoundedBoxGeometry(1.15, 0.88, 2.75, 2, 0.03), mBlue, 0, 0.44, 0, 0, 0, g);
     this._put(new THREE.BoxGeometry(1.18, 0.12, 2.78), mDark, 0, 0.06, 0, 0, 0, g);
-    this._put(new THREE.BoxGeometry(0.62, 0.04, 1.85), mDark, -0.18, 0.9, -0.35, 0, 0, g);
+    this._put(new THREE.BoxGeometry(0.62, 0.04, 1.85), mBelt, -0.18, 0.9, -0.35, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.32, 0.02, 0.26), mSteel, -0.18, 0.91, 0.72, 0, 0, g);
     this._put(new THREE.BoxGeometry(0.24, 0.015, 0.025), mLaser, -0.18, 0.925, 0.72, 0, 0, g);
 
