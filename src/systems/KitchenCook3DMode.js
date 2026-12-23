@@ -175,14 +175,17 @@ function injectCook3DStyles() {
 }
 
 class KitchenCook3DSession {
-  constructor({ onClose = () => {} } = {}) {
+  constructor({ onClose = () => {}, recipeIdx = null } = {}) {
     this.onClose = onClose;
     this._active = true;
     this._geos = [];
     this._mats = [];
     this._texs = [];
 
-    this._recipeIdx = 0;
+    this._recipeIdx =
+      typeof recipeIdx === 'number' && recipeIdx >= 0 && recipeIdx < RECIPES.length
+        ? recipeIdx
+        : 0;
     this._state = 'ready'; // 'ready' | 'cooking' | 'served' | 'burnt'
     this._progress = 0; // 0..100
     this._flipAnim = 0;

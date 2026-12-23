@@ -3,7 +3,7 @@ import { eventBus } from '../core/EventBus.js';
 import { settingsSystem } from './SettingsSystem.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
-import { getFridgeMeals, getPfandCount } from './LifeEconomyModule.js';
+import { getFridgeMeals, getPfandCount, addPfandBottles } from './LifeEconomyModule.js';
 import {
   IHK_REQ_MONTH,
   IHK_REQ_XP,
@@ -320,6 +320,16 @@ class AudioAndPhoneSystem {
         this._noise(ctx, { dur: 0.12, type: 'lowpass', freq: 500, q: 0.8, gain: 0.6 * v, attack: 0.003 });
         this._noise(ctx, { when: 0.1, dur: 0.05, type: 'highpass', freq: 3000, q: 1, gain: 0.15 * v, attack: 0.002 });
         break;
+      case 'fridgeOpen':
+        // Soft rubber gasket suction release + gentle air sigh
+        this._noise(ctx, { dur: 0.11, type: 'bandpass', freq: 620, freqEnd: 1180, q: 1.4, gain: 0.34 * v, attack: 0.008 });
+        this._tone(ctx, { when: 0.015, dur: 0.09, freq: 165, freqEnd: 240, type: 'sine', gain: 0.09 * v });
+        break;
+      case 'fridgeClose':
+        // Soft muffled pneumatic thud as the rubber seal compresses
+        this._tone(ctx, { when: 0, dur: 0.14, freq: 135, freqEnd: 52, type: 'sine', gain: 0.24 * v });
+        this._noise(ctx, { dur: 0.09, type: 'lowpass', freq: 420, q: 0.9, gain: 0.42 * v, attack: 0.004 });
+        break;
       case 'door':
         this._noise(ctx, { dur: 0.18, type: 'lowpass', freq: 700, q: 0.8, gain: 0.7 * v, attack: 0.004 });
         this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
@@ -360,8 +370,8 @@ class AudioAndPhoneSystem {
       eventBus.on('laptop:open', () => this.playTone('typing')),
       eventBus.on('interaction:trigger', (t) => {
         if (!t) return;
-        const map = { shower: 'shower', sink: 'shower', toilet: 'flush', fridge: 'fridge', door: 'door' };
-        if (t.id === 'laptop') return;
+        if (t.id === 'laptop' || t.id === 'fridge') return;
+        const map = { shower: 'shower', sink: 'shower', toilet: 'flush', door: 'door' };
         this.playTone(map[t.id] || 'click');
       }),
       eventBus.on('settings:changed', () => this.syncVolumes()),
@@ -632,7 +642,27 @@ class AudioAndPhoneSystem {
         <div style="display:flex; flex-direction:column; gap:4px;">${txHtml}</div>
       `;
     } else if (this._activeTab === 'shop') {
-      bodyHtml = UPGRADES_CATALOG.map((u) => {
+      const needs = gameState.state.player?.needs || {};
+      const isFull = (needs.hunger ?? 80) > 88;
+      const canOrder = money >= 12 && !isFull;
+      const lieferandoHtml = `
+        <div style="background:rgba(234,88,12,0.14); border:1px solid rgba(251,146,60,0.48); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div>
+            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 Lieferando — توصيل طعام</div>
+            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">وجبة ساخنة فورية (+42 شبع · +12 طاقة · +1 Pfand)</div>
+          </div>
+          <button data-act="lieferando" ${canOrder ? '' : 'disabled'} style="
+            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+            cursor:${canOrder ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
+            background:${canOrder ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
+            color:#fff;
+          ">
+            ${isFull ? 'شبعان' : '12 €'}
+          </button>
+        </div>
+        <div style="font-size:0.66rem; font-weight:800; color:#94a3b8; margin:2px 0 5px;">🛒 متجر التطويرات</div>
+      `;
+      bodyHtml = lieferandoHtml + UPGRADES_CATALOG.map((u) => {
         const owned = ausbildungSystem.hasUpgrade(u.id);
         const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
         const canAfford = money >= u.price;
@@ -662,7 +692,7 @@ class AudioAndPhoneSystem {
               <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
               <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
             </div>
-            <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.38;">${m.text}</div>
+            <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.42; white-space:pre-line;">${m.text}</div>
             ${
               m.answered
                 ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
@@ -774,6 +804,37 @@ class AudioAndPhoneSystem {
       const res = ausbildungSystem.doFreelanceGig();
       this.playTone(res.ok ? 'cash' : 'click');
       eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="lieferando"]')?.addEventListener('click', () => {
+      const p = gameState.state.player;
+      const needs = p?.needs || {};
+      if ((needs.hunger ?? 80) > 88) {
+        eventBus.emit('ui:toast', '😌 لست جائعاً الآن');
+        return;
+      }
+      if ((p.money || 0) < 12) {
+        this.playTone('click');
+        eventBus.emit('ui:toast', '💸 لا يوجد رصيد كافٍ للطلب (12 €)');
+        return;
+      }
+      p.money = Math.round(((p.money || 0) - 12) * 100) / 100;
+      ausbildungSystem.addTransaction('🛵 طلب طعام Lieferando', -12);
+      addPfandBottles(1);
+      if (p.needs) {
+        p.needs.hunger = Math.min(100, (p.needs.hunger ?? 70) + 42);
+        p.needs.energy = Math.min(100, (p.needs.energy ?? 80) + 12);
+        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 10);
+      }
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      if (meta.dailyTasks) {
+        if (timeSystem.getNormalizedDayTime() * 24 < 12) meta.dailyTasks.breakfast = true;
+        else meta.dailyTasks.dinner = true;
+      }
+      this.playTone('cash');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '🛵 وصل طلب Lieferando (-12 € · +42 شبع · +1 قنينة Pfand)');
       this._renderPhone();
     });
 

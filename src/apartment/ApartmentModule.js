@@ -49,6 +49,13 @@ export class ApartmentModule {
     this._windowTargetAngle = 0;
     this._windowAngle = 0;
 
+    this._fridgeDoorAngle = 0;
+    this._fridgeDoorTarget = 0;
+    this._fridgeDoorMeshes = [];
+    this._fridgeLight = null;
+    this._fridgeLedMat = null;
+    this._fridgeLinerMat = null;
+
     this._mats = {};
     this._buildMaterials();
     this._buildLayout();
@@ -766,16 +773,7 @@ export class ApartmentModule {
     this._tilePanel(1.55, 0.6, cx, 1.2, 3.576, PI);
     this._addObstacle(1.7, 3.35, 2.85, 3.58);
 
-    this._put(rbox(0.62, 1.84, 0.64, 0.02), M.appliance, 3.03, 0.94, 1.6);
-    this._put(box(0.01, 1.7, 0.56), M.fridgeInside, 2.715, 0.95, 1.6);
-    [0.5, 0.85, 1.2, 1.55].forEach((y) => this._put(box(0.02, 0.012, 0.56), M.chrome, 2.71, y, 1.6));
-    this._fridgeDoor = this._group(2.68, 0, 1.28, 0, true);
-    this._put(rbox(0.035, 0.8, 0.64, 0.008), M.appliance, 0, 0.44, 0.32, this._fridgeDoor);
-    this._put(rbox(0.035, 0.99, 0.64, 0.008), M.appliance, 0, 1.365, 0.32, this._fridgeDoor);
-    this._put(box(0.025, 0.3, 0.025), M.chrome, -0.03, 1.1, 0.58, this._fridgeDoor);
-    this._put(box(0.025, 0.3, 0.025), M.chrome, -0.03, 0.62, 0.58, this._fridgeDoor);
-    this._put(cyl(0.07, 0.055, 0.1, 12), M.terracotta, 3.03, 1.91, 1.6);
-    this._put(sph(0.1, 10, 8), M.plant, 3.03, 2.04, 1.6);
+    this._buildFridge();
     this._addObstacle(2.65, 3.4, 1.25, 1.95);
 
     this._put(rbox(0.9, 0.04, 0.7), M.oak, 1.6, 0.74, 1.45);
@@ -1077,10 +1075,137 @@ export class ApartmentModule {
     return this.lampOn;
   }
 
-  toggleFridge() {
-    this.fridgeOpen = !this.fridgeOpen;
-    if (this._fridgeDoor) this._fridgeDoor.rotation.y = this.fridgeOpen ? -1.1 : 0;
+  _buildFridge() {
+    const M = this._mats;
+    // Dedicated fridge interior materials stored on this._mats so dispose() cleans them automatically
+    M.fridgeLiner = new THREE.MeshStandardMaterial({
+      color: '#edf5fc',
+      emissive: '#dbeafe',
+      emissiveIntensity: 0,
+      roughness: 0.72
+    });
+    M.fridgeGlass = new THREE.MeshStandardMaterial({
+      color: '#d7eeff',
+      transparent: true,
+      opacity: 0.34,
+      roughness: 0.08,
+      metalness: 0.12,
+      depthWrite: false
+    });
+    M.fridgeGasket = new THREE.MeshStandardMaterial({ color: '#b9c3cf', roughness: 0.85 });
+    M.fridgeDrawer = new THREE.MeshStandardMaterial({
+      color: '#cfe8f7',
+      transparent: true,
+      opacity: 0.52,
+      roughness: 0.18,
+      depthWrite: false
+    });
+    M.fridgeLed = new THREE.MeshStandardMaterial({
+      color: '#f8fafc',
+      emissive: '#e0f2fe',
+      emissiveIntensity: 0,
+      roughness: 0.25
+    });
+    this._fridgeLinerMat = M.fridgeLiner;
+    this._fridgeLedMat = M.fridgeLed;
+
+    // Mark dynamic so _mergeStatics() keeps cavity/light/door intact
+    const cab = this._group(0, 0, 0, 0, true);
+    cab.name = 'kitchen-fridge-cabinet';
+
+    // Lower freezer section (remains solid/closed so it never clips the 0.76m dining table)
+    this._put(rbox(0.62, 0.84, 0.64, 0.016), M.appliance, 3.03, 0.43, 1.6, cab);
+    this._put(rbox(0.036, 0.80, 0.64, 0.008), M.appliance, 2.702, 0.44, 1.6, cab);
+    this._put(box(0.025, 0.28, 0.025), M.chrome, 2.67, 0.62, 1.86, cab);
+
+    // Upper main fridge cavity: exterior shell around hollow space (x ∈ [2.72, 3.34], y ∈ [0.85, 1.86], z ∈ [1.28, 1.92])
+    this._put(box(0.04, 1.01, 0.64), M.appliance, 3.32, 1.355, 1.6, cab);     // exterior back
+    this._put(box(0.62, 1.01, 0.036), M.appliance, 3.03, 1.355, 1.298, cab);  // exterior -Z side
+    this._put(box(0.62, 1.01, 0.036), M.appliance, 3.03, 1.355, 1.902, cab);  // exterior +Z side
+    this._put(box(0.62, 0.04, 0.64), M.appliance, 3.03, 1.84, 1.6, cab);      // exterior top
+    this._put(box(0.62, 0.036, 0.64), M.appliance, 3.03, 0.868, 1.6, cab);    // divider floor
+
+    // Cool-white matte insulated interior liner (5 inside walls)
+    this._put(box(0.012, 0.94, 0.568), M.fridgeLiner, 3.296, 1.355, 1.6, cab, null, false, true);
+    this._put(box(0.576, 0.94, 0.012), M.fridgeLiner, 3.01, 1.355, 1.32, cab, null, false, true);
+    this._put(box(0.576, 0.94, 0.012), M.fridgeLiner, 3.01, 1.355, 1.88, cab, null, false, true);
+    this._put(box(0.576, 0.012, 0.568), M.fridgeLiner, 3.01, 1.816, 1.6, cab, null, false, true);
+    this._put(box(0.576, 0.012, 0.568), M.fridgeLiner, 3.01, 0.892, 1.6, cab, null, false, true);
+
+    // Interior ceiling LED strip + single lightweight non-shadow PointLight
+    this._put(box(0.24, 0.014, 0.34), M.fridgeLed, 2.95, 1.806, 1.6, cab, null, false, false);
+    this._fridgeLight = new THREE.PointLight('#dff1ff', 0, 1.75, 2);
+    this._fridgeLight.position.set(2.96, 1.70, 1.60);
+    this._fridgeLight.castShadow = false;
+    cab.add(this._fridgeLight);
+
+    // Bottom crisper drawer (y ∈ [0.898, 1.032], front pull lip clear of door racks)
+    this._put(box(0.42, 0.125, 0.52), M.fridgeDrawer, 3.05, 0.962, 1.6, cab, null, false, false);
+    this._put(box(0.016, 0.128, 0.53), M.fridgeDrawer, 2.838, 0.964, 1.6, cab, null, false, false);
+    this._put(box(0.018, 0.018, 0.22), M.chrome, 2.825, 1.015, 1.6, cab, null, false, false);
+
+    // 3 subtle semi-transparent glass shelves with crisp front trim (front X ends at 2.83 -> clear of door racks!)
+    [1.04, 1.30, 1.55].forEach((sy) => {
+      this._put(box(0.45, 0.01, 0.54), M.fridgeGlass, 3.06, sy, 1.6, cab, null, false, false);
+      this._put(box(0.016, 0.018, 0.542), M.fridgeLiner, 2.836, sy, 1.6, cab, null, false, false);
+    });
+
+    // Potted plant on top of fridge
+    this._put(cyl(0.07, 0.055, 0.1, 12), M.terracotta, 3.03, 1.91, 1.6);
+    this._put(sph(0.1, 10, 8), M.plant, 3.03, 2.04, 1.6);
+
+    // Upper hinged main door pivoted at outer -Z edge (2.70, 0, 1.28) -> swings smoothly to ~-100° (-1.745 rad)
+    this._fridgeDoor = this._group(2.70, 0, 1.28, 0, true);
+    this._fridgeDoor.name = 'kitchen-fridge-door-hinge';
+    this._fridgeDoorMeshes = [];
+
+    const addDoorPart = (geo, mat, x, y, z, cast = false) => {
+      const m = this._put(geo, mat, x, y, z, this._fridgeDoor, null, cast, true);
+      m.userData.fridgeDoor = true;
+      this._fridgeDoorMeshes.push(m);
+      return m;
+    };
+
+    // Main outer slab + inner cool-white liner + rubber gasket seal + chrome pull handle
+    addDoorPart(rbox(0.036, 0.99, 0.64, 0.008), M.appliance, 0.002, 1.365, 0.32, true);
+    addDoorPart(box(0.008, 0.93, 0.58), M.fridgeLiner, 0.022, 1.365, 0.32);
+    // Gasket frame
+    addDoorPart(box(0.012, 0.94, 0.02), M.fridgeGasket, 0.024, 1.365, 0.025);
+    addDoorPart(box(0.012, 0.94, 0.02), M.fridgeGasket, 0.024, 1.365, 0.615);
+    addDoorPart(box(0.012, 0.02, 0.60), M.fridgeGasket, 0.024, 1.83, 0.32);
+    addDoorPart(box(0.012, 0.02, 0.60), M.fridgeGasket, 0.024, 0.90, 0.32);
+    // Exterior chrome handle on +Z side of door
+    addDoorPart(box(0.026, 0.32, 0.026), M.chrome, -0.032, 1.24, 0.57, true);
+
+    // 3 molded interior door racks (protrude to local x = 0.105 -> world x = 2.805 when closed, clear of shelves at x = 2.83!)
+    [1.02, 1.31, 1.54].forEach((ry) => {
+      addDoorPart(box(0.08, 0.014, 0.50), M.fridgeLiner, 0.062, ry, 0.32);
+      addDoorPart(box(0.01, 0.055, 0.50), M.fridgeGlass, 0.10, ry + 0.03, 0.32);
+      addDoorPart(box(0.08, 0.05, 0.012), M.fridgeGlass, 0.062, ry + 0.028, 0.072);
+      addDoorPart(box(0.08, 0.05, 0.012), M.fridgeGlass, 0.062, ry + 0.028, 0.568);
+    });
+  }
+
+  getFridgeDoorMeshes() {
+    return this._fridgeDoorMeshes || [];
+  }
+
+  setFridgeOpen(open = true, instant = false) {
+    this.fridgeOpen = Boolean(open);
+    this._fridgeDoorTarget = this.fridgeOpen ? -1.745 : 0; // ~100° outward away from espresso/counter
+    if (instant) {
+      this._fridgeDoorAngle = this._fridgeDoorTarget;
+      if (this._fridgeDoor) this._fridgeDoor.rotation.y = this._fridgeDoorAngle;
+      const openFrac = this.fridgeOpen ? 1 : 0;
+      if (this._fridgeLight) this._fridgeLight.intensity = openFrac * 1.05;
+      if (this._fridgeLedMat) this._fridgeLedMat.emissiveIntensity = openFrac * 1.65;
+      if (this._fridgeLinerMat) this._fridgeLinerMat.emissiveIntensity = openFrac * 0.14;
+    }
     return this.fridgeOpen;
+  }
+
+  toggleFridge() {
+    return this.setFridgeOpen(!this.fridgeOpen);
   }
 
   setFrontDoorOpen(open = true, instant = false) {
@@ -1102,6 +1227,15 @@ export class ApartmentModule {
   }
 
   update(dt = 0.016) {
+    if (this._fridgeDoor) {
+      const fk = Math.min(1, dt * 6.8);
+      this._fridgeDoorAngle += (this._fridgeDoorTarget - this._fridgeDoorAngle) * fk;
+      this._fridgeDoor.rotation.y = this._fridgeDoorAngle;
+      const openFrac = Math.min(1, Math.abs(this._fridgeDoorAngle) / 0.9);
+      if (this._fridgeLight) this._fridgeLight.intensity = openFrac * 1.05;
+      if (this._fridgeLedMat) this._fridgeLedMat.emissiveIntensity = openFrac * 1.65;
+      if (this._fridgeLinerMat) this._fridgeLinerMat.emissiveIntensity = openFrac * 0.14;
+    }
     if (this._frontDoorPivot) {
       const k = Math.min(1, dt * 6.5);
       this._frontDoorAngle += (this._frontDoorTarget - this._frontDoorAngle) * k;

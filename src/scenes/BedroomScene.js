@@ -9,9 +9,11 @@ import { audioAndPhone } from '../systems/AudioAndPhone.js';
 import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.js';
 import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { openFridgeModal, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
+import { addFridgeMeals, addPfandBottles, getFridgeMeals, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
 import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
 import { HeldItemRig, ApartmentPropsManager } from '../systems/HeldItemAndPropsModule.js';
+import { Fridge3DController } from '../apartment/Fridge3DController.js';
+import { openKitchenCook3D, closeKitchenCook3D } from '../systems/KitchenCook3DMode.js';
 import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
 import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
 
@@ -69,6 +71,25 @@ export class BedroomScene {
     this._sleeping = false;
     this._heldClearTimer = null;
 
+    this._fridgeMode = 'closed'; // 'closed' | 'opening' | 'inspecting' | 'closing'
+    this._fridgeAnimElapsed = 0;
+    this._savedCamPos = new THREE.Vector3();
+    this._savedCamQuat = new THREE.Quaternion();
+    this._fridgeCamPos = new THREE.Vector3(1.98, 1.37, 1.66);
+    const _lookM = new THREE.Matrix4().lookAt(
+      this._fridgeCamPos,
+      new THREE.Vector3(3.02, 1.31, 1.54),
+      new THREE.Vector3(0, 1, 0)
+    );
+    this._fridgeCamQuat = new THREE.Quaternion().setFromRotationMatrix(_lookM);
+    this._fridgeRaycaster = new THREE.Raycaster();
+    this._fridgeNdc = new THREE.Vector2();
+    this._fridgeUI = null;
+    this._fridgeCloseBtn = null;
+    this._fridgeActionBtn = null;
+    this._fridgeHintEl = null;
+    this._fridgeTime = 0;
+
     this._active = false;
     this._extrasMounted = false;
     this._routineBox = null;
@@ -90,6 +111,7 @@ export class BedroomScene {
     this._apartment = new ApartmentModule(this.scene, this._textures);
     this._props = new ApartmentPropsManager(this.scene, this._apartment);
     this._visualUpgrade = applyVisualUpgrade(this.scene, null, { preset: 'interior' });
+    this._fridgeCtrl = new Fridge3DController(this._apartment);
     this._hands = new FPSHandsModule(this.camera, this.scene);
     this._heldItem = new HeldItemRig(this.camera);
 
@@ -634,34 +656,7 @@ export class BedroomScene {
     }
 
     if (targetId === 'fridge') {
-      if (!this._apartment.fridgeOpen) this._apartment.toggleFridge();
-      this._props?.sync();
-      this._modalOpen = true;
-      this._setCrosshairVisible(false);
-      this._moveInput.x = 0;
-      this._moveInput.y = 0;
-
-      openFridgeModal({
-        onMealEaten: () => {
-          this._props?.sync();
-          if (timeSystem.getNormalizedDayTime() * 24 < 12) {
-            this._dailyTasks.breakfast = true;
-          } else {
-            this._dailyTasks.dinner = true;
-          }
-          this._renderRoutineWidget();
-        },
-        onEspressoBrewed: () => {
-          this._holdTempCoffee();
-        },
-        onClose: () => {
-          if (this._apartment?.fridgeOpen) this._apartment.toggleFridge();
-          this._modalOpen = false;
-          this._setCrosshairVisible(true);
-          this._renderRoutineWidget();
-          eventBus.emit('hud:refresh');
-        }
-      });
+      this._openFridgeInspection();
       return;
     }
 
@@ -722,6 +717,323 @@ export class BedroomScene {
     }
   }
 
+  _setFridgeHudSuppressed(suppressed) {
+    const joy = document.getElementById('joy-base');
+    const dot = document.getElementById('fp-crosshair');
+    const btn = document.getElementById('hud-interact-btn');
+    if (joy) {
+      joy.style.display = suppressed ? 'none' : 'flex';
+      joy.style.pointerEvents = suppressed ? 'none' : 'auto';
+    }
+    if (dot) dot.style.display = suppressed ? 'none' : 'block';
+    if (btn && suppressed) {
+      btn.style.opacity = '0';
+      btn.style.pointerEvents = 'none';
+    }
+  }
+
+  _removeFridgeUI() {
+    if (this._fridgeUI) {
+      this._fridgeUI.remove();
+      this._fridgeUI = null;
+    }
+    this._fridgeCloseBtn = null;
+    this._fridgeActionBtn = null;
+    this._fridgeHintEl = null;
+  }
+
+  _mountFridgeUI(meals) {
+    this._removeFridgeUI();
+    const wrap = document.createElement('div');
+    wrap.id = 'fridge-inspect-ui';
+    wrap.dir = 'rtl';
+    wrap.style.cssText = `
+      position: fixed;
+      inset: 0;
+      z-index: 62;
+      pointer-events: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    `;
+    wrap.innerHTML = `
+      <button type="button" id="fridge-close-btn" style="
+        position: fixed;
+        top: calc(76px + env(safe-area-inset-top, 0px));
+        left: 50%;
+        transform: translateX(-50%);
+        pointer-events: auto;
+        border: 1.5px solid rgba(148, 163, 184, 0.55);
+        background: rgba(15, 23, 42, 0.9);
+        color: #f8fafc;
+        border-radius: 999px;
+        padding: 8px 18px;
+        font-size: 0.82rem;
+        font-weight: 800;
+        cursor: pointer;
+        backdrop-filter: blur(8px);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        touch-action: manipulation;
+      ">✕ إغلاق الثلاجة</button>
+
+      <div id="fridge-bottom-bar" style="
+        position: fixed;
+        left: 50%;
+        bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+        transform: translateX(-50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        max-width: 92vw;
+      ">
+        <button type="button" id="fridge-action-btn" style="
+          display: none;
+          pointer-events: auto;
+          border: 1.5px solid rgba(74, 222, 128, 0.72);
+          background: linear-gradient(135deg, #22c55e, #15803d);
+          color: #022c22;
+          border-radius: 999px;
+          padding: 10px 20px;
+          font-size: 0.86rem;
+          font-weight: 900;
+          cursor: pointer;
+          box-shadow: 0 10px 28px rgba(22, 163, 74, 0.42);
+          touch-action: manipulation;
+          white-space: nowrap;
+        "></button>
+        <div id="fridge-hint-pill" style="
+          background: rgba(15, 23, 42, 0.84);
+          border: 1px solid rgba(148, 163, 184, 0.35);
+          color: #e2e8f0;
+          border-radius: 999px;
+          padding: 6px 14px;
+          font-size: 0.76rem;
+          font-weight: 700;
+          white-space: nowrap;
+          backdrop-filter: blur(6px);
+        "></div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+    this._fridgeUI = wrap;
+    this._fridgeCloseBtn = wrap.querySelector('#fridge-close-btn');
+    this._fridgeActionBtn = wrap.querySelector('#fridge-action-btn');
+    this._fridgeHintEl = wrap.querySelector('#fridge-hint-pill');
+
+    this._fridgeCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._closeFridgeInspection();
+    });
+    this._fridgeActionBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sel = this._fridgeCtrl?.getSelectedItem?.();
+      if (sel) this._confirmFridgeItem(sel);
+    });
+
+    this._updateFridgeUIState(meals, null);
+  }
+
+  _updateFridgeUIState(meals, selectedItem) {
+    if (this._fridgeActionBtn) {
+      if (selectedItem) {
+        this._fridgeActionBtn.textContent = selectedItem.actionLabel;
+        this._fridgeActionBtn.style.display = 'inline-flex';
+      } else {
+        this._fridgeActionBtn.style.display = 'none';
+      }
+    }
+    if (this._fridgeHintEl) {
+      if (selectedItem) {
+        this._fridgeHintEl.textContent =
+          selectedItem.kind === 'meal'
+            ? `${selectedItem.titleAr} · يستهلك وجبة واحدة على الموقد`
+            : `${selectedItem.titleAr} · وجبة سريعة من الثلاجة`;
+      } else if (meals > 0) {
+        this._fridgeHintEl.textContent = `🧊 اضغط على أي وجبة بالثلاجة (${meals} متوفرة)`;
+      } else {
+        this._fridgeHintEl.textContent = '🛒 الثلاجة فاضية — اشترِ أغراض من EDEKA أو اطلب بالهاتف';
+      }
+    }
+  }
+
+  _openFridgeInspection() {
+    if (this._fridgeMode !== 'closed' || this._sleeping || this._doorTransition) return;
+    const meals = this._fridgeCtrl ? this._fridgeCtrl.sync() : getFridgeMeals();
+
+    this._savedCamPos.copy(this.camera.position);
+    this._savedCamQuat.copy(this.camera.quaternion);
+    this._fridgeMode = 'opening';
+    this._fridgeAnimElapsed = 0;
+    this._modalOpen = true;
+    this._moveInput.x = 0;
+    this._moveInput.y = 0;
+    this._velocity.set(0, 0);
+    this._isDragging = false;
+    this._dragPointerId = null;
+    this._activeInteractId = null;
+    this._lastInteractLabel = '';
+    eventBus.emit('interaction:available', null);
+
+    this._setCrosshairVisible(false);
+    this._setFridgeHudSuppressed(true);
+    this._apartment?.setFridgeOpen?.(true);
+    audioAndPhone.playTone('fridgeOpen');
+    this._mountFridgeUI(meals);
+  }
+
+  _closeFridgeInspection(instant = false) {
+    if (this._fridgeMode === 'closed') return;
+    this._fridgeCtrl?.clearSelection?.();
+    this._removeFridgeUI();
+    this._apartment?.setFridgeOpen?.(false, instant);
+    if (!instant) audioAndPhone.playTone('fridgeClose');
+
+    if (instant) {
+      this._fridgeMode = 'closed';
+      this._fridgeAnimElapsed = 0;
+      this.camera.position.copy(this._savedCamPos);
+      this.camera.quaternion.copy(this._savedCamQuat);
+      this.camera.updateMatrixWorld();
+      this._modalOpen = false;
+      this._setFridgeHudSuppressed(false);
+      this._setCrosshairVisible(true);
+      this._renderRoutineWidget();
+      return;
+    }
+
+    this._fridgeMode = 'closing';
+    this._fridgeAnimElapsed = 0;
+  }
+
+  _confirmFridgeItem(item) {
+    if (!item) return;
+    const meals = getFridgeMeals();
+    if (meals <= 0) {
+      this._fridgeCtrl?.sync?.();
+      this._updateFridgeUIState(0, null);
+      eventBus.emit('ui:toast', '🛒 الثلاجة فاضية! انزل للشارع وادخل سوبرماركت EDEKA');
+      return;
+    }
+
+    if (item.kind === 'meal') {
+      const recipeIdx = typeof item.recipeIdx === 'number' ? item.recipeIdx : 0;
+      audioAndPhone.playTone('fridgeClose');
+      this._closeFridgeInspection(true);
+      this._modalOpen = true;
+      this._setCrosshairVisible(false);
+      this._setFridgeHudSuppressed(true);
+
+      openKitchenCook3D({
+        recipeIdx,
+        onClose: () => {
+          this._fridgeCtrl?.sync?.();
+          if (timeSystem.getNormalizedDayTime() * 24 < 12) this._dailyTasks.breakfast = true;
+          else this._dailyTasks.dinner = true;
+          this._modalOpen = false;
+          this._setFridgeHudSuppressed(false);
+          this._setCrosshairVisible(true);
+          this._renderRoutineWidget();
+          eventBus.emit('hud:refresh');
+        }
+      });
+      return;
+    }
+
+    // Quick snack / chilled drink directly from shelf
+    const p = gameState.state.player;
+    const needs = p?.needs || {};
+    if ((needs.hunger ?? 80) > 94 && (needs.energy ?? 85) > 94) {
+      eventBus.emit('ui:toast', '😌 لست جائعاً أو متعباً الآن');
+      return;
+    }
+
+    addFridgeMeals(-1);
+    if (p?.needs) {
+      if (item.hunger) p.needs.hunger = Math.min(100, (p.needs.hunger ?? 70) + item.hunger);
+      if (item.energy) p.needs.energy = Math.min(100, (p.needs.energy ?? 80) + item.energy);
+      if (item.mood) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + item.mood);
+    }
+    if (item.addPfand) addPfandBottles(item.addPfand);
+    if (timeSystem.getNormalizedDayTime() * 24 < 12) this._dailyTasks.breakfast = true;
+    else this._dailyTasks.dinner = true;
+    this._renderRoutineWidget();
+    audioAndPhone.playTone('cash');
+
+    const left = this._fridgeCtrl ? this._fridgeCtrl.sync() : getFridgeMeals();
+    this._fridgeCtrl?.clearSelection?.();
+    this._updateFridgeUIState(left, null);
+    eventBus.emit('hud:refresh');
+    if (this._fridgeMode !== 'closed') this._setFridgeHudSuppressed(true);
+    eventBus.emit('ui:toast', item.toastMsg || '🍽️ بالهنا والشفا!');
+  }
+
+  _handleFridgeTap(e) {
+    if (this._fridgeMode !== 'opening' && this._fridgeMode !== 'inspecting') return;
+    if (e.target.closest('button, #azubi-gta-phone, #azubi-routine-box, #fridge-inspect-ui')) return;
+    const canvasEl = document.querySelector('#app canvas');
+    if (!canvasEl || !this._fridgeCtrl) return;
+
+    const rect = canvasEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    this._fridgeNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this._fridgeNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+    const hit = this._fridgeCtrl.pick(this._fridgeRaycaster, this._fridgeNdc, this.camera);
+    if (!hit) return;
+
+    if (hit.kind === 'door') {
+      this._closeFridgeInspection();
+    } else if (hit.kind === 'sticky') {
+      audioAndPhone.playTone('click');
+      eventBus.emit('ui:toast', '🛒 الثلاجة فاضية! انزل لـ EDEKA أو اطلب من Lieferando بالهاتف');
+    } else if (hit.kind === 'water') {
+      audioAndPhone.playTone('click');
+      const needs = gameState.state.player?.needs;
+      if (needs) needs.mood = Math.min(100, (needs.mood ?? 75) + 2);
+      eventBus.emit('ui:toast', '💧 آخر قنينة مي بالثلاجة — انزل لـ EDEKA لتعبّي الثلاجة!');
+    } else if (hit.kind === 'item' && hit.item) {
+      audioAndPhone.playTone('click');
+      this._fridgeCtrl.selectItem(hit.item);
+      this._updateFridgeUIState(getFridgeMeals(), hit.item);
+    }
+  }
+
+  _updateFridgeInspection(dt) {
+    if (this._fridgeMode === 'closed') return;
+    this._fridgeTime += dt;
+    this._fridgeAnimElapsed += dt;
+    this._fridgeCtrl?.update?.(this._fridgeTime);
+
+    const k = 1 - Math.exp(-8.5 * dt);
+    if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
+      this.camera.position.lerp(this._fridgeCamPos, k);
+      this.camera.quaternion.slerp(this._fridgeCamQuat, k);
+      this.camera.updateMatrixWorld();
+      if (
+        this._fridgeMode === 'opening' &&
+        (this._fridgeAnimElapsed > 0.45 || this.camera.position.distanceTo(this._fridgeCamPos) < 0.015)
+      ) {
+        this._fridgeMode = 'inspecting';
+      }
+    } else if (this._fridgeMode === 'closing') {
+      this.camera.position.lerp(this._savedCamPos, k);
+      this.camera.quaternion.slerp(this._savedCamQuat, k);
+      this.camera.updateMatrixWorld();
+      const dist = this.camera.position.distanceTo(this._savedCamPos);
+      const ang = this.camera.quaternion.angleTo(this._savedCamQuat);
+      if ((dist < 0.015 && ang < 0.025) || this._fridgeAnimElapsed > 0.65) {
+        this.camera.position.copy(this._savedCamPos);
+        this.camera.quaternion.copy(this._savedCamQuat);
+        this.camera.updateMatrixWorld();
+        this._fridgeMode = 'closed';
+        this._fridgeAnimElapsed = 0;
+        this._modalOpen = false;
+        this._setFridgeHudSuppressed(false);
+        this._setCrosshairVisible(true);
+        this._renderRoutineWidget();
+      }
+    }
+  }
+
   _bindEvents() {
     this._unsubTime = eventBus.on('time:tick', () => {
       this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
@@ -748,16 +1060,20 @@ export class BedroomScene {
 
     this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
       this._props?.sync();
+      this._fridgeCtrl?.sync?.();
+      if (this._fridgeMode !== 'closed') {
+        this._setFridgeHudSuppressed(true);
+      }
     });
 
     this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
-      if (this._modalOpen || this._sleeping) return;
+      if (this._modalOpen || this._sleeping || this._fridgeMode !== 'closed') return;
       this._moveInput.x = x || 0;
       this._moveInput.y = y || 0;
     });
 
     this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
-      if (!this._active || !target || this._modalOpen || this._sleeping) return;
+      if (!this._active || !target || this._modalOpen || this._sleeping || this._fridgeMode !== 'closed') return;
       if (target.id === 'radiator') return;
       this._handleRoomAction(target.id);
     });
@@ -769,6 +1085,10 @@ export class BedroomScene {
     });
 
     this._onPointerDown = (e) => {
+      if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
+        this._handleFridgeTap(e);
+        return;
+      }
       if (this._modalOpen) return;
       if (e.target.closest('button, #joy-base, .hud-pill, #azubi-routine-box, #azubi-gta-phone')) return;
       if (this._isDragging) return;
@@ -809,6 +1129,11 @@ export class BedroomScene {
       this._activate();
     }
 
+    if (this._fridgeMode !== 'closed') {
+      this._updateFridgeInspection(safeDt);
+      return;
+    }
+
     if (this._modalOpen) return;
 
     if (!this._active) {
@@ -844,6 +1169,12 @@ export class BedroomScene {
 
   destroy() {
     clearTimeout(this._heldClearTimer);
+    this._removeFridgeUI();
+    this._setFridgeHudSuppressed(false);
+    this._fridgeMode = 'closed';
+    this._fridgeCtrl?.dispose?.();
+    this._fridgeCtrl = null;
+    closeKitchenCook3D();
     this._crosshairHud?.destroy();
     this._crosshairHud = null;
     closeLaptopHubModal();

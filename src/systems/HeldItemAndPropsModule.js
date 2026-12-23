@@ -243,9 +243,6 @@ export class ApartmentPropsManager {
     this._licenseGroup = null;
     this._ihkCertGroup = null;
 
-    // Fridge 3D groceries (shown when fridge door opens!)
-    this._fridgeFoodGroup = null;
-    this._mealItems = [];
     this._espressoInteractRegistered = false;
 
     this._buildAllProps();
@@ -291,7 +288,6 @@ export class ApartmentPropsManager {
   _buildAllProps() {
     this._buildEspressoStation();
     this._buildDeskUpgrades();
-    this._buildFridgeContents();
   }
 
   /* ---- 1. 3D Espresso Coffee Bar (sits cleanly in the empty gap x=3.05, z=2.40!) ---- */
@@ -480,71 +476,6 @@ export class ApartmentPropsManager {
     this._put(new RoundedBoxGeometry(0.035, 0.014, 0.065, 2, 0.005), mBlack, 0.09, 0.006, -0.01, lic, [0, -0.4, 0]);
   }
 
-  /* ---- 3. Real 3D Groceries inside the Open Apartment Fridge! ---- */
-  _buildFridgeContents() {
-    const fg = new THREE.Group();
-    fg.visible = false;
-    this._group.add(fg);
-    this._fridgeFoodGroup = fg;
-
-    const mTray = this._m({ color: '#e2e8f0', roughness: 0.3 });
-    const mMilk = this._m({ color: '#f8fafc', roughness: 0.4 });
-    const mBlue = this._m({ color: '#0284c7', roughness: 0.45 });
-    const mJuice = this._m({ color: '#f97316', roughness: 0.38 });
-    const mBox = this._m({ color: '#4ade80', roughness: 0.55 });
-    const mTomato = this._m({ color: '#dc2626', roughness: 0.45 });
-    const mCheese = this._m({ color: '#facc15', roughness: 0.65 });
-
-    // Subtle interior cool fridge LED light (only on while door is open!)
-    const fLight = new THREE.PointLight('#e0f2fe', 0.9, 2.2, 2);
-    fLight.position.set(2.58, 1.5, 1.6);
-    fg.add(fLight);
-
-    // 3 visible shelf trays just inside the opened door
-    [0.85, 1.2, 1.55].forEach((sy) => {
-      this._put(new THREE.BoxGeometry(0.14, 0.014, 0.52), mTray, 2.66, sy, 1.6, fg);
-    });
-
-    // 7 distinct 3D meal/grocery clusters shown proportionally to fridgeMeals (0..7+)
-    const addMealCluster = (builder) => {
-      const cg = new THREE.Group();
-      builder(cg);
-      fg.add(cg);
-      this._mealItems.push(cg);
-    };
-
-    // Meal 1: Milk carton + Blue top
-    addMealCluster((cg) => {
-      this._put(new RoundedBoxGeometry(0.08, 0.21, 0.08, 2, 0.008), mMilk, 2.66, 1.31, 1.44, cg);
-      this._put(new THREE.BoxGeometry(0.082, 0.05, 0.082), mBlue, 2.66, 1.36, 1.44, cg);
-    });
-    // Meal 2: Prepared pasta meal prep container
-    addMealCluster((cg) => {
-      this._put(new RoundedBoxGeometry(0.11, 0.065, 0.14, 2, 0.01), mBox, 2.66, 1.24, 1.63, cg);
-    });
-    // Meal 3: Orange Juice bottle
-    addMealCluster((cg) => {
-      this._put(new THREE.CylinderGeometry(0.036, 0.038, 0.22, 12), mJuice, 2.66, 1.32, 1.79, cg);
-    });
-    // Meal 4: Fresh tomatoes & salad bowl on lower shelf
-    addMealCluster((cg) => {
-      this._put(new THREE.SphereGeometry(0.035, 10, 8), mTomato, 2.66, 0.895, 1.46, cg);
-      this._put(new THREE.SphereGeometry(0.034, 10, 8), mTomato, 2.64, 0.895, 1.53, cg);
-    });
-    // Meal 5: German Gouda cheese block
-    addMealCluster((cg) => {
-      this._put(new RoundedBoxGeometry(0.1, 0.07, 0.13, 2, 0.01), mCheese, 2.66, 0.895, 1.72, cg);
-    });
-    // Meal 6: Top shelf meal prep box
-    addMealCluster((cg) => {
-      this._put(new RoundedBoxGeometry(0.11, 0.07, 0.15, 2, 0.01), mMilk, 2.66, 1.595, 1.5, cg);
-    });
-    // Meal 7: Top shelf juice + snack
-    addMealCluster((cg) => {
-      this._put(new THREE.CylinderGeometry(0.034, 0.034, 0.17, 12), mBlue, 2.66, 1.645, 1.74, cg);
-    });
-  }
-
   sync() {
     const c = ausbildungSystem.ensure();
     const has = (id) => ausbildungSystem.hasUpgrade(id);
@@ -570,19 +501,10 @@ export class ApartmentPropsManager {
         radius: 1.25
       });
     }
-
-    // Update visible 3D food items inside fridge matching fridgeMeals count
-    const meals = getFridgeMeals();
-    this._mealItems.forEach((item, idx) => {
-      item.visible = idx < meals;
-    });
   }
 
   update(dt) {
     this._time += dt;
-    if (this._fridgeFoodGroup) {
-      this._fridgeFoodGroup.visible = Boolean(this._apartment?.fridgeOpen);
-    }
     if (this._espressoGroup?.visible) {
       for (const s of this._steamPuffs) {
         const cycle = (this._time * 0.8 + s.phase) % 1;
