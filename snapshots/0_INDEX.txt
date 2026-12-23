@@ -209,7 +209,7 @@ src/world/WeatherModule.js
   - src/systems/TimeSystem.js
   - src/systems/VehicleDriveSystem.js
 
-[part_26.txt] (43.8 KB):
+[part_26.txt] (43.3 KB):
   - src/systems/VisualUpgradePipeline.js
   - src/systems/WorldStationsSystem.js
   - src/ui/AutoSave.js
