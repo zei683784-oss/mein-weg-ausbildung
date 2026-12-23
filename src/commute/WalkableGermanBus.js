@@ -616,7 +616,7 @@ export class WalkableGermanBus {
 
     const tireGeo = new THREE.CylinderGeometry(0.49, 0.49, 0.3, 18);
     const rimGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.32, 12);
-    [[-3.25, 1.16], [-3.25, -1.16], [3.2, 1.16], [3.2, -1.16]].forEach(([wx, wz]) => {
+    [[-3.25, 1.16], [-3.25, -1.16], [2.05, 1.16], [2.05, -1.16]].forEach(([wx, wz]) => {
       const wg = new THREE.Group();
       wg.position.set(wx, 0.49, wz);
       const tire = new THREE.Mesh(tireGeo, M.dark);

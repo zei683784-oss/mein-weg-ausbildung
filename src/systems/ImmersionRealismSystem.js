@@ -154,7 +154,14 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   };
 
   const scanStaticHands = (cam) => {
-    if (preset !== 'interior' || !cam) return;
+    if (!cam) return;
+    if (preset === 'shop') {
+      cam.traverse((obj) => {
+        if (obj && obj.name === 'fps-hands-root') hideHandObj(obj);
+      });
+      return;
+    }
+    if (preset !== 'interior') return;
 
     for (let i = 0; i < cam.children.length; i++) {
       const ch = cam.children[i];
