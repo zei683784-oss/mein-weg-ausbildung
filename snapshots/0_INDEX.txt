@@ -159,7 +159,7 @@ src/world/WeatherModule.js
   - src/systems/GermanSoundscapeSystem.js
   - src/systems/GermanWeatherSystem.js
 
-[part_15.txt] (57.4 KB):
+[part_15.txt] (52.8 KB):
   - src/systems/GrabAndPlace3DSystem.js
   - src/systems/HeldItemAndPropsModule.js
   - src/systems/I18nSystem.js
