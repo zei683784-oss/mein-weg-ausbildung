@@ -14,6 +14,7 @@ src/commute/WorkdayModule.js
 src/core/Engine.js
 src/core/EventBus.js
 src/core/GameState.js
+src/core/SceneRegistry.js
 src/main.js
 src/player/FPSHandsModule.js
 src/player/HeldItems.js
@@ -123,7 +124,8 @@ src/world/WeatherModule.js
   - src/core/EventBus.js
   - src/core/GameState.js
 
-[part_9.txt] (55.8 KB):
+[part_9.txt] (62.8 KB):
+  - src/core/SceneRegistry.js
   - src/main.js
   - src/player/FPSHandsModule.js
   - src/player/HeldItems.js
