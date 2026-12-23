@@ -102,10 +102,10 @@ src/world/WeatherModule.js
   - src/apartment/WindowBackdrop.js
   - src/assets/ProceduralTextures.js
 
-[part_3.txt] (57.7 KB):
+[part_3.txt] (61.2 KB):
   - src/commute/EdekaShopScene.js
 
-[part_4.txt] (97.0 KB):
+[part_4.txt] (98.8 KB):
   - src/commute/GermanStreetScene.js
 
 [part_5.txt] (54.7 KB):
@@ -124,7 +124,7 @@ src/world/WeatherModule.js
   - src/core/EventBus.js
   - src/core/GameState.js
 
-[part_9.txt] (62.6 KB):
+[part_9.txt] (63.0 KB):
   - src/core/SceneRegistry.js
   - src/main.js
   - src/player/FPSHandsModule.js
@@ -145,7 +145,7 @@ src/world/WeatherModule.js
   - src/systems/CrosshairAimSystem.js
   - src/systems/DailyEventsSystem.js
 
-[part_12.txt] (55.9 KB):
+[part_12.txt] (56.3 KB):
   - src/systems/GermanArchitectureKit.js
   - src/systems/GermanLifeModule.js
   - src/systems/GermanMailbox3DMode.js
@@ -164,7 +164,7 @@ src/world/WeatherModule.js
   - src/systems/HeldItemAndPropsModule.js
   - src/systems/I18nSystem.js
 
-[part_16.txt] (54.3 KB):
+[part_16.txt] (54.5 KB):
   - src/systems/IHKExamModule.js
   - src/systems/ImmersionRealismSystem.js
 

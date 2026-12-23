@@ -766,7 +766,7 @@ class PCBench3DSession {
       g.fillStyle = '#4ade80'; g.font = 'bold 22px monospace';
       g.fillText('✓ NEW HARDWARE DETECTED', 26, 128);
       g.fillStyle = '#fde047'; g.font = '20px monospace';
-      g.fillText(this._step === 3 ? '> Close Side Glass Panel' : '> Press 3D POWER BUTTON', 26, 182);
+      g.fillText(this._step === 3 ? '> Close Side Glass Panel' : '> Press POWER BUTTON', 26, 182);
     } else {
       g.fillStyle = '#1f080b';
       g.fillRect(0, 0, w, h);
@@ -800,7 +800,7 @@ class PCBench3DSession {
     acts?.classList.toggle('show', this._step === 5);
 
     if (this._step === 0) {
-      hint.textContent = '1️⃣ اضغط على الغطاء الزجاجي للكيس (3D) لفكّه وفتحه';
+      hint.textContent = '1️⃣ اضغط على الغطاء الزجاجي للكيس لفكّه وفتحه';
       this._targetYaw = 0.24; this._targetPitch = 0.20; this._targetDist = 1.62;
       this._targetLookAt.set(0.06, 0.38, 0.0);
     } else if (this._step === 1) {
@@ -816,7 +816,7 @@ class PCBench3DSession {
       this._targetYaw = -0.18; this._targetPitch = 0.18; this._targetDist = 1.65;
       this._targetLookAt.set(-0.26, 0.36, 0.02);
     } else if (this._step === 4) {
-      hint.textContent = '5️⃣ اضغط زر التشغيل (Power) أعلى الكيس بالـ 3D للتشغيل والفحص!';
+      hint.textContent = '5️⃣ اضغط زر التشغيل (Power) أعلى الكيس للتشغيل والفحص!';
       this._targetYaw = 0.22; this._targetPitch = 0.42; this._targetDist = 1.45;
       this._targetLookAt.set(0.06, 0.46, 0.0);
     } else {
@@ -885,18 +885,18 @@ class PCBench3DSession {
       c.xp += earnedXp;
       c.trust = Math.min(100, c.trust + ct.trust);
       meta.ausbildungXp = c.xp;
-      ausbildungSystem.addTransaction(`🔧 صيانة PC 3D (${ct.code})`, earnedPay);
+      ausbildungSystem.addTransaction(`🔧 صيانة PC (${ct.code})`, earnedPay);
 
       if (p.needs) {
         p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 8);
         p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 8);
       }
       timeSystem.advanceMinutes(30);
-      eventBus.emit('ui:toast', `🔧 صيانة 3D ناجحة (${ct.code})! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
+      eventBus.emit('ui:toast', `🔧 صيانة ناجحة (${ct.code})! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
     } else {
       c.xp += 10;
       meta.ausbildungXp = c.xp;
-      eventBus.emit('ui:toast', '🔧 تدريب صيانة 3D ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
+      eventBus.emit('ui:toast', '🔧 تدريب صيانة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
     }
 
     eventBus.emit('hud:refresh');

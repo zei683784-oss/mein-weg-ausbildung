@@ -709,7 +709,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       minDot: 0.86,
       hideRing: true,
       canUse: (p) => p.x > -0.95 && p.x < 0.85 && p.z > 0.6,
-      label: () => '📬 فتح صندوق البريد الألماني (3D)',
+      label: () => '📬 فتح صندوق البريد الألماني',
       badge: () => getUnreadMailCount(),
       onInteract: () => openMailbox3D()
     });
@@ -733,7 +733,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       minDot: 0.88,
       hideRing: true,
       canUse: (p) => p.x > 0.85 && p.z > 1.8,
-      label: () => '🍳 الطبخ عالغاز (تفاعل 3D)',
+      label: () => '🍳 الطبخ عالغاز',
       onInteract: () => openKitchenCook3D()
     });
 
@@ -835,7 +835,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
       g.strokeStyle = '#4ade80'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
       g.fillStyle = '#4ade80'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center';
-      g.fillText('PC 3D REPAIR BENCH', w / 2, 41);
+      g.fillText('PC REPAIR BENCH', w / 2, 41);
     });
     put(new THREE.PlaneGeometry(0.76, 0.19), bTrack({ map: pcSignTex }), 0, 1.46, -0.32, pcBench);
 
@@ -848,7 +848,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       minDot: 0.78,
       ringColor: '#4ade80',
       ringScale: 1.35,
-      label: () => '🔧 صيانة الـ PC (تفاعل 3D)',
+      label: () => '🔧 صيانة الـ PC',
       onInteract: () => openPCBench3D()
     });
 
@@ -871,7 +871,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
       g.strokeStyle = '#38bdf8'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
       g.fillStyle = '#38bdf8'; g.font = 'bold 23px sans-serif'; g.textAlign = 'center';
-      g.fillText('SERVER 3D · PATCH', w / 2, 41);
+      g.fillText('SERVER · PATCH', w / 2, 41);
     });
     put(new THREE.PlaneGeometry(0.68, 0.17), bTrack({ map: srvSignTex }), 0, 1.78, 0.34, rack);
 
@@ -884,7 +884,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       minDot: 0.78,
       ringColor: '#38bdf8',
       ringScale: 1.35,
-      label: () => '🌐 توصيل السيرفر والـ Patch Panel (3D)',
+      label: () => '🌐 توصيل السيرفر والـ Patch Panel',
       onInteract: () => openServerPatch3D()
     });
   } else if (preset === 'street') {
@@ -961,7 +961,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       minDot: 0.70,
       ringColor: '#facc15',
       ringScale: 3.0,
-      label: () => '🚗 ركوب وقيادة السيارة (3D مباشر)',
+      label: () => '🚗 ركوب وقيادة السيارة',
       onInteract: () => launchDirectVehicleDrive('car')
     });
   }

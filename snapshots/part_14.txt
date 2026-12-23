@@ -978,7 +978,7 @@ function buildTechCrateMesh(helpers, { title = 'IT-LIEFERUNG', accent = '#38bdf8
     c.fillStyle = '#ffffff'; c.font = 'bold 28px sans-serif'; c.textAlign = 'center';
     c.fillText(title, w / 2, 46);
     c.fillStyle = accent; c.font = 'bold 17px monospace';
-    c.fillText('FRAGILE · HANDLE 3D', w / 2, 76);
+    c.fillText('FRAGILE · HANDLE WITH CARE', w / 2, 76);
   });
   put(new THREE.PlaneGeometry(0.32, 0.12), bTrack({ map: tex }), 0, 0.14, 0.163, g);
   put(new THREE.PlaneGeometry(0.32, 0.12), bTrack({ map: tex }), 0, 0.14, -0.163, g, [0, Math.PI, 0]);
