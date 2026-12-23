@@ -1341,7 +1341,6 @@ export function enhanceStreetScene(street, deps = {}) {
       ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
       : null;
 
-  // Keep only the subtle center dot; never duplicate the bottom-right interact label
   const streetDot = street.root?.querySelector('.gs-crosshair') || null;
   const crosshairHud = createCrosshairHUD({
     parent: street.root || document.body,
@@ -1429,13 +1428,45 @@ export function enhanceStreetScene(street, deps = {}) {
     }, pulses * 290 + 180);
   };
 
+  // Prevent 60fps DOM thrashing on #gs-interact-btn (fixes dropped mobile taps!)
+  const gsBtn = street.root?.querySelector('#gs-interact-btn');
+  if (gsBtn) {
+    gsBtn.style.touchAction = 'manipulation';
+    gsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  }
+
+  let lastStreetBtnKey = '';
+  let suppressRawBtnUpdate = false;
+  const origSetBtn = street._setInteractButton.bind(street);
+
+  const applyStreetBtn = (found) => {
+    street._currentInteract = found || null;
+    const key = found ? `${found.id}|${found.style || ''}|${found.label || ''}` : '';
+    if (key === lastStreetBtnKey) return;
+    lastStreetBtnKey = key;
+    origSetBtn(found);
+  };
+
+  street._setInteractButton = function (found) {
+    if (suppressRawBtnUpdate) {
+      this._currentInteract = found || null;
+      return;
+    }
+    applyStreetBtn(found);
+  };
+
   const origCheck = street._checkInteractables.bind(street);
   const origTrigger = street._triggerInteract.bind(street);
   const origDestroy = street.destroy.bind(street);
 
   street._checkInteractables = function () {
+    suppressRawBtnUpdate = true;
     origCheck();
+    suppressRawBtnUpdate = false;
+
     crosshairHud.setTarget('');
+
+    let target = this._currentInteract;
 
     const inActiveStreet =
       this.phase === 'street' &&
@@ -1445,49 +1476,46 @@ export function enhanceStreetScene(street, deps = {}) {
       this._busState !== 'arrivedDest' &&
       !this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
 
-    if (!inActiveStreet) return;
+    if (inActiveStreet) {
+      const distPfand = Math.hypot(this._playerPos.x - -1.0, this._playerPos.z - 5.5);
+      const aimedAtPfand =
+        distPfand < 2.8 &&
+        this._camera &&
+        isAimedAtPoint(this._camera, {
+          x: -1.0,
+          y: 1.15,
+          z: 5.5,
+          maxDist: 3.1,
+          hitRadius: 1.15,
+          minDot: 0.72
+        });
 
-    // 1. Street Pfandautomat at (-1.0, 1.15, 5.5) when close and facing it
-    const distPfand = Math.hypot(this._playerPos.x - -1.0, this._playerPos.z - 5.5);
-    const aimedAtPfand =
-      distPfand < 2.8 &&
-      this._camera &&
-      isAimedAtPoint(this._camera, {
-        x: -1.0,
-        y: 1.15,
-        z: 5.5,
-        maxDist: 3.1,
-        hitRadius: 1.15,
-        minDot: 0.72
-      });
+      if (aimedAtPfand) {
+        const cnt = getPfandCount();
+        const label = cnt > 0
+          ? this._tr(
+              `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
+              `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
+              `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
+            )
+          : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)');
 
-    if (aimedAtPfand) {
-      const cnt = getPfandCount();
-      const label = cnt > 0
-        ? this._tr(
-            `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
-            `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
-            `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
-          )
-        : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)');
-
-      this._setInteractButton({
-        id: 'pfandautomat',
-        style: cnt > 0 ? 'success' : undefined,
-        label
-      });
-      return;
+        target = {
+          id: 'pfandautomat',
+          style: cnt > 0 ? 'success' : undefined,
+          label
+        };
+      } else if (target?.id === 'edeka') {
+        const lbl = this._tr(
+          `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
+          `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
+          `🚪 Enter 3D EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
+        );
+        target = { ...target, style: 'success', label: lbl };
+      }
     }
 
-    // 2. Upgrade EDEKA prompt to Walk-in 3D Supermarket (no broken gaze-kill!)
-    if (this._currentInteract?.id === 'edeka') {
-      const lbl = this._tr(
-        `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-        `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-        `🚪 Enter 3D EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
-      );
-      this._setInteractButton({ ...this._currentInteract, style: 'success', label: lbl });
-    }
+    applyStreetBtn(target);
   };
 
   street._triggerInteract = function (target) {
@@ -1502,7 +1530,7 @@ export function enhanceStreetScene(street, deps = {}) {
       this.phase = 'modal';
       this._joyVec = { x: 0, y: 0 };
       this._setHandsVisible?.(false);
-      this._setInteractButton(null);
+      applyStreetBtn(null);
       crosshairHud.setTarget('');
       crosshairHud.setVisible(false);
 
@@ -1522,6 +1550,24 @@ export function enhanceStreetScene(street, deps = {}) {
           }
         }
       });
+
+      // Prevent 60fps DOM thrashing on EDEKA's interact button as well
+      const origShopSetBtn = activeShop._setInteractBtn?.bind(activeShop);
+      if (origShopSetBtn) {
+        const edBtn = activeShop.root?.querySelector('#ed-interact-btn');
+        if (edBtn) {
+          edBtn.style.touchAction = 'manipulation';
+          edBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        }
+        let lastShopBtnKey = '';
+        activeShop._setInteractBtn = function (found) {
+          this._currentInteract = found || null;
+          const key = found ? `${found.id}|${found.cls || ''}|${found.label || ''}` : '';
+          if (key === lastShopBtnKey) return;
+          lastShopBtnKey = key;
+          origShopSetBtn(found);
+        };
+      }
 
       if (applyVisualUpgrade && activeShop._scene) {
         activeShopVisual = applyVisualUpgrade(activeShop._scene, activeShop._renderer || null, { preset: 'shop' });
