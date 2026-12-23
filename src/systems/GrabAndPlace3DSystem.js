@@ -2,26 +2,10 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { isUIBlocking } from '../core/SceneRegistry.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 import { addFridgeMeals } from './LifeEconomyModule.js';
-
-/* ============================================================================
- * GrabAndPlace3DSystem.js
- * True First-Person 3D Grab, Carry & Place Simulator Mechanics (Zero legacy edits):
- *  - Physically pick up 3D props into your hands in front of the camera
- *    (synced in world space so it ALWAYS renders regardless of scene camera tree!)
- *  - Smooth spring sway, walking bob, gripping 3D hands, & procedural foley SFX
- *  - Glowing translucent green 3D Placement Ghosts appear when carrying an item!
- *  - Scene-specific authentic simulator loops:
- *      * Apartment ('interior'):
- *          1. Yellow-labeled DHL Paket at door -> carry to Desk -> unpack (+25€ / Meal)
- *          2. Steaming Espresso Mug in kitchen -> sip on the go OR place on Desk Coaster
- *      * TechNova IT ('office', auto-hidden in Berufsschule):
- *          1. Customer PC Delivery Box -> carry to PC Repair Bench ghost (+35€ · +18 XP)
- *      * EDEKA ('shop'):
- *          1. German Grocery Restock Crate -> carry to shelf ghost (+16€ · +10 XP)
- * ============================================================================ */
 
 const _camPos = new THREE.Vector3();
 const _camQuat = new THREE.Quaternion();
@@ -30,9 +14,6 @@ const _prevCamPos = new THREE.Vector3();
 const _tmpVec = new THREE.Vector3();
 const _offsetVec = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-const _center = new THREE.Vector3();
 
 let foleyAudio = null;
 
@@ -162,50 +143,6 @@ function injectGrabStyles() {
   document.head.appendChild(s);
 }
 
-function isBlockingModalOpen(hostParent, ownEls) {
-  const vw = window.innerWidth || 360;
-  const vh = window.innerHeight || 640;
-  const roots = [document.body];
-  if (hostParent && hostParent !== document.body) roots.push(hostParent);
-
-  for (const r of roots) {
-    if (!r || !r.children) continue;
-    for (const child of r.children) {
-      if (!child || child.nodeType !== 1 || ownEls.has(child)) continue;
-      if (child.dataset.gpOwn === '1' || child.dataset.schOwn === '1' || child.dataset.wsOwn === '1') continue;
-      const tag = child.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
-      if (
-        child.classList?.contains('sim-compass') ||
-        child.classList?.contains('sfx-layer') ||
-        child.classList?.contains('cf-zoom-veil') ||
-        (child.id && child.id.startsWith('azubi-cinematic-vig-'))
-      ) {
-        continue;
-      }
-      if (child.querySelector && child.querySelector('canvas')) {
-        for (const sub of child.children) {
-          if (!sub || sub.nodeType !== 1 || sub.querySelector?.('canvas')) continue;
-          const scs = window.getComputedStyle(sub);
-          if (scs.display === 'none' || scs.visibility === 'hidden' || parseFloat(scs.opacity || '1') <= 0.08) continue;
-          if (scs.pointerEvents === 'none') continue;
-          const sr = sub.getBoundingClientRect();
-          if (sr.width >= vw * 0.4 && sr.height >= vh * 0.44 && (sub.textContent || '').trim().length >= 4) return true;
-        }
-        continue;
-      }
-      const cs = window.getComputedStyle(child);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.08) continue;
-      if (cs.pointerEvents === 'none') continue;
-      const rect = child.getBoundingClientRect();
-      if (rect.width >= vw * 0.38 && rect.height >= vh * 0.42 && (child.textContent || '').trim().length >= 4) return true;
-    }
-  }
-  return false;
-}
-
-/* ---------------- Build Detailed 3D Grabbable Props ---------------- */
-
 function createHoldingHandsRig(width, helpers, singleRightHand = false) {
   const { put, mTrack } = helpers;
   const g = new THREE.Group();
@@ -231,7 +168,6 @@ function buildDhlParcelMesh(helpers) {
   const mTape = mTrack({ color: '#b48349', roughness: 0.48 });
 
   put(new RoundedBoxGeometry(0.36, 0.24, 0.28, 2, 0.012), mCardboard, 0, 0.12, 0, g);
-  // Top packing tape seam
   put(new THREE.BoxGeometry(0.365, 0.008, 0.055), mTape, 0, 0.241, 0, g);
 
   const labelTex = makeTex(256, 160, (c, w, h) => {
@@ -242,7 +178,6 @@ function buildDhlParcelMesh(helpers) {
     c.fillText('Lindenstraße 14 · WG', 14, 84);
     c.font = '14px monospace';
     c.fillText('DE-10115 BERLIN · IT-PARTS', 14, 108);
-    // Mini barcode
     for (let x = 14; x < 236; x += 7) {
       c.fillRect(x, 120, x % 14 === 0 ? 4 : 2, 28);
     }
@@ -266,7 +201,6 @@ function buildCoffeeMugMesh(helpers) {
   const mBand = mTrack({ color: '#0284c7', roughness: 0.35 });
   const mSteam = mTrack({ color: '#ffffff', transparent: true, opacity: 0.38, depthWrite: false });
 
-  // Lathe ceramic mug body
   const pts = [
     new THREE.Vector2(0.0, 0.0),
     new THREE.Vector2(0.044, 0.0),
@@ -280,7 +214,6 @@ function buildCoffeeMugMesh(helpers) {
   put(new THREE.CylinderGeometry(0.0505, 0.0505, 0.024, 18, 1, true), mBand, 0, 0.058, 0, g);
   put(new THREE.TorusGeometry(0.026, 0.006, 8, 14, Math.PI), mCeramic, 0.048, 0.06, 0, g, [0, 0, -Math.PI / 2]);
 
-  // Subtle animated steam puffs
   const steamGroup = new THREE.Group();
   const puffs = [];
   for (let i = 0; i < 3; i++) {
@@ -351,7 +284,6 @@ function createPlacementGhost(sizeArr, pos, helpers) {
   wire.position.y = sizeArr[1] * 0.5;
   g.add(wire);
 
-  // Floating bobbing downward chevron arrow above the placement ghost
   const arrowMat = bTrack({ color: '#4ade80', transparent: true, opacity: 0.9 });
   const cone = new THREE.Mesh(gTrack(new THREE.ConeGeometry(0.08, 0.16, 4)), arrowMat);
   cone.rotation.x = Math.PI;
@@ -360,25 +292,6 @@ function createPlacementGhost(sizeArr, pos, helpers) {
 
   return { group: g, fillMat, cone, baseY: sizeArr[1] + 0.24 };
 }
-
-/* ---------------- Find Kitchen Counter Anchor Dynamically ---------------- */
-
-function findKitchenCounterAnchor(scene) {
-  let found = null;
-  scene.traverse((obj) => {
-    if (found || !obj.isMesh || !obj.geometry || !obj.visible) return;
-    obj.updateWorldMatrix(true, false);
-    _box.setFromObject(obj);
-    _box.getSize(_size);
-    _box.getCenter(_center);
-    if (_center.x < -0.5 && _box.max.y >= 0.78 && _box.max.y <= 1.05 && _size.x >= 0.55 && _size.z >= 0.35) {
-      found = new THREE.Vector3(_center.x + 0.24, _box.max.y + 0.005, _center.z);
-    }
-  });
-  return found || new THREE.Vector3(-1.75, 0.90, -2.55);
-}
-
-/* ---------------- Main Entrypoint ---------------- */
 
 export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interior' } = {}) {
   if (!scene || (preset !== 'interior' && preset !== 'office' && preset !== 'shop')) {
@@ -392,7 +305,7 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
   let rafId = null;
   let lastNow = performance.now();
   let lastModalCheck = 0;
-  let modalBlocked = false;
+  let modalBlocked = true;
   let isBerufsschule = false;
   let hasPrevCam = false;
   let walkPhase = 0;
@@ -441,17 +354,15 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
   const today = Number(gameState.state?.time?.day) || 1;
   const meta = (gameState.state.meta = gameState.state.meta || {});
 
-  /* ---------------- Register Grabbable 3D Props Per Scene ---------------- */
-
   if (preset === 'interior') {
-    // 1. Daily German DHL Parcel by the apartment entrance -> Carry to Work Desk!
+    // 1. Daily DHL Parcel right inside the real South apartment door -> Carry to open corner of Desk
     if (meta.dhlDeliveredDay !== today) {
       const dhlBuilt = buildDhlParcelMesh(helpers);
-      const startPos = new THREE.Vector3(0.55, 0.01, -2.55);
-      const targetPos = new THREE.Vector3(2.48, 0.765, -1.52);
+      const startPos = new THREE.Vector3(0.22, 0.01, 2.86);
+      const targetPos = new THREE.Vector3(2.50, 0.762, -1.82);
 
       dhlBuilt.group.position.copy(startPos);
-      dhlBuilt.group.rotation.y = 0.25;
+      dhlBuilt.group.rotation.y = -0.25;
       root.add(dhlBuilt.group);
 
       const ghost = createPlacementGhost(dhlBuilt.size, targetPos, helpers);
@@ -470,7 +381,7 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
         grabLabel: '📦 حمل طرد DHL من المدخل',
         carryHint: '📦 احمل طرد DHL وضعه فوق الشبح الأخضر على مكتبك',
         placeLabel: '📦 وضع وفتح طرد DHL على المكتب',
-        range: 2.35,
+        range: 2.25,
         placeRange: 2.5,
         placed: false,
         onPlaced() {
@@ -488,10 +399,10 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       });
     }
 
-    // 2. Steaming German Espresso Mug on Kitchen Counter -> Sip OR place on Desk Coaster!
+    // 2. Steaming Coffee Mug on the real East kitchen worktop -> Sip OR place on Desk
     const mugBuilt = buildCoffeeMugMesh(helpers);
-    const mugStart = findKitchenCounterAnchor(scene);
-    const mugTarget = new THREE.Vector3(2.54, 0.765, -0.82);
+    const mugStart = new THREE.Vector3(2.48, 0.902, 3.04);
+    const mugTarget = new THREE.Vector3(2.58, 0.762, -0.80);
 
     mugBuilt.group.position.copy(mugStart);
     root.add(mugBuilt.group);
@@ -514,7 +425,7 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       grabLabel: '☕ حمل كوب القهوة الساخن',
       carryHint: '☕ يمكنك شرب القهوة بيدك أو وضعها على مكتبك',
       placeLabel: '☕ وضع الكوب على المكتب',
-      range: 2.25,
+      range: 2.1,
       placeRange: 2.4,
       placed: false,
       canSip: () => sipsLeft > 0,
@@ -536,16 +447,15 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       }
     });
   } else if (preset === 'office') {
-    // Customer PC Delivery Crate inside TechNova IT -> Carry to PC Hardware Bench!
+    // Customer PC Delivery Crate in front of Reception (clear of exit door) -> next to PC Bench!
     if (meta.officeCrateDay !== today) {
       const crateBuilt = buildTechCrateMesh(helpers, {
         title: 'PC-LIEFERUNG',
         accent: '#4ade80',
         bodyCol: '#1e293b'
       });
-      const startPos = new THREE.Vector3(-0.35, 0.01, 4.1);
-      // Matches WorldStationsSystem PC bench primary spot (-4.2, 0.83, 3.1)
-      const targetPos = new THREE.Vector3(-3.35, 0.01, 3.1);
+      const startPos = new THREE.Vector3(-2.85, 0.01, 4.35);
+      const targetPos = new THREE.Vector3(2.18, 0.01, 5.20);
 
       crateBuilt.group.position.copy(startPos);
       root.add(crateBuilt.group);
@@ -560,7 +470,7 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
         ghost,
         startPos,
         targetPos,
-        targetRotY: Math.PI / 2,
+        targetRotY: Math.PI,
         holdOffset: new THREE.Vector3(0.0, -0.26, -0.66),
         holdRot: new THREE.Euler(0.10, 0.0, 0.0),
         grabLabel: '🖥️ حمل شحنة كمبيوتر العميل',
@@ -585,7 +495,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       });
     }
   } else if (preset === 'shop') {
-    // EDEKA Restock Side-Gig Crate (Supermarket Simulator tactile carry!)
     if (meta.edekaRestockDay !== today) {
       const crateBuilt = buildTechCrateMesh(helpers, {
         title: 'EDEKA NACHSCHUB',
@@ -632,8 +541,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       });
     }
   }
-
-  /* ---------------- Minimal Contextual UI (Zero Permanent Clutter) ---------------- */
 
   const promptBar = document.createElement('div');
   promptBar.className = 'gp-prompt-bar';
@@ -711,18 +618,13 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
   actBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     if (modalBlocked) return;
-    if (heldItem && lookingAtGhost) {
-      placeHeld();
-    } else if (!heldItem && lookedItem) {
-      pickUp(lookedItem);
-    }
+    if (heldItem && lookingAtGhost) placeHeld();
+    else if (!heldItem && lookedItem) pickUp(lookedItem);
   });
 
   sipBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (!modalBlocked && heldItem?.onSip) {
-      heldItem.onSip();
-    }
+    if (!modalBlocked && heldItem?.onSip) heldItem.onSip();
   });
 
   dropBtn.addEventListener('click', (e) => {
@@ -741,8 +643,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
   };
   window.addEventListener('keydown', onKeyDown);
 
-  /* ---------------- Main 3D Carry Physics, Ghost Pulse & Gaze Loop ---------------- */
-
   let lastUiKey = '';
   let lastReticle = '';
 
@@ -760,22 +660,21 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
     const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
     lastNow = now;
 
-    if (now - lastModalCheck >= 200) {
+    if (now - lastModalCheck >= 160) {
       lastModalCheck = now;
-      modalBlocked = isBlockingModalOpen(hostParent, ownEls);
+      modalBlocked = isUIBlocking(preset, hostParent, ownEls);
       if (preset === 'office') {
         const hudTxt = (hostParent.querySelector('.wi-hud-top')?.textContent || '').trim();
-        isBerufsschule = hudTxt.includes('المدرسة') || hudTxt.includes('Berufsschule');
+        isBerufsschule = hudTxt.includes('المدرسة') || hudTxt.includes('Berufsschule') || hudTxt.includes('R204');
         root.visible = !isBerufsschule;
       }
     }
 
-    // Animate coffee steam softly
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       if (it.puffs) {
         for (let p = 0; p < it.puffs.length; p++) {
-          const cycle = ((now * 0.0007 + p * 0.33) % 1);
+          const cycle = (now * 0.0007 + p * 0.33) % 1;
           it.puffs[p].position.y = 0.12 + cycle * 0.12;
           it.puffs[p].scale.setScalar(0.65 + cycle * 0.85);
         }
@@ -809,7 +708,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
     const fx = _camDir.x / fLen;
     const fz = _camDir.z / fLen;
 
-    // 1. Update Held 3D Object smoothly in front of camera with walking bob & inertia
     if (heldItem) {
       let speed = 0;
       if (hasPrevCam) {
@@ -835,7 +733,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       heldItem.mesh.rotateX(_euler.x);
       heldItem.mesh.rotateY(_euler.y);
 
-      // Check proximity & gaze toward glowing placement ghost
       const dx = heldItem.targetPos.x - _camPos.x;
       const dz = heldItem.targetPos.z - _camPos.z;
       const dist = Math.hypot(dx, dz);
@@ -861,7 +758,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       }
       promptBar.classList.add('show');
     } else {
-      // 2. Not holding anything -> check if looking at an available grabbable 3D item
       lookingAtGhost = false;
       let best = null;
       let bestScore = Infinity;
