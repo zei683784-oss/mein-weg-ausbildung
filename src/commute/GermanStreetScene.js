@@ -25,6 +25,7 @@ import {
   createRoofTileTexture,
   createShopSignTexture
 } from '../world/GermanWorldTextures.js';
+import { applyPBRToMaterial } from '../core/PBRTextureLoader.js';
 
 const HOME_BUS_STOP_X = 10.6;
 const DEST_BUS_STOP_X = 152.0;
@@ -831,17 +832,19 @@ export class GermanStreetScene {
     const roadLen = 280;
     const roadCenterX = 75;
 
-    const asphaltTex = createAsphaltTexture(48, 2);
-    const paveTex = createSidewalkTexture(70, 2);
     const bikeTex = createBikeLaneTexture(1, 70);
     const curbTex = createCurbTexture(84, 1);
-    this._textures.push(asphaltTex, paveTex, bikeTex, curbTex);
+    this._textures.push(bikeTex, curbTex);
 
-    this._asphaltMat = new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      roughness: 0.88,
-      metalness: 0.03
-    });
+    this._asphaltMat = applyPBRToMaterial(
+      new THREE.MeshStandardMaterial({
+        color: '#b8bec7',
+        roughness: 0.9,
+        metalness: 0.03
+      }),
+      'road_asphalt',
+      { repeatX: 70, repeatY: 2, normalScale: 0.72, roughness: 0.92 }
+    );
     const road = new THREE.Mesh(new THREE.PlaneGeometry(roadLen, 8.2), this._asphaltMat);
     road.rotation.x = -Math.PI / 2;
     road.position.set(roadCenterX, 0, -2.1);
@@ -869,11 +872,15 @@ export class GermanStreetScene {
     stopWest.position.set(4.45, 0.014, -4.1);
     this._streetGroup.add(stopEast, stopWest);
 
-    this._sidewalkMat = new THREE.MeshStandardMaterial({
-      map: paveTex,
-      roughness: 0.86,
-      metalness: 0.02
-    });
+    this._sidewalkMat = applyPBRToMaterial(
+      new THREE.MeshStandardMaterial({
+        color: '#d8d5ce',
+        roughness: 0.9,
+        metalness: 0.02
+      }),
+      'sidewalk_paver',
+      { repeatX: 90, repeatY: 1.5, normalScale: 0.7, roughness: 0.9 }
+    );
     const curbMat = new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.8 });
 
     const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(roadLen, 0.14, 4.4), this._sidewalkMat);

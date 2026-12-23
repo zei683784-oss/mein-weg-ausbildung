@@ -475,7 +475,7 @@ function createStoneTilePBR(pool, repX = 8, repY = 8) {
 
 function applyPbrPatch(mat, pbr, savedList, { applyMap = true, baseRoughness = null } = {}) {
   if (!mat || (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial)) return;
-  if (mat.userData?._germanPbrDone) return;
+  if (mat.userData?._germanPbrDone || mat.userData?._realPbr) return;
 
   savedList.push({
     mat,
