@@ -172,7 +172,7 @@ src/world/WeatherModule.js
   - src/systems/KitchenCook3DMode.js
   - src/systems/KitchenCookBench.js
 
-[part_18.txt] (59.2 KB):
+[part_18.txt] (57.1 KB):
   - src/systems/LaptopHubModule.js
   - src/systems/LifeEconomyModule.js
 
