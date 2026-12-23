@@ -18,6 +18,7 @@ import {
   safeDisposeMat
 } from '../core/GraphicsCache.js';
 import { loadNormalizedClone } from '../core/ModelAssetManager.js';
+import { applyPBRToMaterial } from '../core/PBRTextureLoader.js';
 
 const PI = Math.PI;
 const H = 2.8;
@@ -241,10 +242,30 @@ export class ApartmentModule {
     });
 
     this._mats = {
-      floor: S({ map: woodFloor, roughness: 0.66, metalness: 0.02 }),
-      tile: S({ map: tileTex, roughness: 0.28, metalness: 0.05 }),
-      wallTile: S({ map: tileTex, roughness: 0.3 }),
-      wall: S({ map: plaster, roughness: 0.92 }),
+      floor: applyPBRToMaterial(S({ color: '#f3ede4', roughness: 0.9, metalness: 0.02 }), 'floor_wood', {
+        repeatX: 4,
+        repeatY: 4,
+        normalScale: 0.65,
+        roughness: 0.85
+      }),
+      tile: applyPBRToMaterial(S({ color: '#f8fafc', roughness: 0.55, metalness: 0.04 }), 'tile_ceramic', {
+        repeatX: 1,
+        repeatY: 1,
+        normalScale: 0.55,
+        roughness: 0.65
+      }),
+      wallTile: applyPBRToMaterial(S({ color: '#f8fafc', roughness: 0.55, metalness: 0.04 }), 'tile_ceramic', {
+        repeatX: 1,
+        repeatY: 1,
+        normalScale: 0.5,
+        roughness: 0.68
+      }),
+      wall: applyPBRToMaterial(S({ color: '#f5f1ea', roughness: 0.95 }), 'wall_plaster', {
+        repeatX: 3,
+        repeatY: 2,
+        normalScale: 0.42,
+        roughness: 0.94
+      }),
       ceiling: S({ color: '#eae6df', roughness: 0.9, side: THREE.DoubleSide }),
       trim: S({ color: '#e6e3dc', roughness: 0.55 }),
       oak: S({ map: oakTex, roughness: 0.62 }),

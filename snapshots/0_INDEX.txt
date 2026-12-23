@@ -17,6 +17,7 @@ src/core/EventBus.js
 src/core/GameState.js
 src/core/GraphicsCache.js
 src/core/ModelAssetManager.js
+src/core/PBRTextureLoader.js
 src/core/SceneRegistry.js
 src/main.js
 src/player/FPSHandsModule.js
@@ -100,7 +101,7 @@ src/world/WeatherModule.js
   - package.json
   - src/Tuning.js
 
-[part_2.txt] (62.0 KB):
+[part_2.txt] (62.6 KB):
   - src/apartment/ApartmentModule.js
 
 [part_3.txt] (35.3 KB):
@@ -112,7 +113,7 @@ src/world/WeatherModule.js
 [part_4.txt] (65.1 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (98.5 KB):
+[part_5.txt] (98.7 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (54.8 KB):
@@ -131,9 +132,10 @@ src/world/WeatherModule.js
   - src/core/EventBus.js
   - src/core/GameState.js
 
-[part_10.txt] (54.1 KB):
+[part_10.txt] (56.6 KB):
   - src/core/GraphicsCache.js
   - src/core/ModelAssetManager.js
+  - src/core/PBRTextureLoader.js
   - src/core/SceneRegistry.js
   - src/main.js
   - src/player/FPSHandsModule.js
@@ -161,7 +163,7 @@ src/world/WeatherModule.js
   - src/systems/GermanLifeModule.js
   - src/systems/GermanMailbox3DMode.js
 
-[part_15.txt] (54.5 KB):
+[part_15.txt] (54.6 KB):
   - src/systems/GermanMailboxSystem.js
   - src/systems/GermanNightAtmosphere.js
   - src/systems/GermanPBRMaterials.js
