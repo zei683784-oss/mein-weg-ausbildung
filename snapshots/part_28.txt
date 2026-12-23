@@ -1014,11 +1014,11 @@ class Polish {
 
     const core = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.08, 0),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.95, depthTest: false })
+      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.95, depthTest: true })
     );
     const halo = new THREE.Mesh(
       new THREE.OctahedronGeometry(0.13, 0),
-      new THREE.MeshBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.28, wireframe: true, depthTest: false })
+      new THREE.MeshBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.28, wireframe: true, depthTest: true })
     );
     core.renderOrder = 999;
     halo.renderOrder = 998;

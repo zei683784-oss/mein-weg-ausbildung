@@ -1021,12 +1021,12 @@ class GermanDriveSession {
         <div class="vd-spd-sub" id="vd-gear">${this._isCar ? 'km/h · DRIVE [D]' : 'km/h · ECO MODE'}</div>
       </div>
 
-      <div class="vd-steer-pad">
+      <div class="vd-steer-pad" dir="ltr">
         <button type="button" class="vd-ctrl" id="vd-left">◀</button>
         <button type="button" class="vd-ctrl" id="vd-right">▶</button>
       </div>
 
-      <div class="vd-pedal-pad">
+      <div class="vd-pedal-pad" dir="ltr">
         <button type="button" class="vd-ctrl brake" id="vd-brake"><span>🛑</span><span>فرامل</span></button>
         <button type="button" class="vd-ctrl gas" id="vd-gas"><span>⚡</span><span>بنزين</span></button>
       </div>
@@ -1118,7 +1118,39 @@ class GermanDriveSession {
     const mPole = this._m({ color: '#475569', roughness: 0.4, metalness: 0.65 });
     const mLamp = this._m({ color: '#fef08a', emissive: '#fde047', emissiveIntensity: 1.5 });
     const bCols = ['#d6cab8', '#c8d3df', '#dfd0b8', '#cbd5e1', '#d2b8a3'];
-    const bMats = bCols.map((c) => this._m({ color: c, roughness: 0.85 }));
+    const bMats = bCols.map((c, idx) => {
+      const tex = this._canvasTex(256, 256, (g, w, h) => {
+        g.fillStyle = c;
+        g.fillRect(0, 0, w, h);
+        g.fillStyle = 'rgba(0,0,0,0.08)';
+        for (let r = 1; r < 4; r++) g.fillRect(0, r * 64 - 2, w, 3);
+        g.fillStyle = 'rgba(30,41,59,0.22)';
+        g.fillRect(0, h - 14, w, 14);
+        for (let r = 0; r < 4; r++) {
+          for (let col = 0; col < 4; col++) {
+            const wx = col * 64 + 18;
+            const wy = r * 64 + 14;
+            g.fillStyle = 'rgba(0,0,0,0.14)';
+            g.fillRect(wx - 3, wy - 5, 34, 3);
+            g.fillStyle = '#e2e8f0';
+            g.fillRect(wx - 2, wy - 2, 32, 38);
+            const lit = (col + r * 3 + idx) % 7 === 0;
+            g.fillStyle = lit ? '#e7c873' : '#334a62';
+            g.fillRect(wx, wy, 28, 34);
+            if (!lit) {
+              g.fillStyle = 'rgba(186,230,253,0.2)';
+              g.fillRect(wx + 2, wy + 2, 10, 14);
+            }
+            g.fillStyle = '#e2e8f0';
+            g.fillRect(wx + 13, wy, 2, 34);
+            g.fillRect(wx, wy + 12, 28, 2);
+            g.fillStyle = '#64748b';
+            g.fillRect(wx - 4, wy + 36, 36, 4);
+          }
+        }
+      });
+      return this._m({ map: tex, roughness: 0.85 });
+    });
     const mRoof = this._m({ color: '#9a3412', roughness: 0.82 });
 
     const cityEnd = Math.floor(this._routeLen * 0.45);
@@ -1231,7 +1263,7 @@ class GermanDriveSession {
       const mDisp = this._m({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.4 });
 
       const rig = new THREE.Group();
-      rig.position.set(0, -0.36, -0.54);
+      rig.position.set(0, -0.25, -0.54);
       const stem = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.022, 0.024, 0.45, 10)), mTeal);
       stem.position.y = -0.2;
       const bar = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.016, 0.016, 0.56, 10)), mBar);
