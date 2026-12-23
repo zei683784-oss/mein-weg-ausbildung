@@ -292,30 +292,50 @@ export class BedroomScene {
     const lampActive = this._apartment?.lampOn ?? true;
 
     if (hour >= 6 && hour < 10) {
-      this._sunLight.color.set('#ffe6bd');
-      this._sunLight.intensity = 0.95;
-      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 1.05;
+      this._sunLight.color.set('#fbfaf7');
+      this._sunLight.intensity = 0.96;
+      if (this._lighting?.hemiLight) {
+        this._lighting.hemiLight.color.set('#f8faff');
+        this._lighting.hemiLight.groundColor.set('#dde2e8');
+        this._lighting.hemiLight.intensity = 1.06;
+      }
       if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.4;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#f6f8fc');
     } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#fff6e4');
-      this._sunLight.intensity = 1.05;
-      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 1.12;
+      this._sunLight.color.set('#ffffff');
+      this._sunLight.intensity = 1.04;
+      if (this._lighting?.hemiLight) {
+        this._lighting.hemiLight.color.set('#ffffff');
+        this._lighting.hemiLight.groundColor.set('#dde2e8');
+        this._lighting.hemiLight.intensity = 1.1;
+      }
       if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.42;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#f8faff');
     } else if (hour >= 17 && hour < 20.5) {
-      this._sunLight.color.set('#ffbb7c');
-      this._sunLight.intensity = 0.8;
-      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = 0.98;
-      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.4;
+      this._sunLight.color.set('#ffd2a6');
+      this._sunLight.intensity = 0.82;
+      if (this._lighting?.hemiLight) {
+        this._lighting.hemiLight.color.set('#fff3e4');
+        this._lighting.hemiLight.groundColor.set('#cfc5ba');
+        this._lighting.hemiLight.intensity = 0.98;
+      }
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.38;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#ffdfb8');
     } else {
-      this._sunLight.color.set('#7fa8dc');
+      this._sunLight.color.set('#93b4e0');
       this._sunLight.intensity = lampActive ? 0.36 : 0.24;
-      if (this._lighting?.hemiLight) this._lighting.hemiLight.intensity = lampActive ? 0.95 : 0.7;
-      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = lampActive ? 0.4 : 0.34;
+      if (this._lighting?.hemiLight) {
+        this._lighting.hemiLight.color.set('#dce6f5');
+        this._lighting.hemiLight.groundColor.set('#b8bec7');
+        this._lighting.hemiLight.intensity = lampActive ? 0.92 : 0.72;
+      }
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = lampActive ? 0.38 : 0.32;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#ffe0b8');
     }
     if (this._lighting?.lampLight) {
       this._lighting.lampLight.intensity = lampActive
-        ? (hour >= 6 && hour < 19 ? 0.48 : 0.82)
-        : 0.22;
+        ? (hour >= 6 && hour < 19 ? 0.34 : 0.8)
+        : 0.2;
     }
   }
 

@@ -178,19 +178,19 @@ export class ApartmentModule {
     const S = (o) => new THREE.MeshStandardMaterial(o);
 
     const woodFloor = this._trackTex(createWoodTexture('#c8a073', '#a07a4e', 5, 5));
-    const oakTex = this._trackTex(createWoodTexture('#b08354', '#875f36', 2, 2));
-    const plaster = this._trackTex(createPlasterTexture('#dfd6c7', 3, 3));
+    const oakTex = this._trackTex(createWoodTexture('#c7b299', '#ab967e', 2, 2));
+    const plaster = this._trackTex(createPlasterTexture('#f3f1ec', 3, 3));
     const rugTex = this._trackTex(createFabricTexture('#d6d3d1', '#a8a29e', 4, 4));
     const beddingTex = this._trackTex(createFabricTexture('#94a3b8', '#64748b', 3, 3));
-    const chairTex = this._trackTex(createFabricTexture('#64748b', '#475569', 2, 2));
-    const curtainTex = this._trackTex(createFabricTexture('#eadfcb', '#d8c8ae', 2, 3));
+    const chairTex = this._trackTex(createFabricTexture('#2d3138', '#20242b', 2, 2));
+    const curtainTex = this._trackTex(createFabricTexture('#efede8', '#dedbd3', 2, 3));
 
     const tileTex = this._canvasTex(128, 128, (g, w, h) => {
-      g.fillStyle = '#c3ccd5';
+      g.fillStyle = '#cfd5db';
       g.fillRect(0, 0, w, h);
-      g.fillStyle = '#f4f7fa';
+      g.fillStyle = '#f2f4f6';
       g.fillRect(3, 3, w - 6, h - 6);
-      g.fillStyle = 'rgba(255,255,255,0.7)';
+      g.fillStyle = 'rgba(255,255,255,0.65)';
       g.fillRect(3, 3, w - 6, 8);
     }, true);
 
@@ -239,34 +239,34 @@ export class ApartmentModule {
     });
 
     this._mats = {
-      floor: applyPBRToMaterial(S({ color: '#f3ede4', roughness: 0.9, metalness: 0.02 }), 'floor_wood', {
+      floor: applyPBRToMaterial(S({ color: 0xffffff, roughness: 0.82, metalness: 0.02 }), 'floor_wood', {
         repeatX: 4,
         repeatY: 4,
-        normalScale: 0.65,
-        roughness: 0.85
+        normalScale: 0.42,
+        roughness: 0.82
       }),
-      tile: applyPBRToMaterial(S({ color: '#f8fafc', roughness: 0.55, metalness: 0.04 }), 'tile_ceramic', {
+      tile: applyPBRToMaterial(S({ color: 0xffffff, roughness: 0.62, metalness: 0.03 }), 'tile_ceramic', {
         repeatX: 1,
         repeatY: 1,
-        normalScale: 0.55,
+        normalScale: 0.35,
+        roughness: 0.62
+      }),
+      wallTile: applyPBRToMaterial(S({ color: 0xffffff, roughness: 0.65, metalness: 0.03 }), 'tile_ceramic', {
+        repeatX: 1,
+        repeatY: 1,
+        normalScale: 0.32,
         roughness: 0.65
       }),
-      wallTile: applyPBRToMaterial(S({ color: '#f8fafc', roughness: 0.55, metalness: 0.04 }), 'tile_ceramic', {
-        repeatX: 1,
-        repeatY: 1,
-        normalScale: 0.5,
-        roughness: 0.68
-      }),
-      wall: applyPBRToMaterial(S({ color: '#f5f1ea', roughness: 0.95 }), 'wall_plaster', {
+      wall: applyPBRToMaterial(S({ color: 0xffffff, roughness: 0.92 }), 'wall_plaster', {
         repeatX: 3,
         repeatY: 2,
-        normalScale: 0.42,
-        roughness: 0.94
+        normalScale: 0.25,
+        roughness: 0.92
       }),
-      ceiling: S({ color: '#eae6df', roughness: 0.9, side: THREE.DoubleSide }),
-      trim: S({ color: '#e6e3dc', roughness: 0.55 }),
-      oak: S({ map: oakTex, roughness: 0.62 }),
-      oakDark: S({ color: '#8a6238', roughness: 0.7 }),
+      ceiling: S({ color: '#f1f0ec', roughness: 0.92, side: THREE.DoubleSide }),
+      trim: S({ color: '#f2f1ed', roughness: 0.58 }),
+      oak: S({ map: oakTex, color: 0xffffff, roughness: 0.72 }),
+      oakDark: S({ color: '#2d3138', roughness: 0.76 }),
       darkMetal: S({ color: '#1f2937', roughness: 0.4, metalness: 0.55 }),
       chrome: S({ color: '#cbd5e1', roughness: 0.22, metalness: 0.8 }),
       black: S({ color: '#111827', roughness: 0.5 }),
@@ -747,6 +747,24 @@ export class ApartmentModule {
       minRoughness: 0.55
     }).then((glb) => {
       if (!glb || this._disposed) return;
+      glb.traverse((child) => {
+        if (!child.isMesh || !child.material) return;
+        const srcMats = Array.isArray(child.material) ? child.material : [child.material];
+        const nextMats = srcMats.map((orig) => {
+          const mat = orig.clone();
+          const name = (mat.name || child.name || '').toLowerCase();
+          const isFrame = /metal|frame|leg|wheel|caster|base|chrome|steel|plastic|arm/.test(name) || (mat.metalness ?? 0) > 0.2;
+          if (mat.color) {
+            mat.color.set(isFrame ? '#4a5058' : '#242830');
+          }
+          mat.map = null;
+          mat.roughness = isFrame ? 0.55 : 0.86;
+          mat.metalness = isFrame ? 0.25 : 0.04;
+          mat.needsUpdate = true;
+          return mat;
+        });
+        child.material = Array.isArray(child.material) ? nextMats : nextMats[0];
+      });
       chair.visible = false;
       chairHost.add(glb);
     });

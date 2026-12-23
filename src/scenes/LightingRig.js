@@ -4,17 +4,17 @@ export class LightingRig {
   constructor(scene) {
     this.scene = scene;
 
-    // Warm window-side hemisphere light + bright floor bounce so ceilings receive upward light
-    this.hemiLight = new THREE.HemisphereLight('#fff6e8', '#c8b8a4', 1.05);
+    // Crisp neutral daylight hemisphere + clean floor bounce so walls/tiles stay true white
+    this.hemiLight = new THREE.HemisphereLight('#f8faff', '#dde2e8', 1.06);
     this.hemiLight.position.set(0, 8, -3);
     this.scene.add(this.hemiLight);
 
     // Balanced ambient fill so indoor shadows never crush to pure #000000
-    this.ambientLight = new THREE.AmbientLight('#ffffff', 0.4);
+    this.ambientLight = new THREE.AmbientLight('#f8faff', 0.4);
     this.scene.add(this.ambientLight);
 
     // Main directional sunlight coming from the North window (single shadow caster)
-    this.sunLight = new THREE.DirectionalLight('#fff4e0', 1.0);
+    this.sunLight = new THREE.DirectionalLight('#ffffff', 1.0);
     this.sunLight.position.set(1.4, 4.2, -5.0);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.width = 1024;
@@ -29,14 +29,14 @@ export class LightingRig {
     this.sunLight.shadow.normalBias = 0.02;
     this.scene.add(this.sunLight);
 
-    // Gentle warm indoor ceiling fill (no shadow map)
-    this.lampLight = new THREE.PointLight('#ffdfba', 0.45, 9.5, 1.5);
+    // Neutral-soft indoor ceiling fill (no shadow map)
+    this.lampLight = new THREE.PointLight('#f5f7fb', 0.4, 9.5, 1.5);
     this.lampLight.position.set(0.15, 2.45, 0.35);
     this.scene.add(this.lampLight);
 
-    this._daySky = new THREE.Color('#c8dcf0');
-    this._morningSky = new THREE.Color('#efe2cf');
-    this._sunsetSky = new THREE.Color('#e5aa84');
+    this._daySky = new THREE.Color('#dce8f5');
+    this._morningSky = new THREE.Color('#ebeef2');
+    this._sunsetSky = new THREE.Color('#e5b99d');
     this._nightSky = new THREE.Color('#1a2438');
     this._currentSky = new THREE.Color();
     this._sunColorTmp = new THREE.Color();
@@ -55,34 +55,46 @@ export class LightingRig {
     );
 
     if (hour >= 6 && hour < 10) {
-      this._sunColorTmp.set('#ffe6bd');
-      this.sunLight.intensity = 0.95;
-      this.hemiLight.intensity = 1.05;
+      this._sunColorTmp.set('#fbfaf7');
+      this.sunLight.intensity = 0.96;
+      this.hemiLight.color.set('#f8faff');
+      this.hemiLight.groundColor.set('#dde2e8');
+      this.hemiLight.intensity = 1.06;
       this.ambientLight.intensity = 0.4;
+      this.lampLight.color.set('#f6f8fc');
       this._currentSky.copy(this._morningSky);
     } else if (hour >= 10 && hour < 17) {
-      this._sunColorTmp.set('#fff6e4');
-      this.sunLight.intensity = 1.05;
-      this.hemiLight.intensity = 1.12;
+      this._sunColorTmp.set('#ffffff');
+      this.sunLight.intensity = 1.04;
+      this.hemiLight.color.set('#ffffff');
+      this.hemiLight.groundColor.set('#dde2e8');
+      this.hemiLight.intensity = 1.1;
       this.ambientLight.intensity = 0.42;
+      this.lampLight.color.set('#f8faff');
       this._currentSky.copy(this._daySky);
     } else if (hour >= 17 && hour < 20.5) {
-      this._sunColorTmp.set('#ffbb7c');
-      this.sunLight.intensity = 0.8;
+      this._sunColorTmp.set('#ffd2a6');
+      this.sunLight.intensity = 0.82;
+      this.hemiLight.color.set('#fff3e4');
+      this.hemiLight.groundColor.set('#cfc5ba');
       this.hemiLight.intensity = 0.98;
-      this.ambientLight.intensity = 0.4;
+      this.ambientLight.intensity = 0.38;
+      this.lampLight.color.set('#ffdfb8');
       this._currentSky.copy(this._sunsetSky);
     } else {
-      this._sunColorTmp.set('#7fa8dc');
-      this.sunLight.intensity = 0.35;
-      this.hemiLight.intensity = 0.95;
-      this.ambientLight.intensity = 0.4;
+      this._sunColorTmp.set('#93b4e0');
+      this.sunLight.intensity = 0.34;
+      this.hemiLight.color.set('#dce6f5');
+      this.hemiLight.groundColor.set('#b8bec7');
+      this.hemiLight.intensity = 0.92;
+      this.ambientLight.intensity = 0.38;
+      this.lampLight.color.set('#ffe0b8');
       this._currentSky.copy(this._nightSky);
     }
     this.sunLight.color.copy(this._sunColorTmp);
 
-    // Gentle warm indoor fill balances cabinets & wood floors without bleaching walls
-    this.lampLight.intensity = 0.42 + (1 - sunFactor) * 0.46;
+    // Subtle fill balances furniture & floors without bleaching walls
+    this.lampLight.intensity = 0.32 + (1 - sunFactor) * 0.46;
     this.scene.background = this._currentSky;
   }
 
