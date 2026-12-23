@@ -153,7 +153,7 @@ src/world/WeatherModule.js
   - src/systems/GermanMailbox3DMode.js
   - src/systems/GermanMailboxSystem.js
 
-[part_14.txt] (59.2 KB):
+[part_14.txt] (56.1 KB):
   - src/systems/GermanNightAtmosphere.js
   - src/systems/GermanPBRMaterials.js
   - src/systems/GermanSoundscapeSystem.js
