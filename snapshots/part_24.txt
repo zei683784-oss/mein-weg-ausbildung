@@ -1258,17 +1258,7 @@ export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'in
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-
-/* ============================================================================
- * SimulatorCleanHUD.js
- * Steam-Simulator Minimalist HUD Overhaul (Zero edits to legacy scene files):
- *  - Replaces the bulky full-width bottom needs bar in the Apartment with
- *    5 sleek translucent circular SVG radial gauges tucked cleanly at bottom-center
- *  - Preserves the backpack button, joystick & all top HUD buttons untouched
- *  - Color-codes stress (inverted: low = calm, high = warning) & pulses low stats
- *  - Auto-hides cleanly whenever the Main Menu or any modal is open
- *  - Provides a subtle reactive center reticle aura when aiming at 3D carry items
- * ============================================================================ */
+import { isUIBlocking, ensureGlobalUILayers } from '../core/SceneRegistry.js';
 
 const NEEDS_SPEC = [
   { key: 'hunger',  icon: '🍔', label: 'الجوع',   invert: false },
@@ -1359,7 +1349,6 @@ function injectCleanHudStyles() {
       50% { transform: scale(1.1); }
     }
 
-    /* Subtle reactive reticle ring around the center dot for 3D grab targets */
     .sch-reticle-ring {
       position: fixed;
       left: 50%;
@@ -1390,99 +1379,14 @@ function injectCleanHudStyles() {
   document.head.appendChild(s);
 }
 
-/**
- * Finds the legacy full-width bottom needs bar safely without touching the
- * separate bottom-right Backpack button or bottom-left Joystick.
- */
-function findLegacyNeedsBar() {
-  const vw = window.innerWidth || 360;
-  const vh = window.innerHeight || 640;
-  const keywords = ['الجوع', 'الطاقة', 'النظافة', 'التوتر', 'التركيز'];
-
-  let best = null;
-  let bestScore = Infinity;
-
-  const nodes = document.querySelectorAll('div, section, footer');
-  for (let i = 0; i < nodes.length; i++) {
-    const el = nodes[i];
-    if (el.dataset.schOwn === '1' || el.classList.contains('sch-legacy-hidden')) continue;
-    if (el.querySelector('canvas')) continue;
-
-    const txt = el.textContent || '';
-    let hits = 0;
-    for (let k = 0; k < keywords.length; k++) {
-      if (txt.includes(keywords[k])) hits++;
-    }
-    if (hits < 4) continue;
-
-    const rect = el.getBoundingClientRect();
-    if (rect.height < 24 || rect.height > vh * 0.24) continue;
-    if (rect.width < vw * 0.45) continue;
-    if (rect.top < vh * 0.72) continue;
-
-    // Prefer the tightest inner wrapper containing the 5 needs labels
-    const area = rect.width * rect.height;
-    if (area < bestScore) {
-      bestScore = area;
-      best = el;
-    }
-  }
-  return best;
-}
-
-function isMenuOrModalBlocking(ownRoot) {
-  const vw = window.innerWidth || 360;
-  const vh = window.innerHeight || 640;
-  const children = document.body.children;
-
-  for (let i = 0; i < children.length; i++) {
-    const el = children[i];
-    if (!el || el.nodeType !== 1 || el === ownRoot) continue;
-    if (el.dataset.schOwn === '1' || el.dataset.wsOwn === '1') continue;
-    const tag = el.tagName;
-    if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
-    if (
-      el.classList?.contains('sim-compass') ||
-      el.classList?.contains('sfx-layer') ||
-      el.classList?.contains('cf-zoom-veil') ||
-      (el.id && el.id.startsWith('azubi-cinematic-vig-'))
-    ) {
-      continue;
-    }
-    if (el.querySelector && el.querySelector('canvas')) {
-      // Check one level inside main app wrapper for start menu / full modal overlays
-      for (const sub of el.children) {
-        if (!sub || sub.nodeType !== 1 || sub.querySelector?.('canvas')) continue;
-        const scs = window.getComputedStyle(sub);
-        if (scs.display === 'none' || scs.visibility === 'hidden' || parseFloat(scs.opacity || '1') <= 0.08) continue;
-        if (scs.pointerEvents === 'none') continue;
-        const sr = sub.getBoundingClientRect();
-        if (sr.width >= vw * 0.4 && sr.height >= vh * 0.44 && (sub.textContent || '').trim().length >= 4) {
-          return true;
-        }
-      }
-      continue;
-    }
-
-    const cs = window.getComputedStyle(el);
-    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.08) continue;
-    if (cs.pointerEvents === 'none') continue;
-    const rect = el.getBoundingClientRect();
-    if (rect.width >= vw * 0.38 && rect.height >= vh * 0.42 && (el.textContent || '').trim().length >= 4) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'interior' } = {}) {
   if (!scene) return { dispose() {} };
+  ensureGlobalUILayers();
   injectCleanHudStyles();
 
   let disposed = false;
   const hiddenLegacyNodes = [];
 
-  // 1. Reactive Center Reticle Aura (used in all scenes by GrabAndPlace3DSystem)
   const reticleRing = document.createElement('div');
   reticleRing.className = 'sch-reticle-ring';
   reticleRing.dataset.schOwn = '1';
@@ -1495,7 +1399,6 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
   };
   const unsubReticle = eventBus.on('reticle:mode', onReticleMode);
 
-  // Only replace the bottom needs bar in Apartment ('interior')
   if (preset !== 'interior') {
     return {
       dispose() {
@@ -1506,9 +1409,8 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
     };
   }
 
-  // 2. Build Compact Circular Radial Needs Dock
   const dock = document.createElement('div');
-  dock.className = 'sch-dock';
+  dock.className = 'sch-dock sch-hidden';
   dock.dataset.schOwn = '1';
   dock.dir = 'rtl';
 
@@ -1535,22 +1437,11 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
   }
   document.body.appendChild(dock);
 
-  const hideLegacyBarIfPresent = () => {
-    const legacy = findLegacyNeedsBar();
-    if (!legacy) return;
-    // Safely preserve any standalone button (e.g., backpack) if it shares a container
-    const hasActionBtn = Array.from(legacy.children).some(
-      (c) => c.tagName === 'BUTTON' || (c.querySelector && c.querySelector('button') && c.getBoundingClientRect().width < 84)
-    );
-    if (hasActionBtn) {
-      Array.from(legacy.children).forEach((child) => {
-        if (child.tagName === 'BUTTON' || child.getBoundingClientRect().width < 84) return;
-        if (!child.classList.contains('sch-legacy-hidden')) {
-          child.classList.add('sch-legacy-hidden');
-          hiddenLegacyNodes.push(child);
-        }
-      });
-    } else {
+  const ownEls = new Set([dock, reticleRing]);
+
+  const hideLegacyNeedsBar = () => {
+    const legacy = document.querySelector('#ui-root .hud-bottom');
+    if (legacy && !legacy.classList.contains('sch-legacy-hidden')) {
       legacy.classList.add('sch-legacy-hidden');
       hiddenLegacyNodes.push(legacy);
     }
@@ -1565,7 +1456,6 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
       const raw = Number(needs[spec.key]);
       const val = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : (spec.invert ? 15 : 80);
 
-      // For stress: ring fills as stress rises, color shifts green -> amber -> red
       const offset = RING_CIRC * (1 - val / 100);
       ref.prog.style.strokeDashoffset = offset.toFixed(2);
 
@@ -1587,16 +1477,17 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
 
   const syncVisibility = () => {
     if (disposed) return;
-    hideLegacyBarIfPresent();
-    const blocked = isMenuOrModalBlocking(dock);
+    hideLegacyNeedsBar();
+    const blocked = isUIBlocking('interior', document.body, ownEls);
     dock.classList.toggle('sch-hidden', blocked);
     if (blocked) reticleRing.classList.remove('grab', 'place');
-    syncGauges();
+    else syncGauges();
   };
 
-  const unsubHud = eventBus.on('hud:refresh', syncGauges);
+  const unsubHud = eventBus.on('hud:refresh', syncVisibility);
+  const unsubNav = eventBus.on('ui:navigate', syncVisibility);
   syncVisibility();
-  const pollId = setInterval(syncVisibility, 240);
+  const pollId = setInterval(syncVisibility, 220);
 
   return {
     dispose() {
@@ -1604,11 +1495,374 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
       disposed = true;
       clearInterval(pollId);
       unsubHud?.();
+      unsubNav?.();
       unsubReticle?.();
       dock.remove();
       reticleRing.remove();
       hiddenLegacyNodes.forEach((n) => n?.classList?.remove('sch-legacy-hidden'));
       hiddenLegacyNodes.length = 0;
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/SimulatorCompassHUD.js ===
+==========================================
+import * as THREE from 'three';
+
+/* ============================================================================
+ * SimulatorCompassHUD.js
+ * AAA Open-World Top Compass Ribbon (N/NE/E/SE/S/SW/W/NW) with live 3D
+ * landmark markers & real-time distances in meters (m).
+ *  - EDEKA ('shop'): Kasse 1, Pfand, Produce, Backshop, Drinks, Exit
+ *  - TechNova / Berufsschule ('office'): auto-locks onto active task beacon!
+ *  - German Street ('street'): cardinal tape + Pfandautomat + glowing beacons
+ * Zero edits to scene files — pure 3D camera & scene-graph tracking.
+ * ============================================================================ */
+
+const CARDINALS = [
+  { deg: 0,   lbl: 'N',  major: true },
+  { deg: 45,  lbl: 'NE', major: false },
+  { deg: 90,  lbl: 'E',  major: true },
+  { deg: 135, lbl: 'SE', major: false },
+  { deg: 180, lbl: 'S',  major: true },
+  { deg: 225, lbl: 'SW', major: false },
+  { deg: 270, lbl: 'W',  major: true },
+  { deg: 315, lbl: 'NW', major: false }
+];
+
+const EDEKA_WAYPOINTS = [
+  { id: 'kasse',    icon: '💳', label: 'Kasse',   x: 3.45,  z: 2.55,  color: '#4ade80', clamp: false },
+  { id: 'pfand',    icon: '♻️', label: 'Pfand',   x: -5.78, z: 3.15,  color: '#38bdf8', clamp: false },
+  { id: 'produce',  icon: '🥘', label: 'طبخ',     x: -2.2,  z: -1.1,  color: '#facc15', clamp: false },
+  { id: 'backshop', icon: '🥪', label: 'مخبز',    x: 0.0,   z: -6.1,  color: '#fb923c', clamp: false },
+  { id: 'drinks',   icon: '🥤', label: 'مشروبات', x: 2.1,   z: -1.1,  color: '#60a5fa', clamp: false },
+  { id: 'exit',     icon: '🚪', label: 'خروج',    x: 0.0,   z: 5.75,  color: '#86efac', clamp: false }
+];
+
+const STREET_STATIC_WAYPOINTS = [
+  { id: 'pfand', icon: '♻️', label: 'Pfand', x: -1.0, z: 5.5, color: '#4ade80', clamp: false }
+];
+
+const HALF_FOV_RAD = (76 * Math.PI) / 180;
+const _camPos = new THREE.Vector3();
+const _camDir = new THREE.Vector3();
+const _tmpPos = new THREE.Vector3();
+
+function injectCompassStyles() {
+  if (document.getElementById('azubi-compass-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-compass-styles';
+  s.textContent = `
+    .sim-compass {
+      position: fixed;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 9;
+      height: 32px;
+      border-radius: 999px;
+      background: linear-gradient(180deg, rgba(15, 23, 42, 0.84) 0%, rgba(15, 23, 42, 0.62) 100%);
+      border: 1px solid rgba(148, 163, 184, 0.34);
+      backdrop-filter: blur(10px);
+      overflow: hidden;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+    }
+    .sim-compass-mask {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
+      mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
+    }
+    .sim-compass-center {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 4px solid transparent;
+      border-right: 4px solid transparent;
+      border-top: 5px solid #38bdf8;
+      z-index: 4;
+    }
+    .sim-c-card {
+      position: absolute;
+      top: 5px;
+      transform: translateX(-50%);
+      font-size: 0.65rem;
+      font-weight: 800;
+      color: rgba(148, 163, 184, 0.78);
+      letter-spacing: 0.5px;
+      white-space: nowrap;
+      will-change: left;
+    }
+    .sim-c-card.major {
+      color: #e2e8f0;
+      font-size: 0.72rem;
+    }
+    .sim-c-card.north {
+      color: #f87171;
+    }
+    .sim-c-wp {
+      position: absolute;
+      top: 50%;
+      transform: translate(-50%, -50%);
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid var(--wp-col, #38bdf8);
+      color: #f8fafc;
+      font-size: 0.65rem;
+      font-weight: 800;
+      white-space: nowrap;
+      z-index: 3;
+      will-change: left;
+    }
+    .sim-c-wp.primary {
+      box-shadow: 0 0 10px var(--wp-col, #38bdf8);
+    }
+    .sim-c-dist {
+      color: var(--wp-col, #7dd3fc);
+      font-size: 0.61rem;
+      direction: ltr;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+function wrapAngleRad(a) {
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+export function attachSimulatorCompass(scene, renderer = null, { preset = 'street' } = {}) {
+  // Keep bedroom uncluttered; compass shines in Street, EDEKA & Work/School
+  if (!scene || preset === 'interior') return { dispose() {} };
+
+  injectCompassStyles();
+
+  let disposed = false;
+  let camera = null;
+  let rafId = null;
+  let beaconMesh = null;
+  let lastScanAt = 0;
+
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+  const bar = document.createElement('div');
+  bar.className = 'sim-compass';
+
+  if (preset === 'office') {
+    // Sits neatly right below WorkdayInteriorScene's objective bar with zero overlap
+    bar.style.top = 'calc(48px + env(safe-area-inset-top, 0px))';
+    bar.style.width = 'min(238px, 42vw)';
+    bar.style.height = '28px';
+  } else {
+    bar.style.top = 'calc(10px + env(safe-area-inset-top, 0px))';
+    bar.style.width = 'min(266px, 40vw)';
+  }
+
+  const mask = document.createElement('div');
+  mask.className = 'sim-compass-mask';
+  const caret = document.createElement('div');
+  caret.className = 'sim-compass-center';
+  bar.append(caret, mask);
+  hostParent.appendChild(bar);
+
+  // Pre-create cardinal direction nodes (zero DOM thrashing per frame)
+  const cardNodes = CARDINALS.map((c) => {
+    const el = document.createElement('span');
+    el.className = `sim-c-card${c.major ? ' major' : ''}${c.deg === 0 ? ' north' : ''}`;
+    el.textContent = c.lbl;
+    mask.appendChild(el);
+    return { rad: (c.deg * Math.PI) / 180, el };
+  });
+
+  // Dynamic waypoint element pool
+  const wpPool = new Map();
+  const getWpNode = (id) => {
+    let node = wpPool.get(id);
+    if (!node) {
+      const el = document.createElement('div');
+      el.className = 'sim-c-wp';
+      const iconSpan = document.createElement('span');
+      const distSpan = document.createElement('span');
+      distSpan.className = 'sim-c-dist';
+      el.append(iconSpan, distSpan);
+      mask.appendChild(el);
+      node = { el, iconSpan, distSpan };
+      wpPool.set(id, node);
+    }
+    return node;
+  };
+
+  const scanDynamicTargets = (now) => {
+    if (now - lastScanAt < 500) return;
+    lastScanAt = now;
+
+    if (!camera) {
+      scene.traverse((o) => {
+        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
+      });
+    }
+
+    // Auto-locate glowing RingGeometry target beacon (active task / checkout / destination)
+    if (!beaconMesh || !beaconMesh.parent) {
+      beaconMesh = null;
+      scene.traverse((o) => {
+        if (beaconMesh || !o.isMesh || !o.geometry) return;
+        if (o.geometry.type === 'RingGeometry') {
+          beaconMesh = o;
+        }
+      });
+    }
+  };
+
+  const collectWaypoints = () => {
+    const list = [];
+
+    if (preset === 'shop') {
+      for (const wp of EDEKA_WAYPOINTS) {
+        const isCheckoutActive =
+          wp.id === 'kasse' &&
+          beaconMesh &&
+          beaconMesh.parent &&
+          beaconMesh.parent.visible;
+        list.push({
+          ...wp,
+          clamp: isCheckoutActive,
+          primary: isCheckoutActive
+        });
+      }
+      return list;
+    }
+
+    if (preset === 'office') {
+      if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
+        beaconMesh.getWorldPosition(_tmpPos);
+        const col = beaconMesh.material?.color;
+        const isExitGreen = Boolean(col && col.g > 0.65 && col.b < 0.55);
+        list.push({
+          id: 'active_beacon',
+          icon: isExitGreen ? '🚪' : '🎯',
+          label: isExitGreen ? 'خروج' : 'المهمة',
+          x: _tmpPos.x,
+          z: _tmpPos.z,
+          color: isExitGreen ? '#4ade80' : '#38bdf8',
+          clamp: true,
+          primary: true
+        });
+      }
+      return list;
+    }
+
+    // Street mode
+    for (const wp of STREET_STATIC_WAYPOINTS) list.push(wp);
+    if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
+      beaconMesh.getWorldPosition(_tmpPos);
+      list.push({
+        id: 'street_beacon',
+        icon: '📍',
+        label: 'الهدف',
+        x: _tmpPos.x,
+        z: _tmpPos.z,
+        color: '#38bdf8',
+        clamp: true,
+        primary: true
+      });
+    }
+    return list;
+  };
+
+  const tick = (now) => {
+    if (disposed) return;
+    rafId = requestAnimationFrame(tick);
+
+    scanDynamicTargets(now);
+    if (!camera) return;
+
+    camera.getWorldPosition(_camPos);
+    camera.getWorldDirection(_camDir);
+    const camYaw = Math.atan2(_camDir.x, -_camDir.z);
+
+    // 1. Update scrolling cardinal letters
+    for (let i = 0; i < cardNodes.length; i++) {
+      const c = cardNodes[i];
+      const delta = wrapAngleRad(c.rad - camYaw);
+      if (Math.abs(delta) > HALF_FOV_RAD * 1.15) {
+        c.el.style.display = 'none';
+      } else {
+        const pct = 50 + (delta / HALF_FOV_RAD) * 50;
+        c.el.style.display = '';
+        c.el.style.left = `${pct.toFixed(2)}%`;
+      }
+    }
+
+    // 2. Update 3D waypoints with live meter distances
+    const wps = collectWaypoints();
+    const activeIds = new Set();
+
+    for (let i = 0; i < wps.length; i++) {
+      const wp = wps[i];
+      activeIds.add(wp.id);
+      const node = getWpNode(wp.id);
+
+      const dx = wp.x - _camPos.x;
+      const dz = wp.z - _camPos.z;
+      const dist = Math.hypot(dx, dz);
+
+      // Hide non-primary markers once player is standing right on top of them
+      if (!wp.primary && dist < 1.1) {
+        node.el.style.display = 'none';
+        continue;
+      }
+
+      const targetYaw = Math.atan2(dx, -dz);
+      const delta = wrapAngleRad(targetYaw - camYaw);
+      const outOfView = Math.abs(delta) > HALF_FOV_RAD;
+
+      if (outOfView && !wp.clamp) {
+        node.el.style.display = 'none';
+        continue;
+      }
+
+      const clampedDelta = Math.max(-HALF_FOV_RAD * 0.9, Math.min(HALF_FOV_RAD * 0.9, delta));
+      const pct = 50 + (clampedDelta / HALF_FOV_RAD) * 50;
+      const arrow = outOfView ? (delta > 0 ? '›' : '‹') : '';
+
+      node.el.style.display = 'inline-flex';
+      node.el.style.left = `${pct.toFixed(2)}%`;
+      node.el.style.setProperty('--wp-col', wp.color || '#38bdf8');
+      node.el.classList.toggle('primary', Boolean(wp.primary));
+      node.iconSpan.textContent = arrow ? `${arrow}${wp.icon}` : wp.icon;
+      node.distSpan.textContent = `${Math.max(1, Math.round(dist))}m`;
+    }
+
+    // Hide stale pooled nodes
+    for (const [id, node] of wpPool.entries()) {
+      if (!activeIds.has(id)) node.el.style.display = 'none';
+    }
+  };
+
+  scanDynamicTargets(performance.now());
+  rafId = requestAnimationFrame(tick);
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      bar.remove();
+      wpPool.clear();
     }
   };
 }
