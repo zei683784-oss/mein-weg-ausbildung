@@ -14,10 +14,10 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
  * ============================================================================ */
 
 const PRESET_TUNING = {
-  street:   { bloomStrength: 0.30, bloomRadius: 0.52, bloomThreshold: 0.90, saturation: 1.07, contrast: 1.05, vignette: 0.24 },
-  shop:     { bloomStrength: 0.22, bloomRadius: 0.42, bloomThreshold: 0.92, saturation: 1.06, contrast: 1.04, vignette: 0.18 },
-  office:   { bloomStrength: 0.25, bloomRadius: 0.45, bloomThreshold: 0.90, saturation: 1.05, contrast: 1.05, vignette: 0.20 },
-  interior: { bloomStrength: 0.24, bloomRadius: 0.44, bloomThreshold: 0.90, saturation: 1.05, contrast: 1.04, vignette: 0.22 }
+  street:   { bloomStrength: 0.18, bloomRadius: 0.42, bloomThreshold: 1.04, saturation: 1.06, contrast: 1.06, vignette: 0.22 },
+  shop:     { bloomStrength: 0.12, bloomRadius: 0.36, bloomThreshold: 1.14, saturation: 1.05, contrast: 1.06, vignette: 0.16 },
+  office:   { bloomStrength: 0.12, bloomRadius: 0.38, bloomThreshold: 1.14, saturation: 1.05, contrast: 1.06, vignette: 0.18 },
+  interior: { bloomStrength: 0.10, bloomRadius: 0.34, bloomThreshold: 1.20, saturation: 1.04, contrast: 1.07, vignette: 0.20 }
 };
 
 const CinematicGradeShader = {

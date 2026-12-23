@@ -14,6 +14,7 @@ import {
   safeDisposeGeo,
   safeDisposeMat
 } from '../core/GraphicsCache.js';
+import { loadNormalizedClone } from '../core/ModelAssetManager.js';
 
 const PI = Math.PI;
 const H = 2.8;
@@ -177,7 +178,7 @@ export class ApartmentModule {
 
     const woodFloor = this._trackTex(createWoodTexture('#c8a073', '#a07a4e', 5, 5));
     const oakTex = this._trackTex(createWoodTexture('#b08354', '#875f36', 2, 2));
-    const plaster = this._trackTex(createPlasterTexture('#ece7dd', 3, 3));
+    const plaster = this._trackTex(createPlasterTexture('#dfd6c7', 3, 3));
     const rugTex = this._trackTex(createFabricTexture('#d6d3d1', '#a8a29e', 4, 4));
     const beddingTex = this._trackTex(createFabricTexture('#94a3b8', '#64748b', 3, 3));
     const chairTex = this._trackTex(createFabricTexture('#64748b', '#475569', 2, 2));
@@ -241,8 +242,8 @@ export class ApartmentModule {
       tile: S({ map: tileTex, roughness: 0.28, metalness: 0.05 }),
       wallTile: S({ map: tileTex, roughness: 0.3 }),
       wall: S({ map: plaster, roughness: 0.92 }),
-      ceiling: S({ color: '#f5f2eb', roughness: 0.95 }),
-      trim: S({ color: '#f8fafc', roughness: 0.5 }),
+      ceiling: S({ color: '#ddd7cc', roughness: 0.95 }),
+      trim: S({ color: '#e6e3dc', roughness: 0.55 }),
       oak: S({ map: oakTex, roughness: 0.62 }),
       oakDark: S({ color: '#8a6238', roughness: 0.7 }),
       darkMetal: S({ color: '#1f2937', roughness: 0.4, metalness: 0.55 }),
@@ -254,12 +255,12 @@ export class ApartmentModule {
       rugBorder: S({ color: '#94a3b8', roughness: 0.95 }),
       bedding: S({ map: beddingTex, roughness: 0.9 }),
       sheet: S({ color: '#f1f5f9', roughness: 0.88 }),
-      pillow: S({ color: '#ffffff', roughness: 0.9 }),
+      pillow: S({ color: '#f2f1ed', roughness: 0.9 }),
       blanket: S({ color: '#d97706', roughness: 0.92 }),
       chairFabric: S({ map: chairTex, roughness: 0.86 }),
       hoodie: S({ color: '#475569', roughness: 0.9 }),
       curtain: S({ map: curtainTex, roughness: 0.95 }),
-      ceramic: S({ color: '#ffffff', roughness: 0.18 }),
+      ceramic: S({ color: '#ebeae6', roughness: 0.22 }),
       glass: S({ color: '#bae6fd', transparent: true, opacity: 0.22, roughness: 0.05 }),
       plant: S({ color: '#22c55e', roughness: 0.72 }),
       leafA: S({ color: '#16a34a', roughness: 0.7 }),
@@ -269,10 +270,10 @@ export class ApartmentModule {
       binGreen: S({ color: '#16a34a', roughness: 0.6 }),
       binYellow: S({ color: '#eab308', roughness: 0.6 }),
       binBlack: S({ color: '#334155', roughness: 0.65 }),
-      cabinet: S({ color: '#f1efe9', roughness: 0.5 }),
-      cabinetDark: S({ color: '#d6d3d1', roughness: 0.55 }),
-      worktop: S({ color: '#52525b', roughness: 0.35 }),
-      appliance: S({ color: '#e5e7eb', roughness: 0.3, metalness: 0.15 }),
+      cabinet: S({ color: '#e3dfd6', roughness: 0.55 }),
+      cabinetDark: S({ color: '#c9c4be', roughness: 0.6 }),
+      worktop: S({ color: '#4b4b54', roughness: 0.38 }),
+      appliance: S({ color: '#dcdde0', roughness: 0.32, metalness: 0.15 }),
       ovenGlass: S({ color: '#0b1020', roughness: 0.1, metalness: 0.3 }),
       hobRing: S({ color: '#71717a', roughness: 0.4, metalness: 0.4 }),
       fridgeInside: S({ color: '#f1f5f9', roughness: 0.6 }),
@@ -291,16 +292,16 @@ export class ApartmentModule {
       bottleGreen: S({ color: '#22c55e', roughness: 0.4 }),
       fruitRed: S({ color: '#dc2626', roughness: 0.5 }),
       paper: S({ color: '#f8fafc', roughness: 0.9 }),
-      clockFace: S({ color: '#ffffff', roughness: 0.6 }),
+      clockFace: S({ color: '#f1f0ec', roughness: 0.65 }),
       poster: S({ map: posterTex, roughness: 0.7 }),
       calendar: S({ map: calendarTex, roughness: 0.8 }),
       screen: new THREE.MeshBasicMaterial({ map: codeTex }),
       screenLaptop: new THREE.MeshBasicMaterial({ map: codeTex2 }),
-      bulb: S({ color: '#fef08a', emissive: '#facc15', emissiveIntensity: 1.2 }),
+      bulb: S({ color: '#fef08a', emissive: '#facc15', emissiveIntensity: 0.95 }),
       lampShade: S({ color: '#334155', roughness: 0.4, metalness: 0.5 }),
-      led: S({ color: '#fff7e6', emissive: '#fff1d6', emissiveIntensity: 0.9 }),
-      ledRed: S({ color: '#450a0a', emissive: '#ef4444', emissiveIntensity: 1.2 }),
-      ledBlue: S({ color: '#082f49', emissive: '#38bdf8', emissiveIntensity: 1.3 })
+      led: S({ color: '#fff3db', emissive: '#ffe7be', emissiveIntensity: 0.52 }),
+      ledRed: S({ color: '#450a0a', emissive: '#ef4444', emissiveIntensity: 1.1 }),
+      ledBlue: S({ color: '#082f49', emissive: '#38bdf8', emissiveIntensity: 1.15 })
     };
 
     ['#dc2626', '#2563eb', '#16a34a', '#d97706', '#7c3aed', '#0f766e', '#e11d48', '#475569'].forEach(
@@ -560,7 +561,7 @@ export class ApartmentModule {
     const domeMat = S({ color: '#fff7e0', emissive: '#ffe4b0', emissiveIntensity: 1.05, roughness: 0.35 });
     addP(cyl(0.16, 0.18, 0.05, 16), mTrim, cx, H - 0.03, z0 + 0.78);
     addP(new THREE.SphereGeometry(0.13, 14, 10, 0, PI * 2, PI / 2, PI / 2), domeMat, cx, H - 0.06, z0 + 0.78);
-    const hallLight = new THREE.PointLight('#ffe6b8', 1.25, 8.5, 1.8);
+    const hallLight = new THREE.PointLight('#ffe6b8', 0.72, 8.0, 1.8);
     hallLight.position.set(cx, H - 0.36, z0 + 0.78);
     g.add(hallLight);
   }
@@ -575,7 +576,10 @@ export class ApartmentModule {
       this._put(box(0.05, 0.008, 1.46), M.rugBorder, -0.3 + dx, 0.027, -0.75, this.group, null, false, true)
     );
 
-    const bed = this._group(-2.15, 0, -2.28);
+    const bedHost = this._group(-2.15, 0, -2.28, 0, true);
+    const bed = new THREE.Group();
+    bed.userData.dynamic = true;
+    bedHost.add(bed);
     [-0.6, 0.6].forEach((sx) =>
       [-0.98, 0.98].forEach((sz) => this._put(box(0.06, 0.14, 0.06), M.oakDark, sx, 0.07, sz, bed))
     );
@@ -593,6 +597,18 @@ export class ApartmentModule {
       this._put(rbox(0.5, 0.13, 0.34, 0.06), M.pillow, px, 0.56, -0.72, bed, [0.1, i ? 0.04 : -0.04, 0])
     );
     this._put(rbox(1.02, 0.035, 0.42), M.blanket, 0.05, 0.62, 0.82, bed, [0, 0.05, 0]);
+    loadNormalizedClone('apt_bed.glb', {
+      targetLength: 2.08,
+      alignBottom: true,
+      rotationY: 0,
+      maxEnvIntensity: 0.20,
+      maxMetalness: 0.06,
+      minRoughness: 0.72
+    }).then((glb) => {
+      if (!glb || this._disposed) return;
+      bed.visible = false;
+      bedHost.add(glb);
+    });
     this._addObstacle(-3.4, -1.45, -3.4, -1.15);
 
     this._put(rbox(0.42, 0.5, 0.4), M.oak, -3.12, 0.25, -3.05);
@@ -653,17 +669,36 @@ export class ApartmentModule {
       this._put(rbox(0.16, 0.022, 0.22, 0.004), M[`book${(i * 3 + 1) % 8}`], 0.7, y, 0.27, desk, [0, 0.1 * i - 0.1, 0])
     );
 
-    this._put(cyl(0.07, 0.08, 0.02, 16), M.lampShade, -0.74, 0.77, -0.22, desk);
-    this._put(cyl(0.01, 0.01, 0.34, 8), M.chrome, -0.74, 0.94, -0.22, desk);
-    this._put(box(0.012, 0.012, 0.22), M.chrome, -0.74, 1.11, -0.12, desk);
-    this._put(cyl(0.03, 0.075, 0.1, 16), M.lampShade, -0.74, 1.07, -0.01, desk);
-    this._lampBulb = this._put(sph(0.03, 10, 8), M.bulb, -0.74, 1.02, -0.01, desk, null, false, false);
-    this._lampLight = new THREE.PointLight('#ffd9a0', 0.8, 3.5, 2);
+    const lampFallback = new THREE.Group();
+    lampFallback.userData.dynamic = true;
+    desk.add(lampFallback);
+    this._put(cyl(0.07, 0.08, 0.02, 16), M.lampShade, -0.74, 0.77, -0.22, lampFallback);
+    this._put(cyl(0.01, 0.01, 0.34, 8), M.chrome, -0.74, 0.94, -0.22, lampFallback);
+    this._put(box(0.012, 0.012, 0.22), M.chrome, -0.74, 1.11, -0.12, lampFallback);
+    this._put(cyl(0.03, 0.075, 0.1, 16), M.lampShade, -0.74, 1.07, -0.01, lampFallback);
+    this._lampBulb = this._put(sph(0.03, 10, 8), M.bulb, -0.74, 1.02, -0.01, lampFallback, null, false, false);
+    this._lampLight = new THREE.PointLight('#ffd9a0', 0.52, 3.5, 2);
     this._lampLight.position.set(-0.74, 0.98, -0.01);
     desk.add(this._lampLight);
+    loadNormalizedClone('apt_desk_lamp.glb', {
+      targetHeight: 0.42,
+      alignBottom: true,
+      rotationY: 0,
+      maxEnvIntensity: 0.30,
+      maxMetalness: 0.35,
+      minRoughness: 0.48
+    }).then((glb) => {
+      if (!glb || this._disposed) return;
+      lampFallback.visible = false;
+      glb.position.set(-0.74, 0.76, -0.18);
+      desk.add(glb);
+    });
     this._addObstacle(2.3, 3.2, -2.0, -0.3);
 
-    const chair = this._group(1.85, 0, -1.15, PI * 0.65);
+    const chairHost = this._group(1.85, 0, -1.15, PI * 0.65, true);
+    const chair = new THREE.Group();
+    chair.userData.dynamic = true;
+    chairHost.add(chair);
     for (let i = 0; i < 5; i++) {
       const a = (i * PI * 2) / 5;
       this._put(rbox(0.035, 0.025, 0.26, 0.008), M.chrome, Math.sin(a) * 0.12, 0.085, Math.cos(a) * 0.12, chair, [0, a, 0]);
@@ -682,6 +717,18 @@ export class ApartmentModule {
     });
     this._put(rbox(0.44, 0.1, 0.14, 0.04), M.hoodie, 0, 1.0, -0.26, chair, [0.1, 0, 0]);
     this._put(rbox(0.4, 0.36, 0.05, 0.02), M.hoodie, 0, 0.82, -0.3, chair);
+    loadNormalizedClone('apt_chair_desk.glb', {
+      targetHeight: 1.08,
+      alignBottom: true,
+      rotationY: 0,
+      maxEnvIntensity: 0.28,
+      maxMetalness: 0.25,
+      minRoughness: 0.55
+    }).then((glb) => {
+      if (!glb || this._disposed) return;
+      chair.visible = false;
+      chairHost.add(glb);
+    });
 
     const rad = this._group(0, 0.45, -3.32);
     for (let i = -5; i <= 5; i++) this._put(rbox(0.05, 0.56, 0.09, 0.012), M.trim, i * 0.085, 0, 0, rad);
@@ -712,23 +759,39 @@ export class ApartmentModule {
     this._put(sph(0.07, 10, 8), M.plant, 3.28, 1.72, -0.8);
     this._put(box(0.02, 0.14, 0.1), M.trim, 3.2, 1.635, -0.64, this.group, [0, 0, 0]);
 
-    this._put(cyl(0.17, 0.13, 0.3, 16), M.terracotta, 1.2, 0.15, -3.05);
-    this._put(cyl(0.16, 0.16, 0.01, 16), M.soil, 1.2, 0.3, -3.05);
-    this._put(cyl(0.015, 0.02, 0.5, 8), M.leafB, 1.2, 0.55, -3.05);
+    const plantHost = this._group(1.2, 0, -3.05, 0, true);
+    const plantFallback = new THREE.Group();
+    plantFallback.userData.dynamic = true;
+    plantHost.add(plantFallback);
+    this._put(cyl(0.17, 0.13, 0.3, 16), M.terracotta, 0, 0.15, 0, plantFallback);
+    this._put(cyl(0.16, 0.16, 0.01, 16), M.soil, 0, 0.3, 0, plantFallback);
+    this._put(cyl(0.015, 0.02, 0.5, 8), M.leafB, 0, 0.55, 0, plantFallback);
     for (let i = 0; i < 9; i++) {
       const a = i * 2.4;
       const r = 0.12 + 0.05 * (i % 3);
       const leaf = this._put(
         sph(0.1, 8, 6),
         i % 2 ? M.leafA : M.leafB,
-        1.2 + Math.cos(a) * r,
+        Math.cos(a) * r,
         0.5 + i * 0.07,
-        -3.05 + Math.sin(a) * r,
-        this.group,
+        Math.sin(a) * r,
+        plantFallback,
         [0, -a, -0.4]
       );
       leaf.scale.set(1.7, 0.18, 1);
     }
+    loadNormalizedClone('apt_plant.glb', {
+      targetHeight: 1.15,
+      alignBottom: true,
+      rotationY: 0,
+      maxEnvIntensity: 0.20,
+      maxMetalness: 0.05,
+      minRoughness: 0.75
+    }).then((glb) => {
+      if (!glb || this._disposed) return;
+      plantFallback.visible = false;
+      plantHost.add(glb);
+    });
     this._addObstacle(0.98, 1.42, -3.3, -2.8);
   }
 
@@ -792,14 +855,33 @@ export class ApartmentModule {
     this._put(cyl(0.04, 0.036, 0.09, 12), M.ceramic, 1.85, 0.805, 1.3);
     this._addObstacle(1.15, 2.05, 1.1, 1.8);
 
+    const diningHosts = [];
     [[0.98, 0], [1.92, PI]].forEach(([z, ry]) => {
-      const c = this._group(1.6, 0, z, ry);
+      const host = this._group(1.6, 0, z, ry, true);
+      const c = new THREE.Group();
+      c.userData.dynamic = true;
+      host.add(c);
       this._put(rbox(0.42, 0.05, 0.42, 0.02), M.oak, 0, 0.45, 0, c);
       [-0.18, 0.18].forEach((x) =>
         [-0.18, 0.18].forEach((zz) => this._put(cyl(0.018, 0.018, 0.43, 8), M.oakDark, x, 0.215, zz, c))
       );
       this._put(rbox(0.42, 0.38, 0.04, 0.015), M.oak, 0, 0.7, -0.2, c);
       [-0.18, 0.18].forEach((x) => this._put(cyl(0.016, 0.016, 0.28, 8), M.oakDark, x, 0.6, -0.2, c));
+      diningHosts.push({ host, fallback: c });
+    });
+    loadNormalizedClone('apt_chair_dining.glb', {
+      targetHeight: 0.90,
+      alignBottom: true,
+      rotationY: 0,
+      maxEnvIntensity: 0.22,
+      maxMetalness: 0.08,
+      minRoughness: 0.65
+    }).then((proto) => {
+      if (!proto || this._disposed) return;
+      diningHosts.forEach(({ host, fallback }, i) => {
+        fallback.visible = false;
+        host.add(i === 0 ? proto : proto.clone(true));
+      });
     });
 
     [[1.03, M.binGreen], [1.31, M.binYellow], [1.59, M.binBlack]].forEach(([x, mat]) => {
@@ -1076,8 +1158,8 @@ export class ApartmentModule {
 
   toggleLamp() {
     this.lampOn = !this.lampOn;
-    if (this._mats.bulb) this._mats.bulb.emissiveIntensity = this.lampOn ? 1.2 : 0;
-    if (this._lampLight) this._lampLight.intensity = this.lampOn ? 0.8 : 0;
+    if (this._mats.bulb) this._mats.bulb.emissiveIntensity = this.lampOn ? 0.95 : 0;
+    if (this._lampLight) this._lampLight.intensity = this.lampOn ? 0.52 : 0;
     return this.lampOn;
   }
 
@@ -1324,6 +1406,7 @@ export class ApartmentModule {
   }
 
   dispose() {
+    this._disposed = true;
     this.group.traverse((obj) => {
       safeDisposeGeo(obj.geometry);
     });

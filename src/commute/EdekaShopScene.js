@@ -19,6 +19,27 @@ import {
   safeDisposeTex,
   disposeRendererPMREM
 } from '../core/GraphicsCache.js';
+import {
+  preloadModels,
+  getCachedNormalizedClone,
+  loadNormalizedClone
+} from '../core/ModelAssetManager.js';
+
+const EDEKA_BELT_GLBS = {
+  week_basket: { file: 'food_bag.glb', targetHeight: 0.28 },
+  mega_basket: { file: 'food_carton.glb', targetHeight: 0.26 },
+  backshop: { file: 'food_bread.glb', targetLength: 0.34 },
+  drinks_pack: { file: 'food_soda_bottle.glb', targetHeight: 0.26 },
+  espresso_pack: { file: 'food_coffee_cup.glb', targetHeight: 0.16 }
+};
+const EDEKA_PRELOAD_LIST = [
+  'food_bag.glb',
+  'food_carton.glb',
+  'food_bread.glb',
+  'food_soda_bottle.glb',
+  'food_coffee_cup.glb',
+  'food_apple.glb'
+];
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.2;
@@ -638,6 +659,9 @@ export class EdekaShopScene {
     this._scene.add(this._world);
     this._shadows = createContactShadowHelper(this._world);
 
+    this._disposed = false;
+    preloadModels(EDEKA_PRELOAD_LIST);
+
     this._buildShell();
     this._buildProduceAndMealIsland();
     this._buildDrinksAisle();
@@ -803,6 +827,25 @@ export class EdekaShopScene {
     this._world.add(g);
     this._shadows.add(-2.2, -1.1, 2.2, 3.35, 0.58);
     this._addCollider(-3.08, -1.32, -2.56, 0.36);
+
+    // Lightweight hero GLB showcase on the produce island top lip (1 material each)
+    loadNormalizedClone('food_apple.glb', { targetHeight: 0.13, maxEnvIntensity: 0.38 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[-0.36, -0.95], [-0.22, -0.95], [-0.36, 0.32], [-0.22, 0.32]].forEach(([ax, az]) => {
+        const a = proto.clone(true);
+        a.position.set(ax, 1.03, az);
+        g.add(a);
+      });
+    });
+    loadNormalizedClone('food_bag.glb', { targetHeight: 0.28, maxEnvIntensity: 0.32 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[0.36, -0.95, 0.18], [0.36, 0.95, -0.22]].forEach(([bx, bz, ry]) => {
+        const b = proto.clone(true);
+        b.position.set(bx, 1.02, bz);
+        b.rotation.y = ry;
+        g.add(b);
+      });
+    });
   }
 
   _buildDrinksAisle() {
@@ -857,6 +900,25 @@ export class EdekaShopScene {
     this._world.add(g);
     this._shadows.add(2.1, -1.1, 1.75, 3.45, 0.56);
     this._addCollider(1.48, 2.72, -2.6, 0.4);
+
+    // Lightweight hero GLB drinks showcase on top shelf (shared 1-material geometries)
+    loadNormalizedClone('food_soda_bottle.glb', { targetHeight: 0.28, maxEnvIntensity: 0.42 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[-0.28, -1.05], [-0.28, -0.45], [0.28, -0.75], [0.28, 0.45]].forEach(([bx, bz]) => {
+        const b = proto.clone(true);
+        b.position.set(bx, 1.862, bz);
+        g.add(b);
+      });
+    });
+    loadNormalizedClone('food_carton.glb', { targetHeight: 0.25, maxEnvIntensity: 0.34 }).then((proto) => {
+      if (!proto || this._disposed || !this._active) return;
+      [[-0.28, 0.15, 0.12], [-0.28, 0.85, -0.08], [0.28, 0.05, 0.1]].forEach(([cx, cz, ry]) => {
+        const c = proto.clone(true);
+        c.position.set(cx, 1.862, cz);
+        c.rotation.y = ry;
+        g.add(c);
+      });
+    });
 
     const eg = new THREE.Group();
     eg.position.set(5.78, 0, -2.4);
@@ -956,7 +1018,22 @@ export class EdekaShopScene {
       loaves.push({ x: bx - 0.09, y: 1.13, z: 0.06 }, { x: bx + 0.1, y: 1.13, z: 0.06 });
     }
     this._instanced(new THREE.BoxGeometry(0.44, 0.05, 0.56), mWood, trays, g);
+    const breadFallbackCount = loaves.length;
+    const prevChildren = g.children.length;
     this._instanced(new THREE.SphereGeometry(0.11, 8, 6), mBread, loaves, g);
+    const loafMesh = g.children.length > prevChildren ? g.children[g.children.length - 1] : null;
+    if (breadFallbackCount > 0) {
+      loadNormalizedClone('food_bread.glb', { targetLength: 0.34, maxEnvIntensity: 0.28 }).then((proto) => {
+        if (!proto || this._disposed || !this._active) return;
+        if (loafMesh) loafMesh.visible = false;
+        for (let i = 0; i < loaves.length; i++) {
+          const l = proto.clone(true);
+          l.position.set(loaves[i].x, 1.065, loaves[i].z);
+          l.rotation.y = Math.PI / 2 + ((i % 2 === 0 ? 1 : -1) * 0.08);
+          g.add(l);
+        }
+      });
+    }
 
     const sign = this._signTex('BACKSHOP · 4,50 €', 'ساندويش طازج + عصير (أكل فوري)', '#78350f', '#fef3c7', '#facc15');
     this._put(new THREE.PlaneGeometry(2.15, 0.44), this._basicMat({ map: sign }), 0, 2.04, 0.48, 0, 0, g);
@@ -1168,17 +1245,32 @@ export class EdekaShopScene {
 
     itemsToScan.forEach((it, idx) => {
       this._later(() => {
+        if (this._disposed || !this._world) return;
         this._sfx('beep');
-        if (!this._beltGeo) {
-          this._beltGeo = this._geo(new RoundedBoxGeometry(0.18, 0.14, 0.22, 1, 0.015));
+        const spec = EDEKA_BELT_GLBS[it.id];
+        let beltObj = spec
+          ? getCachedNormalizedClone(spec.file, {
+              targetHeight: spec.targetHeight,
+              targetLength: spec.targetLength,
+              alignBottom: true,
+              maxEnvIntensity: 0.38
+            })
+          : null;
+        if (beltObj) {
+          beltObj.position.set(3.27, 0.92, 1.45);
+          if (it.id === 'backshop') beltObj.rotation.y = Math.PI / 2;
+        } else {
+          if (!this._beltGeo) {
+            this._beltGeo = this._geo(new RoundedBoxGeometry(0.18, 0.14, 0.22, 1, 0.015));
+          }
+          beltObj = new THREE.Mesh(
+            this._beltGeo,
+            this._mat({ color: it.boxCol || '#facc15', roughness: 0.52 })
+          );
+          beltObj.position.set(3.27, 0.99, 1.45);
         }
-        const box = new THREE.Mesh(
-          this._beltGeo,
-          this._mat({ color: it.boxCol || '#facc15', roughness: 0.52 })
-        );
-        box.position.set(3.27, 0.99, 1.45);
-        this._world.add(box);
-        this._beltItems.push({ mesh: box, zEnd: 3.32 });
+        this._world.add(beltObj);
+        this._beltItems.push({ mesh: beltObj, zEnd: 3.32 });
       }, idx * 240);
     });
 
@@ -1616,6 +1708,7 @@ export class EdekaShopScene {
 
   destroy() {
     this._active = false;
+    this._disposed = true;
     if (this._rafId) {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;

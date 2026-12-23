@@ -133,11 +133,6 @@ export class StreetPedestrians {
   }
 
   update(dt, { pedGreen = true, rain = 0, busState = 'hidden', playerPos = null } = {}) {
-    // Smooth umbrella pop-open animation when rain starts
-    const wantUmb = rain > 0.22 ? 1 : 0;
-    this._umbrellaScale += (wantUmb - this._umbrellaScale) * Math.min(1, dt * 4.5);
-    const showUmb = this._umbrellaScale > 0.03;
-
     for (const npc of this._npcs) {
       if (npc.boarded) continue;
 
@@ -220,7 +215,7 @@ export class StreetPedestrians {
         npc.legL.rotation.x = sw;
         npc.legR.rotation.x = -sw;
         npc.armL.rotation.x = -sw * 0.62;
-        if (!npc.hasPhone && !showUmb) {
+        if (!npc.hasPhone) {
           npc.armR.rotation.x = sw * 0.62;
         }
         npc.group.position.set(npc.x, npc.y + bob, npc.z);
@@ -229,17 +224,13 @@ export class StreetPedestrians {
         npc.legL.rotation.x *= 0.85;
         npc.legR.rotation.x *= 0.85;
         npc.armL.rotation.x *= 0.85;
-        if (!npc.hasPhone && !showUmb) npc.armR.rotation.x *= 0.85;
+        if (!npc.hasPhone) npc.armR.rotation.x *= 0.85;
         npc.group.position.set(npc.x, npc.y, npc.z);
         if (npc.shadow) npc.shadow.position.y = 0.012;
       }
 
-      // Umbrella animation
-      npc.umbrella.visible = showUmb;
-      if (showUmb) {
-        npc.umbrella.scale.setScalar(this._umbrellaScale);
-        if (!npc.hasPhone) npc.armR.rotation.x = -0.65;
-      }
+      // Umbrella animation disabled so pedestrians remain grounded in rain
+      if (npc.umbrella) npc.umbrella.visible = false;
     }
   }
 

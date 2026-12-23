@@ -407,26 +407,8 @@ export function buildStylizedNPC(opts = {}) {
     legR.add(legRMesh, shoeR);
   }
 
-  // Optional rain-reactive umbrella (street only)
-  let umbrella = null;
-  if (opts.withUmbrella) {
-    const umbMat = getStdMat(
-      UMBRELLA_PALETTE[idx % UMBRELLA_PALETTE.length],
-      0.55,
-      0,
-      'double'
-    );
-    umbrella = new THREE.Group();
-    umbrella.position.set(0.24, 1.26, 0.14);
-    const pole = new THREE.Mesh(G.umbPole, getStdMat('#334155', 0.4, 0.4));
-    pole.position.y = 0.4;
-    const canopy = new THREE.Mesh(G.umbCanopy, umbMat);
-    canopy.position.y = 0.82;
-    umbrella.add(pole, canopy);
-    umbrella.scale.setScalar(0.001);
-    umbrella.visible = false;
-    g.add(umbrella);
-  }
+  // Procedural floating cone umbrellas removed so pedestrians stay clean and grounded
+  const umbrella = null;
 
   g.add(armL, armR, legL, legR);
 

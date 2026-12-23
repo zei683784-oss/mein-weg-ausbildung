@@ -208,21 +208,21 @@ export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.62) 
       const isEmissiveBright = (Number(m.emissiveIntensity) || 0) > 0.75;
 
       if (isGlass) {
-        m.envMapIntensity = Math.min(0.85, 1.15 * envIntensity);
+        m.envMapIntensity = Math.min(0.75, 1.05 * envIntensity);
         m.roughness = Math.min(rough, 0.14);
       } else if (metal >= 0.45) {
-        m.envMapIntensity = Math.min(0.82, 1.12 * envIntensity);
+        m.envMapIntensity = Math.min(0.68, 0.95 * envIntensity);
       } else if (metal >= 0.28 && rough <= 0.35) {
         // Car paint clearcoat-like specular response
-        m.envMapIntensity = Math.min(0.8, 1.08 * envIntensity);
+        m.envMapIntensity = Math.min(0.65, 0.9 * envIntensity);
       } else if (rough <= 0.38) {
         // Ceramic tiles, kitchen counters, lacquered surfaces
-        m.envMapIntensity = Math.min(0.55, 0.72 * envIntensity);
+        m.envMapIntensity = Math.min(0.38, 0.55 * envIntensity);
       } else if (rough >= 0.85) {
-        // Plaster walls, fabric, asphalt, stone — keep subtle so walls never wash out
-        m.envMapIntensity = 0.12;
+        // Plaster walls, fabric, asphalt, stone — keep very subtle so walls never wash out
+        m.envMapIntensity = 0.06;
       } else {
-        m.envMapIntensity = 0.28 * envIntensity;
+        m.envMapIntensity = 0.18 * envIntensity;
       }
 
       if (microBumpTex && !m.bumpMap && !m.normalMap && !isGlass && !isEmissiveBright && rough >= 0.38) {
@@ -248,10 +248,10 @@ export function applyVisualUpgrade(
     typeof envIntensity === 'number'
       ? envIntensity
       : preset === 'street'
-        ? 0.74
+        ? 0.58
         : preset === 'shop'
-          ? 0.58
-          : 0.54;
+          ? 0.42
+          : 0.34;
 
   let envTex = null;
   const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
@@ -263,13 +263,18 @@ export function applyVisualUpgrade(
 
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = preset === 'street' ? 1.08 : 1.05;
+      renderer.toneMappingExposure =
+        preset === 'street' ? 1.00 : preset === 'shop' ? 0.94 : 0.92;
     } else {
       envTex = createEquirectangularEnvTex(preset);
     }
 
     if (envTex) {
       scene.environment = envTex;
+      if ('environmentIntensity' in scene) {
+        scene.environmentIntensity =
+          preset === 'street' ? 0.58 : preset === 'shop' ? 0.34 : 0.28;
+      }
     }
     if (enhanceMaterials) {
       enhanceSceneMaterials(scene, microBumpTex, intensity);

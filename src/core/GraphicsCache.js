@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 /* ============================================================================
  * GraphicsCache.js
@@ -277,14 +276,54 @@ function buildStreetEnvScene() {
   envScene.add(new THREE.Mesh(skyGeo, skyMat));
 
   // Soft sun bounce disc for crisp specular glints on car paint & glass
-  const sunGeo = new THREE.CircleGeometry(3.2, 16);
-  const sunMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.2, 1.85) });
+  const sunGeo = new THREE.CircleGeometry(3.0, 16);
+  const sunMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.75, 1.6, 1.38) });
   const sun = new THREE.Mesh(sunGeo, sunMat);
   sun.position.set(7, 9.5, 5.5);
   sun.lookAt(0, 0, 0);
   geos.push(sunGeo);
   mats.push(sunMat);
   envScene.add(sun);
+
+  return {
+    scene: envScene,
+    dispose() {
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+    }
+  };
+}
+
+function buildInteriorEnvScene() {
+  const envScene = new THREE.Scene();
+  const geos = [];
+  const mats = [];
+
+  const addPanel = (geo, hex, scale, pos, rot = [0, 0, 0]) => {
+    const col = new THREE.Color(hex);
+    if (scale !== 1) col.multiplyScalar(scale);
+    const mat = new THREE.MeshBasicMaterial({ color: col });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(pos[0], pos[1], pos[2]);
+    mesh.rotation.set(rot[0], rot[1], rot[2]);
+    geos.push(geo);
+    mats.push(mat);
+    envScene.add(mesh);
+  };
+
+  // Muted warm-neutral plaster shell prevents washed-out whites under PMREM
+  const roomGeo = new THREE.BoxGeometry(20, 12, 20);
+  const roomMat = new THREE.MeshBasicMaterial({ color: '#4f4840', side: THREE.BackSide });
+  geos.push(roomGeo);
+  mats.push(roomMat);
+  envScene.add(new THREE.Mesh(roomGeo, roomMat));
+
+  // Warm wood floor bounce & softer ceiling
+  addPanel(new THREE.PlaneGeometry(19, 19), '#2f241b', 0.9, [0, -5.8, 0], [-Math.PI / 2, 0, 0]);
+  addPanel(new THREE.PlaneGeometry(19, 19), '#6b6359', 0.85, [0, 5.8, 0], [Math.PI / 2, 0, 0]);
+  // One soft daylight window bounce + warm ceiling lamp strip (subtle speculars only)
+  addPanel(new THREE.PlaneGeometry(6.4, 3.6), '#cde0f5', 1.15, [0, 1.0, -9.8], [0, 0, 0]);
+  addPanel(new THREE.PlaneGeometry(4.5, 2.0), '#ffead0', 0.95, [0, 5.7, 0.5], [Math.PI / 2, 0, 0]);
 
   return {
     scene: envScene,
@@ -316,23 +355,14 @@ export function getSharedPMREMEnv(renderer, preset = 'interior') {
 
   let pmrem = null;
   let tempEnv = null;
-  let roomEnv = null;
   try {
     pmrem = new THREE.PMREMGenerator(renderer);
     pmrem.compileEquirectangularShader();
 
-    let renderTarget;
-    if (key === 'street') {
-      tempEnv = buildStreetEnvScene();
-      renderTarget = pmrem.fromScene(tempEnv.scene, 0.04);
-      tempEnv.dispose();
-      tempEnv = null;
-    } else {
-      roomEnv = new RoomEnvironment();
-      renderTarget = pmrem.fromScene(roomEnv, 0.04);
-      roomEnv.dispose();
-      roomEnv = null;
-    }
+    tempEnv = key === 'street' ? buildStreetEnvScene() : buildInteriorEnvScene();
+    const renderTarget = pmrem.fromScene(tempEnv.scene, 0.04);
+    tempEnv.dispose();
+    tempEnv = null;
 
     const entry = {
       renderTarget,

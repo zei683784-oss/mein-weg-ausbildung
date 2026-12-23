@@ -305,7 +305,7 @@ function showFeierabendPill(text) {
   pill.textContent = text;
   pill.style.cssText = `
     position: fixed;
-    top: calc(58px + env(safe-area-inset-top, 0px));
+    top: calc(92px + env(safe-area-inset-top, 0px));
     left: 50%;
     transform: translate(-50%, -10px);
     z-index: 9800;

@@ -9,6 +9,20 @@ import {
   getSharedPlateTexture,
   createCachedCanvasTex
 } from '../core/GraphicsCache.js';
+import { loadNormalizedClone } from '../core/ModelAssetManager.js';
+
+const CAR_GLB_SPECS = {
+  sedan: 'car_sedan.glb',
+  hatchback: 'car_hatchback.glb',
+  dhl: 'car_delivery.glb',
+  polizei: 'car_police.glb'
+};
+const GLB_WHEEL_NAMES = [
+  'wheel-front-left',
+  'wheel-front-right',
+  'wheel-back-left',
+  'wheel-back-right'
+];
 
 /* ============================================================================
  * StreetLivingTraffic.js
@@ -490,7 +504,11 @@ export function createEuropeanCarRig(
   // Grounded soft radial contact shadow decal beneath car
   g.add(createContactShadowMesh(arch.length * 1.12, arch.width * 1.16, 0.58, 0, 0.018, 0));
 
-  // Core merged meshes (6 lean draw calls total for entire sculpted chassis!)
+  // Procedural fallback group hidden seamlessly once the cached GLB attaches
+  const proceduralGroup = new THREE.Group();
+  g.add(proceduralGroup);
+
+  // Core merged meshes (6 lean draw calls total for fallback chassis)
   const bodyMesh = new THREE.Mesh(arch.body, getPaintMaterial(bodyHex, isVan));
   const glassMesh = new THREE.Mesh(arch.glass, M.glass);
   const trimMesh = new THREE.Mesh(arch.trim, M.darkTrim);
@@ -505,14 +523,14 @@ export function createEuropeanCarRig(
 
   const hlMesh = new THREE.Mesh(arch.lightsFront, headMat);
   const tlMesh = new THREE.Mesh(arch.lightsRear, brakeMat);
-  g.add(bodyMesh, glassMesh, trimMesh, plateMesh, hlMesh, tlMesh);
+  proceduralGroup.add(bodyMesh, glassMesh, trimMesh, plateMesh, hlMesh, tlMesh);
 
-  // Special German liveries (DHL & Polizei)
+  // Special German liveries (DHL & Polizei fallback)
   let policeLamps = null;
   if (type === 'dhl') {
     const logoGeo = getDhlLogoGeo(arch.width);
     const logo = new THREE.Mesh(logoGeo, M.dhlLogo);
-    g.add(logo);
+    proceduralGroup.add(logo);
   } else if (type === 'polizei') {
     const polGeo = getPolizeiSideGeo(arch.width);
     const strip = new THREE.Mesh(polGeo, M.polizeiLogo);
@@ -525,7 +543,7 @@ export function createEuropeanCarRig(
     lampL.position.set(-0.12, 1.57, -0.28);
     const lampR = new THREE.Mesh(lampGeo, blueR);
     lampR.position.set(-0.12, 1.57, 0.28);
-    g.add(strip, barBase, lampL, lampR);
+    proceduralGroup.add(strip, barBase, lampL, lampR);
     policeLamps = [blueL, blueR];
   }
 
@@ -537,7 +555,7 @@ export function createEuropeanCarRig(
     g.add(beam);
   }
 
-  // Properly seated spinning wheels with spoked silver alloy rims
+  // Properly seated spinning fallback wheels
   const wheels = [];
   const wheelCoords = [
     [-arch.wheelX, arch.wheelZ],
@@ -553,18 +571,47 @@ export function createEuropeanCarRig(
     const r = new THREE.Mesh(WG.rim, M.rim);
     wg.add(t, r);
     wheels.push(wg);
-    g.add(wg);
+    proceduralGroup.add(wg);
   }
 
-  return {
+  const rig = {
     group: g,
     wheels,
+    wheelAxis: 'z',
     headMat,
     brakeMat,
     halfL: arch.halfL,
     width: arch.width,
     policeLamps
   };
+
+  // Swap in real cached CC0 GLB vehicle (rotated +PI/2 so GLB +Z front faces +X lane travel)
+  const glbFile = CAR_GLB_SPECS[type] || CAR_GLB_SPECS.sedan;
+  if (glbFile) {
+    loadNormalizedClone(glbFile, {
+      targetLength: arch.length,
+      rotationY: Math.PI / 2,
+      alignBottom: true,
+      maxEnvIntensity: 0.45,
+      castShadow: false,
+      receiveShadow: true
+    }).then((glbWrap) => {
+      if (!glbWrap || g.userData._disposed) return;
+      proceduralGroup.visible = false;
+      g.add(glbWrap);
+      const glbWheels = [];
+      for (let i = 0; i < GLB_WHEEL_NAMES.length; i++) {
+        const w = glbWrap.getObjectByName(GLB_WHEEL_NAMES[i]);
+        if (w) glbWheels.push(w);
+      }
+      if (glbWheels.length > 0) {
+        rig.wheels = glbWheels;
+        rig.wheelAxis = 'x';
+      }
+    });
+  }
+
+  return rig;
 }
 
 let _dhlLogoGeo = null;
@@ -824,6 +871,7 @@ export class StreetLivingTraffic {
 
       this._cars.push({
         ...meshRig,
+        rig: meshRig,
         dir: sp.dir,
         z: sp.z,
         x: sp.x,
@@ -1020,7 +1068,12 @@ export class StreetLivingTraffic {
       car.group.position.x = car.x;
 
       const rot = Math.abs(dx) / 0.315;
-      for (let w = 0; w < car.wheels.length; w++) car.wheels[w].rotation.z -= rot;
+      const rig = car.rig || car;
+      if (rig.wheelAxis === 'x') {
+        for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.x += rot;
+      } else {
+        for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.z -= rot;
+      }
 
       car.headMat.emissiveIntensity = 0.35 + night * 1.7 + rain * 0.5;
       car.brakeMat.emissiveIntensity = car.braking ? 2.4 : 0.35 + night * 0.9;
@@ -1065,6 +1118,9 @@ export class StreetLivingTraffic {
   }
 
   dispose() {
+    for (let i = 0; i < this._cars.length; i++) {
+      if (this._cars[i]?.group?.userData) this._cars[i].group.userData._disposed = true;
+    }
     this._root.traverse((o) => {
       safeDisposeGeo(o.geometry);
       if (o.material) {

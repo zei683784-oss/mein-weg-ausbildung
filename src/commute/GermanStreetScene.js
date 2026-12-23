@@ -769,7 +769,7 @@ export class GermanStreetScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = dp === 'night' ? 1.0 : 1.1;
+    this._renderer.toneMappingExposure = dp === 'night' ? 0.96 : 1.00;
     wrap.appendChild(this._renderer.domElement);
 
     const camBefore = new Set(this._camera.children);
@@ -1543,7 +1543,7 @@ export class GermanStreetScene {
       rig.group.position.set(startX, 0, -3.15);
       rig.group.rotation.y = Math.PI;
       g.add(rig.group);
-      this._transitCars.push({ group: rig.group, wheels: rig.wheels, x: startX, speed: 9.5 + (i % 2) * 2.2 });
+      this._transitCars.push({ group: rig.group, rig, wheels: rig.wheels, x: startX, speed: 9.5 + (i % 2) * 2.2 });
     });
   }
 
@@ -2225,9 +2225,14 @@ export class GermanStreetScene {
       tc.x -= dx;
       if (tc.x < 38) tc.x = 204;
       tc.group.position.x = tc.x;
-      if (tc.wheels) {
+      const rig = tc.rig || tc;
+      if (rig.wheels) {
         const rot = dx / 0.315;
-        for (let w = 0; w < tc.wheels.length; w++) tc.wheels[w].rotation.z -= rot;
+        if (rig.wheelAxis === 'x') {
+          for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.x += rot;
+        } else {
+          for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.z -= rot;
+        }
       }
     }
   }
@@ -2566,6 +2571,7 @@ export class GermanStreetScene {
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
+        if (obj.userData) obj.userData._disposed = true;
         safeDisposeGeo(obj.geometry);
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];

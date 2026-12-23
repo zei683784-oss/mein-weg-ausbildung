@@ -292,22 +292,22 @@ export class BedroomScene {
     const lampActive = this._apartment?.lampOn ?? true;
 
     if (hour >= 6 && hour < 10) {
-      this._sunLight.color.set('#fde68a');
-      this._sunLight.intensity = 1.08;
+      this._sunLight.color.set('#fde2ad');
+      this._sunLight.intensity = 0.85;
     } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#fff9ec');
-      this._sunLight.intensity = 1.28;
+      this._sunLight.color.set('#fff3dc');
+      this._sunLight.intensity = 0.98;
     } else if (hour >= 17 && hour < 20.5) {
       this._sunLight.color.set('#fb9f58');
-      this._sunLight.intensity = 0.86;
+      this._sunLight.intensity = 0.72;
     } else {
       this._sunLight.color.set('#5a8bd6');
-      this._sunLight.intensity = lampActive ? 0.26 : 0.1;
+      this._sunLight.intensity = lampActive ? 0.22 : 0.08;
     }
     if (this._lighting?.lampLight) {
       this._lighting.lampLight.intensity = lampActive
-        ? (hour >= 6 && hour < 19 ? 0.34 : 0.92)
-        : 0.12;
+        ? (hour >= 6 && hour < 19 ? 0.24 : 0.72)
+        : 0.08;
     }
   }
 
