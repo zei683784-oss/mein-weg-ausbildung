@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { isUIBlocking } from '../core/SceneRegistry.js';
+import { isUIBlocking, getActionStack } from '../core/SceneRegistry.js';
 import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
 import { openServerPatch3D, closeServerPatch3D } from './ServerPatch3DMode.js';
 import { openKitchenCook3D, closeKitchenCook3D } from './KitchenCook3DMode.js';
@@ -48,32 +48,22 @@ function injectStationStyles() {
     }
 
     .ws-prompt-wrap {
-      position: fixed;
-      left: 50%;
-      bottom: calc(82px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%) translateY(10px);
-      z-index: 22;
-      display: flex;
+      display: none;
       align-items: center;
       gap: 7px;
-      opacity: 0;
-      visibility: hidden;
       pointer-events: none;
-      transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s ease;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
     }
     .ws-prompt-wrap.show {
-      opacity: 1;
-      visibility: visible;
-      transform: translateX(-50%) translateY(0);
+      display: flex;
     }
     .ws-prompt-btn {
       border: 1.5px solid rgba(56, 189, 248, 0.78);
-      background: rgba(10, 17, 32, 0.90);
+      background: rgba(10, 17, 32, 0.92);
       color: #f8fafc;
-      padding: 9px 16px;
+      padding: 8px 15px;
       border-radius: 13px;
-      font-size: 0.82rem;
+      font-size: 0.80rem;
       font-weight: 900;
       display: inline-flex;
       align-items: center;
@@ -87,11 +77,11 @@ function injectStationStyles() {
     .ws-prompt-btn:active { transform: scale(0.95); }
     .ws-prompt-sec {
       border: 1.5px solid rgba(74, 222, 128, 0.65);
-      background: rgba(10, 24, 20, 0.90);
+      background: rgba(10, 24, 20, 0.92);
       color: #dcfce7;
-      padding: 9px 12px;
+      padding: 8px 12px;
       border-radius: 13px;
-      font-size: 0.77rem;
+      font-size: 0.76rem;
       font-weight: 800;
       cursor: pointer;
       pointer-events: auto !important;
@@ -233,16 +223,16 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     addStation({
       id: 'mailbox',
       pos: mailPos.clone(),
-      range: 2.2,
-      ringColor: '#facc15',
-      ringX: -0.55,
-      ringZ: 1.55,
+      range: 1.85,
+      minDot: 0.86,
+      hideRing: true,
+      canUse: (p) => p.x > -0.95 && p.x < 0.85 && p.z > 0.6,
       label: () => '📬 فتح صندوق البريد الألماني (3D)',
       badge: () => getUnreadMailCount(),
       onInteract: () => openMailbox3D()
     });
 
-    /* 2. 3D Cast-Iron Frying Pan on the real rear-right stove burner (3.12, 0.915, 3.31) */
+    /* 2. 3D Cast-Iron Frying Pan on rear-right stove burner */
     const stoveTop = new THREE.Vector3(3.12, 0.915, 3.31);
     const panGroup = new THREE.Group();
     panGroup.position.copy(stoveTop);
@@ -257,14 +247,15 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     addStation({
       id: 'stove_cook',
       pos: stoveTop.clone(),
-      range: 2.25,
-      ringColor: '#fb923c',
+      range: 1.95,
+      minDot: 0.88,
       hideRing: true,
+      canUse: (p) => p.x > 0.85 && p.z > 1.8,
       label: () => '🍳 الطبخ عالغاز (تفاعل 3D)',
       onInteract: () => openKitchenCook3D()
     });
 
-    /* 3. 3D Mein Weg Career & Payslip Wall Board on clear east wall (3.36, 1.54, 0.35) */
+    /* 3. 3D Mein Weg Career & Payslip Wall Board on clear East wall */
     const boardPos = new THREE.Vector3(3.36, 1.54, 0.35);
     const boardGroup = new THREE.Group();
     boardGroup.position.copy(boardPos);
@@ -300,10 +291,9 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     addStation({
       id: 'mein_weg_board',
       pos: boardPos.clone(),
-      range: 2.35,
-      ringColor: '#38bdf8',
-      ringX: 2.8,
-      ringZ: 0.35,
+      range: 2.15,
+      minDot: 0.86,
+      hideRing: true,
       label: () => '🇩🇪 لوحة رحلتي وكشف الراتب',
       badge: () => getUnclaimedMilestoneCount(),
       onInteract: () => openMeinWegModal(),
@@ -311,7 +301,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       onSecondary: () => openDaySummaryModal()
     });
 
-    /* 4. 3D Studio Decor Configurator Tablet on clear back-right of Desk */
+    /* 4. 3D Studio Decor Configurator Tablet on Desk */
     const tabPos = new THREE.Vector3(2.98, 0.762, -0.72);
     const tabGroup = new THREE.Group();
     tabGroup.position.copy(tabPos);
@@ -326,8 +316,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     addStation({
       id: 'studio_decor',
       pos: tabPos.clone(),
-      range: 2.0,
-      ringColor: '#c084fc',
+      range: 1.85,
+      minDot: 0.90,
       hideRing: true,
       label: () => '🛋️ تعديل ديكور الاستوديو',
       onInteract: () => {
@@ -339,7 +329,6 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     officeStationsGroup = new THREE.Group();
     root.add(officeStationsGroup);
 
-    /* 1. 3D PC Hardware Repair Bench flush near South Wall (clear of AZUBI PC, windows, exit & coffee) */
     const pcBench = new THREE.Group();
     pcBench.position.set(3.25, 0, 5.25);
     pcBench.rotation.y = Math.PI;
@@ -373,14 +362,14 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       pos: new THREE.Vector3(3.25, 1.0, 5.25),
       ringX: 3.25,
       ringZ: 4.35,
-      range: 2.65,
+      range: 2.55,
+      minDot: 0.78,
       ringColor: '#4ade80',
       ringScale: 1.35,
       label: () => '🔧 صيانة الـ PC (تفاعل 3D)',
       onInteract: () => openPCBench3D()
     });
 
-    /* 2. 3D 19" Server Patch Rack aligned neatly inside SERVERRAUM */
     const rack = new THREE.Group();
     rack.position.set(-1.96, 0, -6.70);
     rack.rotation.y = 0;
@@ -409,14 +398,14 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       pos: new THREE.Vector3(-1.96, 1.1, -6.70),
       ringX: -1.96,
       ringZ: -5.85,
-      range: 2.65,
+      range: 2.55,
+      minDot: 0.78,
       ringColor: '#38bdf8',
       ringScale: 1.35,
       label: () => '🌐 توصيل السيرفر والـ Patch Panel (3D)',
       onInteract: () => openServerPatch3D()
     });
   } else if (preset === 'street') {
-    /* 1. 3D Parked E-Scooter cleanly on open South Sidewalk (between Haus 14 & Bäckerei, off red Radweg!) */
     const scPos = new THREE.Vector3(-11.2, 0.14, 4.95);
     const sc = new THREE.Group();
     sc.position.copy(scPos);
@@ -439,7 +428,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       id: 'parked_scooter',
       pos: new THREE.Vector3(scPos.x, 0.85, scPos.z),
       ringY: 0.162,
-      range: 3.1,
+      range: 2.9,
+      minDot: 0.72,
       ringColor: '#2dd4bf',
       ringScale: 1.5,
       label: () => (ownsPersonalScooter() ? '🛴 ركوب الـ E-Scooter (مجاناً)' : '🛴 ركوب الـ E-Scooter (2 €)'),
@@ -448,7 +438,6 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       onSecondary: () => buyPersonalScooter()
     });
 
-    /* 2. 3D Parked German Sedan cleanly in the North Curb Parking Bay (z=-5.25, off sidewalk & crosswalk!) */
     const carPos = new THREE.Vector3(-5.5, 0.0, -5.25);
     const car = new THREE.Group();
     car.position.copy(carPos);
@@ -486,7 +475,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       id: 'parked_car',
       pos: new THREE.Vector3(carPos.x, 1.0, carPos.z),
       ringY: 0.025,
-      range: 3.9,
+      range: 3.7,
+      minDot: 0.70,
       ringColor: '#facc15',
       ringScale: 3.0,
       label: () => '🚗 ركوب وقيادة السيارة (3D مباشر)',
@@ -509,7 +499,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
   secBtn.style.display = 'none';
 
   promptWrap.append(mainBtn, secBtn);
-  hostParent.appendChild(promptWrap);
+  getActionStack(hostParent).appendChild(promptWrap);
 
   const ownEls = new Set([promptWrap]);
 
@@ -579,28 +569,33 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
 
     camera.getWorldPosition(_camPos);
     camera.getWorldDirection(_camDir);
-    const fLen = Math.hypot(_camDir.x, _camDir.z) || 1;
-    const fx = _camDir.x / fLen;
-    const fz = _camDir.z / fLen;
 
     let best = null;
     let bestScore = Infinity;
 
     for (let i = 0; i < stations.length; i++) {
       const st = stations[i];
-      const dx = st.pos.x - _camPos.x;
-      const dz = st.pos.z - _camPos.z;
-      const dist = Math.hypot(dx, dz);
+      if (typeof st.canUse === 'function' && !st.canUse(_camPos)) {
+        if (st.ring && st.ring.visible) st.ringMat.opacity = 0.14;
+        continue;
+      }
 
-      const dot = dist > 0.01 ? (dx / dist) * fx + (dz / dist) * fz : 1;
-      const looking = dist <= st.range && (dot >= 0.42 || dist <= 1.25);
+      const dx = st.pos.x - _camPos.x;
+      const dy = st.pos.y - _camPos.y;
+      const dz = st.pos.z - _camPos.z;
+      const dist2D = Math.hypot(dx, dz);
+      const dist3D = Math.hypot(dx, dy, dz) || 1;
+      const dot3D = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / dist3D;
+      const reqDot = st.minDot ?? 0.78;
+
+      const looking = dist2D <= st.range && dot3D >= reqDot;
 
       if (st.ring && st.ring.visible) {
         st.ringMat.opacity = looking ? 0.65 : 0.18 + Math.sin(now * 0.003 + i) * 0.05;
       }
 
       if (looking) {
-        const score = dist - dot * 0.8;
+        const score = dist2D - dot3D * 1.2;
         if (score < bestScore) {
           bestScore = score;
           best = st;
