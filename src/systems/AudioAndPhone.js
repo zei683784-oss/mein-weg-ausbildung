@@ -13,6 +13,8 @@ import {
   openIHKCertificateModal,
   closeIHKModals
 } from './IHKExamModule.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
+import { mailboxSystem } from './MailboxSystem.js';
 
 function injectGtaPhoneStyles() {
   document.getElementById('azubi-gtaphone-styles')?.remove();
@@ -476,9 +478,16 @@ class AudioAndPhoneSystem {
     const inCrisis = (career.warnings || 0) >= 3;
     const ihkUnlocked = isOfficialIHKUnlocked();
 
+    const overdueBillsList = germanEconomySystem.getOverdueBills();
+    const activeBillsList = germanEconomySystem.getActiveBills();
+    const curSchufa = germanEconomySystem.getSchufa();
+    const schufaInfo = germanEconomySystem.getSchufaRating(curSchufa);
+    const neighborRep = germanEconomySystem.getNeighborReputation();
+    const neighborInfo = germanEconomySystem.getNeighborRating(neighborRep);
+
     const tabs = [
       { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
-      { id: 'budget', icon: '💶', label: 'الميزانية', dot: bills.overdueBills > 0 },
+      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
       { id: 'shop', icon: '🛒', label: 'التطويرات', dot: false },
       { id: 'messages', icon: '📩', label: unreadMsgs ? `رسائل (${unreadMsgs})` : 'الرسائل', dot: unreadMsgs > 0 }
     ];
@@ -588,6 +597,51 @@ class AudioAndPhoneSystem {
       const meals = getFridgeMeals();
       const pfandCount = getPfandCount();
       const pfandVal = (pfandCount * 0.25).toFixed(2).replace('.', ',');
+      const activeBills = germanEconomySystem.getActiveBills();
+
+      const billsCardsHtml = activeBills.length > 0
+        ? activeBills
+            .map((b) => {
+              const totalDue = b.amount + (b.lateFee || 0);
+              const isOverdue = b.mahnstufe > 0;
+              const canAfford = money >= totalDue;
+              const statusColor = b.mahnstufe === 3 ? '#ef4444' : b.mahnstufe === 2 ? '#dc2626' : b.mahnstufe === 1 ? '#f59e0b' : '#38bdf8';
+              const statusText = b.mahnstufe === 3
+                ? '⛔ Abmahnung vom Vermieter'
+                : b.mahnstufe === 2
+                  ? `🚨 2. Mahnung (+${b.lateFee.toFixed(2)} €)`
+                  : b.mahnstufe === 1
+                    ? `⚠️ 1. Mahnung (+${b.lateFee.toFixed(2)} €)`
+                    : `استحقاق: يوم ${b.dueDay}`;
+
+              return `
+                <div style="background:#0f172a; border:1px solid ${statusColor}; border-radius:8px; padding:7px 8px; margin-bottom:5px;">
+                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                    <div>
+                      <div style="font-weight:800; font-size:0.73rem; color:#f8fafc;">${b.category === 'rent' ? '🏠' : b.category === 'gez' ? '📺' : '⚡'} ${b.titleAr}</div>
+                      <div style="font-size:0.63rem; color:#94a3b8;" dir="ltr">${b.titleDe}</div>
+                      <div style="font-size:0.64rem; font-weight:800; color:${statusColor}; margin-top:2px;">${statusText}</div>
+                    </div>
+                    <div style="text-align:left; white-space:nowrap;">
+                      <div style="font-weight:900; font-size:0.86rem; color:#f8fafc;">${totalDue.toFixed(2)} €</div>
+                      ${b.lateFee > 0 ? `<div style="font-size:0.59rem; color:#ef4444;">(غرامة +${b.lateFee.toFixed(2)}€)</div>` : ''}
+                    </div>
+                  </div>
+                  <button type="button" data-pay-bill="${b.id}" ${canAfford ? '' : 'disabled'} style="
+                    margin-top:5px; width:100%; border:none; border-radius:6px; padding:6px;
+                    font-size:0.71rem; font-weight:800; cursor:${canAfford ? 'pointer' : 'default'};
+                    background:${canAfford ? 'linear-gradient(135deg, #16a34a, #15803d)' : '#334155'};
+                    color:#ffffff;
+                  ">
+                    ${canAfford ? `💳 SEPA Überweisung (${totalDue.toFixed(2)} € دفع الآن)` : `💸 الرصيد لا يكفي (${totalDue.toFixed(2)} €)`}
+                  </button>
+                </div>
+              `;
+            })
+            .join('')
+        : `<div style="background:rgba(20,83,45,0.2); border:1px solid rgba(74,222,128,0.35); border-radius:8px; padding:8px; text-align:center; font-size:0.72rem; color:#86efac; font-weight:700;">
+            ✅ جميع الفواتير مسددة بالكامل! سجل ائتماني ممتاز لدى SCHUFA.
+          </div>`;
 
       const txHtml = (career.transactions || [])
         .map((tx) => {
@@ -602,25 +656,58 @@ class AudioAndPhoneSystem {
         .join('');
 
       bodyHtml = `
-        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(74,222,128,0.3); border-radius:10px; padding:9px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
+        <!-- Sparkasse Girokonto Header -->
+        <div style="background:linear-gradient(135deg, rgba(220,38,38,0.18) 0%, rgba(15,23,42,0.95) 100%); border:1px solid rgba(239,68,68,0.45); border-radius:11px; padding:9px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(148,163,184,0.18); padding-bottom:5px; margin-bottom:6px;">
             <div>
-              <div style="font-size:0.65rem; color:#94a3b8;">الرصيد الحالي</div>
-              <div style="font-size:1.12rem; font-weight:900; color:#4ade80;">${moneyStr} €</div>
+              <span style="font-size:0.75rem; font-weight:900; color:#f87171;">🏦 Berliner Sparkasse</span>
+              <div style="font-size:0.6rem; color:#cbd5e1;" dir="ltr">IBAN: DE89 1005 0000 1234 5678 00</div>
+            </div>
+            <span style="font-size:0.64rem; background:rgba(2,6,23,0.7); padding:2px 7px; border-radius:6px; color:#94a3b8;">Girokonto</span>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:flex-end;">
+            <div>
+              <div style="font-size:0.63rem; color:#94a3b8;">الرصيد المتاح</div>
+              <div style="font-size:1.22rem; font-weight:900; color:#4ade80; direction:ltr; text-align:right;">${moneyStr} €</div>
             </div>
             <div style="text-align:left;">
-              <div style="font-size:0.64rem; color:#94a3b8;">الراتب بعد</div>
-              <div style="font-size:0.82rem; font-weight:800; color:#fbbf24;">${bills.daysUntilPayday} يوم</div>
+              <div style="font-size:0.61rem; color:#94a3b8;">الراتب القادم</div>
+              <div style="font-size:0.78rem; font-weight:800; color:#fbbf24;">بعد ${bills.daysUntilPayday} يوم (+${bills.salary} €)</div>
             </div>
-          </div>
-          <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:7px; font-size:0.68rem;">
-            <div style="background:#162032; padding:4px 6px; border-radius:6px;">الراتب: <strong style="color:#4ade80;">+${bills.salary}€</strong></div>
-            <div style="background:#162032; padding:4px 6px; border-radius:6px;">الإيجار: <strong style="color:#f87171;">-${bills.rent}€</strong></div>
-            <div style="background:#162032; padding:4px 6px; border-radius:6px;">التذكرة: <strong style="color:#f87171;">-${bills.ticket}€</strong></div>
-            <div style="background:#162032; padding:4px 6px; border-radius:6px;">فواتير: <strong style="color:#f87171;">-${bills.utilities}€</strong></div>
           </div>
         </div>
 
+        <!-- SCHUFA Credit Score Widget -->
+        <div style="background:#162032; border:1px solid rgba(56,189,248,0.3); border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <strong style="font-size:0.72rem; color:#e2e8f0;">📊 تقييم SCHUFA الائتماني</strong>
+            <span style="background:${schufaInfo.bg}; color:${schufaInfo.color}; font-weight:900; font-size:0.66rem; padding:2px 7px; border-radius:6px;">
+              ${schufaInfo.badge} (${curSchufa}/100)
+            </span>
+          </div>
+          <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:5px;">
+            <div style="width:${curSchufa}%; height:100%; background:linear-gradient(90deg, #ef4444 0%, #fbbf24 50%, #22c55e 100%);"></div>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:0.62rem; color:#94a3b8;">
+            <span>${schufaInfo.descAr}</span>
+          </div>
+          <div style="margin-top:5px; padding-top:4px; border-top:1px solid rgba(148,163,184,0.15); display:flex; justify-content:space-between; font-size:0.63rem;">
+            <span style="color:#cbd5e1;">سمعة الجيران (Ruhezeit):</span>
+            <strong style="color:${neighborInfo.color};">${neighborInfo.badge} (${neighborRep}/100)</strong>
+          </div>
+        </div>
+
+        <!-- Bills & SEPA Überweisung -->
+        <div style="margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <span style="font-size:0.68rem; font-weight:800; color:#cbd5e1;">📋 الفواتير والالتزامات المستحقة (${activeBills.length})</span>
+            ${overdueBillsList.length > 0 ? `<span style="font-size:0.61rem; color:#f87171; font-weight:800;">⚠️ ${overdueBillsList.length} متأخرة</span>` : ''}
+          </div>
+          ${billsCardsHtml}
+        </div>
+
+        <!-- Fridge & Pfand quick stats -->
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
           <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
             <div style="color:#94a3b8; font-size:0.62rem;">🧊 وجبات الثلاجة</div>
@@ -632,14 +719,11 @@ class AudioAndPhoneSystem {
           </div>
         </div>
 
-        ${
-          bills.overdueBills > 0
-            ? `<button data-act="payOverdue" style="width:100%; margin-bottom:7px; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.73rem;">⚠️ تسديد متأخرات (-${bills.overdueBills} €)</button>`
-            : ''
-        }
-
-        <div style="font-size:0.68rem; font-weight:700; color:#94a3b8; margin-bottom:4px;">كشف الحساب</div>
-        <div style="display:flex; flex-direction:column; gap:4px;">${txHtml}</div>
+        <!-- Transaction Ledger -->
+        <div style="font-size:0.68rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 سجل العمليات (Umsätze)</div>
+        <div style="max-height:160px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; border:1px solid #1e293b; border-radius:8px; padding:4px;">
+          ${txHtml || '<div style="color:#64748b; text-align:center; padding:10px; font-size:0.68rem;">لا توجد عمليات بعد</div>'}
+        </div>
       `;
     } else if (this._activeTab === 'shop') {
       const needs = gameState.state.player?.needs || {};
@@ -838,6 +922,16 @@ class AudioAndPhoneSystem {
       this._renderPhone();
     });
 
+    this._phoneShell.querySelectorAll('[data-pay-bill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const billId = btn.dataset.payBill;
+        const res = germanEconomySystem.payBill(billId);
+        this.playTone(res.ok ? 'cash' : 'warn');
+        eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
     this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.payOverdueBills();
       this.playTone(res.ok ? 'cash' : 'click');
@@ -866,6 +960,10 @@ class AudioAndPhoneSystem {
     });
 
     this._updateBadge();
+  }
+
+  openSparkasseApp() {
+    this.openModal('budget');
   }
 
   closeModal() {

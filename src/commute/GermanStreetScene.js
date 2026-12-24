@@ -26,6 +26,10 @@ import {
   createShopSignTexture
 } from '../world/GermanWorldTextures.js';
 import { applyPBRToMaterial } from '../core/PBRTextureLoader.js';
+import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
+import { mailboxSystem } from '../systems/MailboxSystem.js';
+import { audioAndPhone } from '../systems/AudioAndPhone.js';
+import { getFridgeMeals, addFridgeMeals } from '../systems/LifeEconomyModule.js';
 
 const HOME_BUS_STOP_X = 10.6;
 const DEST_BUS_STOP_X = 152.0;
@@ -535,7 +539,7 @@ export class GermanStreetScene {
 
       <div class="gs-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}" id="gs-hud-top">
         <div class="gs-chip">
-          <span id="gs-clock">🕒 ${timeSystem.getFormattedTime()}</span>
+          <span id="gs-clock">🕒 ${timeSystem.getWeekdayInfo().nameAr} ${timeSystem.getFormattedTime()}</span>
           <span>·</span>
           <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
         </div>
@@ -613,7 +617,11 @@ export class GermanStreetScene {
   _updateHudStats() {
     const c = this.root?.querySelector('#gs-clock');
     const m = this.root?.querySelector('#gs-money');
-    if (c) c.textContent = `🕒 ${timeSystem.getFormattedTime()}`;
+    if (c) {
+      const wInfo = timeSystem.getWeekdayInfo();
+      const wLabel = (this.lang === 'de') ? wInfo.nameDeShort : wInfo.nameAr;
+      c.textContent = `🕒 ${wLabel} ${timeSystem.getFormattedTime()}`;
+    }
     if (m) {
       const val = Number(gameState.state.player.money || 0);
       m.textContent = `💶 ${val.toFixed(2).replace('.00', '')} €`;
@@ -1800,6 +1808,54 @@ export class GermanStreetScene {
       return;
     }
 
+    const isSunday = germanEconomySystem.isSunday();
+    const unreadMailCount = mailboxSystem.getUnreadCount();
+
+    const mailboxLabel = unreadMailCount > 0
+      ? this._tr(
+          `📬 تفقد صندوق البريد (${unreadMailCount} رسائل جديدة ✨)`,
+          `📬 Briefkasten prüfen (${unreadMailCount} neue Briefe ✨)`,
+          `📬 Check Mailbox (${unreadMailCount} new letters ✨)`
+        )
+      : this._tr('📬 تفقد صندوق البريد', '📬 Briefkasten prüfen', '📬 Check Mailbox');
+
+    const edekaLabel = isSunday
+      ? this._tr(
+          '🚫 EDEKA مغلق (قانون Sonntagsruhe — الأحد عطلة)',
+          '🚫 EDEKA geschlossen (Sonntagsruhe)',
+          '🚫 EDEKA Closed (Sunday Law)'
+        )
+      : this._tr(
+          '🛒 سوبرماركت EDEKA: وجبة وبقالة (-7 € + Pfand)',
+          '🛒 EDEKA: Einkauf & Snack (-7 € + Pfand)',
+          '🛒 EDEKA: Groceries (-7 € + Pfand)'
+        );
+
+    const spaetiLabel = isSunday
+      ? this._tr(
+          '🥤 Späti الأحد: مشروب وسناك (-2,40 € + Pfand)',
+          '🥤 Späti: Sonntagspreis (-2,40 € + Pfand)',
+          '🥤 Späti: Sunday snack (-2.40 € + Pfand)'
+        )
+      : this._tr(
+          '🥤 Späti: مشروب بارد (-2 € + قنينة Pfand)',
+          '🥤 Späti: Getränk (-2 € + Pfandflasche)',
+          '🥤 Späti: Cold Drink (-2 € + Pfand)'
+        );
+
+    const isBakeryOpenSun = germanEconomySystem.isBakeryOpen();
+    const bakeryLabel = isSunday
+      ? isBakeryOpenSun
+        ? this._tr('🥨 Bäckerei: فطور وبريتزل الأحد (-4 €)', '🥨 Bäckerei: Sonntagsfrühstück (-4 €)', '🥨 Bakery: Sunday Morning Pretzel (-4 €)')
+        : this._tr('🚫 Bäckerei مغلق (يفتح الأحد صباحاً فقط 07:00–12:00)', '🚫 Bäckerei geschlossen (Sonntags 07:00–12:00)', '🚫 Bakery closed (Sunday 07:00-12:00 only)')
+      : this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)');
+
+    const sparkasseLabel = this._tr(
+      '🏦 صراف Sparkasse (SEPA للفواتير وكشف SCHUFA)',
+      '🏦 Sparkasse Geldautomat (SEPA & SCHUFA)',
+      '🏦 Sparkasse ATM (SEPA & SCHUFA)'
+    );
+
     const spots = [
       {
         id: 'homeDoor',
@@ -1809,17 +1865,18 @@ export class GermanStreetScene {
       {
         id: 'mailbox',
         x: -16.8, z: 5.4, r: 1.9,
-        label: this._tr('📬 تفقد صندوق البريد', '📬 Briefkasten prüfen', '📬 Check Mailbox')
+        label: mailboxLabel,
+        style: unreadMailCount > 0 ? 'success' : undefined
       },
       {
         id: 'bakery',
         x: -5.2, z: 5.3, r: 2.6,
-        label: this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)')
+        label: bakeryLabel
       },
       {
         id: 'spaeti',
         x: -25.5, z: 5.3, r: 2.6,
-        label: this._tr('🥤 Späti: مشروب بارد (-2 € + قنينة Pfand)', '🥤 Späti: Getränk (-2 € + Pfandflasche)', '🥤 Späti: Cold Drink (-2 € + Pfand)')
+        label: spaetiLabel
       },
       {
         id: 'ampelBtn',
@@ -1841,7 +1898,8 @@ export class GermanStreetScene {
       {
         id: 'sparkasse',
         x: -19.8, z: -9.5, r: 2.8,
-        label: this._tr('🏦 صراف Sparkasse (كشف حساب)', '🏦 Sparkasse Geldautomat', '🏦 Sparkasse ATM')
+        label: sparkasseLabel,
+        style: 'success'
       },
       {
         id: 'cafe',
@@ -1851,7 +1909,8 @@ export class GermanStreetScene {
       {
         id: 'edeka',
         x: 10.8, z: -9.5, r: 2.9,
-        label: this._tr('🛒 سوبرماركت EDEKA: وجبة وبقالة (-7 € + Pfand)', '🛒 EDEKA: Einkauf & Snack (-7 € + Pfand)', '🛒 EDEKA: Groceries (-7 € + Pfand)')
+        label: edekaLabel,
+        style: isSunday ? undefined : 'success'
       }
     ];
 
@@ -2044,19 +2103,19 @@ export class GermanStreetScene {
     }
 
     if (id === 'sparkasse') {
-      this._openSparkasseAtm();
+      audioAndPhone.openSparkasseApp();
       return;
     }
 
     if (id === 'mailbox') {
-      if (this._checkedMail) {
-        this._toast(this._tr('📬 صندوق البريد فارغ اليوم', '📬 Heute keine neue Post', '📬 No new mail today'));
-      } else {
-        this._checkedMail = true;
-        this._sfx('buy');
-        this._toast(this._tr('✉️ رسالة من الشركة: "لا تنسَ دفتر التقارير Berichtsheft!"', '✉️ Brief von der Firma: "Berichtsheft nicht vergessen!"', '✉️ Mail: "Don\'t forget your Berichtsheft!"'));
-      }
+      mailboxSystem.openLetterViewerModal();
+      return;
     } else if (id === 'bakery') {
+      if (germanEconomySystem.isSunday() && !germanEconomySystem.isBakeryOpen()) {
+        this._sfx('warn');
+        this._toast(this._tr('🚫 مخبز Bäckerei مغلق الآن (يفتح الأحد صباحاً فقط 07:00–12:00)', '🚫 Bäckerei sonntags nur 07:00–12:00 geöffnet', '🚫 Bakery is closed (Sunday morning 07:00–12:00 only)'));
+        return;
+      }
       if (this._boughtCoffee) {
         this._toast(this._tr('☕ اشتريت فطورك الصباحي بالفعل!', '☕ Du hast schon gefrühstückt!', '☕ Already grabbed breakfast!'));
         return;
@@ -2075,18 +2134,25 @@ export class GermanStreetScene {
       this._updateHudStats();
       this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
     } else if (id === 'spaeti') {
-      if (gameState.state.player.money < 2) {
+      const isSun = germanEconomySystem.isSunday();
+      const price = isSun ? 2.4 : 2.0;
+      if (gameState.state.player.money < price) {
         this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 2 €)', '💸 Nicht genug Geld (2 €)', '💸 Not enough money (2 €)'));
+        this._toast(this._tr(`💸 رصيدك لا يكفي (تحتاج ${price.toFixed(2)} €)`, `💸 Nicht genug Geld (${price.toFixed(2)} €)`, `💸 Not enough money (${price.toFixed(2)} €)`));
         return;
       }
-      gameState.state.player.money -= 2;
-      n.energy = Math.min(100, (n.energy || 50) + 12);
-      n.mood = Math.min(100, (n.mood || 60) + 6);
+      gameState.state.player.money = Math.round((gameState.state.player.money - price) * 100) / 100;
+      n.energy = Math.min(100, (n.energy || 50) + 14);
+      n.hunger = Math.min(100, (n.hunger || 50) + 20);
+      n.mood = Math.min(100, (n.mood || 60) + 8);
       this._addEmptyPfandBottle(1);
+      if (isSun && getFridgeMeals() === 0) {
+        addFridgeMeals(1);
+      }
       this._sfx('buy');
       this._updateHudStats();
-      this._toast(this._tr('🥤 انتعاش! حصلت على قنينة فارغة للـ Pfand (+0,25€)', '🥤 Erfrischend! +1 Pfandflasche im Inventar', '🥤 Refreshing! +1 Pfand bottle added'));
+      const sunNote = isSun ? ' (بديل الأحد: +1 وجبة خفيفة للثلاجة)' : '';
+      this._toast(this._tr(`🥤 انتعاش من Späti! (-${price.toFixed(2)} € + Pfand)${sunNote}`, `🥤 Späti-Snack! (-${price.toFixed(2)} € + Pfand)`, `🥤 Späti Snack! (-${price.toFixed(2)} € + Pfand)`));
     } else if (id === 'apotheke') {
       if (this._boughtMed) {
         this._toast(this._tr('💊 اشتريت فيتاميناتك اليوم بالفعل', '💊 Du hast heute schon Vitamine geholt', '💊 Already bought vitamins today'));
@@ -2106,23 +2172,25 @@ export class GermanStreetScene {
       this._updateHudStats();
       this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
     } else if (id === 'doener') {
+      const isSun = germanEconomySystem.isSunday();
+      const doenerPrice = isSun ? 7 : 6;
       if (this._boughtDoener) {
         this._toast(this._tr('🥙 أكلت دونر اليوم — صحتين!', '🥙 Du hast heute schon Döner gegessen!', '🥙 Already had Döner today!'));
         return;
       }
-      if (gameState.state.player.money < 6) {
+      if (gameState.state.player.money < doenerPrice) {
         this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 6 €)', '💸 Nicht genug Geld (6 €)', '💸 Not enough money (6 €)'));
+        this._toast(this._tr(`💸 رصيدك لا يكفي (تحتاج ${doenerPrice} €)`, `💸 Nicht genug Geld (${doenerPrice} €)`, `💸 Not enough money (${doenerPrice} €)`));
         return;
       }
       this._boughtDoener = true;
-      gameState.state.player.money -= 6;
-      n.hunger = Math.min(100, (n.hunger || 40) + 38);
+      gameState.state.player.money -= doenerPrice;
+      n.hunger = Math.min(100, (n.hunger || 40) + 40);
       n.mood = Math.min(100, (n.mood || 60) + 14);
       n.stress = Math.max(0, (n.stress || 20) - 8);
       this._sfx('buy');
       this._updateHudStats();
-      this._toast(this._tr('🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -6 €)', '🥙 Lecker Döner! (+Satt +Laune · -6 €)', '🥙 Best Döner in town! (+Hunger +Mood)'));
+      this._toast(this._tr(`🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -${doenerPrice} €)`, `🥙 Lecker Döner! (+Satt +Laune · -${doenerPrice} €)`, `🥙 Best Döner in town! (+Hunger +Mood)`));
     } else if (id === 'cafe') {
       if (this._boughtCafe) {
         this._toast(this._tr('☕ شربت قهوتك بالمقهى اليوم بالفعل', '☕ Du warst heute schon im Café', '☕ Already visited the café today'));
@@ -2142,6 +2210,15 @@ export class GermanStreetScene {
       this._updateHudStats();
       this._toast(this._tr('☕🍰 إسبريسو وكيك رائع! (+طاقة +تركيز · -4,50 €)', '☕🍰 Perfekter Espresso! (+Energie +Fokus)', '☕🍰 Great espresso & cake! (+Energy +Focus)'));
     } else if (id === 'edeka') {
+      if (germanEconomySystem.isSunday()) {
+        this._sfx('warn');
+        this._toast(this._tr(
+          '🚫 Sonntagsruhe — EDEKA مغلق يوم الأحد. يمكنك الشراء من Späti أو Döner',
+          '🚫 Sonntagsruhe — EDEKA ist sonntags geschlossen. Späti oder Döner nutzen',
+          '🚫 Sonntagsruhe — EDEKA is closed on Sundays. Try Späti or Döner'
+        ));
+        return;
+      }
       if (this._boughtEdeka) {
         this._toast(this._tr('🛒 تسوّقت من EDEKA اليوم بالفعل', '🛒 Du hast heute schon bei EDEKA eingekauft', '🛒 Already shopped at EDEKA today'));
         return;

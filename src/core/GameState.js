@@ -18,6 +18,18 @@ function createDefaultCareerState() {
   };
 }
 
+function createDefaultEconomyState() {
+  return {
+    schufa: 72,
+    neighborReputation: 65,
+    bills: [],
+    mailbox: [],
+    lastMailDay: 0,
+    sundayReminderDay: 0,
+    lastRuhezeitComplaintDay: 0
+  };
+}
+
 function createDefaultState() {
   return {
     meta: {
@@ -64,7 +76,8 @@ function createDefaultState() {
         bladder: 85
       }
     },
-    career: createDefaultCareerState()
+    career: createDefaultCareerState(),
+    economy: createDefaultEconomyState()
   };
 }
 
@@ -94,6 +107,8 @@ class GameState {
     const base = createDefaultState();
     const currentSettings = this.state?.settings || base.settings;
     const rawCareer = data.career && typeof data.career === 'object' ? data.career : {};
+    const rawEconomy = data.economy && typeof data.economy === 'object' ? data.economy : {};
+    const baseEconomy = createDefaultEconomyState();
 
     this.state = {
       meta: { ...base.meta, ...(data.meta || {}) },
@@ -117,6 +132,23 @@ class GameState {
         upgrades: Array.isArray(rawCareer.upgrades) ? rawCareer.upgrades : [],
         transactions: Array.isArray(rawCareer.transactions) ? rawCareer.transactions : base.career.transactions,
         messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : []
+      },
+      economy: {
+        schufa: Number.isFinite(Number(rawEconomy.schufa ?? data.career?.schufa))
+          ? Number(rawEconomy.schufa ?? data.career?.schufa)
+          : baseEconomy.schufa,
+        neighborReputation: Number.isFinite(Number(rawEconomy.neighborReputation ?? data.career?.neighborReputation))
+          ? Number(rawEconomy.neighborReputation ?? data.career?.neighborReputation)
+          : baseEconomy.neighborReputation,
+        bills: Array.isArray(rawEconomy.bills)
+          ? rawEconomy.bills
+          : (Array.isArray(data.career?.bills) ? data.career.bills : []),
+        mailbox: Array.isArray(rawEconomy.mailbox)
+          ? rawEconomy.mailbox
+          : (Array.isArray(data.meta?.mailbox) ? data.meta.mailbox : []),
+        lastMailDay: Number(rawEconomy.lastMailDay ?? data.meta?.lastMailDay) || 0,
+        sundayReminderDay: Number(rawEconomy.sundayReminderDay ?? data.meta?.sundayReminderDay) || 0,
+        lastRuhezeitComplaintDay: Number(rawEconomy.lastRuhezeitComplaintDay) || 0
       }
     };
     eventBus.emit('state:loaded', this.state);

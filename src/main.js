@@ -18,6 +18,8 @@ import { autoSave } from './ui/AutoSave.js';
 import { muellTrennung } from './systems/MuellTrennungModule.js';
 import { pfandModule } from './systems/PfandModule.js';
 import { germanLifeModule } from './systems/GermanLifeModule.js';
+import { germanEconomySystem } from './systems/GermanEconomySystem.js';
+import { mailboxSystem } from './systems/MailboxSystem.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -108,6 +110,8 @@ class App {
     muellTrennung.init();
     pfandModule.init();
     germanLifeModule.init();
+    germanEconomySystem.ensure();
+    mailboxSystem.ensure();
 
     this.navigate('menu');
     this._startLoop();

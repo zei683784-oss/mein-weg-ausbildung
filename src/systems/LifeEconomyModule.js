@@ -2,6 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
 import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
 
 let activeModalEl = null;
@@ -419,12 +420,19 @@ export function enhanceStreetScene(street, deps = {}) {
           label
         };
       } else if (target?.id === 'edeka') {
-        const lbl = this._tr(
-          `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-          `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-          `🚪 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
-        );
-        target = { ...target, style: 'success', label: lbl };
+        const isSun = germanEconomySystem.isSunday();
+        const lbl = isSun
+          ? this._tr(
+              '🚫 EDEKA مغلق يوم الأحد (قانون Sonntagsruhe)',
+              '🚫 EDEKA sonntags geschlossen (Sonntagsruhe)',
+              '🚫 EDEKA closed on Sunday (Sonntagsruhe)'
+            )
+          : this._tr(
+              `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
+              `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
+              `🚪 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
+            );
+        target = { ...target, style: isSun ? 'danger' : 'success', label: lbl };
       }
     }
 
@@ -439,8 +447,21 @@ export function enhanceStreetScene(street, deps = {}) {
       return;
     }
 
-    if (target.id === 'edeka' && EdekaShopScene) {
-      this.phase = 'modal';
+    if (target.id === 'edeka') {
+      if (germanEconomySystem.isSunday()) {
+        playEcoSfx('warn');
+        street._toast?.(
+          this._tr(
+            '🚫 Sonntagsruhe — EDEKA مغلق يوم الأحد! يمكنك الشراء من Späti أو Döner.',
+            '🚫 Sonntagsruhe — EDEKA ist sonntags geschlossen! Du kannst beim Späti oder Döner einkaufen.',
+            '🚫 Sonntagsruhe — EDEKA is closed on Sundays! You can shop at Späti or Döner.'
+          )
+        );
+        return;
+      }
+
+      if (EdekaShopScene) {
+        this.phase = 'modal';
       this._joyVec = { x: 0, y: 0 };
       this._setHandsVisible?.(false);
       applyStreetBtn(null);
@@ -487,6 +508,7 @@ export function enhanceStreetScene(street, deps = {}) {
       }
       return;
     }
+  }
 
     const beforeMoney = roundEuro(gameState.state.player?.money || 0);
     origTrigger(target);

@@ -129,6 +129,22 @@ class TimeSystem {
   getDayOfWeek(dayOverride = null) {
     return this._currentDate(dayOverride).getUTCDay();
   }
+
+  getWeekdayInfo(dayOverride = null) {
+    const dow = this.getDayOfWeek(dayOverride);
+    const AR_NAMES = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+    const DE_FULL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+    return {
+      index: dow,
+      nameAr: AR_NAMES[dow] || 'اليوم',
+      nameDeShort: DE_SHORT[dow] || 'So',
+      nameDeFull: DE_FULL[dow] || 'Sonntag',
+      isSunday: dow === 0,
+      isSaturday: dow === 6,
+      isWeekend: dow === 0 || dow === 6
+    };
+  }
 }
 
 export const timeSystem = new TimeSystem();
