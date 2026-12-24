@@ -14,34 +14,40 @@ import { ausbildungSystem } from './AusbildungSystem.js';
  *  4. Modern Geometric Floor Rug + Warm Ambient Scandinavian Corner Floor Lamp
  * ============================================================================ */
 
+export const DECOR_DAILY_RELIEF_CAP = 8;
+
 export const STUDIO_DECOR_CATALOG = [
   {
     id: 'rgb_desk',
     icon: '🌈',
     nameAr: 'شريط إضاءة RGB خلف المكتب',
-    descAr: 'إضاءة LED حقيقية تنعكس على جدار المكتب مع 4 ألوان قابلة للتبديل (+5 مزاج).',
-    price: 65
+    descAr: 'إضاءة LED حقيقية تنعكس على جدار المكتب مع 4 ألوان قابلة للتبديل (+5 مزاج · -2 إرهاق ذهني يومياً).',
+    price: 65,
+    debtReliefBonus: 2
   },
   {
     id: 'studio_audio',
     icon: '🔊',
     nameAr: 'سبيكرات استوديو + لوحات برلين',
-    descAr: 'سماعتين استوديو عَالمكتب + لوحتين مؤطّرتين لبرج برلين والبرمجة (+8 مزاج).',
-    price: 95
+    descAr: 'سماعتين استوديو عَالمكتب + لوحتين مؤطّرتين لبرج برلين والبرمجة (+8 مزاج · -3 إرهاق ذهني يومياً).',
+    price: 95,
+    debtReliefBonus: 3
   },
   {
     id: 'cozy_studio',
     icon: '🛋️',
     nameAr: 'سجادة عصرية + مصباح أرضي دافئ',
-    descAr: 'سجادة حديثة بنص الغرفة مع مصباح زاوية ذهبي يعطي أجواء شقة ألمانية راقية (+10 مزاج).',
-    price: 120
+    descAr: 'سجادة حديثة بنص الغرفة مع مصباح زاوية ذهبي يعطي أجواء شقة ألمانية راقية (+10 مزاج · -4 إرهاق ذهني يومياً).',
+    price: 120,
+    debtReliefBonus: 4
   },
   {
     id: 'gaming_pc',
     icon: '🖥️',
     nameAr: 'تجميعة PC زجاجية بمراوح RGB',
-    descAr: 'كيس احترافي زجاجي على مكتبك بـ 3 مراوح مضيئة دوّارة (+15 XP فوري +12 مزاج).',
-    price: 180
+    descAr: 'كيس احترافي زجاجي على مكتبك بـ 3 مراوح مضيئة دوّارة (+15 XP فوري +12 مزاج · -3 إرهاق ذهني يومياً).',
+    price: 180,
+    debtReliefBonus: 3
   }
 ];
 
@@ -63,6 +69,25 @@ function ensureLifestyleState() {
 
 function hasDecor(id) {
   return ensureLifestyleState().roomDecor.includes(id);
+}
+
+/**
+ * Computes capped daily cognitive debt recovery bonus from owned STUDIO_DECOR_CATALOG items.
+ */
+export function getDecorRecoveryBonus(decorIdsOverride = null) {
+  const source = Array.isArray(decorIdsOverride)
+    ? decorIdsOverride
+    : gameState.state?.meta?.roomDecor;
+  if (!Array.isArray(source) || source.length === 0) return 0;
+
+  const owned = new Set(source);
+  let total = 0;
+  for (const item of STUDIO_DECOR_CATALOG) {
+    if (item && owned.has(item.id)) {
+      total += Math.max(0, Number(item.debtReliefBonus) || 0);
+    }
+  }
+  return Math.min(DECOR_DAILY_RELIEF_CAP, total);
 }
 
 function injectDecorStyles() {
@@ -408,6 +433,7 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
       const money = Number(gameState.state.player?.money || 0);
       const moneyStr = money.toFixed(2).replace('.00', '');
       const ownedCount = STUDIO_DECOR_CATALOG.filter((d) => hasDecor(d.id)).length;
+      const decorRelief = getDecorRecoveryBonus(meta.roomDecor);
       const hasAnyRgb = hasDecor('rgb_desk') || hasDecor('gaming_pc');
 
       const rgbPickerHtml = hasAnyRgb
@@ -451,7 +477,7 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
         <div class="rd-head">
           <div>
             <strong style="font-size:0.94rem; color:#e9d5ff;">🛋️ تحويل غرفتك لاستوديو IT (${ownedCount}/${STUDIO_DECOR_CATALOG.length})</strong>
-            <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">كل قطعة تشتريها بتنزل بغرفتك فوراً · رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong></div>
+            <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">كل قطعة تشتريها بتنزل بغرفتك فوراً · راحة ذهنية يومية: <strong style="color:#38bdf8;">-${decorRelief}/${DECOR_DAILY_RELIEF_CAP}</strong> · رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong></div>
           </div>
           <button type="button" id="rd-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
         </div>

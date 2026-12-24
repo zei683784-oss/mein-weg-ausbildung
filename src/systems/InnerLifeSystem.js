@@ -3,6 +3,24 @@ import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 
+const DECOR_DAILY_RELIEF_CAP = 8;
+const DECOR_DEBT_RELIEF_MAP = {
+  rgb_desk: 2,
+  studio_audio: 3,
+  cozy_studio: 4,
+  gaming_pc: 3
+};
+
+function computeRoomDecorRelief(roomDecor) {
+  if (!Array.isArray(roomDecor) || roomDecor.length === 0) return 0;
+  const owned = new Set(roomDecor);
+  let total = 0;
+  for (const [id, bonus] of Object.entries(DECOR_DEBT_RELIEF_MAP)) {
+    if (owned.has(id)) total += bonus;
+  }
+  return Math.min(DECOR_DAILY_RELIEF_CAP, total);
+}
+
 /* ============================================================================
  * InnerLifeSystem.js
  * Phase 2A: Perceptual Language Filter, Emergent Habits & Cognitive Debt
@@ -406,6 +424,12 @@ class InnerLifeSystem {
     } else {
       // Natural gentle daily decay if balanced
       this.relieveCognitiveDebt(4, 'sleep_recovery');
+    }
+
+    // Owned studio decor items genuinely help daily mental recovery (capped cleanly)
+    const decorBonus = computeRoomDecorRelief(gameState.state?.meta?.roomDecor);
+    if (decorBonus > 0) {
+      this.relieveCognitiveDebt(decorBonus, 'room_decor');
     }
 
     // Subtle organic phone reminder if debt stays high

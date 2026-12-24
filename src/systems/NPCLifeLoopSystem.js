@@ -3,6 +3,7 @@ import { eventBus } from '../core/EventBus.js';
 import { worldMemorySystem } from './WorldMemorySystem.js';
 import { socialGraphSystem, SOCIAL_CAST } from './SocialGraphSystem.js';
 import { timeSystem } from './TimeSystem.js';
+import { innerLifeSystem } from './InnerLifeSystem.js';
 
 /* ============================================================================
  * NPCLifeLoopSystem.js
@@ -80,44 +81,47 @@ export const UNMARKED_CRISES = {
         id: 'help_loan',
         label: 'أساعدك بمبلغ بسيط لتصليح الفرن (-45 €)',
         costMoney: 45,
-        axes: { trust: 14, closeness: 12, respect: 10, familiarity: 6 },
-        circleDelta: 9,
+        axes: { trust: 16, closeness: 14, respect: 12, familiarity: 8 },
+        circleDelta: 10,
+        goodwillBuffer: 3,
         mood: 'ممتنة جداً',
         outcome: 'helped',
         perkTag: 'bakery_stammgast',
-        replyText: '🥹 لن أنسى وقفتك أبداً! من اليوم أنت Stammgast حقيقي عندي — خصم دائم على كل بريتزل وفطور.',
-        summaryAr: 'ساندت Frau Müller في أزمة الفرن وفواتير الطاقة فصرت زبوناً دائماً (Stammgast) بخصم خاص.',
-        summaryDe: 'Frau Müller in der Ofen-Krise geholfen — ab jetzt Stammgast-Rabatt.'
+        replyText: '🥹 لن أنسى وقفتك أبداً! من اليوم أنت Stammgast حقيقي عندي — خصم دائم على كل بريتزل وفطور ومعاملة خاصة للأبد.',
+        summaryAr: 'ساندت Frau Müller مادياً في أزمة الفرن وفواتير الطاقة فصرت زبوناً دائماً (Stammgast) بخصم دائم ورصيد ودّي طويل.',
+        summaryDe: 'Frau Müller finanziell in der Ofen-Krise geholfen — echter Stammgast-Rabatt.'
       },
       {
         id: 'help_word',
-        label: 'أعملك دعاية بين زملاء TechNova والحي',
+        label: 'أعملك دعاية بين زملاء TechNova والحي (0 €)',
         costMoney: 0,
-        axes: { trust: 8, closeness: 7, respect: 8, familiarity: 5 },
-        circleDelta: 5,
+        axes: { trust: 5, closeness: 4, respect: 4, familiarity: 3 },
+        circleDelta: 3,
+        moodDelta: 6,
+        stressRelief: 4,
         mood: 'متفائلة وممتنة',
         outcome: 'helped_soft',
-        perkTag: 'bakery_stammgast',
-        replyText: '🙏 فكرة ذهبية! مجرد وقوفك جنبي بيعطيني أمل كبير.',
-        summaryAr: 'دعمت مخبز Frau Müller بنشر اسمه بين أهل الحي وزملاء العمل.',
-        summaryDe: 'Für Bäckerei Müller im Freundeskreis geworben.'
+        replyText: '🙏 شكراً على لفتتك الطيبة! الدعاية بتساعد، رغم إن تكاليف الفرن لسا ثقيلة هالأسبوع.',
+        summaryAr: 'دعمت مخبز Frau Müller بكلمة طيبة ودعاية بسيطة بين أهل الحي (دون خصم Stammgast دائم).',
+        summaryDe: 'Für Bäckerei Müller geworben — nette Geste ohne Stammgast-Bonus.'
       },
       {
         id: 'ignore_now',
         label: 'إن شاء الله بتنحل، مضغوط شوي هالأيام',
         costMoney: 0,
-        axes: { closeness: -2, trust: -1 },
+        axes: { closeness: -3, trust: -2 },
         circleDelta: 0,
-        mood: 'متعبة لكن صابرة',
+        mood: 'متعبة ومتحفظة',
         outcome: 'deferred',
-        replyText: 'ولا يهمك يا ابني، كل واحد عنده همومه. الله ييسرها.'
+        replyText: 'طيب… كل واحد عنده ظروفه. ما رح أثقل عليك.'
       }
     ],
     ignoredOutcome: {
-      summaryAr: 'تكيّفت Frau Müller مع أزمة المخبز وحدها وأغلقت لبعض المساءات لتوفير الطاقة.',
-      summaryDe: 'Frau Müller hat die Bäckerei-Krise allein überstanden und die Öffnungszeiten angepasst.',
-      axes: { closeness: -3, trust: -2 },
-      mood: 'متحفظة ومتعبة'
+      summaryAr: 'شعرت Frau Müller بخيبة أمل وتكيّفت مع أزمة الفرن وحدها؛ صارت تحيتك لها رسمية وباردة أكثر.',
+      summaryDe: 'Frau Müller hat die Bäckerei-Krise allein überstanden — deutlich distanzierter.',
+      axes: { closeness: -10, trust: -8, respect: -6 },
+      circleDelta: -7,
+      mood: 'متحفظة وباردة'
     }
   },
   doener_meister: {
@@ -133,38 +137,50 @@ export const UNMARKED_CRISES = {
     choices: [
       {
         id: 'fix_it',
-        label: 'أفحص الراوتر وإعدادات DNS وأصلّح العطل (+سمعة سوق)',
+        label: 'أنزل أفحص الراوتر وDNS بنفسي (تعب ذهني وطاقة · VIP دائم)',
         costMoney: 0,
-        minXp: 0,
-        axes: { trust: 14, respect: 15, familiarity: 8, closeness: 10 },
+        costEnergy: 18,
+        debtCost: 10,
+        axes: { trust: 15, respect: 16, familiarity: 9, closeness: 11 },
         circleDelta: 12,
         mood: 'فخور وممتن',
         outcome: 'helped',
         perkTag: 'doener_vip',
-        xpGain: 18,
-        replyText: '🔥 يا وحش الـ IT! رجع يشتغل بثانية! المرة الجاية الدونر على حسابي — أنت أخي الصغير!',
-        summaryAr: 'أصلحت عطل شبكة الدفع في محل Usta Mehmet وقت الذروة فكسبت ثقة كبيرة في سوق الحي.',
-        summaryDe: 'Kartenterminal bei Usta Mehmet repariert — großer Respekt im Kiez.'
+        xpGain: 22,
+        replyText: '🔥 يا وحش الـ IT! تعبت حالك ونزلت وقت الزحمة — رجع يشتغل بثانية! من اليوم أنت VIP عندي بخصم دائم على الدونر.',
+        summaryAr: 'ضحّيت بطاقتك ووقتك وأصلحت عطل شبكة الدفع في محل Usta Mehmet وقت الذروة فكسبت ميزة VIP دائمة وسمعة قوية.',
+        summaryDe: 'Vor Ort das Kartenterminal bei Usta Mehmet repariert — dauerhafter VIP-Status.'
       },
       {
         id: 'quick_tip',
-        label: 'أبعتلك خطوات إعادة ضبط الجهاز عالسريع',
+        label: 'أبعتلك خطوات إعادة ضبط الجهاز عالسريع (0 جهد)',
         costMoney: 0,
-        axes: { trust: 7, respect: 8, familiarity: 4, closeness: 4 },
-        circleDelta: 5,
+        axes: { trust: 5, respect: 6, familiarity: 3, closeness: 3 },
+        circleDelta: 3,
         mood: 'مرتاح',
         outcome: 'helped_soft',
-        xpGain: 8,
-        replyText: '👍 اشتغل بعد ما جرّبت خطوتك! شكراً كتير يا معلم.',
-        summaryAr: 'ساعدت Usta Mehmet عن بُعد في استعادة جهاز الدفع بالمحل.',
-        summaryDe: 'Usta Mehmet telefonisch bei der Terminal-Störung geholfen.'
+        xpGain: 6,
+        replyText: '👍 مشي الحال مؤقتاً بعد خطوتك. يعطيك العافية.',
+        summaryAr: 'أرسلت لـ Usta Mehmet خطوات سريعة عن بُعد خفّفت العطل مؤقتاً.',
+        summaryDe: 'Usta Mehmet telefonisch einen schnellen Tipp gegeben.'
+      },
+      {
+        id: 'ignore_now',
+        label: 'آسف، ما عندي وقت هاليومين',
+        costMoney: 0,
+        axes: { respect: -3, closeness: -3 },
+        circleDelta: 0,
+        mood: 'منزعج ومضغوط',
+        outcome: 'deferred',
+        replyText: 'آها… طيب بشوف حدا تاني، يعطيك العافية.'
       }
     ],
     ignoredOutcome: {
-      summaryAr: 'دفع Usta Mehmet مبلغاً لفني خارجي لإصلاح جهاز الدفع بعد يومين من الخسائر.',
-      summaryDe: 'Usta Mehmet musste einen teuren Techniker für das Terminal rufen.',
-      axes: { respect: -2, closeness: -3 },
-      mood: 'عملي ومنشغل'
+      summaryAr: 'اضطر Usta Mehmet لدفع مبلغ كبير لفني خارجي بعد خسائر يومين، وبردت معاملته معك بوضوح.',
+      summaryDe: 'Usta Mehmet musste einen teuren Techniker rufen und reagiert merklich kühler.',
+      axes: { respect: -8, closeness: -9, trust: -6 },
+      circleDelta: -7,
+      mood: 'بارد ومنشغل'
     }
   },
   lukas: {
@@ -180,37 +196,53 @@ export const UNMARKED_CRISES = {
     choices: [
       {
         id: 'coffee_break',
-        label: 'تعال نشرب قهوة هادية سوا — ما تحاول تشيل كل شي لحالك',
+        label: 'أعزمك على قهوة هادية سوا (-5 € · -10 طاقة · صداقة عميقة)',
         costMoney: 5,
-        axes: { closeness: 16, trust: 12, familiarity: 8, respect: 5 },
-        circleDelta: 10,
+        costEnergy: 10,
+        axes: { closeness: 18, trust: 14, familiarity: 10, respect: 7 },
+        circleDelta: 11,
         mood: 'مرتاح وممتن',
         outcome: 'helped',
-        debtRelief: 14,
-        stressRelief: 12,
-        replyText: '😮‍💨 فعلاً كنت بحاجة لحدا يفهمني... شكراً إنك سألت. بعد القهوة حاسس نفسي رجعت أتنفس.',
-        summaryAr: 'ساندت Lukas وقت إرهاقه الصامت واستمعت له فصارت صداقتكما أعمق بكثير.',
-        summaryDe: 'Lukas in seiner Burnout-Phase beigestanden — echte Freundschaft.'
+        perkTag: 'lukas_confidant',
+        debtRelief: 16,
+        stressRelief: 14,
+        moodDelta: 10,
+        replyText: '😮‍💨 فعلاً كنت بحاجة لحدا يفهمني... شكراً إنك تركت شغلك وسألت. بعد القهوة حاسس نفسي رجعت أتنفس — ما رح أنساها.',
+        summaryAr: 'ساندت Lukas وقت إرهاقه الصامت وعزمته على قهوة هادئة فصرت صديقه المقرّب الأول في برلين.',
+        summaryDe: 'Lukas in seiner Burnout-Phase beigestanden — enge Freundschaft.'
       },
       {
         id: 'study_together',
-        label: 'خلّينا نراجع أسئلة الامتحان سوا الليلة',
+        label: 'خلّينا نراجع أسئلة الامتحان سوا الليلة (+XP · تعب ذهني)',
         costMoney: 0,
-        axes: { trust: 10, respect: 12, closeness: 10, familiarity: 6 },
-        circleDelta: 7,
+        costEnergy: 16,
+        debtCost: 8,
+        axes: { trust: 8, respect: 11, closeness: 6, familiarity: 5 },
+        circleDelta: 5,
         mood: 'متحمّس أخيراً',
         outcome: 'helped_soft',
-        xpGain: 15,
-        replyText: '🙌 يا ريت! المراجعة سوا بتخفّف التوتر نصين.',
-        summaryAr: 'راجعت مع Lukas لتحضير الامتحان وخفّفت عنه ضغط الأسبوع.',
-        summaryDe: 'Gemeinsam mit Lukas für die Prüfung gelernt.'
+        xpGain: 20,
+        replyText: '🙌 المراجعة فادتنا للامتحان! رغم إننا تعبنا شوي، بس جهزنا صح.',
+        summaryAr: 'راجعت مع Lukas أسئلة الامتحان رغم التعب؛ كسبت خبرة جيدة وتقدمت علاقتكما عملياً.',
+        summaryDe: 'Gemeinsam mit Lukas trotz Müdigkeit für die Prüfung gelernt.'
+      },
+      {
+        id: 'ignore_now',
+        label: 'معلش فترة وبتعدي، بحكي معك لاحقاً',
+        costMoney: 0,
+        axes: { closeness: -4, trust: -2 },
+        circleDelta: 0,
+        mood: 'خائب وهادئ',
+        outcome: 'deferred',
+        replyText: 'تمام… بشوفك بعدين.'
       }
     ],
     ignoredOutcome: {
-      summaryAr: 'انسحب Lukas قليلاً لعدة أيام وحاول تجاوز ضغطه بمفرده.',
-      summaryDe: 'Lukas hat sich einige Tage zurückgezogen und den Druck allein verarbeitet.',
-      axes: { closeness: -6, trust: -3 },
-      mood: 'هادئ ومنعزل قليلاً'
+      summaryAr: 'شعر Lukas بالوحدة وتجاوز ضغط الامتحان بمفرده، وبدأ يبتعد عن الحديث اليومي معك.',
+      summaryDe: 'Lukas hat sich spürbar zurückgezogen, nachdem du nicht da warst.',
+      axes: { closeness: -12, trust: -8, familiarity: -4 },
+      circleDelta: -8,
+      mood: 'بارد ومنعزل'
     }
   },
   herr_becker: {
@@ -226,35 +258,49 @@ export const UNMARKED_CRISES = {
     choices: [
       {
         id: 'bring_groceries',
-        label: 'أجيبلك شوربة وخبز ومستلزمات من EDEKA (-12 €)',
+        label: 'أجيبلك شوربة وخبز ومستلزمات من EDEKA (-12 € · جهد مشوار)',
         costMoney: 12,
-        axes: { trust: 16, respect: 16, closeness: 18, familiarity: 10 },
+        costEnergy: 12,
+        debtCost: 4,
+        axes: { trust: 18, respect: 16, closeness: 18, familiarity: 10 },
         circleDelta: 12,
+        goodwillBuffer: 4,
         mood: 'متأثر وممتن جداً',
         outcome: 'helped',
         perkTag: 'becker_ally',
-        replyText: '🥹 لم أكن أتوقع هذا اللطف من جار جديد. منذ اليوم لديك حليف وفيّ في Haus Nr. 14.',
-        summaryAr: 'اطمأننت على Herr Becker وأحضرت له أغراضه وقت مرضه فتحوّل من جار صارم إلى حليف مخلص.',
-        summaryDe: 'Herr Becker während seiner Krankheit versorgt — aus Strenge wurde echte Treue.'
+        replyText: '🥹 لم أكن أتوقع هذا اللطف من جار جديد. منذ اليوم لديك حليف وفيّ في Haus Nr. 14 — أي أمر يخص البناية أنا بصفك.',
+        summaryAr: 'تكلّفت المشوار وأحضرت لـ Herr Becker أغراضه وقت مرضه فتحوّل إلى حليف وفيّ يدعمك في Haus Nr. 14.',
+        summaryDe: 'Herr Becker während seiner Krankheit versorgt — echter Verbündeter im Haus.'
       },
       {
         id: 'check_in',
-        label: 'أتمنى لك الشفاء العاجل، خبرني لو احتجت أي شيء',
+        label: 'أتمنى لك الشفاء العاجل، خبرني لو احتجت أي شيء (0 €)',
         costMoney: 0,
-        axes: { trust: 7, respect: 8, closeness: 7, familiarity: 4 },
-        circleDelta: 4,
+        axes: { trust: 4, respect: 5, closeness: 4, familiarity: 3 },
+        circleDelta: 2,
         mood: 'دافئ ومرتاح',
         outcome: 'helped_soft',
-        replyText: '🙏 شكراً لك على سؤالك، هذا يعني الكثير.',
-        summaryAr: 'تفقّدت حال Herr Becker برسالة لطيفة أثناء أسبوع مرضه.',
-        summaryDe: 'Herr Becker gute Besserung gewünscht.'
+        replyText: '🙏 شكراً لك على سؤالك اللطيف.',
+        summaryAr: 'تفقّدت حال Herr Becker برسالة مهذبة دون خطوة عملية.',
+        summaryDe: 'Herr Becker höflich gute Besserung gewünscht.'
+      },
+      {
+        id: 'ignore_now',
+        label: 'معافى إن شاء الله — أنا مشغول جداً الآن',
+        costMoney: 0,
+        axes: { closeness: -3, respect: -2 },
+        circleDelta: 0,
+        mood: 'رسمي ومتحفظ',
+        outcome: 'deferred',
+        replyText: 'مفهوم. شكراً على أي حال.'
       }
     ],
     ignoredOutcome: {
-      summaryAr: 'تعافى Herr Becker ببطء بمفرده وبقيت العلاقة معه رسمية جداً.',
-      summaryDe: 'Herr Becker hat die Krankheitswoche allein überstanden.',
-      axes: { closeness: -4, trust: -2 },
-      mood: 'رسمي وحذر'
+      summaryAr: 'تعافى Herr Becker ببطء بمفرده وبقيت معاملته معك رسمية وباردة جداً في ممرات البناية.',
+      summaryDe: 'Herr Becker hat die Krankheitswoche allein überstanden — Verhältnis merklich abgekühlt.',
+      axes: { closeness: -10, trust: -8, respect: -7 },
+      circleDelta: -7,
+      mood: 'رسمي وبارد'
     }
   }
 };
@@ -281,7 +327,8 @@ export function createDefaultNPCLifeLoop() {
     perks: {
       bakeryStammgast: false,
       doenerVip: false,
-      beckerAlly: false
+      beckerAlly: false,
+      lukasConfidant: false
     }
   };
 }
@@ -298,8 +345,14 @@ class NPCLifeLoopSystem {
 
     eventBus.on('state:loaded', () => this.ensure());
     eventBus.on('state:reset', () => this.ensure());
-    eventBus.on('time:newDay', ({ day }) => this.onNewDay(day));
-    eventBus.on('time:tick', ({ day, hour }) => this.onTimeTick(day, hour));
+    eventBus.on('time:newDay', (payload) => {
+      const { day } = payload || {};
+      this.onNewDay(day);
+    });
+    eventBus.on('time:tick', (payload) => {
+      const { day, hour } = payload || {};
+      this.onTimeTick(day, hour);
+    });
   }
 
   ensure() {
@@ -498,7 +551,8 @@ class NPCLifeLoopSystem {
     return crisisState;
   }
 
-  resolveCrisisChoice(actorId, choiceId) {
+  resolveCrisisChoice(actorId, choiceId, options = {}) {
+    const { fromSocialReply = false } = options || {};
     const loop = this.ensure();
     const def = UNMARKED_CRISES[actorId];
     const crisis = loop.activeCrises[actorId];
@@ -508,18 +562,29 @@ class NPCLifeLoopSystem {
     if (!choice) return { ok: false, reason: 'invalid_choice' };
 
     if (choice.outcome === 'deferred') {
+      if (!fromSocialReply && choice.axes) {
+        socialGraphSystem.adjustAxes(actorId, choice.axes, choice.mood);
+      }
       return { ok: true, deferred: true, outcome: 'deferred' };
     }
 
     // Deduct cost gently if specified
-    if (choice.costMoney && Number(gameState.state.player?.money) < choice.costMoney) {
+    if (choice.costMoney && Number(gameState.state.player?.money || 0) < choice.costMoney) {
       eventBus.emit('ui:toast', `💸 رصيدك لا يكفي لهذا الخيار (${choice.costMoney} €)`);
       return { ok: false, reason: 'insufficient_funds' };
     }
     if (choice.costMoney) {
-      gameState.state.player.money = Math.round((Number(gameState.state.player.money) - choice.costMoney) * 100) / 100;
+      gameState.state.player.money = Math.round((Number(gameState.state.player.money || 0) - choice.costMoney) * 100) / 100;
+    }
+    if (choice.costEnergy && gameState.state.player?.needs) {
+      const curEnergy = Number(gameState.state.player.needs.energy ?? 80);
+      gameState.state.player.needs.energy = Math.max(5, curEnergy - choice.costEnergy);
+    }
+    if (choice.debtCost) {
+      innerLifeSystem.addCognitiveDebt(choice.debtCost, `crisis_cost_${actorId}`);
     }
     if (choice.xpGain) {
+      gameState.state.career = gameState.state.career || {};
       gameState.state.career.xp = (Number(gameState.state.career.xp) || 0) + choice.xpGain;
     }
     if (choice.debtRelief) {
@@ -528,11 +593,30 @@ class NPCLifeLoopSystem {
     if (choice.stressRelief && gameState.state.player?.needs) {
       gameState.state.player.needs.stress = Math.max(0, (Number(gameState.state.player.needs.stress) || 0) - choice.stressRelief);
     }
+    if (choice.moodDelta && gameState.state.player?.needs) {
+      gameState.state.player.needs.mood = Math.min(100, (Number(gameState.state.player.needs.mood) || 75) + choice.moodDelta);
+    }
 
-    // Apply lasting perks
+    // Apply social axes & circle reputation if invoked directly (avoid double-apply on chat reply)
+    const circle = socialGraphSystem.getContactMeta(actorId)?.circle || 'neighborhood';
+    if (!fromSocialReply) {
+      if (choice.axes) {
+        socialGraphSystem.adjustAxes(actorId, choice.axes, choice.mood);
+      }
+      if (choice.circleDelta) {
+        worldMemorySystem.shiftCircle(circle, choice.circleDelta, def.titleDe);
+      }
+    }
+    if (choice.goodwillBuffer) {
+      worldMemorySystem.shiftCircle(circle, choice.goodwillBuffer, `${actorId}_goodwill_buffer`);
+    }
+
+    // Apply lasting perks (only granted by costly/sacrificial choices!)
+    if (!loop.perks || typeof loop.perks !== 'object') loop.perks = {};
     if (choice.perkTag === 'bakery_stammgast') loop.perks.bakeryStammgast = true;
     if (choice.perkTag === 'doener_vip') loop.perks.doenerVip = true;
     if (choice.perkTag === 'becker_ally') loop.perks.beckerAlly = true;
+    if (choice.perkTag === 'lukas_confidant') loop.perks.lukasConfidant = true;
 
     const curDay = Number(gameState.state.time?.day) || 1;
     delete loop.activeCrises[actorId];
@@ -547,12 +631,12 @@ class NPCLifeLoopSystem {
 
     worldMemorySystem.recordMemory({
       actorId,
-      circle: socialGraphSystem.getContactMeta(actorId)?.circle || 'neighborhood',
+      circle,
       type: `crisis_${choice.outcome}`,
       day: curDay,
       location: ns?.currentLocation || 'Lindenstraße',
       sentiment: 'positive',
-      weight: 8,
+      weight: choice.outcome === 'helped' ? 9 : 4,
       summaryAr: choice.summaryAr || def.titleAr,
       summaryDe: choice.summaryDe || def.titleDe,
       tags: ['crisis', choice.outcome, actorId, ...(choice.perkTag ? [choice.perkTag] : [])],
@@ -577,15 +661,19 @@ class NPCLifeLoopSystem {
     const ns = loop.npcStates[actorId];
     if (ns) ns.lifeStatus = 'busy';
 
+    const circle = socialGraphSystem.getContactMeta(actorId)?.circle || 'neighborhood';
     socialGraphSystem.adjustAxes(actorId, def.ignoredOutcome.axes, def.ignoredOutcome.mood);
+    if (def.ignoredOutcome.circleDelta) {
+      worldMemorySystem.shiftCircle(circle, def.ignoredOutcome.circleDelta, `ignored_${actorId}`);
+    }
     worldMemorySystem.recordMemory({
       actorId,
-      circle: socialGraphSystem.getContactMeta(actorId)?.circle || 'neighborhood',
+      circle,
       type: 'crisis_adapted_alone',
       day: curDay,
       location: ns?.currentLocation || 'Lindenstraße',
-      sentiment: 'neutral',
-      weight: 5,
+      sentiment: 'negative',
+      weight: 7,
       summaryAr: def.ignoredOutcome.summaryAr,
       summaryDe: def.ignoredOutcome.summaryDe,
       tags: ['crisis', 'adapted_alone', actorId],
@@ -644,8 +732,9 @@ class NPCLifeLoopSystem {
 export const npcLifeLoopSystem = new NPCLifeLoopSystem();
 
 // React seamlessly when player replies to a crisis message inside SocialGraphSystem chat
-eventBus.on('social:replied', ({ actorId, choice }) => {
+eventBus.on('social:replied', (payload) => {
+  const { choice } = payload || {};
   if (choice?.crisisActorId && choice?.crisisChoiceId) {
-    npcLifeLoopSystem.resolveCrisisChoice(choice.crisisActorId, choice.crisisChoiceId);
+    npcLifeLoopSystem.resolveCrisisChoice(choice.crisisActorId, choice.crisisChoiceId, { fromSocialReply: true });
   }
 });

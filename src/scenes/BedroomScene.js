@@ -17,6 +17,274 @@ import { Fridge3DController } from '../apartment/Fridge3DController.js';
 import { openKitchenCook3D, closeKitchenCook3D } from '../systems/KitchenCook3DMode.js';
 import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
 import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
+import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
+import { worldMemorySystem } from '../systems/WorldMemorySystem.js';
+import { npcLifeLoopSystem, UNMARKED_CRISES } from '../systems/NPCLifeLoopSystem.js';
+import { opportunityWindowSystem } from '../systems/OpportunityWindowSystem.js';
+import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
+import { dynamicEconomyPulseSystem } from '../systems/DynamicEconomyPulseSystem.js';
+import { careerPathSystem, CAREER_PATHS } from '../systems/CareerPathSystem.js';
+import { lifeCompassSystem } from '../systems/LifeCompassSystem.js';
+import { mailboxSystem } from '../systems/MailboxSystem.js';
+
+function _safeEscapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Computes the End-of-Day Reflection summary & single highest-priority Tomorrow Cliffhanger.
+ * Strictly defensive so missing/default state never throws on Android WebView or Node tests.
+ */
+export function buildSleepReflectionData({
+  prevDay = 1,
+  nextDay = 1,
+  prevMoney = 0,
+  afterMoney = 0,
+  prevDebt = 0,
+  afterDebt = 0
+} = {}) {
+  const safePrevDay = Math.max(1, Math.floor(Number(prevDay) || 1));
+  const safeNextDay = Math.max(1, Math.floor(Number(nextDay) || safePrevDay));
+  const safeAfterMoney = Number(afterMoney || 0);
+  const safePrevMoney = Number(prevMoney || 0);
+  const safePrevDebt = Number(prevDebt || 0);
+  const safeAfterDebt = Number(afterDebt || 0);
+  const debtDelta = Math.round(safeAfterDebt - safePrevDebt);
+
+  // Compute day net cashflow from recorded transactions for prevDay
+  let dayIncome = 0;
+  let dayExpense = 0;
+  const txs = Array.isArray(gameState.state?.career?.transactions) ? gameState.state.career.transactions : [];
+  for (let i = 0; i < txs.length; i++) {
+    const tx = txs[i];
+    if (!tx || Number(tx.day) !== safePrevDay) continue;
+    const amt = Number(tx.amount) || 0;
+    if (amt > 0) dayIncome += amt;
+    else if (amt < 0) dayExpense += amt;
+  }
+  const dayNet = Math.round((dayIncome + dayExpense) * 100) / 100;
+  const balanceDelta = Math.round((safeAfterMoney - safePrevMoney) * 100) / 100;
+  const displayNet = (dayIncome !== 0 || dayExpense !== 0) ? dayNet : balanceDelta;
+
+  // Pick 1 recent highlight from WorldMemorySystem
+  let highlightAr = '';
+  try {
+    const highlights = worldMemorySystem.getHighlightMemories?.(1) || [];
+    if (highlights[0]?.summaryAr) {
+      highlightAr = String(highlights[0].summaryAr);
+    }
+  } catch {
+    highlightAr = '';
+  }
+
+  let mentalDesc = { labelAr: 'صفاء ذهني متوازن', color: '#4ade80' };
+  try {
+    mentalDesc = innerLifeSystem.getMentalStateDescriptor?.() || mentalDesc;
+  } catch {
+    // keep fallback
+  }
+
+  let calInfo = { icon: '🌱', nameAr: 'الربيع', year: 1 };
+  try {
+    calInfo = seasonAndCalendarSystem.getCalendarInfo?.(safeNextDay) || calInfo;
+  } catch {
+    // keep fallback
+  }
+
+  // Tomorrow Cliffhanger (strict priority order 1 -> 5)
+  let hook = null;
+
+  // 1. Active ephemeral opportunity expiring today or tomorrow
+  try {
+    const opps = opportunityWindowSystem.getActiveOpportunities?.() || [];
+    const expiring = opps
+      .filter((o) => o && (Number(o.expiresDay) || safeNextDay) <= safeNextDay + 1)
+      .sort((a, b) => (Number(a.expiresDay) || 999) - (Number(b.expiresDay) || 999));
+    if (expiring.length > 0) {
+      const top = expiring[0];
+      const remLabel = Number(top.expiresDay) <= safeNextDay ? 'تنتهي اليوم!' : 'تنتهي غداً!';
+      hook = {
+        priority: 1,
+        kind: 'opportunity',
+        icon: top.icon || '⏳',
+        badgeAr: `فرصة عابرة · ${remLabel}`,
+        titleAr: String(top.titleAr || 'فرصة محدودة في انتظارك'),
+        hintAr: String(top.descAr || 'افتح البوصلة من هاتفك قبل فوات الموعد.'),
+        accent: '#fbbf24'
+      };
+    }
+  } catch {
+    // ignore and fall through
+  }
+
+  // 2. Active/unresolved NPC crisis
+  if (!hook) {
+    try {
+      const crises = npcLifeLoopSystem.getActiveCrisesList?.() || [];
+      if (crises.length > 0) {
+        const c = crises[0];
+        const def = UNMARKED_CRISES?.[c?.actorId];
+        if (def) {
+          const daysLeft = Math.max(0, (Number(c.startedDay) + Number(def.expireDays || 4)) - safeNextDay);
+          hook = {
+            priority: 2,
+            kind: 'crisis',
+            icon: '💬',
+            badgeAr: daysLeft <= 1 ? 'أزمة قريبة من الإغلاق' : `تحتاج موقفك · باقي ${daysLeft} أيام`,
+            titleAr: String(def.titleAr || 'أحد جيرانك يمر بظرف صعب'),
+            hintAr: 'تفقّد رسائل هاتفك أو مرّ بالشارع — قرارك يغيّر علاقتك به.',
+            accent: '#f87171'
+          };
+        }
+      }
+    } catch {
+      // ignore and fall through
+    }
+  }
+
+  // 3. German seasonal festival arriving within 2 days (0 = today, 1 = tomorrow, 2 = day after)
+  if (!hook) {
+    try {
+      for (let d = 0; d <= 2; d++) {
+        const info = seasonAndCalendarSystem.getCalendarInfo?.(safeNextDay + d);
+        if (info?.activeFestival) {
+          const fest = info.activeFestival;
+          const whenAr = d === 0 ? 'اليوم!' : d === 1 ? 'غداً!' : 'خلال يومين!';
+          hook = {
+            priority: 3,
+            kind: 'festival',
+            icon: fest.icon || '🎉',
+            badgeAr: `مهرجان ألماني · ${whenAr}`,
+            titleAr: String(fest.titleAr || 'احتفال موسمي في برلين'),
+            hintAr: String(fest.descAr || 'أجواء مميزة بانتظارك في شارع Lindenstraße.'),
+            accent: '#c084fc'
+          };
+          break;
+        }
+      }
+    } catch {
+      // ignore and fall through
+    }
+  }
+
+  // 4. Upcoming/overdue bill or unread official letter
+  if (!hook) {
+    try {
+      const overdue = germanEconomySystem.getOverdueBills?.() || [];
+      const activeBills = germanEconomySystem.getActiveBills?.() || [];
+      const dueSoon = activeBills
+        .filter((b) => b && (Number(b.dueDay) || 999) <= safeNextDay + 2)
+        .sort((a, b) => (Number(a.dueDay) || 999) - (Number(b.dueDay) || 999));
+      const unreadMail = Number(mailboxSystem.getUnreadCount?.() || 0);
+
+      if (overdue.length > 0) {
+        const bill = overdue[0];
+        const amt = Number(bill?.amount || 0) + Number(bill?.lateFee || 0);
+        hook = {
+          priority: 4,
+          kind: 'bill_overdue',
+          icon: '⚠️',
+          badgeAr: 'فاتورة متأخرة (Mahnung)',
+          titleAr: `${bill?.titleAr || 'فاتورة مستحقة'} (${amt.toFixed(2)} €)`,
+          hintAr: 'سددها عبر Sparkasse لحماية تصنيف SCHUFA الخاص بك.',
+          accent: '#f87171'
+        };
+      } else if (dueSoon.length > 0) {
+        const bill = dueSoon[0];
+        const diff = (Number(bill?.dueDay) || safeNextDay) - safeNextDay;
+        const whenAr = diff <= 0 ? 'تستحق اليوم' : diff === 1 ? 'تستحق غداً' : 'خلال يومين';
+        hook = {
+          priority: 4,
+          kind: 'bill_due',
+          icon: '🏦',
+          badgeAr: `موعد سداد · ${whenAr}`,
+          titleAr: `${bill?.titleAr || 'فاتورة قريبة'} (${Number(bill?.amount || 0).toFixed(2)} €)`,
+          hintAr: 'جهّز التحويل البنكي (SEPA) من تطبيق Sparkasse.',
+          accent: '#38bdf8'
+        };
+      } else if (unreadMail > 0) {
+        hook = {
+          priority: 4,
+          kind: 'mail',
+          icon: '📬',
+          badgeAr: `بريد رسمي · ${unreadMail} غير مقروءة`,
+          titleAr: 'ظروف جديدة في صندوق بريد Haus Nr. 14',
+          hintAr: 'تفقّد الصندوق عند باب البناية لمعرفة التفاصيل.',
+          accent: '#fbbf24'
+        };
+      }
+    } catch {
+      // ignore and fall through
+    }
+  }
+
+  // 5. Upcoming economic cycle shift or newly close LifeCompass door
+  if (!hook) {
+    try {
+      const econ = dynamicEconomyPulseSystem.getEconomyHeadline?.();
+      if (econ && Number(econ.daysUntilNextShift) <= 2) {
+        hook = {
+          priority: 5,
+          kind: 'economy_shift',
+          icon: '📊',
+          badgeAr: `تحوّل اقتصادي قريب · خلال ${econ.daysUntilNextShift} يوم`,
+          titleAr: `موجة السوق "${econ.nameAr}" تقترب من التغيّر`,
+          hintAr: 'راقب الأسعار وعوائد المشاريع التقنية خلال الأيام القادمة.',
+          accent: '#38bdf8'
+        };
+      } else {
+        const doors = lifeCompassSystem.getOpenDoors?.() || [];
+        const nextDoor = doors.find((d) => d && !d.open);
+        if (nextDoor) {
+          hook = {
+            priority: 5,
+            kind: 'compass_door',
+            icon: nextDoor.icon || '🧭',
+            badgeAr: 'باب قريب في بوصلة حياتك',
+            titleAr: String(nextDoor.titleAr || 'خطوة جديدة تنتظرك'),
+            hintAr: String(nextDoor.descAr || 'استمر بتوازنك اليومي لتفتح هذا المسار.'),
+            accent: '#4ade80'
+          };
+        }
+      }
+    } catch {
+      // ignore and fall through
+    }
+  }
+
+  // Safe default fallback
+  if (!hook) {
+    hook = {
+      priority: 9,
+      kind: 'default',
+      icon: '☀️',
+      badgeAr: `${calInfo.icon || '🌱'} ${calInfo.nameAr || 'برلين'}`,
+      titleAr: 'يوم جديد هادئ في شارع Lindenstraße',
+      hintAr: 'راجع بريدك أو فطور المخبز وانطلق بخطوة واثقة.',
+      accent: '#38bdf8'
+    };
+  }
+
+  return {
+    prevDay: safePrevDay,
+    nextDay: safeNextDay,
+    balanceStr: safeAfterMoney.toFixed(2).replace('.00', ''),
+    dayNet: displayNet,
+    dayNetStr: `${displayNet > 0 ? '+' : ''}${Number(displayNet || 0).toFixed(2).replace('.00', '')} €`,
+    prevDebt: Math.round(safePrevDebt),
+    afterDebt: Math.round(safeAfterDebt),
+    debtDelta,
+    mentalLabelAr: String(mentalDesc.labelAr || 'متوازن'),
+    mentalColor: String(mentalDesc.color || '#4ade80'),
+    highlightAr,
+    seasonLabelAr: `${calInfo.icon || '🌱'} ${calInfo.nameAr || ''} · السنة ${calInfo.year || 1}`,
+    hook
+  };
+}
 
 const ROOM_AIM_PROFILE = {
   bed:      { y: 0.56, hitRadius: 1.05, minDot: 0.85, accent: '#a78bfa' },
@@ -107,6 +375,16 @@ export class BedroomScene {
     };
 
     this._textures = [];
+    this._keepsakeGeos = [];
+    this._keepsakeMats = [];
+    this._keepsakeTexs = [];
+    this._keepsakes = null;
+    this._sleepCardEl = null;
+    this._sleepAutoTimer = null;
+    this._sleepFinishTimer = null;
+    this._sleepSwapTimer = null;
+    this._coolDebtTint = new THREE.Color('#b6cce8');
+    this._warmAltbauTint = new THREE.Color('#ffdfb0');
     this._lighting = new LightingRig(this.scene);
 
     this._setupLighting();
@@ -116,11 +394,13 @@ export class BedroomScene {
     this._fridgeCtrl = new Fridge3DController(this._apartment);
     this._hands = new FPSHandsModule(this.camera, this.scene);
     this._heldItem = new HeldItemRig(this.camera);
+    this._buildLifeKeepsakes();
 
     this._ensureNeedsState();
     this._updateCamera();
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
     this._updateAtmosphere();
+    this._syncLifeKeepsakes();
 
     this._bindEvents();
   }
@@ -161,6 +441,7 @@ export class BedroomScene {
     this._extrasMounted = true;
     this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
     this._updateAtmosphere();
+    this._syncLifeKeepsakes();
   }
 
   _savePosition() {
@@ -337,6 +618,274 @@ export class BedroomScene {
       this._lighting.lampLight.intensity = lampActive
         ? (hour >= 6 && hour < 19 ? 0.34 : 0.8)
         : 0.2;
+    }
+
+    // Subtly shift room light warmth/intensity based on cognitiveDebt & housingTier (event-driven, zero allocs)
+    let debt = 10;
+    let isAltbau = false;
+    try {
+      debt = Math.max(0, Math.min(100, Number(innerLifeSystem.getCognitiveDebt?.() ?? 10)));
+      isAltbau = dynamicEconomyPulseSystem.getHousingTier?.() === 'modern_studio';
+    } catch {
+      debt = 10;
+      isAltbau = false;
+    }
+
+    const debtFactor = debt <= 30 ? 0 : Math.min(1, (debt - 30) / 70);
+    const restedBoost = debt <= 25 ? 0.04 : 0;
+    const altbauBoost = isAltbau ? 0.07 : 0;
+    const intensityMul = Math.max(0.84, 1 - debtFactor * 0.14 + restedBoost + altbauBoost);
+
+    if (this._sunLight) {
+      this._sunLight.intensity *= intensityMul;
+      if (isAltbau && this._warmAltbauTint) {
+        this._sunLight.color.lerp(this._warmAltbauTint, 0.24);
+      }
+      if (debtFactor > 0.05 && this._coolDebtTint) {
+        this._sunLight.color.lerp(this._coolDebtTint, debtFactor * 0.32);
+      }
+    }
+    if (this._lighting?.hemiLight) {
+      this._lighting.hemiLight.intensity *= Math.max(0.88, 1 - debtFactor * 0.09 + altbauBoost * 0.9);
+      if (isAltbau && this._warmAltbauTint) {
+        this._lighting.hemiLight.color.lerp(this._warmAltbauTint, 0.22);
+      }
+      if (debtFactor > 0.05 && this._coolDebtTint) {
+        this._lighting.hemiLight.color.lerp(this._coolDebtTint, debtFactor * 0.28);
+      }
+    }
+    if (this._lighting?.ambientLight) {
+      this._lighting.ambientLight.intensity *= Math.max(0.88, 1 - debtFactor * 0.1 + altbauBoost * 0.6);
+    }
+    if (this._lighting?.lampLight) {
+      this._lighting.lampLight.intensity *= (1 + (isAltbau ? 0.22 : 0) - debtFactor * 0.12);
+      if (isAltbau && this._warmAltbauTint) {
+        this._lighting.lampLight.color.lerp(this._warmAltbauTint, 0.35);
+      }
+    }
+  }
+
+  _buildLifeKeepsakes() {
+    if (this._keepsakesGroup) return;
+    const root = new THREE.Group();
+    root.name = 'azubi-life-keepsakes';
+    this.scene.add(root);
+    this._keepsakesGroup = root;
+
+    const gTrack = (g) => { this._keepsakeGeos.push(g); return g; };
+    const mTrack = (m) => { this._keepsakeMats.push(m); return m; };
+    const makeTex = (w, h, draw) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      draw(c.getContext('2d'), w, h);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      this._keepsakeTexs.push(t);
+      return t;
+    };
+
+    // Match ApartmentModule desk transform: pos (2.75, 0, -1.15), ry = -PI/2
+    const deskSpace = new THREE.Group();
+    deskSpace.position.set(2.75, 0, -1.15);
+    deskSpace.rotation.y = -Math.PI / 2;
+    root.add(deskSpace);
+
+    // 1. Bakery thank-you paper bag & mini note (earned via bakery_stammgast)
+    const bakeryBag = new THREE.Group();
+    bakeryBag.position.set(-0.62, 0.76, 0.22);
+    const bagMat = mTrack(new THREE.MeshStandardMaterial({ color: '#d4a373', roughness: 0.92 }));
+    const bagBody = new THREE.Mesh(gTrack(new THREE.BoxGeometry(0.11, 0.14, 0.065)), bagMat);
+    bagBody.position.y = 0.07;
+    const bagFold = new THREE.Mesh(gTrack(new THREE.BoxGeometry(0.112, 0.025, 0.045)), mTrack(new THREE.MeshStandardMaterial({ color: '#bc8a5f', roughness: 0.95 })));
+    bagFold.position.set(0, 0.148, 0.008);
+    const cardTex = makeTex(192, 128, (ctx, w, h) => {
+      ctx.fillStyle = '#fffbeb';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#d97706';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(5, 5, w - 10, h - 10);
+      ctx.fillStyle = '#78350f';
+      ctx.font = 'bold 26px serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('DANKE! 🥨', w / 2, 54);
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillStyle = '#92400e';
+      ctx.fillText('Bäckerei Müller', w / 2, 88);
+    });
+    const cardMesh = new THREE.Mesh(
+      gTrack(new THREE.PlaneGeometry(0.105, 0.07)),
+      mTrack(new THREE.MeshBasicMaterial({ map: cardTex }))
+    );
+    cardMesh.position.set(0.0, 0.058, 0.036);
+    cardMesh.rotation.x = -0.14;
+    bakeryBag.add(bagBody, bagFold, cardMesh);
+    bakeryBag.visible = false;
+    deskSpace.add(bakeryBag);
+
+    // 2. Framed Career Milestone Plaque on North wall above bed (-1.85, 1.72, -3.38)
+    const careerFrame = new THREE.Group();
+    careerFrame.position.set(-1.85, 1.72, -3.38);
+    const plaqueCanvas = document.createElement('canvas');
+    plaqueCanvas.width = 320;
+    plaqueCanvas.height = 192;
+    const plaqueTex = new THREE.CanvasTexture(plaqueCanvas);
+    plaqueTex.colorSpace = THREE.SRGBColorSpace;
+    this._keepsakeTexs.push(plaqueTex);
+    this._plaqueCanvas = plaqueCanvas;
+    this._plaqueTex = plaqueTex;
+    this._plaquePathKey = '';
+
+    const frameOuter = new THREE.Mesh(
+      gTrack(new THREE.BoxGeometry(0.76, 0.48, 0.032)),
+      mTrack(new THREE.MeshStandardMaterial({ color: '#b48a3c', metalness: 0.65, roughness: 0.3 }))
+    );
+    const frameFace = new THREE.Mesh(
+      gTrack(new THREE.PlaneGeometry(0.68, 0.4)),
+      mTrack(new THREE.MeshBasicMaterial({ map: plaqueTex }))
+    );
+    frameFace.position.z = 0.018;
+    careerFrame.add(frameOuter, frameFace);
+    careerFrame.visible = false;
+    root.add(careerFrame);
+
+    // 3. Altbau Upgrade Cozy Accent (terracotta potted plant + warm woven mat cue)
+    const altbauCue = new THREE.Group();
+    const potGroup = new THREE.Group();
+    potGroup.position.set(1.05, 0, -2.92);
+    const potMat = mTrack(new THREE.MeshStandardMaterial({ color: '#c26d4a', roughness: 0.78 }));
+    const soilMat = mTrack(new THREE.MeshStandardMaterial({ color: '#3b2b1e', roughness: 0.95 }));
+    const leafMat = mTrack(new THREE.MeshStandardMaterial({ color: '#2f7a47', roughness: 0.7 }));
+    const pot = new THREE.Mesh(gTrack(new THREE.CylinderGeometry(0.15, 0.11, 0.28, 14)), potMat);
+    pot.position.y = 0.14;
+    const soil = new THREE.Mesh(gTrack(new THREE.CircleGeometry(0.14, 14)), soilMat);
+    soil.rotation.x = -Math.PI / 2;
+    soil.position.y = 0.275;
+    potGroup.add(pot, soil);
+    const leafGeo = gTrack(new THREE.SphereGeometry(0.11, 8, 6));
+    [
+      [0, 0.48, 0, 1.15, 1.5, 0.55, 0],
+      [-0.1, 0.44, 0.08, 0.95, 1.35, 0.5, 0.45],
+      [0.11, 0.45, -0.05, 0.95, 1.4, 0.5, -0.4],
+      [0.03, 0.58, 0.05, 0.85, 1.2, 0.48, 0.15]
+    ].forEach(([lx, ly, lz, sx, sy, sz, rz]) => {
+      const lf = new THREE.Mesh(leafGeo, leafMat);
+      lf.position.set(lx, ly, lz);
+      lf.scale.set(sx, sy, sz);
+      lf.rotation.z = rz;
+      potGroup.add(lf);
+    });
+    const warmRugTex = makeTex(256, 192, (ctx, w, h) => {
+      ctx.fillStyle = '#4f3a2c';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#e6b87a';
+      ctx.lineWidth = 10;
+      ctx.strokeRect(12, 12, w - 24, h - 24);
+      ctx.strokeStyle = 'rgba(255,243,214,0.28)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(28, 28, w - 56, h - 56);
+    });
+    const warmRug = new THREE.Mesh(
+      gTrack(new THREE.PlaneGeometry(2.35, 1.72)),
+      mTrack(new THREE.MeshStandardMaterial({ map: warmRugTex, roughness: 0.96 }))
+    );
+    warmRug.rotation.x = -Math.PI / 2;
+    warmRug.position.set(-0.25, 0.029, -0.75);
+    altbauCue.add(potGroup, warmRug);
+    altbauCue.visible = false;
+    root.add(altbauCue);
+
+    // 4. Community / VIP Keepsake Note on West wall (-3.38, 1.56, -1.55)
+    const communityFrame = new THREE.Group();
+    communityFrame.position.set(-3.38, 1.56, -1.55);
+    communityFrame.rotation.y = Math.PI / 2;
+    const commTex = makeTex(256, 192, (ctx, w, h) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 8;
+      ctx.strokeRect(8, 8, w - 16, h - 16);
+      ctx.fillStyle = '#fef3c7';
+      ctx.font = 'bold 26px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('LINDENSTR. 14', w / 2, 68);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 20px sans-serif';
+      ctx.fillText('Stammgast & Kiez', w / 2, 114);
+      ctx.fillStyle = '#4ade80';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText('★ BERLIN ★', w / 2, 152);
+    });
+    const commBack = new THREE.Mesh(
+      gTrack(new THREE.BoxGeometry(0.48, 0.36, 0.026)),
+      mTrack(new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.45 }))
+    );
+    const commFace = new THREE.Mesh(
+      gTrack(new THREE.PlaneGeometry(0.42, 0.3)),
+      mTrack(new THREE.MeshBasicMaterial({ map: commTex }))
+    );
+    commFace.position.z = 0.015;
+    communityFrame.add(commBack, commFace);
+    communityFrame.visible = false;
+    root.add(communityFrame);
+
+    this._keepsakes = { bakeryBag, careerFrame, altbauCue, communityFrame };
+  }
+
+  _drawCareerPlaque(pathId) {
+    if (!this._plaqueCanvas || !this._plaqueTex || this._plaquePathKey === pathId) return;
+    this._plaquePathKey = pathId;
+    const meta = CAREER_PATHS?.[pathId] || { titleDe: 'IT Specialist', icon: '★' };
+    const ctx = this._plaqueCanvas.getContext('2d');
+    if (!ctx) return;
+    const w = this._plaqueCanvas.width;
+    const h = this._plaqueCanvas.height;
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(10, 10, w - 20, h - 20);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('BERLIN · MEILENSTEIN', w / 2, 50);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 26px serif';
+    ctx.fillText(String(meta.titleDe || 'Career Milestone').slice(0, 22), w / 2, 104);
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = 'bold 18px monospace';
+    ctx.fillText(`PATH: ${String(pathId || 'PRO').toUpperCase()}`, w / 2, 148);
+    this._plaqueTex.needsUpdate = true;
+  }
+
+  _syncLifeKeepsakes() {
+    if (!this._keepsakes) return;
+    try {
+      const hasBakery = Boolean(
+        npcLifeLoopSystem.hasPerk?.('bakeryStammgast') ||
+        worldMemorySystem.hasMemoryTag?.('bakery_stammgast')
+      );
+      this._keepsakes.bakeryBag.visible = hasBakery;
+
+      const activePath = careerPathSystem.getActivePathId?.() || 'ausbildung';
+      const advancedCareer = activePath !== 'ausbildung';
+      this._keepsakes.careerFrame.visible = advancedCareer;
+      if (advancedCareer) {
+        this._drawCareerPlaque(activePath);
+      }
+
+      const isAltbau = dynamicEconomyPulseSystem.getHousingTier?.() === 'modern_studio';
+      this._keepsakes.altbauCue.visible = isAltbau;
+
+      const nbRep = Number(worldMemorySystem.getCircleScore?.('neighborhood') ?? 56);
+      const hasCommunityBond = Boolean(
+        npcLifeLoopSystem.hasPerk?.('doenerVip') ||
+        npcLifeLoopSystem.hasPerk?.('beckerAlly') ||
+        nbRep >= 70
+      );
+      this._keepsakes.communityFrame.visible = hasCommunityBond;
+    } catch {
+      // keep safe without interrupting scene render
     }
   }
 
@@ -526,9 +1075,162 @@ export class BedroomScene {
     this._crosshairHud?.setTarget('');
   }
 
+  _clearSleepUI() {
+    clearTimeout(this._sleepSwapTimer);
+    clearTimeout(this._sleepAutoTimer);
+    clearTimeout(this._sleepFinishTimer);
+    this._sleepSwapTimer = null;
+    this._sleepAutoTimer = null;
+    this._sleepFinishTimer = null;
+    if (this._sleepCardEl) {
+      this._sleepCardEl.remove();
+      this._sleepCardEl = null;
+    }
+  }
+
+  _showSleepReflectionCard(data, onDone) {
+    this._clearSleepUI();
+    const el = document.createElement('div');
+    el.id = 'azubi-sleep-card-backdrop';
+    el.dir = 'rtl';
+    el.style.cssText = `
+      position: fixed;
+      inset: 0;
+      z-index: 9800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+      background: rgba(2, 6, 23, 0.86);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      opacity: 0;
+      transition: opacity 0.32s ease;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+      pointer-events: auto;
+    `;
+
+    const netColor = data.dayNet > 0 ? '#4ade80' : data.dayNet < 0 ? '#f87171' : '#cbd5e1';
+    const debtBadge = data.debtDelta < 0
+      ? `استعادة ${Math.abs(data.debtDelta)}−`
+      : data.debtDelta > 0
+        ? `تراكم +${data.debtDelta}`
+        : `مستقر (${data.afterDebt})`;
+
+    const highlightHtml = data.highlightAr
+      ? `<div style="margin-top:8px; padding:7px 9px; border-radius:10px; background:rgba(15,23,42,0.72); border:1px solid rgba(148,163,184,0.22); font-size:0.72rem; color:#e2e8f0; line-height:1.45;">
+           ✨ <strong style="color:#fde68a;">أبرز لحظة:</strong> ${_safeEscapeHtml(data.highlightAr)}
+         </div>`
+      : '';
+
+    const h = data.hook || {};
+    const accent = h.accent || '#38bdf8';
+
+    el.innerHTML = `
+      <div style="
+        width: min(450px, 94vw);
+        max-height: 88dvh;
+        overflow-y: auto;
+        box-sizing: border-box;
+        background: linear-gradient(155deg, rgba(11,18,32,0.96) 0%, rgba(23,35,63,0.95) 100%);
+        border: 1.5px solid rgba(148,163,184,0.38);
+        border-radius: 18px;
+        padding: 13px 15px;
+        box-shadow: 0 24px 64px rgba(0,0,0,0.82);
+      ">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.2);">
+          <div>
+            <div style="font-size:0.95rem; font-weight:900; color:#f8fafc;">🌅 صباح اليوم ${data.nextDay}</div>
+            <div style="font-size:0.7rem; color:#94a3b8; margin-top:1px;">${_safeEscapeHtml(data.seasonLabelAr)} · الطاقة 100%</div>
+          </div>
+          <span style="font-size:0.68rem; font-weight:800; padding:3px 8px; border-radius:999px; background:rgba(56,189,248,0.16); color:${data.mentalColor}; border:1px solid rgba(148,163,184,0.28);">
+            ${_safeEscapeHtml(data.mentalLabelAr)}
+          </span>
+        </div>
+
+        <div style="margin-top:9px;">
+          <div style="font-size:0.72rem; font-weight:800; color:#cbd5e1; margin-bottom:6px;">📋 ملخص اليوم ${data.prevDay}</div>
+          <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px;">
+            <div style="background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:6px 8px; text-align:center;">
+              <div style="font-size:0.63rem; color:#94a3b8;">الرصيد</div>
+              <div style="font-size:0.8rem; font-weight:900; color:#4ade80; direction:ltr;">${_safeEscapeHtml(data.balanceStr)} €</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:6px 8px; text-align:center;">
+              <div style="font-size:0.63rem; color:#94a3b8;">صافي اليوم</div>
+              <div style="font-size:0.8rem; font-weight:900; color:${netColor}; direction:ltr;">${_safeEscapeHtml(data.dayNetStr)}</div>
+            </div>
+            <div style="background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:6px 8px; text-align:center;">
+              <div style="font-size:0.63rem; color:#94a3b8;">الذهن</div>
+              <div style="font-size:0.74rem; font-weight:900; color:#38bdf8;">${_safeEscapeHtml(debtBadge)}</div>
+            </div>
+          </div>
+          ${highlightHtml}
+        </div>
+
+        <div style="margin-top:10px; padding:9px 11px; border-radius:12px; background:rgba(15,23,42,0.84); border:1.5px solid ${accent}66;">
+          <div style="display:flex; align-items:center; gap:6px; font-size:0.69rem; font-weight:800; color:${accent};">
+            <span>🪝 صنّارة الغد</span>
+            <span style="opacity:0.6;">·</span>
+            <span>${_safeEscapeHtml(h.badgeAr || '')}</span>
+          </div>
+          <div style="font-size:0.84rem; font-weight:900; color:#f8fafc; margin-top:4px; line-height:1.35;">
+            ${_safeEscapeHtml(h.icon || '✨')} ${_safeEscapeHtml(h.titleAr || '')}
+          </div>
+          <div style="font-size:0.71rem; color:#cbd5e1; margin-top:3px; line-height:1.4;">
+            ${_safeEscapeHtml(h.hintAr || '')}
+          </div>
+        </div>
+
+        <button type="button" id="azubi-sleep-continue-btn" style="
+          margin-top: 11px;
+          width: 100%;
+          border: none;
+          border-radius: 12px;
+          padding: 9px 14px;
+          background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%);
+          color: #020617;
+          font-size: 0.84rem;
+          font-weight: 900;
+          cursor: pointer;
+          touch-action: manipulation;
+        ">ابدأ اليوم الجديد</button>
+      </div>
+    `;
+
+    let closed = false;
+    const finish = () => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(this._sleepAutoTimer);
+      this._sleepAutoTimer = null;
+      el.style.opacity = '0';
+      this._sleepFinishTimer = setTimeout(() => {
+        el.remove();
+        if (this._sleepCardEl === el) this._sleepCardEl = null;
+        this._sleepFinishTimer = null;
+        onDone?.();
+      }, 280);
+    };
+
+    el.querySelector('#azubi-sleep-continue-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      finish();
+    });
+
+    document.body.appendChild(el);
+    this._sleepCardEl = el;
+    requestAnimationFrame(() => {
+      el.style.opacity = '1';
+    });
+
+    this._sleepAutoTimer = setTimeout(finish, 4200);
+  }
+
   _sleep() {
     if (this._sleeping) return;
-    const needs = gameState.state.player.needs;
+    const needs = gameState.state.player?.needs;
+    if (!needs) return;
     const hour = timeSystem.getNormalizedDayTime() * 24;
     const isDaytime = hour >= 7 && hour < 21;
 
@@ -542,15 +1244,25 @@ export class BedroomScene {
     this._moveInput.x = 0;
     this._moveInput.y = 0;
 
+    // Snapshot pre-sleep metrics for reflection summary
+    const prevDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const prevMoney = Number(gameState.state.player?.money || 0);
+    let prevDebt = 0;
+    try {
+      prevDebt = Number(innerLifeSystem.getCognitiveDebt?.() ?? 0);
+    } catch {
+      prevDebt = 0;
+    }
+
     const fade = document.createElement('div');
     fade.style.cssText = `
       position: fixed; inset: 0; background: #000; opacity: 0;
-      z-index: 90; pointer-events: none; transition: opacity 0.9s ease;
+      z-index: 90; pointer-events: none; transition: opacity 0.65s ease;
     `;
     document.body.appendChild(fade);
     requestAnimationFrame(() => { fade.style.opacity = '1'; });
 
-    setTimeout(() => {
+    this._sleepSwapTimer = setTimeout(() => {
       if (typeof timeSystem.advanceHours === 'function') {
         timeSystem.advanceHours(8);
       }
@@ -566,16 +1278,36 @@ export class BedroomScene {
       this._renderRoutineWidget();
       this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
       this._updateAtmosphere();
+      this._syncLifeKeepsakes();
       eventBus.emit('hud:refresh');
+      if (typeof timeSystem.triggerAutoSave === 'function') {
+        timeSystem.triggerAutoSave();
+      }
 
-      fade.style.opacity = '0';
-      setTimeout(() => {
-        fade.remove();
+      const nextDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || prevDay));
+      const afterMoney = Number(gameState.state.player?.money || 0);
+      let afterDebt = prevDebt;
+      try {
+        afterDebt = Number(innerLifeSystem.getCognitiveDebt?.() ?? prevDebt);
+      } catch {
+        afterDebt = prevDebt;
+      }
+
+      const summary = buildSleepReflectionData({
+        prevDay,
+        nextDay,
+        prevMoney,
+        afterMoney,
+        prevDebt,
+        afterDebt
+      });
+
+      fade.remove();
+      this._showSleepReflectionCard(summary, () => {
         this._sleeping = false;
         this._setCrosshairVisible(true);
-        eventBus.emit('ui:toast', '🛏️ نمت جيداً! الطاقة 100%');
-      }, 900);
-    }, 1000);
+      });
+    }, 680);
   }
 
   _openStairwell(startAt, onBackToApartmentCb, initialYaw = null, initialPitch = null) {
@@ -1169,15 +1901,41 @@ export class BedroomScene {
       if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
       this._renderRoutineWidget();
       eventBus.emit('innerLife:calmBreak', { relief: 8, reason: 'bedroom_rest' });
+      this._updateAtmosphere();
+      this._syncLifeKeepsakes();
     });
 
     this._unsubUpgrades = eventBus.on('upgrades:changed', () => {
       this._props?.sync();
       this._visualUpgrade?.refreshMaterials?.();
+      this._updateAtmosphere();
+      this._syncLifeKeepsakes();
+    });
+
+    this._unsubDebtChanged = eventBus.on('innerLife:debtChanged', () => {
+      this._updateAtmosphere();
+    });
+
+    this._unsubHousingUpgraded = eventBus.on('economy:housingUpgraded', () => {
+      this._updateAtmosphere();
+      this._syncLifeKeepsakes();
+    });
+
+    this._unsubCareerPathChanged = eventBus.on('career:pathChanged', () => {
+      this._syncLifeKeepsakes();
+    });
+
+    this._unsubCrisisResolved = eventBus.on('npcCrisis:resolved', () => {
+      this._syncLifeKeepsakes();
+    });
+
+    this._unsubMemoryRecorded = eventBus.on('memory:recorded', () => {
+      this._syncLifeKeepsakes();
     });
 
     this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
       this._props?.sync();
+      this._syncLifeKeepsakes();
       const meals = this._fridgeCtrl?.sync?.();
       if (this._fridgeMode !== 'closed') {
         this._setFridgeHudSuppressed(true);
@@ -1303,6 +2061,8 @@ export class BedroomScene {
 
   destroy() {
     clearTimeout(this._heldClearTimer);
+    this._clearSleepUI();
+    this._sleeping = false;
     this._removeFridgeUI();
     this._setFridgeHudSuppressed(false);
     this._fridgeMode = 'closed';
@@ -1324,6 +2084,11 @@ export class BedroomScene {
     if (this._unsubTime) this._unsubTime();
     if (this._unsubNewDay) this._unsubNewDay();
     if (this._unsubUpgrades) this._unsubUpgrades();
+    if (this._unsubDebtChanged) this._unsubDebtChanged();
+    if (this._unsubHousingUpgraded) this._unsubHousingUpgraded();
+    if (this._unsubCareerPathChanged) this._unsubCareerPathChanged();
+    if (this._unsubCrisisResolved) this._unsubCrisisResolved();
+    if (this._unsubMemoryRecorded) this._unsubMemoryRecorded();
     if (this._unsubHudRefresh) this._unsubHudRefresh();
     if (this._unsubMove) this._unsubMove();
     if (this._unsubTrigger) this._unsubTrigger();
@@ -1336,6 +2101,25 @@ export class BedroomScene {
     const canvasEl = this._getCanvasEl();
     if (canvasEl) canvasEl.style.filter = 'none';
     this._routineBox?.remove();
+    if (this._keepsakesGroup) {
+      this._keepsakesGroup.parent?.remove(this._keepsakesGroup);
+      this._keepsakesGroup = null;
+    }
+    this._keepsakes = null;
+    this._keepsakeGeos.forEach((g) => {
+      if (g && !g.userData?._sharedCache && typeof g.dispose === 'function') g.dispose();
+    });
+    this._keepsakeGeos = [];
+    this._keepsakeMats.forEach((m) => {
+      if (m && !m.userData?._sharedCache && typeof m.dispose === 'function') m.dispose();
+    });
+    this._keepsakeMats = [];
+    this._keepsakeTexs.forEach((t) => {
+      if (t && !t.userData?._sharedCache && typeof t.dispose === 'function') t.dispose();
+    });
+    this._keepsakeTexs = [];
+    this._plaqueCanvas = null;
+    this._plaqueTex = null;
     this._apartment?.dispose();
     this._lighting?.dispose?.();
     this._textures.forEach((t) => {
