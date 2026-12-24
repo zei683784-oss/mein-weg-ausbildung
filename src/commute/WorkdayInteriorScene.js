@@ -16,6 +16,7 @@ import {
   safeDisposeTex,
   disposeRendererPMREM
 } from '../core/GraphicsCache.js';
+import { PhysicalITWorkSystem } from '../systems/PhysicalITWorkSystem.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.5;
@@ -1280,6 +1281,33 @@ export class WorkdayInteriorScene {
       btnDe: '☕ Gratis Kaffee (+Energie)',
       btnEn: '☕ Free Office Espresso (+Energy)'
     };
+
+    // Physical in-world 3D IT tasks (replaces blocking 2D ticket modals!)
+    this._physicalIT = new PhysicalITWorkSystem({
+      world: this._world,
+      camera: this._camera,
+      rootEl: this.root,
+      tr: (ar, de, en) => this._tr(ar, de, en),
+      toast: (msg) => this._toast(msg),
+      weberScreenMesh: this._weberScreenMesh,
+      serverAlarmMat: this._serverAlarmMat,
+      serverAlarmLight: this._serverAlarmLight,
+      onServerFixed: () => {
+        this._serverHasError = false;
+      },
+      onAllDone: () => {
+        this._step = this._taskQueue.length;
+        this._score = this._physicalIT.getDoneCount();
+        this._updateObjectiveUI();
+        this._sfx('done');
+        this._toast(this._tr(
+          '🎉 أنجزت كل أعطال IT اليوم! توجّه للباب الزجاجي للخروج',
+          '🎉 Alle IT-Störungen behoben! Geh zur Ausgangstür',
+          '🎉 All IT faults fixed! Head to the sliding glass exit door'
+        ));
+      }
+    });
+    if (this._beaconGroup) this._beaconGroup.visible = false;
   }
 
   /* ---------------- 2. Berufsschule IT Classroom ---------------- */
@@ -1623,6 +1651,53 @@ export class WorkdayInteriorScene {
       return;
     }
 
+    if (this._physicalIT) {
+      const itHit = this._physicalIT.getInteractCandidate(this._playerPos);
+      if (itHit) {
+        this._setInteractBtn(itHit);
+        this._crosshairHud?.setTarget(itHit.label, '#38bdf8');
+        return;
+      }
+
+      // Non-blocking quick greeting for Herr Schneider (zero quiz popup!)
+      if (Math.hypot(this._playerPos.x - 4.25, this._playerPos.z + 4.35) < 2.3) {
+        this._setInteractBtn({
+          id: 'greet_schneider',
+          label: this._tr('👔 تحية Herr Schneider', '👔 Herr Schneider grüßen', '👔 Greet Herr Schneider')
+        });
+        this._crosshairHud?.setTarget('Herr Schneider', '#fbbf24');
+        return;
+      }
+
+      // Exit sliding glass door (available anytime; leaving with unfinished faults triggers Probezeit warning)
+      if (Math.hypot(this._playerPos.x, this._playerPos.z - DOOR_Z) < 3.0) {
+        const allDone = this._physicalIT.isAllDone();
+        this._setInteractBtn({
+          id: 'exit',
+          style: allDone ? 'success' : 'danger',
+          label: allDone
+            ? this._tr('🚪 الخروج (Feierabend!)', '🚪 Gehen (Feierabend!)', '🚪 Exit (Feierabend!)')
+            : this._tr('⚠️ خروج مبكر (تحذير Abmahnung!)', '⚠️ Früh gehen (Abmahnung!)', '⚠️ Leave Early (Warning!)')
+        });
+        this._crosshairHud?.setTarget('🚪 AUSGANG', allDone ? '#4ade80' : '#f87171');
+        return;
+      }
+
+      // Office coffee corner bonus
+      if (!this._bonusUsed && this._bonusSpot && Math.hypot(this._playerPos.x - this._bonusSpot.x, this._playerPos.z - this._bonusSpot.z) < 2.4) {
+        this._setInteractBtn({
+          id: 'bonus',
+          label: this._tr(this._bonusSpot.btnAr, this._bonusSpot.btnDe, this._bonusSpot.btnEn)
+        });
+        this._crosshairHud?.setTarget('☕ Kaffee', '#fbbf24');
+        return;
+      }
+
+      this._setInteractBtn(null);
+      this._crosshairHud?.setTarget('');
+      return;
+    }
+
     const candidates = [];
     const entry = this._getCurrentTaskEntry();
     const day = Number(gameState.state.time?.day) || 1;
@@ -1734,6 +1809,19 @@ export class WorkdayInteriorScene {
 
   _triggerInteract(target) {
     if (this._modalOpen || this._finishing || !target) return;
+    if (target.id?.startsWith('it_') && this._physicalIT) {
+      this._physicalIT.handleInteract(target.id);
+      return;
+    }
+    if (target.id === 'greet_schneider') {
+      const done = this._physicalIT?.getDoneCount() || 0;
+      const total = this._physicalIT?.getTotalCount() || 3;
+      this._toast(done >= total
+        ? this._tr('👔 Herr Schneider: "ممتاز يا بطل! اليوم شغلك احترافي جداً."', '👔 Herr Schneider: "Sehr gut gemacht heute!"', '👔 Herr Schneider: "Great job today!"')
+        : this._tr(`👔 Herr Schneider: "بالتوفيق! باقي ${total - done} أعطال IT اليوم."`, `👔 Herr Schneider: "Noch ${total - done} Störungen offen!"`, `👔 Herr Schneider: "${total - done} IT faults left today!"`)
+      );
+      return;
+    }
     if (target.id === 'task') {
       this._openTaskMiniGame(target.entry);
     } else if (target.id === 'bonus' && !this._bonusUsed) {
@@ -1758,7 +1846,12 @@ export class WorkdayInteriorScene {
     this._joyVec = { x: 0, y: 0 };
     this._crosshairHud?.setVisible(false);
     this._sfx('door');
-    const score = this._score;
+    let score = this._score;
+    if (this._physicalIT) {
+      score = this._physicalIT.getDoneCount();
+      const outcome = this._physicalIT.applyShiftOutcome();
+      eventBus.emit('ui:toast', outcome.msg);
+    }
     const cb = this.onComplete;
 
     const veil = document.createElement('div');
@@ -1784,6 +1877,7 @@ export class WorkdayInteriorScene {
     this._updateExitDoors(dt);
     this._updateNPCs(dt, t);
     this._updateBeaconAndLeds(t);
+    this._physicalIT?.update(dt, t);
 
     const clockStr = timeSystem.getFormattedTime();
     if (clockStr !== this._lastClockText) {
@@ -1931,6 +2025,8 @@ export class WorkdayInteriorScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._physicalIT?.dispose();
+    this._physicalIT = null;
     this._crosshairHud?.destroy();
     this._crosshairHud = null;
     this._shadows?.dispose();

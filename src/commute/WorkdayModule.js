@@ -463,7 +463,9 @@ function renderFeierabendSummary(destination, score, onClose) {
     ? '\n📝 تذكير الجمعة: لا تنسَ تسليم تقرير Berichtsheft من تبويب المسار قبل النوم!'
     : '';
 
-  // Deliver the full detailed breakdown to the player's in-game Phone (increments unread badge)
+  const repNow = Number(gameState.state.career?.workReputation ?? 55);
+  const warnNow = Number(gameState.state.career?.probezeitWarnings ?? 0);
+  // Deliver a clean read-only daily breakdown to the Phone (no blocking 2D quiz/button wall!)
   ausbildungSystem.pushMessage({
     from: isWork ? '🏢 تقرير الدوام (TechNova IT)' : '🏫 تقرير اليوم (Berufsschule IT)',
     text:
@@ -471,16 +473,10 @@ function renderFeierabendSummary(destination, score, onClose) {
       `✅ المهام المنجزة: ${score} / 3\n` +
       `📊 التقييم: ${grade}\n` +
       `💶 البدل اليومي: +${res.earnedMoney} € · ⚡ +${res.earnedXp} XP · 🤝 ${trustSign}${res.trustDelta}% ثقة\n` +
+      `🏛️ سمعة Probezeit: ${repNow}% · تحذيرات Abmahnung: ${warnNow}/3\n` +
       `${feedbackAr}${fridayLine}`,
-    choices: [
-      {
-        label: '✓ تم الاطلاع على التقرير',
-        trust: 0,
-        money: 0,
-        mood: 0,
-        resultText: '📋 تم حفظ التقرير اليومي في الرسائل.'
-      }
-    ]
+    answered: true,
+    outcome: '📋 تم حفظ التقرير اليومي تلقائياً.'
   });
 
   // Seamless transition directly onto the sunset street (no blocking modal!)

@@ -14,7 +14,11 @@ function createDefaultCareerState() {
     transactions: [
       { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
     ],
-    messages: []
+    messages: [],
+    workReputation: 55,
+    probezeitWarnings: 0,
+    shiftsCompleted: 0,
+    salaryRaiseUnlocked: false
   };
 }
 
@@ -140,7 +144,13 @@ class GameState {
         ...rawCareer,
         upgrades: Array.isArray(rawCareer.upgrades) ? rawCareer.upgrades : [],
         transactions: Array.isArray(rawCareer.transactions) ? rawCareer.transactions : base.career.transactions,
-        messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : []
+        messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : [],
+        workReputation: Number.isFinite(Number(rawCareer.workReputation))
+          ? Math.max(0, Math.min(100, Number(rawCareer.workReputation)))
+          : base.career.workReputation,
+        probezeitWarnings: Math.max(0, Math.min(3, Number(rawCareer.probezeitWarnings) || 0)),
+        shiftsCompleted: Math.max(0, Number(rawCareer.shiftsCompleted) || 0),
+        salaryRaiseUnlocked: Boolean(rawCareer.salaryRaiseUnlocked)
       },
       economy: {
         schufa: Number.isFinite(Number(rawEconomy.schufa ?? data.career?.schufa))
