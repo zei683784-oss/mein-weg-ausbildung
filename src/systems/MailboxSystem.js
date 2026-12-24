@@ -2,6 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
+import { innerLifeSystem } from './InnerLifeSystem.js';
 
 /* ============================================================================
  * MailboxSystem.js
@@ -533,11 +534,11 @@ class MailboxSystem {
               </div>
 
               <div style="font-size:0.86rem; font-weight:900; margin-bottom:6px; color:#1e293b;">
-                ${letter.icon} ${letter.subjectAr}
+                ${letter.icon} ${innerLifeSystem.applyLanguageFilter(letter.subjectAr)}
               </div>
 
               <div style="font-size:0.77rem; color:#334155; line-height:1.6; white-space:pre-line; margin-bottom:12px;">
-                ${letter.bodyAr}
+                ${innerLifeSystem.applyLanguageFilter(letter.bodyAr)}
               </div>
 
               ${

@@ -1168,6 +1168,7 @@ export class BedroomScene {
       };
       if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
       this._renderRoutineWidget();
+      eventBus.emit('innerLife:calmBreak', { relief: 8, reason: 'bedroom_rest' });
     });
 
     this._unsubUpgrades = eventBus.on('upgrades:changed', () => {

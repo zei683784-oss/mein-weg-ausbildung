@@ -23,6 +23,8 @@ import { mailboxSystem } from './systems/MailboxSystem.js';
 import { worldMemorySystem } from './systems/WorldMemorySystem.js';
 import { socialGraphSystem } from './systems/SocialGraphSystem.js';
 import { lifeCompassSystem } from './systems/LifeCompassSystem.js';
+import { npcLifeLoopSystem } from './systems/NPCLifeLoopSystem.js';
+import { innerLifeSystem } from './systems/InnerLifeSystem.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -118,6 +120,9 @@ class App {
     worldMemorySystem.ensure();
     socialGraphSystem.ensure();
     lifeCompassSystem.ensure();
+    npcLifeLoopSystem.ensure();
+    innerLifeSystem.ensure();
+    innerLifeSystem.applyVisualState();
 
     this.navigate('menu');
     this._startLoop();
