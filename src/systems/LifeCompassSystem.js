@@ -129,6 +129,10 @@ class LifeCompassSystem {
     const hasFreelanceMem = worldMemorySystem.hasMemoryTag('freelance');
     const hasRentOnTime = worldMemorySystem.hasMemoryTag('on_time', 'herr_becker');
 
+    const hasAltbau = st.dynamicEconomy?.housingTier === 'modern_studio';
+    const activeCareerPath = st.careerPath?.activePath || 'ausbildung';
+    const unlockedBranches = Array.isArray(st.careerPath?.unlockedPaths) ? st.careerPath.unlockedPaths : [];
+
     const doors = [
       {
         id: 'door_neighborhood_face',
@@ -168,9 +172,27 @@ class LifeCompassSystem {
       {
         id: 'door_better_flat',
         icon: '🔑',
-        titleAr: 'الانتقال لشقة مستقلة أصبح قريباً',
-        descAr: 'توازنك بين SCHUFA القوية والمدخرات يضعك على عتبة شقتك الخاصة.',
-        open: schufa >= 82 && money >= 1000 && neighborhood >= 65
+        titleAr: hasAltbau ? 'تسكن الآن في شقتك 2-Zimmer Altbau' : 'الانتقال لشقة مستقلة أصبح قريباً',
+        descAr: hasAltbau
+          ? 'حققت استقلاليتك السكنية وتستمتع براحة ذهنية يومية.'
+          : 'توازنك بين SCHUFA القوية والمدخرات يضعك على عتبة شقتك الخاصة.',
+        open: hasAltbau || (schufa >= 78 && money >= 650)
+      },
+      {
+        id: 'door_career_branch',
+        icon: '🧭',
+        titleAr: 'انفتاح مسارات تخصصك المهني',
+        descAr: activeCareerPath !== 'ausbildung'
+          ? 'خطوتك الجريئة نحو مسار مهني مستقل بدأت ترسم مستقبلك في برلين.'
+          : 'أصبح بإمكانك التخصص وظيفياً، الدراسة الجامعية، أو العمل الحر.',
+        open: activeCareerPath !== 'ausbildung' || unlockedBranches.length > 1
+      },
+      {
+        id: 'door_studio_founder',
+        icon: '🏢',
+        titleAr: 'تأسيس مشروعك التقني الخاص',
+        descAr: 'الجمع بين رأس المال، SCHUFA القوية، وسمعة السوق يفتح باب ريادة الأعمال.',
+        open: activeCareerPath === 'studio' || unlockedBranches.includes('studio')
       }
     ];
 

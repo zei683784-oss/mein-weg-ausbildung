@@ -27,6 +27,8 @@ import { npcLifeLoopSystem } from './systems/NPCLifeLoopSystem.js';
 import { innerLifeSystem } from './systems/InnerLifeSystem.js';
 import { seasonAndCalendarSystem } from './systems/SeasonAndCalendarSystem.js';
 import { opportunityWindowSystem } from './systems/OpportunityWindowSystem.js';
+import { dynamicEconomyPulseSystem } from './systems/DynamicEconomyPulseSystem.js';
+import { careerPathSystem } from './systems/CareerPathSystem.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -127,6 +129,8 @@ class App {
     innerLifeSystem.applyVisualState();
     seasonAndCalendarSystem.ensure();
     opportunityWindowSystem.ensure();
+    dynamicEconomyPulseSystem.ensure();
+    careerPathSystem.ensure();
 
     this.navigate('menu');
     this._startLoop();

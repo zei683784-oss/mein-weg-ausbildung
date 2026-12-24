@@ -24,6 +24,8 @@ import { npcLifeLoopSystem } from './NPCLifeLoopSystem.js';
 import { innerLifeSystem } from './InnerLifeSystem.js';
 import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 import { opportunityWindowSystem } from './OpportunityWindowSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+import { careerPathSystem } from './CareerPathSystem.js';
 
 function injectGtaPhoneStyles() {
   document.getElementById('azubi-gtaphone-styles')?.remove();
@@ -563,15 +565,84 @@ class AudioAndPhoneSystem {
         `;
       }
 
+      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
+      const activePathMeta = careerPathSystem.getActivePathMeta();
+      const foundationStage = careerPathSystem.getFoundationStage();
+      const pathActions = careerPathSystem.getAvailableActions();
+      const branchStatuses = careerPathSystem.getBranchStatuses();
+      const isStudio = activePathMeta.id === 'studio';
+      const studioSnap = isStudio ? careerPathSystem.getStudioFinanceSnapshot() : null;
+      const sideFreelancePay = Math.round((ausbildungSystem.hasUpgrade('thinkpad') ? 75 : 48) * ecoHead.freelanceMultiplier);
+
+      const pulsePillHtml = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
+          <div style="font-size:0.65rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
+          <div style="font-size:0.59rem; color:#e2e8f0; white-space:nowrap;">${ecoHead.freelanceDeltaPct > 0 ? `+${ecoHead.freelanceDeltaPct}% عقود` : ecoHead.freelanceDeltaPct < 0 ? `${ecoHead.freelanceDeltaPct}% طلب` : ecoHead.utilitiesDeltaPct > 0 ? `+${ecoHead.utilitiesDeltaPct}% مصاريف` : 'متوازن'}</div>
+        </div>
+      `;
+
+      const studioSnapHtml = studioSnap
+        ? `
+          <div style="background:rgba(192,132,252,0.12); border:1px solid rgba(192,132,252,0.4); border-radius:9px; padding:6px 8px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; font-size:0.66rem;">
+            <span style="color:#e9d5ff; font-weight:800;">🏢 عملاء دائمون: ${studioSnap.retainers}</span>
+            <span style="color:${studioSnap.net >= 0 ? '#4ade80' : '#f87171'}; font-weight:800; direction:ltr;">${studioSnap.net >= 0 ? '+' : ''}${studioSnap.net} €/دورة</span>
+          </div>
+        `
+        : '';
+
+      const actionsHtml = pathActions.map((act) => {
+        const payLabel = act.computedPay > 0
+          ? `+${act.computedPay} €`
+          : act.computedPay < 0
+            ? `${act.computedPay} €`
+            : `+${act.xp} XP`;
+        const canPress = !act.doneToday;
+        return `
+          <button data-path-act="${act.id}" ${canPress ? '' : 'disabled'} style="width:100%; text-align:right; padding:6px 8px; border-radius:8px; border:1px solid ${canPress ? 'rgba(56,189,248,0.3)' : '#334155'}; background:${canPress ? '#0f172a' : '#1e293b'}; color:${canPress ? '#f8fafc' : '#64748b'}; cursor:${canPress ? 'pointer' : 'default'}; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="min-width:0;">
+              <div style="font-size:0.69rem; font-weight:800;">${act.icon} ${act.titleAr}${act.tightNote ? `<span style="color:#fbbf24; font-size:0.57rem;">${act.tightNote}</span>` : ''}</div>
+              <div style="font-size:0.58rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${act.descAr}</div>
+            </div>
+            <span style="font-size:0.64rem; font-weight:900; color:${act.doneToday ? '#64748b' : act.computedPay < 0 ? '#fca5a5' : '#4ade80'}; white-space:nowrap; direction:ltr;">
+              ${act.doneToday ? '✓ تم' : payLabel}
+            </span>
+          </button>
+        `;
+      }).join('');
+
+      const branchesHtml = branchStatuses.map((b) => {
+        const statusBadge = b.active
+          ? `<span style="font-size:0.58rem; background:${b.bg}; color:${b.color}; padding:2px 6px; border-radius:999px; font-weight:800;">✓ نشط</span>`
+          : b.unlocked
+            ? `<button data-select-path="${b.id}" style="padding:3px 8px; border-radius:6px; border:1px solid ${b.border}; background:${b.bg}; color:${b.color}; font-size:0.6rem; font-weight:800; cursor:pointer; white-space:nowrap;">اختيار</button>`
+            : `<span style="font-size:0.58rem; color:#64748b; white-space:nowrap;">🔒 مغلق</span>`;
+
+        return `
+          <div style="background:#0f172a; border:1px solid ${b.active ? b.border : b.unlocked ? 'rgba(148,163,184,0.32)' : '#1e293b'}; border-radius:8px; padding:6px 7px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <div style="font-size:0.68rem; font-weight:800; color:${b.unlocked ? '#f1f5f9' : '#94a3b8'};">${b.icon} ${b.titleAr}</div>
+              ${statusBadge}
+            </div>
+            <div style="font-size:0.58rem; color:${b.unlocked ? '#cbd5e1' : '#64748b'}; margin-top:2px; line-height:1.3;">${b.hintAr}</div>
+          </div>
+        `;
+      }).join('');
+
       bodyHtml = `
         ${crisisHtml}
-        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.26); border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="font-size:0.66rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
-          <div style="font-weight:800; font-size:0.79rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
+        ${pulsePillHtml}
+
+        <div style="background:rgba(2,6,23,0.52); border:1px solid ${activePathMeta.border}; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.61rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
+            <span style="font-size:0.57rem; background:${activePathMeta.bg}; color:${activePathMeta.color}; padding:1px 6px; border-radius:999px; font-weight:800;">${activePathMeta.badgeAr}</span>
+          </div>
+          <div style="font-weight:900; font-size:0.78rem; color:${activePathMeta.color}; margin-top:2px;">${activePathMeta.icon} ${activePathMeta.titleAr}</div>
+          <div style="font-size:0.61rem; color:#cbd5e1; margin-top:1px;">${activePathMeta.id === 'ausbildung' ? foundationStage.labelAr : sched.labelAr}</div>
         </div>
 
         <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.75rem;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.74rem;">
             <strong>${rank.titleAr}</strong>
             <span style="color:#4ade80; font-weight:800;">${rank.monthlySalary} €</span>
           </div>
@@ -597,15 +668,26 @@ class AudioAndPhoneSystem {
           </div>
         </div>
 
+        ${studioSnapHtml}
         ${ihkHtml}
 
-        <div style="display:flex; flex-direction:column; gap:5px;">
+        <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:7px;">
           <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.72rem;">
             ${reportDone ? '✅ تم تسليم Berichtsheft للأسبوع' : '📝 تسليم Berichtsheft (+6 ثقة · +18 XP)'}
           </button>
           <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.71rem;">
-            ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
+            ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${sideFreelancePay} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
           </button>
+        </div>
+
+        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px; margin-bottom:7px;">
+          <div style="font-size:0.68rem; font-weight:900; color:#7dd3fc; margin-bottom:5px;">⚡ مهام وعقود المسار الحالي</div>
+          <div style="display:flex; flex-direction:column; gap:4px;">${actionsHtml}</div>
+        </div>
+
+        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px;">
+          <div style="font-size:0.68rem; font-weight:900; color:#fde68a; margin-bottom:5px;">🧭 مسارات التطور المفتوحة</div>
+          <div style="display:flex; flex-direction:column; gap:5px;">${branchesHtml}</div>
         </div>
       `;
     } else if (this._activeTab === 'budget') {
@@ -670,6 +752,25 @@ class AudioAndPhoneSystem {
         })
         .join('');
 
+      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
+      const rentSnap = dynamicEconomyPulseSystem.getRentMarketSnapshot();
+      const housingCardHtml = `
+        <div style="background:${rentSnap.alreadyUpgraded ? 'rgba(20,83,45,0.22)' : '#162032'}; border:1px solid ${rentSnap.alreadyUpgraded ? 'rgba(74,222,128,0.45)' : 'rgba(192,132,252,0.4)'}; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
+            <strong style="font-size:0.71rem; color:${rentSnap.alreadyUpgraded ? '#86efac' : '#e9d5ff'};">${rentSnap.currentIcon} ${rentSnap.alreadyUpgraded ? '2-Zimmer Altbau' : 'ترقية السكن: 2-Zimmer Altbau'}</strong>
+            <span style="font-size:0.61rem; color:#cbd5e1; direction:ltr;">${rentSnap.alreadyUpgraded ? `${rentSnap.currentRent} €/دورة` : `إيجار ${rentSnap.altbauRentIfSignedNow} €`}</span>
+          </div>
+          <div style="font-size:0.6rem; color:#94a3b8; line-height:1.35; margin-bottom:${rentSnap.alreadyUpgraded ? '0' : '5px'};">
+            ${rentSnap.hintAr}${rentSnap.alreadyUpgraded ? '' : ` · تأمين: ${rentSnap.altbauDeposit} € · SCHUFA ≥ ${rentSnap.altbauMinSchufa}`}
+          </div>
+          ${rentSnap.alreadyUpgraded ? '' : `
+            <button type="button" data-act="upgradeHousing" ${rentSnap.canUpgrade ? '' : 'disabled'} style="width:100%; border:none; border-radius:7px; padding:6px; font-size:0.68rem; font-weight:800; cursor:${rentSnap.canUpgrade ? 'pointer' : 'default'}; background:${rentSnap.canUpgrade ? 'linear-gradient(135deg,#9333ea,#6366f1)' : '#334155'}; color:${rentSnap.canUpgrade ? '#ffffff' : '#94a3b8'};">
+              ${rentSnap.canUpgrade ? `🔑 توقيع عقد 2-Zimmer Altbau (-${rentSnap.altbauDeposit} € تأمين)` : '🔒 غير متاح حالياً'}
+            </button>
+          `}
+        </div>
+      `;
+
       bodyHtml = `
         <!-- Sparkasse Girokonto Header -->
         <div style="background:linear-gradient(135deg, rgba(220,38,38,0.18) 0%, rgba(15,23,42,0.95) 100%); border:1px solid rgba(239,68,68,0.45); border-radius:11px; padding:9px; margin-bottom:7px;">
@@ -692,6 +793,14 @@ class AudioAndPhoneSystem {
             </div>
           </div>
         </div>
+
+        <!-- Market Pulse Pill -->
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
+          <div style="font-size:0.64rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
+          <div style="font-size:0.58rem; color:#e2e8f0;">${ecoHead.summaryAr.split('،')[0]}</div>
+        </div>
+
+        ${housingCardHtml}
 
         <!-- SCHUFA Credit Score Widget -->
         <div style="background:#162032; border:1px solid rgba(56,189,248,0.3); border-radius:10px; padding:8px; margin-bottom:7px;">
@@ -1178,6 +1287,31 @@ class AudioAndPhoneSystem {
 
     this._phoneShell.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.doFreelanceGig();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-path-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = careerPathSystem.performPathAction(btn.dataset.pathAct);
+        this.playTone(res.ok ? 'cash' : 'click');
+        eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-select-path]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = careerPathSystem.selectPath(btn.dataset.selectPath);
+        this.playTone(res.ok ? 'cash' : 'click');
+        eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="upgradeHousing"]')?.addEventListener('click', () => {
+      const res = dynamicEconomyPulseSystem.upgradeHousingToAltbau();
       this.playTone(res.ok ? 'cash' : 'click');
       eventBus.emit('ui:toast', res.msg);
       this._renderPhone();

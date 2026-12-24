@@ -2,6 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from './TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { dailyEventsSystem } from './DailyEventsSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 
 export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
 
@@ -310,9 +311,9 @@ class AusbildungSystem {
     const dayInCycle = ((day - 1) % CYCLE_DAYS) + 1;
     const daysUntilPayday = CYCLE_DAYS - dayInCycle + 1;
 
-    const rent = 420;
+    const rent = dynamicEconomyPulseSystem.getCurrentCycleRent();
     const ticket = 49;
-    const utilities = 55;
+    const utilities = Math.round(55 * dynamicEconomyPulseSystem.getPriceMultiplier('utilities'));
     const totalBills = rent + ticket + utilities;
     const net = rank.monthlySalary - totalBills;
 
@@ -412,7 +413,8 @@ class AusbildungSystem {
       return { ok: false, msg: '😴 تحتاج طاقة وتركيز أعلى لإنجاز مشروع برمجي.' };
     }
 
-    const pay = this.hasUpgrade('thinkpad') ? 75 : 48;
+    const basePay = this.hasUpgrade('thinkpad') ? 75 : 48;
+    const pay = Math.round(basePay * dynamicEconomyPulseSystem.getFreelanceRateMultiplier());
     const xp = this.hasUpgrade('thinkpad') ? 28 : 16;
 
     c.lastFreelanceDay = day;

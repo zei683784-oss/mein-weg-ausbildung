@@ -2,6 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 
 /* ============================================================================
  * GermanEconomySystem.js
@@ -530,18 +531,22 @@ class GermanEconomySystem {
       const hasCycleBills = eco.bills.some((b) => b.cycle === cycleNum);
       if (!hasCycleBills) {
         const econMod = seasonAndCalendarSystem.getEconomicModifiers();
-        const stromAmount = Math.round(55.00 * (econMod.stromMultiplier || 1) * 100) / 100;
-        const stromNote = econMod.season === 'winter'
-          ? ' (يشمل فرق التدفئة الشتوية +12%)'
-          : '';
+        const pulseUtilMult = dynamicEconomyPulseSystem.getPriceMultiplier('utilities');
+        const rentAmount = dynamicEconomyPulseSystem.getCurrentCycleRent();
+        const housingMeta = dynamicEconomyPulseSystem.getHousingMeta();
+        const stromAmount = Math.round(55.00 * (econMod.stromMultiplier || 1) * pulseUtilMult * 100) / 100;
+        const notes = [];
+        if (econMod.season === 'winter') notes.push('تدفئة شتوية +12%');
+        if (pulseUtilMult > 1.05) notes.push(`غلاء السوق +${Math.round((pulseUtilMult - 1) * 100)}%`);
+        const stromNote = notes.length ? ` (${notes.join(' · ')})` : '';
         eco.bills.push(
           {
             id: `bill_rent_c${cycleNum}`,
             category: 'rent',
-            titleAr: 'إيجار الشقة الشهري (Warmmiete)',
-            titleDe: `Warmmiete (Haus Nr. 14 · Monat ${cycleNum})`,
-            senderDe: 'Hausverwaltung Lindenstraße 14',
-            amount: 420.00,
+            titleAr: `إيجار الشقة الشهري (${housingMeta.id === 'modern_studio' ? '2-Zimmer Altbau' : 'Warmmiete'})`,
+            titleDe: `${housingMeta.titleDe} · Monat ${cycleNum}`,
+            senderDe: housingMeta.id === 'modern_studio' ? 'Altbau Verwaltung Berlin' : 'Hausverwaltung Lindenstraße 14',
+            amount: rentAmount,
             issuedDay: currentDay,
             dueDay: currentDay + 4,
             status: 'pending',
@@ -581,7 +586,7 @@ class GermanEconomySystem {
             cycle: cycleNum
           }
         );
-        eventBus.emit('ui:toast', `📬 صدرت فواتير الشهر الجديد (Warmmiete, Strom ${stromAmount.toFixed(2)}€, GEZ) — تفقّد صندوق البريد وتطبيق Sparkasse!`);
+        eventBus.emit('ui:toast', `📬 صدرت فواتير الشهر الجديد (Warmmiete ${rentAmount.toFixed(0)}€, Strom ${stromAmount.toFixed(2)}€, GEZ) — تفقّد Sparkasse!`);
       }
     }
 
