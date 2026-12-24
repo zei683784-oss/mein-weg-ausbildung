@@ -12,37 +12,82 @@ import {
 import { loadNormalizedClone } from '../core/ModelAssetManager.js';
 
 const CAR_GLB_SPECS = {
-  sedan: 'car_sedan.glb',
-  hatchback: 'car_hatchback.glb',
-  dhl: 'car_delivery.glb',
-  polizei: 'car_police.glb'
+  sedan: {
+    file: 'street/car_sedan.glb',
+    length: 4.55,
+    recolor: true,
+    paintLumMin: 0.62,
+    paintSatMax: 0.14,
+    lightYFactor: 0.42,
+    tailYFactor: 0.50,
+    lightZFactor: 0.34,
+    lightXInset: 0.14,
+    tailXInset: 0.10
+  },
+  hatchback: {
+    file: 'street/car_hatchback.glb',
+    length: 4.10,
+    recolor: false,
+    lightYFactor: 0.42,
+    tailYFactor: 0.52,
+    lightZFactor: 0.34,
+    lightXInset: 0.14,
+    tailXInset: 0.08
+  },
+  dhl: {
+    file: 'street/car_delivery.glb',
+    length: 5.25,
+    recolor: true,
+    paintLumMin: 0.72,
+    paintSatMax: 0.12,
+    lightYFactor: 0.38,
+    tailYFactor: 0.44,
+    lightZFactor: 0.36,
+    lightXInset: 0.14,
+    tailXInset: 0.08
+  },
+  polizei: {
+    file: 'street/car_police.glb',
+    length: 4.30,
+    recolor: false,
+    lightYFactor: 0.40,
+    tailYFactor: 0.50,
+    lightZFactor: 0.34,
+    lightXInset: 0.14,
+    tailXInset: 0.08
+  }
 };
-const GLB_WHEEL_NAMES = [
-  'wheel-front-left',
-  'wheel-front-right',
-  'wheel-back-left',
-  'wheel-back-right'
+
+const CYCLIST_GLB_SPECS = [
+  { file: 'street/cyclist_city.glb', height: 1.72, lampY: 1.02, lampX: 0.62 },
+  { file: 'street/cyclist_road.glb', height: 1.54, lampY: 0.88, lampX: 0.54 }
 ];
+
+const _glbPaintMatCache = new Map();
+const _tmpBox = new THREE.Box3();
+const _tmpSize = new THREE.Vector3();
 
 /* ============================================================================
  * StreetLivingTraffic.js
- * Sleek low-poly European vehicles (hatchback, sedan, DHL van, Polizei) with:
- *  - Sculpted ExtrudeGeometry side silhouettes + tapered cabins + side mirrors
- *  - Angled dark-tinted glossy glass (roughness 0.12, metalness 0.65)
- *  - Merged & cached per-archetype sub-part geometries for minimal draw calls
- *  - ONE shared cached German-style EU license plate CanvasTexture
- *  - Realistic European paint palette (roughness 0.25, metalness 0.35)
+ * Genuine realistic CC0 European vehicles (BMW-style sedan, compact hatchback,
+ * Mercedes Sprinter-style delivery van, European police car) & realistic
+ * GLB cyclists loaded from `public/models/street/`:
+ *  - Cached once per session via ModelAssetManager (zero duplicate fetches)
+ *  - Selective paint recolorizer cached per (model, color) — preserves tires,
+ *    dark glass, chrome grilles, alloy rims, and red taillights
+ *  - Exact Box3 normalization to real-world lengths, flush y = 0 tire grounding,
+ *    +Z front rotated +PI/2 to align strictly with +X/-X lane travel
+ *  - Flush-mounted emissive headlights/taillights/brake lights & police strobes
  *  - Soft radial contact shadow decal under every vehicle & cyclist
- *  - Exact collision bounds (halfL / width) preserved
  * ============================================================================ */
 
 export const EUROPEAN_PAINT_PALETTE = {
-  silver: '#c5cdd6',
-  anthracite: '#2f3640',
+  silver: '#c8d0d9',
+  anthracite: '#454e5c',
   pearl: '#eef2f6',
-  navy: '#1e3557',
-  burgundy: '#6e1e2e',
-  steel: '#4b6b8a',
+  navy: '#274670',
+  burgundy: '#7a2538',
+  steel: '#567594',
   dhl: '#f2c21a',
   polizei: '#d4dce6'
 };
@@ -585,33 +630,163 @@ export function createEuropeanCarRig(
     policeLamps
   };
 
-  // Swap in real cached CC0 GLB vehicle (rotated +PI/2 so GLB +Z front faces +X lane travel)
-  const glbFile = CAR_GLB_SPECS[type] || CAR_GLB_SPECS.sedan;
-  if (glbFile) {
-    loadNormalizedClone(glbFile, {
-      targetLength: arch.length,
+  // Swap in genuine realistic CC0 GLB vehicle (rotated +PI/2 so GLB +Z front faces +X lane travel)
+  const spec = CAR_GLB_SPECS[type] || CAR_GLB_SPECS.sedan;
+  if (spec) {
+    const targetHex = type === 'dhl' ? EUROPEAN_PAINT_PALETTE.dhl : (color || EUROPEAN_PAINT_PALETTE.silver);
+    loadNormalizedClone(spec.file, {
+      targetLength: spec.length,
       rotationY: Math.PI / 2,
       alignBottom: true,
-      maxEnvIntensity: 0.45,
+      maxEnvIntensity: 0.82,
       castShadow: false,
       receiveShadow: true
     }).then((glbWrap) => {
       if (!glbWrap || g.userData._disposed) return;
       proceduralGroup.visible = false;
+
+      // Apply selective cached car-paint color variant (keeps tires, glass, alloy rims, taillights intact)
+      const isDefaultSilver = (type === 'sedan' && targetHex.toLowerCase() === EUROPEAN_PAINT_PALETTE.silver.toLowerCase());
+      glbWrap.traverse((obj) => {
+        if (!obj || !obj.isMesh || !obj.material) return;
+        obj.frustumCulled = true;
+        if (spec.recolor && !isDefaultSilver && obj.material.map) {
+          obj.material = getRecoloredVehicleMaterial(
+            spec.file,
+            obj.material,
+            targetHex,
+            spec.paintLumMin,
+            spec.paintSatMax
+          );
+        } else if (obj.material.isMeshStandardMaterial) {
+          obj.material.envMapIntensity = 0.82;
+          obj.material.needsUpdate = true;
+        }
+      });
+
+      glbWrap.updateMatrixWorld(true);
+      _tmpBox.setFromObject(glbWrap);
+      _tmpBox.getSize(_tmpSize);
+      const glbHalfL = _tmpSize.x / 2;
+      const glbHalfW = _tmpSize.z / 2;
+      const glbH = _tmpSize.y;
+
+      // Keep collision bounds accurate to actual realistic GLB vehicle dimensions
+      rig.halfL = Math.max(arch.halfL, glbHalfL);
+      rig.width = Math.max(1.72, Math.min(2.25, _tmpSize.z));
+
+      // Flush-mounted emissive headlight & taillight lenses for dusk/night & braking
+      if (dynamicLights) {
+        const lg = getSharedLightLensGeos();
+        const hlY = glbH * spec.lightYFactor;
+        const tlY = glbH * spec.tailYFactor;
+        const lz = glbHalfW * 0.62;
+        const hlX = glbHalfL - spec.lightXInset;
+        const tlX = -glbHalfL + spec.tailXInset;
+
+        const fL = new THREE.Mesh(lg.headLens, headMat);
+        fL.position.set(hlX, hlY, -lz);
+        const fR = new THREE.Mesh(lg.headLens, headMat);
+        fR.position.set(hlX, hlY, lz);
+        const rL = new THREE.Mesh(lg.tailLens, brakeMat);
+        rL.position.set(tlX, tlY, -lz * 1.04);
+        const rR = new THREE.Mesh(lg.tailLens, brakeMat);
+        rR.position.set(tlX, tlY, lz * 1.04);
+        glbWrap.add(fL, fR, rL, rR);
+
+        // Twin flashing blue roof LED strobes for European Polizei car
+        if (type === 'polizei' && policeLamps) {
+          const pl = new THREE.Mesh(lg.policeLens, policeLamps[0]);
+          pl.position.set(-0.08, glbH - 0.055, -0.26);
+          const pr = new THREE.Mesh(lg.policeLens, policeLamps[1]);
+          pr.position.set(-0.08, glbH - 0.055, 0.26);
+          glbWrap.add(pl, pr);
+        }
+      }
+
+      // Clean DHL side branding decals on realistic white/yellow Mercedes Sprinter van
+      if (type === 'dhl') {
+        const dhlGeo = getDhlLogoGeo(glbHalfW * 2);
+        const dhlDecal = new THREE.Mesh(dhlGeo, M.dhlLogo);
+        dhlDecal.position.set(-0.35, -0.10, 0);
+        glbWrap.add(dhlDecal);
+      }
+
       g.add(glbWrap);
-      const glbWheels = [];
-      for (let i = 0; i < GLB_WHEEL_NAMES.length; i++) {
-        const w = glbWrap.getObjectByName(GLB_WHEEL_NAMES[i]);
-        if (w) glbWheels.push(w);
-      }
-      if (glbWheels.length > 0) {
-        rig.wheels = glbWheels;
-        rig.wheelAxis = 'x';
-      }
+      // Mint GLBs are single-mesh baked assets — clear hidden fallback wheel refs
+      rig.wheels = [];
     });
   }
 
   return rig;
+}
+
+let _sharedLensGeos = null;
+function getSharedLightLensGeos() {
+  if (_sharedLensGeos) return _sharedLensGeos;
+  _sharedLensGeos = {
+    headLens: markShared(new THREE.BoxGeometry(0.06, 0.08, 0.24)),
+    tailLens: markShared(new THREE.BoxGeometry(0.05, 0.085, 0.26)),
+    policeLens: markShared(new THREE.BoxGeometry(0.14, 0.075, 0.28)),
+    bikeLamp: markShared(new THREE.SphereGeometry(0.036, 8, 6))
+  };
+  return _sharedLensGeos;
+}
+
+function getRecoloredVehicleMaterial(cachePrefix, baseMat, targetHex, lumMin = 0.56, satMax = 0.16) {
+  const key = `${cachePrefix}|${targetHex.toLowerCase()}`;
+  const existing = _glbPaintMatCache.get(key);
+  if (existing) return existing;
+
+  const img = baseMat?.map?.image;
+  if (!img || typeof document === 'undefined') return baseMat;
+
+  const w = Math.min(512, img.width || 512);
+  const h = Math.min(512, img.height || 512);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const cleanHex = targetHex.replace('#', '');
+  const tr = parseInt(cleanHex.slice(0, 2), 16);
+  const tg = parseInt(cleanHex.slice(2, 4), 16);
+  const tb = parseInt(cleanHex.slice(4, 6), 16);
+
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+    if (lum >= lumMin && sat <= satMax) {
+      // Preserve baked body curve shading, AO seams, and panel contrast
+      const shade = Math.min(1.22, lum / 0.84);
+      d[i] = Math.min(255, Math.round(tr * shade));
+      d[i + 1] = Math.min(255, Math.round(tg * shade));
+      d[i + 2] = Math.min(255, Math.round(tb * shade));
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const recoloredTex = markShared(new THREE.CanvasTexture(canvas));
+  recoloredTex.colorSpace = THREE.SRGBColorSpace;
+  recoloredTex.flipY = baseMat.map.flipY;
+  recoloredTex.anisotropy = 2;
+  recoloredTex.needsUpdate = true;
+
+  const mat = baseMat.clone();
+  mat.map = recoloredTex;
+  mat.envMapIntensity = 0.82;
+  mat.userData = { ...(mat.userData || {}), _sharedCache: true, _pbrUpgraded: true };
+  mat.needsUpdate = true;
+  _glbPaintMatCache.set(key, mat);
+  return mat;
 }
 
 let _dhlLogoGeo = null;
@@ -850,12 +1025,12 @@ export class StreetLivingTraffic {
 
   _spawnVehicles() {
     // Eastbound (+1, z = -0.35) and Westbound (-1, z = -3.15)
-    // Authentic European paint palette
+    // Authentic European paint palette (all backed by cached realistic GLBs)
     const specs = [
       { dir: 1,  z: -0.35, x: -34, type: 'sedan',     color: EUROPEAN_PAINT_PALETTE.anthracite, maxSpeed: 8.2 },
       { dir: 1,  z: -0.35, x: -58, type: 'dhl',       color: EUROPEAN_PAINT_PALETTE.dhl,        maxSpeed: 7.4 },
       { dir: 1,  z: -0.35, x: 34,  type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.burgundy,   maxSpeed: 8.6 },
-      { dir: -1, z: -3.15, x: 26,  type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.pearl,      maxSpeed: 8.4 },
+      { dir: -1, z: -3.15, x: 26,  type: 'sedan',     color: EUROPEAN_PAINT_PALETTE.silver,     maxSpeed: 8.4 },
       { dir: -1, z: -3.15, x: 52,  type: 'polizei',   color: EUROPEAN_PAINT_PALETTE.polizei,    maxSpeed: 8.8 },
       { dir: -1, z: -3.15, x: -24, type: 'sedan',     color: EUROPEAN_PAINT_PALETTE.navy,       maxSpeed: 8.0 }
     ];
@@ -882,52 +1057,56 @@ export class StreetLivingTraffic {
     });
   }
 
-  _buildCyclist(jacketColor, bikeColor) {
+  _buildCyclist(jacketColor, bikeColor, glbSpec = null) {
     const g = new THREE.Group();
     g.userData._newTree = true;
     g.userData._hasContactShadow = true;
 
-    g.add(createContactShadowMesh(1.55, 0.56, 0.44, 0, 0.012, 0));
+    g.add(createContactShadowMesh(1.68, 0.66, 0.46, 0, 0.012, 0));
+
+    // Smooth PBR fallback shown briefly until cached realistic GLB cyclist attaches
+    const fallback = new THREE.Group();
+    g.add(fallback);
 
     const frameMat = new THREE.MeshStandardMaterial({ color: bikeColor, roughness: 0.3, metalness: 0.48, envMapIntensity: 0.7 });
     const skinMat = new THREE.MeshStandardMaterial({ color: '#e5b899', roughness: 0.78 });
     const jacketMat = new THREE.MeshStandardMaterial({ color: jacketColor, roughness: 0.8 });
     const pantsMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85 });
     const helmetMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35, envMapIntensity: 0.45 });
-    const lampMat = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.4 });
+    const lampMat = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 0.65 });
 
     const frontW = new THREE.Mesh(this._sharedGeos.bikeWheel, this._sharedMats.tire);
     frontW.position.set(0.55, 0.34, 0);
     const rearW = new THREE.Mesh(this._sharedGeos.bikeWheel, this._sharedMats.tire);
     rearW.position.set(-0.55, 0.34, 0);
 
-    const topTube = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.88, 6), frameMat);
+    const topTube = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.88, 8), frameMat);
     topTube.rotation.z = Math.PI / 2;
     topTube.position.set(0.02, 0.76, 0);
-    const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.68, 6), frameMat);
+    const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.68, 8), frameMat);
     fork.position.set(0.46, 0.65, 0);
     fork.rotation.z = 0.28;
-    const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.62, 6), frameMat);
+    const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.62, 8), frameMat);
     seatPost.position.set(-0.24, 0.64, 0);
     seatPost.rotation.z = 0.2;
-    const handleBar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.56, 6), this._sharedMats.darkTrim);
+    const handleBar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.56, 8), this._sharedMats.darkTrim);
     handleBar.rotation.x = Math.PI / 2;
     handleBar.position.set(0.38, 0.98, 0);
-    const frontLamp = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.06), lampMat);
+    const frontLamp = new THREE.Mesh(getSharedLightLensGeos().bikeLamp, lampMat);
     frontLamp.position.set(0.52, 0.92, 0);
 
     const torso = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.5, 0.34, 2, 0.06), jacketMat);
     torso.position.set(-0.08, 1.24, 0);
     torso.rotation.z = -0.28;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 8), skinMat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), skinMat);
     head.position.set(0.04, 1.58, 0);
     const helmet = new THREE.Mesh(
-      new THREE.SphereGeometry(0.14, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      new THREE.SphereGeometry(0.14, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
       helmetMat
     );
     helmet.position.set(0.04, 1.6, 0);
 
-    const legGeo = new THREE.CylinderGeometry(0.056, 0.046, 0.52, 7);
+    const legGeo = new THREE.CylinderGeometry(0.056, 0.046, 0.52, 8);
     const legL = new THREE.Group();
     legL.position.set(-0.18, 0.96, 0.12);
     const legLMesh = new THREE.Mesh(legGeo, pantsMat);
@@ -940,21 +1119,54 @@ export class StreetLivingTraffic {
     legRMesh.position.y = -0.26;
     legR.add(legRMesh);
 
-    g.add(frontW, rearW, topTube, fork, seatPost, handleBar, frontLamp, torso, head, helmet, legL, legR);
-    return { group: g, frontW, rearW, legL, legR, phase: Math.random() * 6 };
+    fallback.add(frontW, rearW, topTube, fork, seatPost, handleBar, frontLamp, torso, head, helmet, legL, legR);
+
+    const rig = {
+      group: g,
+      glbWrap: null,
+      frontW,
+      rearW,
+      legL,
+      legR,
+      lampMat,
+      phase: Math.random() * 6
+    };
+
+    if (glbSpec && glbSpec.file) {
+      loadNormalizedClone(glbSpec.file, {
+        targetHeight: glbSpec.height,
+        rotationY: Math.PI / 2,
+        alignBottom: true,
+        maxEnvIntensity: 0.72,
+        castShadow: false,
+        receiveShadow: true
+      }).then((wrap) => {
+        if (!wrap || g.userData._disposed) return;
+        fallback.visible = false;
+        // Front LED bike lamp mounted cleanly at the handlebars
+        const glbLamp = new THREE.Mesh(getSharedLightLensGeos().bikeLamp, lampMat);
+        glbLamp.position.set(glbSpec.lampX, glbSpec.lampY, 0);
+        wrap.add(glbLamp);
+        g.add(wrap);
+        rig.glbWrap = wrap;
+      });
+    }
+
+    return rig;
   }
 
   _spawnCyclists() {
     const specs = [
-      { x: -38, speed: 4.5, jacket: '#0284c7', bike: '#dc2626' },
-      { x: 18,  speed: 4.1, jacket: '#15803d', bike: '#1e293b' }
+      { x: -38, speed: 3.9, jacket: '#d6c8ad', bike: '#5eb89f', glb: CYCLIST_GLB_SPECS[0] },
+      { x: 18,  speed: 5.1, jacket: '#dc2626', bike: '#1e293b', glb: CYCLIST_GLB_SPECS[1] }
     ];
     specs.forEach((sp) => {
-      const rig = this._buildCyclist(sp.jacket, sp.bike);
+      const rig = this._buildCyclist(sp.jacket, sp.bike, sp.glb);
       rig.group.position.set(sp.x, 0.146, 2.58);
       this._root.add(rig.group);
       this._cyclists.push({
         ...rig,
+        rig,
         x: sp.x,
         speed: sp.speed,
         maxSpeed: sp.speed
@@ -963,12 +1175,15 @@ export class StreetLivingTraffic {
   }
 
   isBlocked(x, z, r = 0.34) {
-    for (const car of this._cars) {
+    for (let i = 0; i < this._cars.length; i++) {
+      const car = this._cars[i];
+      const halfL = car.rig ? car.rig.halfL : car.halfL;
+      const width = car.rig ? car.rig.width : car.width;
       if (
-        x + r > car.x - car.halfL &&
-        x - r < car.x + car.halfL &&
-        z + r > car.z - car.width / 2 - 0.1 &&
-        z - r < car.z + car.width / 2 + 0.1
+        x + r > car.x - halfL &&
+        x - r < car.x + halfL &&
+        z + r > car.z - width / 2 - 0.1 &&
+        z - r < car.z + width / 2 + 0.1
       ) {
         return true;
       }
@@ -997,18 +1212,20 @@ export class StreetLivingTraffic {
 
     for (let i = 0; i < this._cars.length; i++) {
       const car = this._cars[i];
+      const rig = car.rig || car;
+      const halfL = rig.halfL;
       let targetSpeed = car.maxSpeed * (1 - rain * 0.18);
       let triggeredHorn = false;
 
       if (mustStopAtLight) {
         if (car.dir > 0) {
-          const distToLine = -0.6 - (car.x + car.halfL);
+          const distToLine = -0.6 - (car.x + halfL);
           if (distToLine > -0.35 && distToLine < 11.5) {
             if (distToLine < 0.8) targetSpeed = 0;
             else targetSpeed = Math.min(targetSpeed, distToLine * 0.85);
           }
         } else {
-          const distToLine = (car.x - car.halfL) - 4.6;
+          const distToLine = (car.x - halfL) - 4.6;
           if (distToLine > -0.35 && distToLine < 11.5) {
             if (distToLine < 0.8) targetSpeed = 0;
             else targetSpeed = Math.min(targetSpeed, distToLine * 0.85);
@@ -1019,9 +1236,10 @@ export class StreetLivingTraffic {
       for (let j = 0; j < this._cars.length; j++) {
         const other = this._cars[j];
         if (other === car || other.dir !== car.dir) continue;
+        const oHalfL = other.rig ? other.rig.halfL : other.halfL;
         const gap = car.dir > 0
-          ? (other.x - other.halfL) - (car.x + car.halfL)
-          : (car.x - car.halfL) - (other.x + other.halfL);
+          ? (other.x - oHalfL) - (car.x + halfL)
+          : (car.x - halfL) - (other.x + oHalfL);
         if (gap > -1.0 && gap < 10.0) {
           if (gap < 2.2) targetSpeed = 0;
           else targetSpeed = Math.min(targetSpeed, (gap - 1.8) * 1.15);
@@ -1030,7 +1248,7 @@ export class StreetLivingTraffic {
 
       if (car.dir > 0 && busVisible) {
         const busRear = busX - 5.1;
-        const gapToBus = busRear - (car.x + car.halfL);
+        const gapToBus = busRear - (car.x + halfL);
         if (gapToBus > -1.5 && gapToBus < 12.5) {
           if (gapToBus < 2.4) targetSpeed = 0;
           else targetSpeed = Math.min(targetSpeed, (gapToBus - 2.0) * 1.0);
@@ -1039,8 +1257,8 @@ export class StreetLivingTraffic {
 
       if (playerPos && Math.abs(playerPos.z - car.z) < 1.35) {
         const distToPlayer = car.dir > 0
-          ? playerPos.x - (car.x + car.halfL)
-          : (car.x - car.halfL) - playerPos.x;
+          ? playerPos.x - (car.x + halfL)
+          : (car.x - halfL) - playerPos.x;
         if (distToPlayer > -0.4 && distToPlayer < 7.5) {
           targetSpeed = 0;
           if (car.speed > 1.8 && distToPlayer < 6.0 && this._hornCooldown <= 0) {
@@ -1067,26 +1285,29 @@ export class StreetLivingTraffic {
 
       car.group.position.x = car.x;
 
-      const rot = Math.abs(dx) / 0.315;
-      const rig = car.rig || car;
-      if (rig.wheelAxis === 'x') {
-        for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.x += rot;
-      } else {
-        for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.z -= rot;
+      if (rig.wheels && rig.wheels.length > 0) {
+        const rot = Math.abs(dx) / 0.315;
+        if (rig.wheelAxis === 'x') {
+          for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.x += rot;
+        } else {
+          for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.z -= rot;
+        }
       }
 
-      car.headMat.emissiveIntensity = 0.35 + night * 1.7 + rain * 0.5;
-      car.brakeMat.emissiveIntensity = car.braking ? 2.4 : 0.35 + night * 0.9;
+      car.headMat.emissiveIntensity = 0.35 + night * 1.9 + rain * 0.5;
+      car.brakeMat.emissiveIntensity = car.braking ? 2.5 : 0.35 + night * 1.0;
 
       if (car.policeLamps) {
         const flash = Math.floor(this._policeTimer * 5) % 2 === 0;
-        car.policeLamps[0].emissiveIntensity = flash ? 2.2 : 0.35;
-        car.policeLamps[1].emissiveIntensity = flash ? 0.35 : 2.2;
+        car.policeLamps[0].emissiveIntensity = flash ? 2.6 : 0.3;
+        car.policeLamps[1].emissiveIntensity = flash ? 0.3 : 2.6;
       }
     }
 
+    const bikeLampGlow = 0.55 + night * 1.8 + rain * 0.4;
     for (let i = 0; i < this._cyclists.length; i++) {
       const cyc = this._cyclists[i];
+      const rig = cyc.rig || cyc;
       let targetSpd = cyc.maxSpeed * (1 - rain * 0.2);
 
       if (playerPos && Math.abs(playerPos.z - 2.58) < 0.88) {
@@ -1105,14 +1326,24 @@ export class StreetLivingTraffic {
       cyc.x += dx;
       if (cyc.x > 58) cyc.x = -58;
       cyc.group.position.x = cyc.x;
+      if (rig.lampMat) rig.lampMat.emissiveIntensity = bikeLampGlow;
 
       if (cyc.speed > 0.1) {
-        const wRot = dx / 0.32;
-        cyc.frontW.rotation.z -= wRot;
-        cyc.rearW.rotation.z -= wRot;
         cyc.phase += dx * 2.8;
-        cyc.legL.rotation.z = Math.sin(cyc.phase) * 0.45;
-        cyc.legR.rotation.z = -Math.sin(cyc.phase) * 0.45;
+        if (rig.glbWrap) {
+          // Natural subtle pedaling lean & cadence sway
+          rig.glbWrap.rotation.x = Math.sin(cyc.phase) * 0.022;
+          rig.glbWrap.position.y = Math.abs(Math.sin(cyc.phase)) * 0.012;
+        } else {
+          const wRot = dx / 0.32;
+          cyc.frontW.rotation.z -= wRot;
+          cyc.rearW.rotation.z -= wRot;
+          cyc.legL.rotation.z = Math.sin(cyc.phase) * 0.45;
+          cyc.legR.rotation.z = -Math.sin(cyc.phase) * 0.45;
+        }
+      } else if (rig.glbWrap) {
+        rig.glbWrap.rotation.x *= 0.85;
+        rig.glbWrap.position.y *= 0.85;
       }
     }
   }
@@ -1120,6 +1351,9 @@ export class StreetLivingTraffic {
   dispose() {
     for (let i = 0; i < this._cars.length; i++) {
       if (this._cars[i]?.group?.userData) this._cars[i].group.userData._disposed = true;
+    }
+    for (let i = 0; i < this._cyclists.length; i++) {
+      if (this._cyclists[i]?.group?.userData) this._cyclists[i].group.userData._disposed = true;
     }
     this._root.traverse((o) => {
       safeDisposeGeo(o.geometry);

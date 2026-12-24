@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { buildStylizedNPC } from './StylizedNPCBuilder.js';
-import { safeDisposeGeo, safeDisposeMat } from '../core/GraphicsCache.js';
+import { loadModelAsset } from '../core/ModelAssetManager.js';
+import { markShared, safeDisposeGeo, safeDisposeMat } from '../core/GraphicsCache.js';
 
 const NPC_NAMES = [
   'Frau Müller',
@@ -14,6 +16,110 @@ const NPC_NAMES = [
   'Sofia',
   'Herr Hoffmann'
 ];
+
+const PED_GLB_SPECS = {
+  female: {
+    file: 'street/ped_female.glb',
+    height: 1.68,
+    naturalWalkSpeed: 1.21,
+    bodyMatName: 'f001_body',
+    tints: [null, '#5c6e58', '#3e5166', '#9e8368', '#6e3440']
+  },
+  male: {
+    file: 'street/ped_male.glb',
+    height: 1.77,
+    naturalWalkSpeed: 1.01,
+    bodyMatName: 'm001_body',
+    tints: [null, '#424852', '#2f4159', '#4f6780', '#736355']
+  }
+};
+
+// Module-level cached recolored clothing materials (shared across sessions, zero VRAM bloat)
+const _clothingMatCache = new Map();
+
+// Reusable scratch math objects (used strictly during one-time load normalization, never in update())
+const _normBox = new THREE.Box3();
+const _normSize = new THREE.Vector3();
+const _normCenter = new THREE.Vector3();
+
+function getRecoloredClothingMaterial(gender, baseMat, targetHex) {
+  if (!targetHex || !baseMat?.map?.image || typeof document === 'undefined') {
+    return baseMat;
+  }
+  const key = `${gender}|${targetHex.toLowerCase()}`;
+  const cached = _clothingMatCache.get(key);
+  if (cached) return cached;
+
+  const img = baseMat.map.image;
+  const w = Math.min(512, img.width || 512);
+  const h = Math.min(512, img.height || 512);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const cleanHex = targetHex.replace('#', '');
+  const tr = parseInt(cleanHex.slice(0, 2), 16);
+  const tg = parseInt(cleanHex.slice(2, 4), 16);
+  const tb = parseInt(cleanHex.slice(4, 6), 16);
+
+  for (let py = 0; py < h; py++) {
+    const v = py / h;
+    for (let px = 0; px < w; px++) {
+      const u = px / w;
+      const idx = (py * w + px) * 4;
+      const r = d[idx];
+      const g = d[idx + 1];
+      const b = d[idx + 2];
+
+      // Skip pure black UV gutter
+      if (r < 12 && g < 12 && b < 12) continue;
+
+      let isShirt = false;
+      if (gender === 'female') {
+        // Female atlas: rose blouse sits in torso, bottom hem & sleeve cuffs; skip jeans (v > 0.55 & blue) & skin/shoes
+        const isJeansBlue = b > r + 18 && b > g + 8 && v > 0.55;
+        const isSkin = r > 155 && g > 108 && b > 82 && (r - b) > 32 && (r - g) < 55;
+        const isPinkBlouse = r > g + 16 && r > b + 6 && v > 0.04 && v < 0.99;
+        isShirt = (!isJeansBlue && !isSkin && isPinkBlouse);
+      } else {
+        // Male atlas: dark olive button-down shirt sits in center column & sleeve band; skip jeans (top corners) & skin (bottom corners)
+        const inCenterShirt = u > 0.29 && u < 0.71 && v > 0.03 && v < 0.92;
+        const inSleeves = v > 0.42 && v < 0.62 && (u <= 0.30 || u >= 0.70);
+        const isDarkOlive = r < 115 && g < 115 && b < 105 && Math.abs(r - g) < 22 && (g - b) >= -6;
+        isShirt = (inCenterShirt || inSleeves) && isDarkOlive;
+      }
+
+      if (isShirt) {
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        // Preserve fabric fold shading, stitching, buttons, and AO shadows
+        const refLum = gender === 'female' ? 0.55 : 0.23;
+        const shade = Math.max(0.25, Math.min(1.55, lum / refLum));
+        d[idx] = Math.min(255, Math.round(tr * shade));
+        d[idx + 1] = Math.min(255, Math.round(tg * shade));
+        d[idx + 2] = Math.min(255, Math.round(tb * shade));
+      }
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const tex = markShared(new THREE.CanvasTexture(canvas));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.flipY = baseMat.map.flipY;
+  tex.anisotropy = 2;
+  tex.needsUpdate = true;
+
+  const mat = baseMat.clone();
+  mat.map = tex;
+  mat.envMapIntensity = 0.42;
+  mat.userData = { ...(mat.userData || {}), _sharedCache: true, _pbrUpgraded: true };
+  mat.needsUpdate = true;
+  _clothingMatCache.set(key, mat);
+  return mat;
+}
 
 export class StreetPedestrians {
   constructor(parentGroup) {
@@ -43,22 +149,116 @@ export class StreetPedestrians {
     });
   }
 
+  _attachRealisticHuman(npc, idx) {
+    const gender = npc.gender || (idx % 2 === 0 ? 'female' : 'male');
+    const spec = PED_GLB_SPECS[gender];
+    if (!spec) return;
+
+    loadModelAsset(spec.file).then((asset) => {
+      if (!asset || !asset.scene || this._root.userData._disposed || npc.boarded) return;
+
+      // Clone rigged human cleanly with independent skeleton binding
+      const clone = SkeletonUtils.clone(asset.scene);
+
+      // Measure & normalize to real-world European human height (~1.68m female / ~1.77m male)
+      clone.updateMatrixWorld(true);
+      _normBox.setFromObject(clone);
+      _normBox.getSize(_normSize);
+      const scale = _normSize.y > 1e-4 ? spec.height / _normSize.y : 1;
+      clone.scale.multiplyScalar(scale);
+      clone.updateMatrixWorld(true);
+
+      _normBox.setFromObject(clone);
+      _normBox.getCenter(_normCenter);
+      clone.position.x -= _normCenter.x;
+      clone.position.z -= _normCenter.z;
+      clone.position.y -= _normBox.min.y;
+
+      const tintHex = spec.tints[Math.floor(idx / 2) % spec.tints.length];
+      clone.traverse((obj) => {
+        if (!obj || !obj.isMesh) return;
+        obj.frustumCulled = true;
+        obj.castShadow = false;
+        obj.receiveShadow = true;
+        const m = obj.material;
+        if (!m) return;
+        if (m.name === spec.bodyMatName && tintHex) {
+          obj.material = getRecoloredClothingMaterial(gender, m, tintHex);
+        } else if (m.isMeshStandardMaterial) {
+          m.envMapIntensity = 0.42;
+          if (m.name && m.name.toLowerCase().includes('opacity')) {
+            m.alphaTest = 0.4;
+            m.transparent = false;
+            m.depthWrite = true;
+            m.side = THREE.DoubleSide;
+          }
+          m.needsUpdate = true;
+        }
+      });
+
+      // Independent AnimationMixer synced to movement speed
+      const mixer = new THREE.AnimationMixer(clone);
+      const clips = asset.animations || [];
+      const idleClip = clips.find((c) => c.name === 'Idle') || null;
+      const walkClip = clips.find((c) => c.name === 'Walk') || null;
+      const phoneClip = clips.find((c) => c.name === 'Phone') || null;
+
+      const actions = {
+        idle: idleClip ? mixer.clipAction(idleClip) : null,
+        walk: walkClip ? mixer.clipAction(walkClip) : null,
+        phone: phoneClip ? mixer.clipAction(phoneClip) : null
+      };
+
+      const startKey =
+        npc.role === 'walk' && actions.walk ? 'walk'
+          : npc.hasPhone && actions.phone ? 'phone'
+            : actions.idle ? 'idle'
+              : actions.walk ? 'walk'
+                : null;
+
+      if (actions.walk) {
+        const speedRatio = (npc.speed || 1.25) / (asset.extras?.walkNaturalSpeed || spec.naturalWalkSpeed);
+        actions.walk.timeScale = Math.max(0.75, Math.min(1.45, speedRatio));
+      }
+
+      if (startKey && actions[startKey]) {
+        const act = actions[startKey];
+        act.play();
+        if (act.getClip().duration > 0) {
+          act.time = Math.random() * act.getClip().duration;
+        }
+      }
+
+      // Hide fallback procedural NPC meshes while keeping the grounded contact shadow decal
+      for (let i = 0; i < npc.group.children.length; i++) {
+        const ch = npc.group.children[i];
+        if (ch !== npc.shadow) ch.visible = false;
+      }
+
+      npc.group.add(clone);
+      npc.glbRoot = clone;
+      npc.mixer = mixer;
+      npc.actions = actions;
+      npc.activeActionKey = startKey;
+    });
+  }
+
   _spawnAll() {
     const configs = [
       // Near sidewalk walkers (clear of Radweg z=2.58, signs z=3.2, clutter z=5.5)
-      { role: 'walk', x: -21, z: 3.95, dir: 1,  speed: 1.35, hasBackpack: true },
-      { role: 'walk', x: -2,  z: 4.45, dir: -1, speed: 1.22, hasBag: true },
-      { role: 'walk', x: 16,  z: 3.95, dir: -1, speed: 1.42, hasLaptopBag: true },
+      { role: 'walk',      gender: 'female', x: -21, z: 3.95,  dir: 1,  speed: 1.35, hasBackpack: true },
+      { role: 'walk',      gender: 'male',   x: -2,  z: 4.45,  dir: -1, speed: 1.22, hasBag: true },
+      { role: 'walk',      gender: 'male',   x: 16,  z: 3.95,  dir: -1, speed: 1.42, hasLaptopBag: true },
       // Far sidewalk walkers (outside Sparkasse, Café, EDEKA)
-      { role: 'walk', x: -16, z: -8.1, dir: 1,  speed: 1.28, hasBag: true },
-      { role: 'walk', x: 8,   z: -8.75, dir: -1, speed: 1.38, hasBackpack: true },
-      { role: 'walk', x: 24,  z: -8.1, dir: -1, speed: 1.2 },
+      { role: 'walk',      gender: 'female', x: -16, z: -8.1,  dir: 1,  speed: 1.28, hasBag: true },
+      { role: 'walk',      gender: 'male',   x: 8,   z: -8.75, dir: -1, speed: 1.38, hasBackpack: true },
+      { role: 'walk',      gender: 'male',   x: 24,  z: -8.1,  dir: -1, speed: 1.20 },
       // Crosswalk NPCs (obey German Ampel strictly!)
-      { role: 'crosswalk', x: 1.6, z: 3.45, targetSide: -1, speed: 1.32, hasBackpack: true },
-      { role: 'crosswalk', x: 2.4, z: -7.1, targetSide: 1,  speed: 1.26, hasBag: true },
+      { role: 'crosswalk', gender: 'female', x: 1.6, z: 3.45,  targetSide: -1, speed: 1.32, hasBackpack: true },
+      { role: 'crosswalk', gender: 'male',   x: 2.4, z: -7.1,  targetSide: 1,  speed: 1.26, hasBag: true },
       // Bus Stop (Haltestelle 42) commuters
-      { role: 'busWait', x: 10.2, z: 4.55, yaw: Math.PI, hasPhone: true },
-      { role: 'busWait', x: 12.1, z: 4.45, yaw: Math.PI - 0.22, hasBackpack: true, boardsBus: true }
+      { role: 'busWait',   gender: 'female', x: 10.2, z: 4.55, yaw: Math.PI, hasPhone: true },
+      { role: 'busWait',   gender: 'male',   x: 12.1, z: 4.45, yaw: Math.PI - 0.22, hasBackpack: true, boardsBus: true }
     ];
 
     configs.forEach((cfg, idx) => {
@@ -74,7 +274,7 @@ export class StreetPedestrians {
       }
       this._root.add(rig.group);
 
-      this._npcs.push({
+      const npc = {
         ...rig,
         ...cfg,
         name: NPC_NAMES[idx % NPC_NAMES.length],
@@ -83,16 +283,33 @@ export class StreetPedestrians {
         idleTimer: Math.random() * 5,
         greeted: false,
         boarded: false,
-        crossing: false
-      });
+        crossing: false,
+        glbRoot: null,
+        mixer: null,
+        actions: null,
+        activeActionKey: null
+      };
+      this._npcs.push(npc);
+      this._attachRealisticHuman(npc, idx);
     });
+  }
+
+  _switchAction(npc, targetKey) {
+    if (!npc.actions || !targetKey || npc.activeActionKey === targetKey) return;
+    const next = npc.actions[targetKey];
+    if (!next) return;
+    const prev = npc.activeActionKey ? npc.actions[npc.activeActionKey] : null;
+    if (prev && prev !== next) prev.fadeOut(0.22);
+    next.reset().fadeIn(0.22).play();
+    npc.activeActionKey = targetKey;
   }
 
   getNearbyNpc(playerPos, maxDist = 2.45) {
     if (!playerPos) return null;
     let closest = null;
     let bestD = maxDist;
-    for (const npc of this._npcs) {
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
       if (npc.boarded) continue;
       const d = Math.hypot(playerPos.x - npc.x, playerPos.z - npc.z);
       if (d < bestD) {
@@ -133,7 +350,8 @@ export class StreetPedestrians {
   }
 
   update(dt, { pedGreen = true, rain = 0, busState = 'hidden', playerPos = null } = {}) {
-    for (const npc of this._npcs) {
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
       if (npc.boarded) continue;
 
       let moving = false;
@@ -177,9 +395,10 @@ export class StreetPedestrians {
             moving = true;
           }
         } else {
-          // Subtle head look left/right while waiting for green Ampelmännchen
           npc.idleTimer += dt;
-          npc.head.rotation.y = Math.sin(npc.idleTimer * 1.1) * 0.35;
+          if (!npc.glbRoot && npc.head) {
+            npc.head.rotation.y = Math.sin(npc.idleTimer * 1.1) * 0.35;
+          }
         }
         const onSidewalk = npc.z > 2.02 || npc.z < -6.22;
         const targetY = onSidewalk ? 0.14 : 0.0;
@@ -187,7 +406,7 @@ export class StreetPedestrians {
       } else if (npc.role === 'busWait') {
         npc.idleTimer += dt;
         if (npc.boardsBus && busState === 'boarding') {
-          // Walk toward Bus 42 front door (x ≈ 14.5, z ≈ 1.4) and board!
+          // Walk toward Bus 42 front door (x ≈ 14.6, z ≈ 1.65) and board!
           const tx = 14.6;
           const tz = 1.65;
           const dx = tx - npc.x;
@@ -196,28 +415,34 @@ export class StreetPedestrians {
           if (dist < 0.45) {
             npc.boarded = true;
             npc.group.visible = false;
+            if (npc.mixer) npc.mixer.stopAllAction();
             continue;
           }
           npc.x += (dx / dist) * 1.4 * dt;
           npc.z += (dz / dist) * 1.4 * dt;
           npc.group.rotation.y = Math.atan2(dx, dz);
           moving = true;
-        } else {
+        } else if (!npc.glbRoot && npc.head) {
           npc.head.rotation.y = Math.sin(npc.idleTimer * 0.8) * 0.22;
         }
       }
 
-      // Walking limb animation + head bob (shadow stays flat on pavement)
-      if (moving) {
+      if (npc.mixer) {
+        // Real motion-captured GLB animation cross-fade (natural hip bob already inside clip)
+        const targetKey = moving ? 'walk' : (npc.hasPhone && npc.actions?.phone ? 'phone' : 'idle');
+        this._switchAction(npc, targetKey);
+        npc.mixer.update(dt);
+        npc.group.position.set(npc.x, npc.y, npc.z);
+        if (npc.shadow) npc.shadow.position.y = 0.012;
+      } else if (moving) {
+        // Fallback limb swing while GLB loads
         npc.phase += dt * 7.8;
         const sw = Math.sin(npc.phase) * 0.52;
         const bob = Math.abs(Math.sin(npc.phase)) * 0.03;
         npc.legL.rotation.x = sw;
         npc.legR.rotation.x = -sw;
         npc.armL.rotation.x = -sw * 0.62;
-        if (!npc.hasPhone) {
-          npc.armR.rotation.x = sw * 0.62;
-        }
+        if (!npc.hasPhone) npc.armR.rotation.x = sw * 0.62;
         npc.group.position.set(npc.x, npc.y + bob, npc.z);
         if (npc.shadow) npc.shadow.position.y = 0.012 - bob;
       } else {
@@ -229,12 +454,20 @@ export class StreetPedestrians {
         if (npc.shadow) npc.shadow.position.y = 0.012;
       }
 
-      // Umbrella animation disabled so pedestrians remain grounded in rain
       if (npc.umbrella) npc.umbrella.visible = false;
     }
   }
 
   dispose() {
+    this._root.userData._disposed = true;
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
+      if (npc.mixer) {
+        npc.mixer.stopAllAction();
+        if (npc.glbRoot) npc.mixer.uncacheRoot(npc.glbRoot);
+        npc.mixer = null;
+      }
+    }
     this._root.traverse((o) => {
       safeDisposeGeo(o.geometry);
       if (o.material) {

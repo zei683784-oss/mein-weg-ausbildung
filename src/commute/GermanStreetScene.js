@@ -14,6 +14,7 @@ import {
   safeDisposeGeo,
   safeDisposeMat,
   safeDisposeTex,
+  getSharedPMREMEnv,
   disposeRendererPMREM
 } from '../core/GraphicsCache.js';
 import {
@@ -773,6 +774,11 @@ export class GermanStreetScene {
     this._renderer.toneMappingExposure = dp === 'night' ? 0.96 : 1.00;
     wrap.appendChild(this._renderer.domElement);
 
+    const streetEnv = getSharedPMREMEnv(this._renderer, 'street');
+    if (streetEnv && streetEnv.texture) {
+      this._scene.environment = streetEnv.texture;
+    }
+
     const camBefore = new Set(this._camera.children);
     const sceneBefore = new Set(this._scene.children);
     this._hands = new FPSHandsModule(this._camera, this._scene);
@@ -793,11 +799,11 @@ export class GermanStreetScene {
     const isSunset = dp === 'sunset';
     const isMorning = dp === 'morning';
     const hemi = new THREE.HemisphereLight(
-      isNight ? '#3d4f73' : isSunset ? '#ffd0ad' : isMorning ? '#fff6e8' : '#f4f8ff',
-      isNight ? '#262b38' : isSunset ? '#8f7768' : '#c8b8a4',
-      isNight ? 0.65 : isSunset ? 0.95 : 1.08
+      isNight ? '#4a5f8a' : isSunset ? '#ffd0ad' : isMorning ? '#fff6e8' : '#f4f8ff',
+      isNight ? '#31394a' : isSunset ? '#8f7768' : '#c8b8a4',
+      isNight ? 0.78 : isSunset ? 0.98 : 1.12
     );
-    const streetAmb = new THREE.AmbientLight('#ffffff', isNight ? 0.28 : 0.4);
+    const streetAmb = new THREE.AmbientLight('#ffffff', isNight ? 0.34 : 0.42);
     this._scene.add(hemi, streetAmb);
 
     const sun = new THREE.DirectionalLight(

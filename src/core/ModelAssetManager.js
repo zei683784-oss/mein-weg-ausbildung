@@ -15,7 +15,8 @@ import { markShared } from './GraphicsCache.js';
  * ============================================================================ */
 
 const gltfLoader = new GLTFLoader();
-const prototypePromises = new Map();
+const assetPromises = new Map();
+const assetCache = new Map();
 const prototypeCache = new Map();
 const failedModels = new Set();
 
@@ -77,18 +78,18 @@ function logLoadErrorOnce(filename, reason) {
 }
 
 /**
- * Fetches, validates, parses, and caches a `.glb` prototype once per session.
- * Resolves to the cached `THREE.Group` prototype, or `null` on failure.
+ * Fetches, validates, parses, and caches a `.glb` asset `{ scene, animations, extras }`
+ * once per session. Resolves to `null` on failure.
  */
-export function loadModelPrototype(filename) {
+export function loadModelAsset(filename) {
   const clean = normalizeFilename(filename);
   if (!clean || failedModels.has(clean)) return Promise.resolve(null);
 
-  if (prototypeCache.has(clean)) {
-    return Promise.resolve(prototypeCache.get(clean));
+  if (assetCache.has(clean)) {
+    return Promise.resolve(assetCache.get(clean));
   }
-  if (prototypePromises.has(clean)) {
-    return prototypePromises.get(clean);
+  if (assetPromises.has(clean)) {
+    return assetPromises.get(clean);
   }
 
   const url = `${getModelsBaseUrl()}${clean}`;
@@ -113,18 +114,33 @@ export function loadModelPrototype(filename) {
         return null;
       }
       markPrototypeShared(root);
+      const entry = {
+        scene: root,
+        animations: Array.isArray(gltf.animations) ? gltf.animations : [],
+        extras: gltf.parser?.json?.extras || null
+      };
+      assetCache.set(clean, entry);
       prototypeCache.set(clean, root);
-      return root;
+      return entry;
     } catch (err) {
       logLoadErrorOnce(clean, err?.message || String(err));
       return null;
     } finally {
-      prototypePromises.delete(clean);
+      assetPromises.delete(clean);
     }
   })();
 
-  prototypePromises.set(clean, promise);
+  assetPromises.set(clean, promise);
   return promise;
+}
+
+/**
+ * Fetches, validates, parses, and caches a `.glb` prototype once per session.
+ * Resolves to the cached `THREE.Group` prototype, or `null` on failure.
+ */
+export async function loadModelPrototype(filename) {
+  const asset = await loadModelAsset(filename);
+  return asset ? asset.scene : null;
 }
 
 /**
