@@ -38,6 +38,8 @@ import { DeliveryGigSystem } from '../systems/DeliveryGigSystem.js';
 import { npcLifeLoopSystem } from '../systems/NPCLifeLoopSystem.js';
 import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
 import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
+import { worldMemorySystem } from '../systems/WorldMemorySystem.js';
+import { opportunityWindowSystem } from '../systems/OpportunityWindowSystem.js';
 
 const HOME_BUS_STOP_X = 10.6;
 const DEST_BUS_STOP_X = 152.0;
@@ -134,6 +136,8 @@ export class GermanStreetScene {
     this._lastLook = { x: 0, y: 0 };
     this._keys = {};
     this._currentInteract = null;
+    this._lastHintSpotId = null;
+    this._shownOppHints = new Set();
 
     this._audioCtx = null;
     this._engineOsc = null;
@@ -1884,11 +1888,31 @@ export class GermanStreetScene {
         );
 
     const isBakeryOpenSun = germanEconomySystem.isBakeryOpen();
+    const nbRep = this._getNeighborhoodRep();
+    const bakeryPreviewCost = this._getStreetSpotPrice('bakery', 4);
+    const bakeryPriceStr = Number(bakeryPreviewCost || 0).toFixed(2).replace('.00', '');
+    const bakeryTag = npcLifeLoopSystem.hasPerk('bakeryStammgast')
+      ? ' · Stammgast'
+      : nbRep >= 65
+        ? ' · جار عزيز'
+        : nbRep < 35
+          ? ' · معاملة فاترة'
+          : '';
     const bakeryLabel = isSunday
       ? isBakeryOpenSun
-        ? this._tr('🥨 Bäckerei: فطور وبريتزل الأحد (-4 €)', '🥨 Bäckerei: Sonntagsfrühstück (-4 €)', '🥨 Bakery: Sunday Morning Pretzel (-4 €)')
+        ? this._tr(`🥨 Bäckerei: فطور وبريتزل الأحد (-${bakeryPriceStr} €${bakeryTag})`, `🥨 Bäckerei: Sonntagsfrühstück (-${bakeryPriceStr} €)`, `🥨 Bakery: Sunday Morning Pretzel (-${bakeryPriceStr} €)`)
         : this._tr('🚫 Bäckerei مغلق (يفتح الأحد صباحاً فقط 07:00–12:00)', '🚫 Bäckerei geschlossen (Sonntags 07:00–12:00)', '🚫 Bakery closed (Sunday 07:00-12:00 only)')
-      : this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)');
+      : this._tr(`🥨 قهوة + بريتزل (-${bakeryPriceStr} €${bakeryTag})`, `🥨 Kaffee + Brezel (-${bakeryPriceStr} €)`, `🥨 Coffee + Pretzel (-${bakeryPriceStr} €)`);
+
+    const doenerPreviewCost = this._getStreetSpotPrice('doener', isSunday ? 7 : 6);
+    const doenerPriceStr = Number(doenerPreviewCost || 0).toFixed(2).replace('.00', '');
+    const doenerTag = npcLifeLoopSystem.hasPerk('doenerVip')
+      ? ' · VIP'
+      : nbRep >= 65
+        ? ' · جار عزيز'
+        : nbRep < 35
+          ? ' · بارد'
+          : '';
 
     const sparkasseLabel = this._tr(
       '🏦 صراف Sparkasse (SEPA للفواتير وكشف SCHUFA)',
@@ -1933,7 +1957,7 @@ export class GermanStreetScene {
       {
         id: 'doener',
         x: 19.2, z: 5.3, r: 2.6,
-        label: this._tr('🥙 دونر كباب Döner (-6 €)', '🥙 Döner Kebab (-6 €)', '🥙 Döner Kebab (-6 €)')
+        label: this._tr(`🥙 دونر كباب Döner (-${doenerPriceStr} €${doenerTag})`, `🥙 Döner Kebab (-${doenerPriceStr} €)`, `🥙 Döner Kebab (-${doenerPriceStr} €)`)
       },
       {
         id: 'sparkasse',
@@ -1989,6 +2013,14 @@ export class GermanStreetScene {
           npc,
           label: this._tr(`👋 تحية ${npc.name} (Hallo!)`, `👋 ${npc.name} grüßen`, `👋 Greet ${npc.name}`)
         };
+      }
+    }
+
+    const nextSpotId = found?.id || null;
+    if (nextSpotId !== this._lastHintSpotId) {
+      this._lastHintSpotId = nextSpotId;
+      if (nextSpotId) {
+        this._maybeShowOpportunityHintForSpot(nextSpotId, false);
       }
     }
 
@@ -2057,6 +2089,80 @@ export class GermanStreetScene {
       this.destroy();
       this.onArrive(dest);
     }, 650);
+  }
+
+  _getNeighborhoodRep() {
+    try {
+      return Number(worldMemorySystem.getCircleScore?.('neighborhood') ?? 56);
+    } catch {
+      return 56;
+    }
+  }
+
+  _getStreetSpotPrice(spotId, basePrice) {
+    const base = Number(basePrice) || 0;
+    const nbRep = this._getNeighborhoodRep();
+    if (spotId === 'bakery') {
+      if (npcLifeLoopSystem.hasPerk?.('bakeryStammgast')) {
+        return Math.round(npcLifeLoopSystem.getBakeryPrice(base) * 100) / 100;
+      }
+      if (nbRep >= 65) return Math.max(2, Math.round((base - 0.5) * 100) / 100);
+      if (nbRep < 35) return Math.round((base + 0.5) * 100) / 100;
+      return base;
+    }
+    if (spotId === 'doener') {
+      if (npcLifeLoopSystem.hasPerk?.('doenerVip')) {
+        return Math.round(npcLifeLoopSystem.getDoenerPrice(base) * 100) / 100;
+      }
+      if (nbRep >= 65) return Math.max(4, Math.round((base - 0.5) * 100) / 100);
+      if (nbRep < 35) return Math.round((base + 0.5) * 100) / 100;
+      return base;
+    }
+    return base;
+  }
+
+  _maybeShowOpportunityHintForSpot(spotId, force = false) {
+    if (!spotId) return null;
+    try {
+      const curDay = Math.max(1, Number(gameState.state.time?.day) || 1);
+      const list = opportunityWindowSystem.getActiveOpportunities?.() || [];
+      if (!list.length) return null;
+
+      for (let i = 0; i < list.length; i++) {
+        const opp = list[i];
+        if (!opp) continue;
+        const expiresDay = Number(opp.expiresDay) || curDay;
+        if (expiresDay > curDay) continue; // Only same-day expiring opportunities
+
+        let matches = false;
+        const arch = opp.archetype;
+        if (arch === 'social_invite' && spotId === 'cafe') matches = true;
+        else if (arch === 'azubi_meetup' && (spotId === 'cafe' || spotId === 'waitBusHint')) matches = true;
+        else if (arch === 'flohmarkt_bargain' && (spotId === 'edeka' || spotId === 'spaeti')) matches = true;
+        else if (arch === 'it_rescue' && (spotId === 'sparkasse' || spotId === 'waitBusHint' || spotId === 'homeDoor')) matches = true;
+        else if (arch === 'vitamin_b_favor') {
+          if (opp.actorId === 'frau_mueller' && spotId === 'bakery') matches = true;
+          else if (opp.actorId === 'usta_mehmet' && spotId === 'doener') matches = true;
+          else if (opp.actorId === 'herr_becker' && (spotId === 'homeDoor' || spotId === 'mailbox')) matches = true;
+        } else if (arch === 'seasonal_special' && (spotId === 'bakery' || spotId === 'doener' || spotId === 'cafe')) {
+          matches = true;
+        }
+
+        if (!matches) continue;
+        const key = `${opp.id}_${spotId}`;
+        if (!force && this._shownOppHints?.has(key)) return opp;
+        this._shownOppHints?.add(key);
+        this._toast(this._tr(
+          `⏳ فرصة تنتهي اليوم مرتبطة بهذا المكان: ${opp.icon || '✨'} ${opp.titleAr} (من الهاتف ← البوصلة)`,
+          `⏳ Heute endet hier eine Chance: ${opp.icon || '✨'} ${opp.titleDe || opp.titleAr}`,
+          `⏳ Opportunity expiring today near here: ${opp.icon || '✨'} ${opp.titleDe || opp.titleAr}`
+        ));
+        return opp;
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
 
   _triggerInteract(target) {
@@ -2141,7 +2247,15 @@ export class GermanStreetScene {
       this._homeDoorOpening = true;
       this._homeDoorTarget = 1.25;
       this._sfx('door');
-      this._toast(this._tr('🚪 جاري فتح باب العمارة (Nr. 14)...', '🚪 Haustür Nr. 14 wird geöffnet...', '🚪 Opening Building Nr. 14 door...'));
+      const nbRepHome = this._getNeighborhoodRep();
+      const hasBeckerAlly = npcLifeLoopSystem.hasPerk?.('beckerAlly');
+      if (hasBeckerAlly || nbRepHome >= 65) {
+        this._toast(this._tr('🚪 أهلاً بعودتك! Herr Becker يحيّيك بابتسامة دافئة عند مدخل Nr. 14', '🚪 Willkommen zurück! Herr Becker grüßt freundlich an Nr. 14', '🚪 Welcome back! Herr Becker greets you warmly at Nr. 14'));
+      } else if (nbRepHome < 35) {
+        this._toast(this._tr('🚪 تدخل Nr. 14 بصمت… نظرات الجيران لا تزال باردة نحوك', '🚪 Stille im Hausflur Nr. 14 — spürbar kühle Stimmung', '🚪 Entering Nr. 14 quietly — neighbors seem distant'));
+      } else {
+        this._toast(this._tr('🚪 جاري فتح باب العمارة (Nr. 14)...', '🚪 Haustür Nr. 14 wird geöffnet...', '🚪 Opening Building Nr. 14 door...'));
+      }
       setTimeout(() => {
         if (!this._active) return;
         this.destroy();
@@ -2183,6 +2297,7 @@ export class GermanStreetScene {
       mailboxSystem.openLetterViewerModal();
       return;
     } else if (id === 'bakery') {
+      this._maybeShowOpportunityHintForSpot('bakery', false);
       if (npcLifeLoopSystem.isBakeryEarlyClosed()) {
         this._sfx('warn');
         this._toast(this._tr('🚪 Bäckerei مغلق باكراً اليوم — لافتة على الباب: "Ofen defekt". تفقد رسائل Frau Müller.', '🚪 Bäckerei heute früher zu — Ofen defekt.', '🚪 Bakery closed early today — oven issue.'));
@@ -2198,23 +2313,37 @@ export class GermanStreetScene {
         this._toast(this._tr('☕ اشتريت فطورك الصباحي بالفعل!', '☕ Du hast schon gefrühstückt!', '☕ Already grabbed breakfast!'));
         return;
       }
-      const bakeryCost = npcLifeLoopSystem.getBakeryPrice(4);
-      if (gameState.state.player.money < bakeryCost) {
+      const nbRepBak = this._getNeighborhoodRep();
+      const isStammgast = npcLifeLoopSystem.hasPerk?.('bakeryStammgast');
+      const bakeryCost = this._getStreetSpotPrice('bakery', 4);
+      const bakeryCostStr = Number(bakeryCost || 0).toFixed(2).replace('.00', '');
+      if (Number(gameState.state.player?.money || 0) < bakeryCost) {
         this._sfx('warn');
-        this._toast(this._tr(`💸 رصيدك لا يكفي (تحتاج ${bakeryCost} €)`, `💸 Nicht genug Geld (${bakeryCost} €)`, `💸 Not enough money (${bakeryCost} €)`));
+        this._toast(this._tr(`💸 رصيدك لا يكفي (تحتاج ${bakeryCostStr} €)`, `💸 Nicht genug Geld (${bakeryCostStr} €)`, `💸 Not enough money (${bakeryCostStr} €)`));
         return;
       }
       this._boughtCoffee = true;
-      gameState.state.player.money -= bakeryCost;
+      gameState.state.player.money = Math.round((Number(gameState.state.player.money || 0) - bakeryCost) * 100) / 100;
       if (n) {
-        n.hunger = Math.min(100, (n.hunger || 50) + 22);
+        n.hunger = Math.min(100, (n.hunger || 50) + (isStammgast || nbRepBak >= 65 ? 25 : 22));
         n.energy = Math.min(100, (n.energy || 50) + 15);
-        n.mood = Math.min(100, (n.mood || 60) + 10);
+        n.mood = Math.min(100, (n.mood || 60) + (isStammgast || nbRepBak >= 65 ? 14 : nbRepBak < 35 ? 6 : 10));
+      }
+      if (isStammgast || nbRepBak >= 65) {
+        innerLifeSystem.relieveCognitiveDebt(3, 'bakery_warmth');
       }
       this._sfx('buy');
       eventBus.emit('world:bakeryBought');
       this._updateHudStats();
-      this._toast(this._tr(`🥨☕ صحة! (+طاقة +شبع · -${bakeryCost} €)`, `🥨☕ Guten Appetit! (+Energie -${bakeryCost} €)`, `🥨☕ Enjoy! (+Energy -${bakeryCost} €)`));
+      if (isStammgast) {
+        this._toast(this._tr(`🥨 أهلاً يا Stammgast! Frau Müller تبتسم لك وتقدّم خصمك الدائم (-${bakeryCostStr} € · راحة ذهنية)`, `🥨 Stammgast-Rabatt bei Frau Müller! (-${bakeryCostStr} €)`, `🥨 Warm Stammgast welcome from Frau Müller! (-${bakeryCostStr} €)`));
+      } else if (nbRepBak >= 65) {
+        this._toast(this._tr(`🥨 صباح الخير يا جار! Frau Müller تخصم لك بودّ (-${bakeryCostStr} € · +راحة)`, `🥨 Nachbarschafts-Rabatt bei Frau Müller! (-${bakeryCostStr} €)`, `🥨 Friendly neighbor discount! (-${bakeryCostStr} €)`));
+      } else if (nbRepBak < 35) {
+        this._toast(this._tr(`🥨 Frau Müller تسلّمك الطلب ببرود وبلا ابتسامة… (-${bakeryCostStr} €)`, `🥨 Kühle Stimmung bei der Bäckerei… (-${bakeryCostStr} €)`, `🥨 Chilly service at the bakery… (-${bakeryCostStr} €)`));
+      } else {
+        this._toast(this._tr(`🥨☕ صحة! (+طاقة +شبع · -${bakeryCostStr} €)`, `🥨☕ Guten Appetit! (+Energie -${bakeryCostStr} €)`, `🥨☕ Enjoy! (+Energy -${bakeryCostStr} €)`));
+      }
     } else if (id === 'spaeti') {
       const isSun = germanEconomySystem.isSunday();
       const price = isSun ? 2.4 : 2.0;
@@ -2259,29 +2388,44 @@ export class GermanStreetScene {
       this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
     } else if (id === 'doener') {
       const isSun = germanEconomySystem.isSunday();
-      const doenerPrice = npcLifeLoopSystem.getDoenerPrice(isSun ? 7 : 6);
+      const nbRepDon = this._getNeighborhoodRep();
+      const isVip = npcLifeLoopSystem.hasPerk?.('doenerVip');
+      const doenerPrice = this._getStreetSpotPrice('doener', isSun ? 7 : 6);
+      const doenerPriceStr = Number(doenerPrice || 0).toFixed(2).replace('.00', '');
       if (this._boughtDoener) {
         this._toast(this._tr('🥙 أكلت دونر اليوم — صحتين!', '🥙 Du hast heute schon Döner gegessen!', '🥙 Already had Döner today!'));
         return;
       }
-      if (gameState.state.player.money < doenerPrice) {
+      if (Number(gameState.state.player?.money || 0) < doenerPrice) {
         this._sfx('warn');
-        this._toast(this._tr(`💸 رصيدك لا يكفي (تحتاج ${doenerPrice} €)`, `💸 Nicht genug Geld (${doenerPrice} €)`, `💸 Not enough money (${doenerPrice} €)`));
+        this._toast(this._tr(`💸 رصيدك لا يكفي (تحتاج ${doenerPriceStr} €)`, `💸 Nicht genug Geld (${doenerPriceStr} €)`, `💸 Not enough money (${doenerPriceStr} €)`));
         return;
       }
       this._boughtDoener = true;
-      gameState.state.player.money -= doenerPrice;
+      gameState.state.player.money = Math.round((Number(gameState.state.player.money || 0) - doenerPrice) * 100) / 100;
       if (n) {
-        n.hunger = Math.min(100, (n.hunger || 40) + 40);
-        n.mood = Math.min(100, (n.mood || 60) + 14);
-        n.stress = Math.max(0, (n.stress || 20) - 8);
+        n.hunger = Math.min(100, (n.hunger || 40) + (isVip || nbRepDon >= 65 ? 44 : 40));
+        n.mood = Math.min(100, (n.mood || 60) + (isVip || nbRepDon >= 65 ? 18 : nbRepDon < 35 ? 9 : 14));
+        n.stress = Math.max(0, (n.stress || 20) - (isVip || nbRepDon >= 65 ? 12 : 8));
+      }
+      if (isVip || nbRepDon >= 65) {
+        innerLifeSystem.relieveCognitiveDebt(3, 'doener_warmth');
       }
       this._sfx('buy');
       eventBus.emit('world:doenerBought');
       this._updateHudStats();
-      this._toast(this._tr(`🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -${doenerPrice} €)`, `🥙 Lecker Döner! (+Satt +Laune · -${doenerPrice} €)`, `🥙 Best Döner in town! (+Hunger +Mood)`));
+      if (isVip) {
+        this._toast(this._tr(`🥙 "أهلاً يا وحش الـ IT!" Usta Mehmet يضاعف الصوص مع خصمك الدائم VIP (-${doenerPriceStr} €)`, `🥙 VIP-Döner bei Usta Mehmet! (-${doenerPriceStr} €)`, `🥙 VIP welcome from Usta Mehmet! (-${doenerPriceStr} €)`));
+      } else if (nbRepDon >= 65) {
+        this._toast(this._tr(`🥙 "أهلاً يا جارنا الغالي!" خصم محبة من Usta Mehmet (-${doenerPriceStr} € · +راحة)`, `🥙 Nachbarschafts-Preis bei Usta Mehmet! (-${doenerPriceStr} €)`, `🥙 Warm neighbor discount at Döner! (-${doenerPriceStr} €)`));
+      } else if (nbRepDon < 35) {
+        this._toast(this._tr(`🥙 Usta Mehmet يناولك الطلب باقتضاب وبرود… (-${doenerPriceStr} €)`, `🥙 Kühle Bedienung bei Usta Mehmet… (-${doenerPriceStr} €)`, `🥙 Cold tone at the Döner counter… (-${doenerPriceStr} €)`));
+      } else {
+        this._toast(this._tr(`🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -${doenerPriceStr} €)`, `🥙 Lecker Döner! (+Satt +Laune · -${doenerPriceStr} €)`, `🥙 Best Döner in town! (+Hunger +Mood)`));
+      }
       npcLifeLoopSystem.maybeShowStreetClue();
     } else if (id === 'cafe') {
+      this._maybeShowOpportunityHintForSpot('cafe', false);
       if (this._boughtCafe) {
         this._toast(this._tr('☕ شربت قهوتك بالمقهى اليوم بالفعل', '☕ Du warst heute schon im Café', '☕ Already visited the café today'));
         return;
@@ -2920,6 +3064,8 @@ export class GermanStreetScene {
     this._textures = [];
     this._lampGlowMats = [];
     this._transitCars = [];
+    this._shownOppHints?.clear?.();
+    this._lastHintSpotId = null;
     if (this._renderer) {
       disposeRendererPMREM(this._renderer);
       this._renderer.dispose();

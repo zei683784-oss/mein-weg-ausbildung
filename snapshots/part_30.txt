@@ -1,1727 +1,1593 @@
 ==========================================
-=== FILE: src/systems/SeasonAndCalendarSystem.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { worldMemorySystem } from './WorldMemorySystem.js';
-
-/* ============================================================================
- * SeasonAndCalendarSystem.js
- * Phase 2B: Multi-Year Calendar, 4 Seasons, German Seasonal Festivals,
- * Daylight/Atmosphere Visual Profile, and Seasonal Economy Modifiers.
- *  - Pacing: 10 in-game days per season = 40 days per year (Year 1, 2, 3+).
- *  - Preserves existing TimeSystem weekday and 7-day billing cycle.
- *  - Strictly event-driven; zero per-frame allocations.
- * ============================================================================ */
-
-export const DAYS_PER_SEASON = 10;
-export const SEASON_ORDER = ['spring', 'summer', 'autumn', 'winter'];
-export const DAYS_PER_YEAR = DAYS_PER_SEASON * SEASON_ORDER.length; // 40
-
-export const SEASON_META = {
-  spring: {
-    id: 'spring',
-    icon: '🌸',
-    nameAr: 'الربيع',
-    nameDe: 'Frühling',
-    moodAr: 'نسيم خفيف وأزهار تتفتح في شارع Lindenstraße.',
-    festival: {
-      dayInSeason: 4,
-      id: 'fruehlingsmarkt',
-      icon: '🌷',
-      titleAr: 'Frühlingsmarkt — مهرجان الربيع',
-      titleDe: 'Frühlingsmarkt',
-      descAr: 'أجواء ربيعية مبهجة وأكشاك ورود وخبز طازج في الحي!'
-    },
-    economy: {
-      stromMultiplier: 1.0,
-      deliveryTipMultiplier: 1.04,
-      comfortDebtReliefBonus: 1,
-      noteAr: 'فواتير طبيعية وأجواء مشجعة للعمل.'
-    },
-    daylight: {
-      sunrise: 6.2,
-      morningEnd: 10.5,
-      sunsetStart: 18.2,
-      nightStart: 20.0
-    },
-    atmosphere: {
-      morning: { sky: '#dceffa', fog: 0.009, hemiSky: '#fff8ec', hemiGround: '#b8c7b2', hemiInt: 1.15, ambInt: 0.42, sun: '#ffe9c7', sunInt: 1.24 },
-      noon: { sky: '#c9e4fb', fog: 0.007, hemiSky: '#f4f9ff', hemiGround: '#c4ccb8', hemiInt: 1.18, ambInt: 0.44, sun: '#fffcf2', sunInt: 1.28 },
-      sunset: { sky: '#f2a77d', fog: 0.0105, hemiSky: '#ffd8be', hemiGround: '#8d7a6e', hemiInt: 1.0, ambInt: 0.4, sun: '#ffb47a', sunInt: 1.04 },
-      night: { sky: '#0f1d38', fog: 0.013, hemiSky: '#4c628f', hemiGround: '#303948', hemiInt: 0.78, ambInt: 0.34, sun: '#9cb7e6', sunInt: 0.46 }
-    },
-    particles: {
-      mode: 'blossom',
-      color: '#ffd6e7',
-      size: 0.22,
-      opacity: 0.78,
-      fallSpeed: 0.55,
-      driftAmp: 0.85,
-      count: 110
-    }
-  },
-  summer: {
-    id: 'summer',
-    icon: '☀️',
-    nameAr: 'الصيف',
-    nameDe: 'Sommer',
-    moodAr: 'أمسيات طويلة ومشرقة وحياة نشيطة في المقاهي والشارع.',
-    festival: {
-      dayInSeason: 5,
-      id: 'sommerfest',
-      icon: '🎶',
-      titleAr: 'Sommerfest — مهرجان الصيف والليالي الطويلة',
-      titleDe: 'Sommerfest & Lange Abende',
-      descAr: 'موسيقى خفيفة وأجواء دافئة حتى وقت متأخر في برلين!'
-    },
-    economy: {
-      stromMultiplier: 0.98,
-      deliveryTipMultiplier: 1.12,
-      comfortDebtReliefBonus: 0,
-      noteAr: 'بقشيش التوصيل أعلى قليلاً في الأمسيات الصيفية.'
-    },
-    daylight: {
-      sunrise: 5.2,
-      morningEnd: 10.0,
-      sunsetStart: 19.6,
-      nightStart: 21.4
-    },
-    atmosphere: {
-      morning: { sky: '#d7eeff', fog: 0.007, hemiSky: '#fff6de', hemiGround: '#c9bc9f', hemiInt: 1.2, ambInt: 0.44, sun: '#ffe8a8', sunInt: 1.32 },
-      noon: { sky: '#b8dcfa', fog: 0.0058, hemiSky: '#f5faff', hemiGround: '#d4c8b0', hemiInt: 1.24, ambInt: 0.46, sun: '#fffbe6', sunInt: 1.36 },
-      sunset: { sky: '#f79c52', fog: 0.009, hemiSky: '#ffd09c', hemiGround: '#96765f', hemiInt: 1.04, ambInt: 0.4, sun: '#ffaa5e', sunInt: 1.12 },
-      night: { sky: '#101f3d', fog: 0.0115, hemiSky: '#4e6694', hemiGround: '#323a4a', hemiInt: 0.82, ambInt: 0.36, sun: '#a5bfe8', sunInt: 0.5 }
-    },
-    particles: {
-      mode: 'none',
-      color: '#ffffff',
-      size: 0.1,
-      opacity: 0,
-      fallSpeed: 0,
-      driftAmp: 0,
-      count: 0
-    }
-  },
-  autumn: {
-    id: 'autumn',
-    icon: '🍂',
-    nameAr: 'الخريف',
-    nameDe: 'Herbst',
-    moodAr: 'أوراق ذهبية تتساقط وضوء كهرماني هادئ بعد الظهر.',
-    festival: {
-      dayInSeason: 6,
-      id: 'erntedank',
-      icon: '🥧',
-      titleAr: 'Erntedank — عيد الحصاد وأجواء الخريف',
-      titleDe: 'Erntedank & Herbstregen',
-      descAr: 'رائحة القهوة والمخبوزات الدافئة تملأ الشارع مع نسمات الخريف.'
-    },
-    economy: {
-      stromMultiplier: 1.04,
-      deliveryTipMultiplier: 1.02,
-      comfortDebtReliefBonus: 3,
-      noteAr: 'الطعام الدافئ يخفف الإرهاق الذهني بشكل أفضل (+3 راحة).'
-    },
-    daylight: {
-      sunrise: 6.9,
-      morningEnd: 11.0,
-      sunsetStart: 16.4,
-      nightStart: 18.2
-    },
-    atmosphere: {
-      morning: { sky: '#dfe3ea', fog: 0.0115, hemiSky: '#f5e6d2', hemiGround: '#a89075', hemiInt: 1.04, ambInt: 0.4, sun: '#ffdca8', sunInt: 1.12 },
-      noon: { sky: '#cfdbe6', fog: 0.0095, hemiSky: '#f2e8dc', hemiGround: '#b2987e', hemiInt: 1.06, ambInt: 0.41, sun: '#ffe4be', sunInt: 1.16 },
-      sunset: { sky: '#df8c52', fog: 0.013, hemiSky: '#f7c191', hemiGround: '#7d624c', hemiInt: 0.92, ambInt: 0.37, sun: '#f59e58', sunInt: 0.96 },
-      night: { sky: '#0c1528', fog: 0.0155, hemiSky: '#435375', hemiGround: '#29303d', hemiInt: 0.72, ambInt: 0.31, sun: '#8fa6cc', sunInt: 0.4 }
-    },
-    particles: {
-      mode: 'leaves',
-      color: '#d97724',
-      size: 0.28,
-      opacity: 0.88,
-      fallSpeed: 0.95,
-      driftAmp: 1.25,
-      count: 120
-    }
-  },
-  winter: {
-    id: 'winter',
-    icon: '❄️',
-    nameAr: 'الشتاء',
-    nameDe: 'Winter',
-    moodAr: 'غروب مبكر وضباب بارد وتساقط خفيف للثلوج في المساء.',
-    festival: {
-      dayInSeason: 5,
-      id: 'weihnachtsmarkt',
-      icon: '🎄',
-      titleAr: 'Weihnachtsmarkt — سوق عيد الميلاد',
-      titleDe: 'Weihnachtsmarkt',
-      descAr: 'أضواء دافئة ورائحة اللوز المحمّص تملأ برلين رغم البرد!'
-    },
-    economy: {
-      stromMultiplier: 1.12,
-      deliveryTipMultiplier: 1.08,
-      comfortDebtReliefBonus: 4,
-      noteAr: 'التدفئة والكهرباء ~+12% شتاءً، والوجبات الدافئة تريح الذهن أكثر (+4).'
-    },
-    daylight: {
-      sunrise: 7.8,
-      morningEnd: 11.2,
-      sunsetStart: 15.2,
-      nightStart: 16.9
-    },
-    atmosphere: {
-      morning: { sky: '#d4dfec', fog: 0.0145, hemiSky: '#e8f0fa', hemiGround: '#9aa4b2', hemiInt: 0.98, ambInt: 0.42, sun: '#e8f0ff', sunInt: 0.95 },
-      noon: { sky: '#c8d6e6', fog: 0.013, hemiSky: '#e6effa', hemiGround: '#a4aebc', hemiInt: 1.02, ambInt: 0.43, sun: '#f2f6ff', sunInt: 1.0 },
-      sunset: { sky: '#9ba3be', fog: 0.016, hemiSky: '#c7c1d6', hemiGround: '#6f7588', hemiInt: 0.84, ambInt: 0.36, sun: '#d4b4a8', sunInt: 0.78 },
-      night: { sky: '#0b1426', fog: 0.0175, hemiSky: '#465d85', hemiGround: '#2b3446', hemiInt: 0.74, ambInt: 0.32, sun: '#9cb7e6', sunInt: 0.42 }
-    },
-    particles: {
-      mode: 'snow',
-      color: '#f1f5f9',
-      size: 0.24,
-      opacity: 0.85,
-      fallSpeed: 1.15,
-      driftAmp: 0.7,
-      count: 140
-    }
-  }
-};
-
-export function createDefaultSeasonCalendar() {
-  return {
-    year: 1,
-    season: 'spring',
-    dayInSeason: 1,
-    lastFestivalKey: ''
-  };
-}
-
-export function computeCalendarFromDay(day) {
-  const safeDay = Math.max(1, Math.floor(Number(day) || 1));
-  const zeroIdx = safeDay - 1;
-  const year = Math.floor(zeroIdx / DAYS_PER_YEAR) + 1;
-  const dayInYear = zeroIdx % DAYS_PER_YEAR;
-  const seasonIdx = Math.floor(dayInYear / DAYS_PER_SEASON);
-  const season = SEASON_ORDER[seasonIdx] || 'spring';
-  const dayInSeason = (dayInYear % DAYS_PER_SEASON) + 1;
-  return { year, season, dayInSeason, day: safeDay };
-}
-
-class SeasonAndCalendarSystem {
-  constructor() {
-    this._bound = false;
-    this._bindEvents();
-  }
-
-  _bindEvents() {
-    if (this._bound) return;
-    this._bound = true;
-
-    eventBus.on('time:newDay', ({ prevDay, day }) => {
-      this._handleNewDay(prevDay, day);
-    });
-
-    eventBus.on('state:loaded', () => {
-      this.ensure();
-    });
-
-    eventBus.on('state:reset', () => {
-      this.ensure();
-    });
-  }
-
-  ensure() {
-    const st = gameState.state;
-    const curDay = Math.max(1, Math.floor(Number(st.time?.day) || 1));
-    const derived = computeCalendarFromDay(curDay);
-    const raw = st.seasonCalendar && typeof st.seasonCalendar === 'object' ? st.seasonCalendar : {};
-
-    st.seasonCalendar = {
-      year: derived.year,
-      season: derived.season,
-      dayInSeason: derived.dayInSeason,
-      lastFestivalKey: typeof raw.lastFestivalKey === 'string' ? raw.lastFestivalKey : ''
-    };
-    return st.seasonCalendar;
-  }
-
-  getCalendarInfo(dayOverride = null) {
-    const cal = dayOverride !== null
-      ? computeCalendarFromDay(dayOverride)
-      : this.ensure();
-    const meta = SEASON_META[cal.season] || SEASON_META.spring;
-    return {
-      year: cal.year,
-      season: meta.id,
-      dayInSeason: cal.dayInSeason,
-      daysPerSeason: DAYS_PER_SEASON,
-      daysRemainingInSeason: DAYS_PER_SEASON - cal.dayInSeason,
-      icon: meta.icon,
-      nameAr: meta.nameAr,
-      nameDe: meta.nameDe,
-      moodAr: meta.moodAr,
-      labelAr: `السنة ${cal.year} • ${meta.icon} ${meta.nameAr}`,
-      labelDe: `Jahr ${cal.year} • ${meta.icon} ${meta.nameDe}`,
-      activeFestival: this.getActiveFestival(cal.season, cal.dayInSeason, cal.year)
-    };
-  }
-
-  getSeasonMeta(seasonOverride = null) {
-    const id = seasonOverride || this.ensure().season;
-    return SEASON_META[id] || SEASON_META.spring;
-  }
-
-  getActiveFestival(seasonOverride = null, dayInSeasonOverride = null, yearOverride = null) {
-    const cal = this.ensure();
-    const season = seasonOverride || cal.season;
-    const dayInSeason = Number.isFinite(Number(dayInSeasonOverride))
-      ? Number(dayInSeasonOverride)
-      : cal.dayInSeason;
-    const year = Number.isFinite(Number(yearOverride)) ? Number(yearOverride) : cal.year;
-
-    const meta = SEASON_META[season] || SEASON_META.spring;
-    if (meta.festival && meta.festival.dayInSeason === dayInSeason) {
-      return { ...meta.festival, year, season, key: `${year}_${season}_${meta.festival.id}` };
-    }
-    if (season === 'winter' && dayInSeason === DAYS_PER_SEASON) {
-      return {
-        id: 'neujahr',
-        icon: '🎆',
-        titleAr: 'Silvester / Neujahr — ليلة رأس السنة',
-        titleDe: 'Silvester & Neujahr',
-        descAr: 'بداية سنة جديدة في ألمانيا — أمنيات وفرص جديدة بانتظارك!',
-        year,
-        season,
-        key: `${year}_winter_neujahr`
-      };
-    }
-    return null;
-  }
-
-  getPhaseForHour(hour, seasonOverride = null) {
-    const meta = this.getSeasonMeta(seasonOverride);
-    const dl = meta.daylight;
-    const h = Number.isFinite(Number(hour)) ? Number(hour) : 12;
-    if (h < dl.sunrise || h >= dl.nightStart) return 'night';
-    if (h < dl.morningEnd) return 'morning';
-    if (h >= dl.sunsetStart) return 'sunset';
-    return 'noon';
-  }
-
-  getSeasonVisualProfile(hourOverride = null, dayOverride = null) {
-    const cal = dayOverride !== null ? computeCalendarFromDay(dayOverride) : this.ensure();
-    const meta = SEASON_META[cal.season] || SEASON_META.spring;
-    const hour = Number.isFinite(Number(hourOverride)) ? Number(hourOverride) : 12;
-    const phase = this.getPhaseForHour(hour, meta.id);
-    const colors = meta.atmosphere[phase] || meta.atmosphere.noon;
-
-    return {
-      season: meta.id,
-      icon: meta.icon,
-      phase,
-      daylight: meta.daylight,
-      sky: colors.sky,
-      fogDensity: colors.fog,
-      hemiSky: colors.hemiSky,
-      hemiGround: colors.hemiGround,
-      hemiIntensity: colors.hemiInt,
-      ambientIntensity: colors.ambInt,
-      sunColor: colors.sun,
-      sunIntensity: colors.sunInt,
-      exposure: phase === 'night' ? 0.96 : meta.id === 'winter' ? 0.98 : 1.01,
-      particles: meta.particles
-    };
-  }
-
-  getEconomicModifiers(seasonOverride = null) {
-    const meta = this.getSeasonMeta(seasonOverride);
-    return {
-      season: meta.id,
-      icon: meta.icon,
-      nameAr: meta.nameAr,
-      ...meta.economy
-    };
-  }
-
-  _handleNewDay(prevDay, newDay) {
-    const prevCal = computeCalendarFromDay(prevDay);
-    const nextCal = computeCalendarFromDay(newDay);
-
-    const st = gameState.state;
-    const prevLastFest = st.seasonCalendar?.lastFestivalKey || '';
-    st.seasonCalendar = {
-      year: nextCal.year,
-      season: nextCal.season,
-      dayInSeason: nextCal.dayInSeason,
-      lastFestivalKey: prevLastFest
-    };
-
-    const meta = SEASON_META[nextCal.season] || SEASON_META.spring;
-
-    if (prevCal.year !== nextCal.year) {
-      eventBus.emit(
-        'ui:toast',
-        `🎉 عام جديد! السنة ${nextCal.year} بدأت في ألمانيا — ${meta.icon} ${meta.nameAr} (${meta.nameDe})`
-      );
-      eventBus.emit('season:newYear', { year: nextCal.year, season: nextCal.season });
-      worldMemorySystem.recordMemory({
-        actorId: 'world',
-        circle: 'social',
-        type: 'milestone',
-        day: nextCal.day,
-        location: 'Berlin',
-        sentiment: 'positive',
-        weight: 5,
-        summaryAr: `دخول السنة ${nextCal.year} لك في ألمانيا مع بداية ${meta.nameAr}.`,
-        summaryDe: `Beginn von Jahr ${nextCal.year} in Deutschland (${meta.nameDe}).`,
-        tags: ['season', 'new_year', nextCal.season],
-        dedupeKey: `new_year_${nextCal.year}`
-      });
-    } else if (prevCal.season !== nextCal.season) {
-      eventBus.emit(
-        'ui:toast',
-        `${meta.icon} دخل فصل ${meta.nameAr} (${meta.nameDe}) — ${meta.moodAr}`
-      );
-      eventBus.emit('season:changed', {
-        prevSeason: prevCal.season,
-        season: nextCal.season,
-        year: nextCal.year
-      });
-    }
-
-    const fest = this.getActiveFestival(nextCal.season, nextCal.dayInSeason, nextCal.year);
-    if (fest && st.seasonCalendar.lastFestivalKey !== fest.key) {
-      st.seasonCalendar.lastFestivalKey = fest.key;
-      eventBus.emit('ui:toast', `${fest.icon} ${fest.titleAr} — ${fest.descAr}`);
-      eventBus.emit('season:festival', fest);
-      worldMemorySystem.recordMemory({
-        actorId: 'world',
-        circle: 'social',
-        type: 'festival',
-        day: nextCal.day,
-        location: 'Berlin',
-        sentiment: 'positive',
-        weight: 3,
-        summaryAr: `حضرت أجواء ${fest.titleAr} في شوارع برلين.`,
-        summaryDe: `Stimmung beim ${fest.titleDe} in Berlin.`,
-        tags: ['festival', fest.id, nextCal.season],
-        dedupeKey: `fest_${fest.key}`
-      });
-    }
-
-    eventBus.emit('hud:refresh');
-  }
-}
-
-export const seasonAndCalendarSystem = new SeasonAndCalendarSystem();
-
-==========================================
-=== FILE: src/systems/ServerPatch3DMode.js ===
+=== FILE: src/systems/RoomLifestyleSystem.js ===
 ==========================================
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 
 /* ============================================================================
- * ServerPatch3DMode.js
- * True 3D Interactive 19" Server Rack, Cat6 TubeGeometry Patch Cables &
- * Mechanical UFW Firewall Switches (Replaces the 2D ServerPatchBench modal!):
- *  - Drag 1 finger to orbit and inspect the 19" rack & protruding 3D cables
- *  - Tap a 3D Switch Port -> Tap a 3D Patch Panel Jack -> drapes a curved 3D
- *    Cat6 TubeGeometry cable with RJ45 plugs & animated flowing data pulses!
- *  - Tap physical 3D metallic Firewall Toggle Switches to ALLOW / BLOCK ports
- *  - Tap the physical 3D green "PING & VERIFY" console button to run live
- *    diagnostics on the 3D CRT/LCD monitor and claim Euros + XP + Trust!
- *  - Uses class 'spb-backdrop' so SmartThermalOptimizer pauses background shadows.
+ * RoomLifestyleSystem.js
+ * Transforms the player's plain WG room into a sleek German IT Developer Studio
+ * in real-time 3D (ZERO edits to ApartmentModule.js or BedroomScene.js!):
+ *  1. RGB Backlit Desk LED Strip + Real Dynamic Wall Wash Light + Color Picker
+ *  2. Tempered-Glass RGB Gaming/Dev PC Tower with 3 Animated Spinning Fans
+ *  3. Studio Monitor Speakers + Framed Berlin Skyline & Dev Wall Art
+ *  4. Modern Geometric Floor Rug + Warm Ambient Scandinavian Corner Floor Lamp
  * ============================================================================ */
 
-let activePatch3D = null;
+export const DECOR_DAILY_RELIEF_CAP = 8;
 
-const NETWORK_CONTRACTS = [
+export const STUDIO_DECOR_CATALOG = [
   {
-    id: 'technova_lan',
-    code: '#NET-101',
-    client: 'TechNova IT — طابق المبرمجين',
-    tierAr: 'مبتدئ',
-    minDone: 0,
-    pay: 85,
-    xp: 35,
-    trust: 5,
-    briefAr: 'وصّل كابلات الـ 4 منافذ حسب الـ VLAN، وافتح HTTPS/DNS وأغلق TELNET.',
-    topPorts: [
-      { id: 'wan',  label: 'WAN-IN',  vlan: 'UPLINK', color: '#38bdf8' },
-      { id: 'dev',  label: 'VLAN-10', vlan: 'DEV-PC', color: '#4ade80' },
-      { id: 'voip', label: 'VLAN-20', vlan: 'PHONE',  color: '#fbbf24' },
-      { id: 'nas',  label: 'VLAN-30', vlan: 'BACKUP', color: '#c084fc' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'voip', label: 'VOIP-TEL',  hint: 'VLAN-20' },
-      { id: 'j1', targetId: 'wan',  label: 'GLASFASER', hint: 'UPLINK'  },
-      { id: 'j2', targetId: 'nas',  label: 'NAS-RAID',  hint: 'VLAN-30' },
-      { id: 'j3', targetId: 'dev',  label: 'AZUBI-DEV', hint: 'VLAN-10' }
-    ],
-    firewallRules: [
-      { port: '443', name: 'HTTPS',   required: true,  initial: false },
-      { port: '53',  name: 'DNS',     required: true,  initial: false },
-      { port: '23',  name: 'TELNET!', required: false, initial: true  },
-      { port: '22',  name: 'SSH',     required: true,  initial: true  }
-    ],
-    pingHost: 'gateway.technova.de'
+    id: 'rgb_desk',
+    icon: '🌈',
+    nameAr: 'شريط إضاءة RGB خلف المكتب',
+    descAr: 'إضاءة LED حقيقية تنعكس على جدار المكتب مع 4 ألوان قابلة للتبديل (+5 مزاج · -2 إرهاق ذهني يومياً).',
+    price: 65,
+    debtReliefBonus: 2
   },
   {
-    id: 'kanzlei_vlan',
-    code: '#NET-204',
-    client: 'Kanzlei Weber — عزل شبكة المحاسبة',
-    tierAr: 'متوسط',
-    minDone: 0,
-    pay: 115,
-    xp: 48,
-    trust: 6,
-    briefAr: 'وصّل كابلات المحاسبة والـ VPN، فعّل HTTPS و WireGuard واحظر SMB و TELNET.',
-    topPorts: [
-      { id: 'fw',   label: 'DMZ-FW',  vlan: 'ISP',    color: '#38bdf8' },
-      { id: 'acc',  label: 'VLAN-40', vlan: 'DATEV',  color: '#f97316' },
-      { id: 'vpn',  label: 'WG-VPN',  vlan: 'REMOTE', color: '#4ade80' },
-      { id: 'prt',  label: 'VLAN-50', vlan: 'DRUCK',  color: '#facc15' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'prt', label: 'PRINTER',   hint: 'VLAN-50' },
-      { id: 'j1', targetId: 'acc', label: 'BUCHHALT',  hint: 'VLAN-40' },
-      { id: 'j2', targetId: 'fw',  label: 'TELEKOM',   hint: 'ISP'     },
-      { id: 'j3', targetId: 'vpn', label: 'WIREGUARD', hint: 'REMOTE'  }
-    ],
-    firewallRules: [
-      { port: '443',   name: 'HTTPS',   required: true,  initial: false },
-      { port: '51820', name: 'WG-VPN',  required: true,  initial: false },
-      { port: '445',   name: 'SMB!',    required: false, initial: true  },
-      { port: '23',    name: 'TELNET!', required: false, initial: true  }
-    ],
-    pingHost: 'datev-vpn.weber.de'
+    id: 'studio_audio',
+    icon: '🔊',
+    nameAr: 'سبيكرات استوديو + لوحات برلين',
+    descAr: 'سماعتين استوديو عَالمكتب + لوحتين مؤطّرتين لبرج برلين والبرمجة (+8 مزاج · -3 إرهاق ذهني يومياً).',
+    price: 95,
+    debtReliefBonus: 3
   },
   {
-    id: 'cloud_cluster',
-    code: '#NET-308',
-    client: 'Berlin Cloud — سيرفر قواعد البيانات',
-    tierAr: 'متقدم',
-    minDone: 1,
-    pay: 145,
-    xp: 60,
-    trust: 7,
-    briefAr: 'اربط Load Balancer و API و PostgreSQL، وفعّل HTTPS/PGSQL/SSH وأغلق FTP.',
-    topPorts: [
-      { id: 'lb',  label: 'NGINX-LB', vlan: 'EDGE',    color: '#38bdf8' },
-      { id: 'api', label: 'NODE-API', vlan: 'APP',     color: '#4ade80' },
-      { id: 'db',  label: 'PG-SQL',   vlan: 'DB-PRIV', color: '#c084fc' },
-      { id: 'mon', label: 'GRAFANA',  vlan: 'METRICS', color: '#fbbf24' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'db',  label: 'DB-NODE-1', hint: 'DB-PRIV' },
-      { id: 'j1', targetId: 'mon', label: 'PROMETH',   hint: 'METRICS' },
-      { id: 'j2', targetId: 'api', label: 'K8S-POD',   hint: 'APP'     },
-      { id: 'j3', targetId: 'lb',  label: 'CF-EDGE',   hint: 'EDGE'    }
-    ],
-    firewallRules: [
-      { port: '443',  name: 'HTTPS', required: true,  initial: false },
-      { port: '5432', name: 'PGSQL', required: true,  initial: false },
-      { port: '21',   name: 'FTP!',  required: false, initial: true  },
-      { port: '22',   name: 'SSH',   required: true,  initial: false }
-    ],
-    pingHost: 'api-prod.berlin-cloud.de'
+    id: 'cozy_studio',
+    icon: '🛋️',
+    nameAr: 'سجادة عصرية + مصباح أرضي دافئ',
+    descAr: 'سجادة حديثة بنص الغرفة مع مصباح زاوية ذهبي يعطي أجواء شقة ألمانية راقية (+10 مزاج · -4 إرهاق ذهني يومياً).',
+    price: 120,
+    debtReliefBonus: 4
   },
   {
-    id: 'ddos_failover',
-    code: '#NET-412',
-    client: '🚨 Rechenzentrum Frankfurt Failover',
-    tierAr: 'خبير IT',
-    minDone: 2,
-    pay: 185,
-    xp: 75,
-    trust: 9,
-    briefAr: 'طوارئ! حوّل كابلات المسار الاحتياطي، فعّل HTTPS و BGP واحظر RDP و TELNET.',
-    topPorts: [
-      { id: 'bgp', label: 'BGP-CORE', vlan: 'DE-CIX',  color: '#ef4444' },
-      { id: 'ha',  label: 'HA-SYNC',  vlan: 'CLUSTER', color: '#38bdf8' },
-      { id: 'sec', label: 'SIEM-LOG', vlan: 'SOC',     color: '#4ade80' },
-      { id: 'san', label: 'SAN-10G',  vlan: 'STORAGE', color: '#facc15' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'san', label: 'NVME-SAN',  hint: 'STORAGE' },
-      { id: 'j1', targetId: 'bgp', label: 'DE-CIX-FF', hint: 'DE-CIX'  },
-      { id: 'j2', targetId: 'sec', label: 'WAZUH-SOC', hint: 'SOC'     },
-      { id: 'j3', targetId: 'ha',  label: 'FAILOVER',  hint: 'CLUSTER' }
-    ],
-    firewallRules: [
-      { port: '443',  name: 'HTTPS',   required: true,  initial: false },
-      { port: '179',  name: 'BGP',     required: true,  initial: false },
-      { port: '3389', name: 'RDP!',    required: false, initial: true  },
-      { port: '23',   name: 'TELNET!', required: false, initial: true  }
-    ],
-    pingHost: 'core-ffm.de-cix.net'
+    id: 'gaming_pc',
+    icon: '🖥️',
+    nameAr: 'تجميعة PC زجاجية بمراوح RGB',
+    descAr: 'كيس احترافي زجاجي على مكتبك بـ 3 مراوح مضيئة دوّارة (+15 XP فوري +12 مزاج · -3 إرهاق ذهني يومياً).',
+    price: 180,
+    debtReliefBonus: 3
   }
 ];
 
-function getNetDailyState() {
-  const today = Number(gameState.state.time?.day) || 1;
+const RGB_THEMES = [
+  { id: 'cyan',   nameAr: 'سماوي',   hex: '#38bdf8', light: '#0ea5e9' },
+  { id: 'matrix', nameAr: 'ماتريكس', hex: '#4ade80', light: '#22c55e' },
+  { id: 'purple', nameAr: 'بنفسجي',  hex: '#c084fc', light: '#a855f7' },
+  { id: 'amber',  nameAr: 'ذهبي',    hex: '#fbbf24', light: '#f59e0b' }
+];
+
+let activeDecorModal = null;
+
+function ensureLifestyleState() {
   const meta = (gameState.state.meta = gameState.state.meta || {});
-  if (meta.netBenchDay !== today) {
-    meta.netBenchDay = today;
-    meta.netBenchCount = 0;
-  }
-  return {
-    today,
-    count: Number(meta.netBenchCount) || 0,
-    maxPaid: 3,
-    totalDone: Number(meta.netContractsDone) || 0
-  };
+  if (!Array.isArray(meta.roomDecor)) meta.roomDecor = [];
+  if (!meta.rgbTheme) meta.rgbTheme = 'cyan';
+  return meta;
 }
 
-function injectSP3DStyles() {
-  if (document.getElementById('azubi-sp3d-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-sp3d-styles';
-  s.textContent = `
-    .sp3d-root {
-      position: fixed;
-      inset: 0;
-      z-index: 9756;
-      background: #060a12;
-      overflow: hidden;
-      pointer-events: auto !important;
-      user-select: none;
-      -webkit-user-select: none;
-      touch-action: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .sp3d-canvas { position: absolute; inset: 0; z-index: 1; }
-    .sp3d-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
+function hasDecor(id) {
+  return ensureLifestyleState().roomDecor.includes(id);
+}
 
-    .sp3d-top {
-      position: absolute;
-      top: calc(10px + env(safe-area-inset-top, 0px));
-      left: 12px;
-      right: 12px;
-      z-index: 5;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      pointer-events: none;
+/**
+ * Computes capped daily cognitive debt recovery bonus from owned STUDIO_DECOR_CATALOG items.
+ */
+export function getDecorRecoveryBonus(decorIdsOverride = null) {
+  const source = Array.isArray(decorIdsOverride)
+    ? decorIdsOverride
+    : gameState.state?.meta?.roomDecor;
+  if (!Array.isArray(source) || source.length === 0) return 0;
+
+  const owned = new Set(source);
+  let total = 0;
+  for (const item of STUDIO_DECOR_CATALOG) {
+    if (item && owned.has(item.id)) {
+      total += Math.max(0, Number(item.debtReliefBonus) || 0);
     }
-    .sp3d-pill {
-      background: rgba(8, 13, 24, 0.88);
-      border: 1px solid rgba(56, 189, 248, 0.48);
-      border-radius: 12px;
-      padding: 6px 12px;
-      font-size: 0.75rem;
+  }
+  return Math.min(DECOR_DAILY_RELIEF_CAP, total);
+}
+
+function injectDecorStyles() {
+  if (document.getElementById('azubi-roomdecor-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-roomdecor-styles';
+  s.textContent = `
+    .rd-launch-btn {
+      position: fixed;
+      left: 14px;
+      top: 158px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(192, 132, 252, 0.55);
+      background: rgba(15, 23, 42, 0.82);
+      backdrop-filter: blur(8px);
+      color: #f3e8ff;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
       font-weight: 800;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      pointer-events: auto;
-      max-width: 72vw;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    .sp3d-btn {
-      border: 1px solid rgba(148, 163, 184, 0.42);
-      background: rgba(15, 23, 42, 0.90);
-      color: #f8fafc;
-      border-radius: 11px;
-      padding: 7px 11px;
-      font-size: 0.75rem;
-      font-weight: 800;
+      gap: 5px;
       cursor: pointer;
-      pointer-events: auto;
+      pointer-events: auto !important;
       touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     }
-    .sp3d-btn:active { transform: scale(0.95); }
-    .sp3d-btn.danger {
-      background: rgba(185, 28, 28, 0.84);
-      border-color: rgba(248, 113, 113, 0.65);
-    }
-    .sp3d-btn.success {
-      background: linear-gradient(135deg, #22c55e, #15803d);
-      border-color: #86efac;
-      color: #022c22;
-      padding: 9px 15px;
-      font-size: 0.81rem;
+    body.azubi-clean-hud .rd-launch-btn {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
     }
 
-    .sp3d-bottom {
-      position: absolute;
-      left: 50%;
-      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      z-index: 5;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 7px;
-      pointer-events: none;
-      width: min(560px, 94vw);
+    .rd-backdrop {
+      position: fixed; inset: 0; z-index: 9710;
+      background: rgba(2, 6, 23, 0.78);
+      backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
     }
-    .sp3d-hint {
-      background: rgba(6, 11, 22, 0.90);
-      border: 1.5px solid rgba(56, 189, 248, 0.58);
-      border-radius: 999px;
-      padding: 6px 15px;
-      font-size: 0.76rem;
-      font-weight: 800;
-      text-align: center;
-      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+    .rd-backdrop * { box-sizing: border-box; }
+    .rd-card {
+      width: min(520px, 96vw);
+      max-height: 89dvh;
+      overflow-y: auto;
+      background: linear-gradient(155deg, #0b1220 0%, #17233f 100%);
+      border: 1.5px solid rgba(192, 132, 252, 0.48);
+      border-radius: 18px;
+      padding: 14px 16px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
     }
-    .sp3d-hint.ok { border-color: #4ade80; color: #86efac; }
-    .sp3d-hint.err { border-color: #ef4444; color: #fca5a5; }
-    .sp3d-actions {
-      display: none;
-      gap: 8px;
-      pointer-events: auto;
+    .rd-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding-bottom: 9px; margin-bottom: 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
     }
-    .sp3d-actions.show { display: inline-flex; }
+    .rd-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 12px; padding: 9px 11px; margin-bottom: 8px;
+    }
+    .rd-item.owned {
+      border-color: rgba(74, 222, 128, 0.5);
+      background: rgba(20, 83, 45, 0.22);
+    }
+    .rd-buy-btn {
+      border: none; border-radius: 9px; padding: 7px 12px;
+      font-weight: 800; font-size: 0.76rem; white-space: nowrap;
+      cursor: pointer; touch-action: manipulation;
+    }
+    .rd-buy-btn:disabled { opacity: 0.55; cursor: default; }
+    .rd-rgb-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 11px; padding: 8px 10px; margin-bottom: 10px;
+    }
+    .rd-swatch {
+      border: 2px solid transparent; border-radius: 999px;
+      padding: 4px 9px; font-size: 0.7rem; font-weight: 800;
+      color: #020617; cursor: pointer;
+    }
+    .rd-swatch.on { border-color: #ffffff; box-shadow: 0 0 12px currentColor; }
   `;
   document.head.appendChild(s);
 }
 
-class ServerPatch3DSession {
-  constructor({ contractIdx = null, onClose = () => {} } = {}) {
-    this.onClose = onClose;
-    this._active = true;
-    this._geos = [];
-    this._mats = [];
-    this._texs = [];
-
-    const daily = getNetDailyState();
-    const unlocked = NETWORK_CONTRACTS.filter((c) => daily.totalDone >= c.minDone);
-    const maxIdx = Math.max(0, unlocked.length - 1);
-    this._contractIdx =
-      typeof contractIdx === 'number'
-        ? Math.min(contractIdx % NETWORK_CONTRACTS.length, maxIdx)
-        : daily.totalDone % (maxIdx + 1);
-    this._contract = NETWORK_CONTRACTS[this._contractIdx];
-
-    // Live interactive state
-    this._selectedTop = null;
-    this._links = {}; // topIdx -> bottomIdx
-    this._fwState = {};
-    this._contract.firewallRules.forEach((r) => {
-      this._fwState[r.port] = Boolean(r.initial);
-    });
-    this._completed = false;
-    this._termMode = 'idle'; // 'idle' | 'err' | 'ok'
-    this._termLines = [
-      `$ ssh admin@${this._contract.pingHost}`,
-      `> 1. Tap Switch Port -> Tap Patch Jack`,
-      `> 2. Flip Firewall Switches`,
-      `> 3. Press Green PING Button`
-    ];
-
-    // Smooth camera orbit framing both 19" Rack (left) & 3D Terminal Console (right)
-    this._yaw = 0.08;
-    this._pitch = 0.06;
-    this._dist = 1.68;
-    this._targetYaw = 0.08;
-    this._targetPitch = 0.06;
-    this._targetDist = 1.68;
-    this._lookAt = new THREE.Vector3(0.11, 0.56, 0.0);
-    this._targetLookAt = new THREE.Vector3(0.11, 0.56, 0.0);
-
-    // 3D References
-    this._interactables = [];
-    this._topPortRefs = [];
-    this._botJackRefs = [];
-    this._fwSwitchRefs = [];
-    this._cableGroup = null;
-    this._cableDynamicGeos = [];
-    this._cableDynamicMats = [];
-    this._cablePulses = [];
-    this._pingBtnPress = 0;
-
-    this._raycaster = new THREE.Raycaster();
-    this._ndc = new THREE.Vector2();
-    this._clock = new THREE.Clock();
-    this._audioCtx = null;
-
-    this._mount();
+function closeDecorModal() {
+  if (activeDecorModal) {
+    activeDecorModal.remove();
+    activeDecorModal = null;
   }
+}
 
-  _g(geo) { this._geos.push(geo); return geo; }
-  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
-  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
+export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || preset !== 'interior') return { dispose() {} };
 
-  _makeTex(w, h, draw) {
+  injectDecorStyles();
+  ensureLifestyleState();
+
+  let disposed = false;
+  let rafId = null;
+  let lastNow = performance.now();
+
+  const geos = [];
+  const mats = [];
+  const texs = [];
+  const fans = [];
+
+  const gTrack = (g) => { geos.push(g); return g; };
+  const mTrack = (opts) => { const m = new THREE.MeshStandardMaterial(opts); mats.push(m); return m; };
+  const bTrack = (opts) => { const m = new THREE.MeshBasicMaterial(opts); mats.push(m); return m; };
+  const canvasTex = (w, h, draw) => {
     const c = document.createElement('canvas');
-    c.width = w; c.height = h;
+    c.width = w;
+    c.height = h;
     draw(c.getContext('2d'), w, h);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    this._texs.push(t);
+    texs.push(t);
     return t;
+  };
+  const put = (geo, mat, x, y, z, parent, rot = null) => {
+    const m = new THREE.Mesh(gTrack(geo), mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(m);
+    return m;
+  };
+
+  const root = new THREE.Group();
+  root.name = 'azubi-studio-lifestyle-3d';
+  scene.add(root);
+
+  // Matches ApartmentModule desk transform: pos (2.75, 0, -1.15), ry = -PI/2
+  const deskSpace = new THREE.Group();
+  deskSpace.position.set(2.75, 0, -1.15);
+  deskSpace.rotation.y = -Math.PI / 2;
+  root.add(deskSpace);
+
+  /* ---------------- 1. RGB Desk LED Backlight Strip ---------------- */
+  const rgbGroup = new THREE.Group();
+  deskSpace.add(rgbGroup);
+
+  const rgbStripMat = mTrack({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 2.2 });
+  put(new THREE.BoxGeometry(1.56, 0.024, 0.024), rgbStripMat, 0.05, 0.77, -0.44, rgbGroup);
+  put(new THREE.BoxGeometry(0.024, 0.024, 0.62), rgbStripMat, -0.73, 0.77, -0.14, rgbGroup);
+
+  const rgbLight = new THREE.PointLight('#0ea5e9', 1.35, 3.8, 1.8);
+  rgbLight.position.set(0.05, 1.05, -0.32);
+  rgbGroup.add(rgbLight);
+
+  /* ---------------- 2. Tempered-Glass RGB Gaming/Dev PC Tower ---------------- */
+  const pcGroup = new THREE.Group();
+  pcGroup.position.set(-0.78, 0.76, -0.06);
+  deskSpace.add(pcGroup);
+
+  const mCase = mTrack({ color: '#0f172a', roughness: 0.35, metalness: 0.6 });
+  const mGlass = mTrack({ color: '#93c5fd', transparent: true, opacity: 0.24, roughness: 0.08, metalness: 0.3 });
+  const mFanBlade = mTrack({ color: '#e2e8f0', emissive: '#38bdf8', emissiveIntensity: 1.3 });
+
+  // Mid-tower chassis + side glass pane
+  put(new RoundedBoxGeometry(0.22, 0.44, 0.42, 2, 0.012), mCase, 0, 0.22, 0, pcGroup);
+  put(new THREE.PlaneGeometry(0.36, 0.38), mGlass, 0.112, 0.22, 0, pcGroup, [0, Math.PI / 2, 0]);
+  // Internal glowing GPU bar
+  put(new THREE.BoxGeometry(0.14, 0.025, 0.25), rgbStripMat, 0.02, 0.18, 0.02, pcGroup);
+
+  // 3 Front Spinning RGB Intake Fans
+  [0.11, 0.22, 0.33].forEach((fy) => {
+    const ring = put(new THREE.TorusGeometry(0.044, 0.008, 8, 18), rgbStripMat, 0, fy, 0.212, pcGroup);
+    const hub = new THREE.Group();
+    hub.position.set(0, fy, 0.21);
+    put(new THREE.BoxGeometry(0.072, 0.014, 0.006), mFanBlade, 0, 0, 0, hub);
+    put(new THREE.BoxGeometry(0.014, 0.072, 0.006), mFanBlade, 0, 0, 0, hub);
+    pcGroup.add(hub);
+    fans.push({ hub, ring });
+  });
+
+  /* ---------------- 3. Studio Monitor Speakers & Berlin Wall Art ---------------- */
+  const audioArtGroup = new THREE.Group();
+  root.add(audioArtGroup);
+
+  const deskAudio = new THREE.Group();
+  deskAudio.position.set(2.75, 0, -1.15);
+  deskAudio.rotation.y = -Math.PI / 2;
+  audioArtGroup.add(deskAudio);
+
+  const mSpk = mTrack({ color: '#18181b', roughness: 0.48, metalness: 0.25 });
+  const mKevlar = mTrack({ color: '#eab308', roughness: 0.42, metalness: 0.2 });
+  const mTweeter = mTrack({ color: '#94a3b8', roughness: 0.3, metalness: 0.7 });
+
+  [-0.58, 0.56].forEach((sx) => {
+    const sg = new THREE.Group();
+    sg.position.set(sx, 0.76, -0.32);
+    sg.rotation.y = sx < 0 ? 0.22 : -0.22;
+    put(new RoundedBoxGeometry(0.15, 0.24, 0.17, 2, 0.012), mSpk, 0, 0.12, 0, sg);
+    put(new THREE.CylinderGeometry(0.046, 0.036, 0.014, 16), mKevlar, 0, 0.085, 0.084, sg, [Math.PI / 2, 0, 0]);
+    put(new THREE.CylinderGeometry(0.022, 0.022, 0.012, 12), mTweeter, 0, 0.178, 0.084, sg, [Math.PI / 2, 0, 0]);
+    deskAudio.add(sg);
+  });
+
+  // Framed Berlin Fernsehturm Skyline Art on North Wall (z ≈ -3.35)
+  const mFrame = mTrack({ color: '#1e293b', roughness: 0.4, metalness: 0.5 });
+  const berlinTex = canvasTex(320, 224, (g, w, h) => {
+    const sky = g.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, '#0f172a');
+    sky.addColorStop(0.55, '#1d4ed8');
+    sky.addColorStop(1, '#f97316');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, w, h);
+
+    // Fernsehturm (Berlin TV Tower) silhouette
+    g.fillStyle = '#0b1120';
+    g.fillRect(156, 30, 8, 150);
+    g.beginPath();
+    g.arc(160, 78, 18, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#38bdf8';
+    g.fillRect(145, 76, 30, 4);
+
+    // City skyline blocks
+    g.fillStyle = '#090e1a';
+    const heights = [44, 62, 38, 72, 48, 56, 40, 68, 52];
+    heights.forEach((bh, i) => g.fillRect(i * 36, h - bh, 34, bh));
+
+    g.fillStyle = '#f8fafc';
+    g.font = 'bold 24px sans-serif';
+    g.textAlign = 'center';
+    g.fillText('BERLIN · MEIN WEG', w / 2, h - 14);
+  });
+  put(new THREE.BoxGeometry(0.92, 0.66, 0.03), mFrame, -0.55, 1.72, -3.38, audioArtGroup);
+  put(new THREE.PlaneGeometry(0.84, 0.58), bTrack({ map: berlinTex }), -0.55, 1.72, -3.362, audioArtGroup);
+
+  // Framed Minimalist Developer Poster on West Wall (x ≈ -3.36)
+  const devTex = canvasTex(256, 320, (g, w, h) => {
+    g.fillStyle = '#0b1120';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#38bdf8';
+    g.lineWidth = 8;
+    g.strokeRect(10, 10, w - 20, h - 20);
+    g.fillStyle = '#4ade80';
+    g.font = 'bold 26px monospace';
+    g.textAlign = 'center';
+    g.fillText('while(alive) {', w / 2, 76);
+    g.fillStyle = '#38bdf8';
+    g.fillText('  learn();', w / 2, 128);
+    g.fillStyle = '#facc15';
+    g.fillText('  code();', w / 2, 174);
+    g.fillStyle = '#c084fc';
+    g.fillText('  succeed();', w / 2, 220);
+    g.fillStyle = '#4ade80';
+    g.fillText('}', w / 2, 272);
+  });
+  put(new THREE.BoxGeometry(0.03, 0.78, 0.62), mFrame, -3.38, 1.66, 0.6, audioArtGroup);
+  put(new THREE.PlaneGeometry(0.54, 0.7), bTrack({ map: devTex }), -3.362, 1.66, 0.6, audioArtGroup, [0, Math.PI / 2, 0]);
+
+  /* ---------------- 4. Cozy Modern Rug & Warm Ambient Floor Lamp ---------------- */
+  const cozyGroup = new THREE.Group();
+  root.add(cozyGroup);
+
+  const rugTex = canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#1e293b';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#38bdf8';
+    g.lineWidth = 8;
+    g.strokeRect(14, 14, w - 28, h - 28);
+    g.strokeStyle = 'rgba(248, 250, 252, 0.18)';
+    g.lineWidth = 4;
+    for (let i = -w; i < w * 2; i += 32) {
+      g.beginPath();
+      g.moveTo(i, 0);
+      g.lineTo(i + w, h);
+      g.stroke();
+    }
+  });
+  put(
+    new THREE.PlaneGeometry(2.15, 1.65),
+    mTrack({ map: rugTex, roughness: 0.94 }),
+    0.15, 0.014, 0.25, cozyGroup, [-Math.PI / 2, 0, 0]
+  );
+
+  // Tall Warm Scandinavian Standing Lamp tucked cleanly in NW corner (-2.95, -2.95)
+  const lampGroup = new THREE.Group();
+  lampGroup.position.set(-2.95, 0, -2.95);
+  cozyGroup.add(lampGroup);
+
+  const mBrass = mTrack({ color: '#b48a3c', roughness: 0.3, metalness: 0.78 });
+  const mShade = mTrack({ color: '#fef3c7', emissive: '#f59e0b', emissiveIntensity: 0.9, roughness: 0.8 });
+  put(new THREE.CylinderGeometry(0.18, 0.2, 0.03, 18), mBrass, 0, 0.015, 0, lampGroup);
+  put(new THREE.CylinderGeometry(0.018, 0.022, 1.56, 10), mBrass, 0, 0.79, 0, lampGroup);
+  put(new THREE.CylinderGeometry(0.14, 0.21, 0.28, 18, 1, true), mShade, 0, 1.62, 0, lampGroup);
+
+  const warmLampLight = new THREE.PointLight('#fbbf24', 1.25, 5.8, 1.6);
+  warmLampLight.position.set(0, 1.58, 0);
+  lampGroup.add(warmLampLight);
+
+  /* ---------------- Sync Visibility & RGB Theme ---------------- */
+
+  const sync3D = () => {
+    const meta = ensureLifestyleState();
+    const theme = RGB_THEMES.find((t) => t.id === meta.rgbTheme) || RGB_THEMES[0];
+
+    rgbGroup.visible = hasDecor('rgb_desk');
+    pcGroup.visible = hasDecor('gaming_pc');
+    audioArtGroup.visible = hasDecor('studio_audio');
+    cozyGroup.visible = hasDecor('cozy_studio');
+
+    rgbStripMat.color.set(theme.hex);
+    rgbStripMat.emissive.set(theme.hex);
+    mFanBlade.emissive.set(theme.hex);
+    rgbLight.color.set(theme.light);
+  };
+
+  /* ---------------- Studio Decorator Modal ---------------- */
+
+  const openDecorModal = () => {
+    closeDecorModal();
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rd-backdrop';
+    backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+    backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeDecorModal();
+    });
+
+    const card = document.createElement('div');
+    card.className = 'rd-card';
+    card.dir = 'rtl';
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    activeDecorModal = backdrop;
+
+    const render = () => {
+      const meta = ensureLifestyleState();
+      const money = Number(gameState.state.player?.money || 0);
+      const moneyStr = money.toFixed(2).replace('.00', '');
+      const ownedCount = STUDIO_DECOR_CATALOG.filter((d) => hasDecor(d.id)).length;
+      const decorRelief = getDecorRecoveryBonus(meta.roomDecor);
+      const hasAnyRgb = hasDecor('rgb_desk') || hasDecor('gaming_pc');
+
+      const rgbPickerHtml = hasAnyRgb
+        ? `
+          <div class="rd-rgb-row">
+            <span style="font-size:0.74rem; font-weight:800; color:#e2e8f0;">🎨 لون إضاءة الـ RGB:</span>
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              ${RGB_THEMES.map(
+                (t) => `
+                  <button type="button" class="rd-swatch ${meta.rgbTheme === t.id ? 'on' : ''}"
+                    data-rgb="${t.id}" style="background:${t.hex}; color:#020617;">
+                    ${t.nameAr}
+                  </button>
+                `
+              ).join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+      const itemsHtml = STUDIO_DECOR_CATALOG.map((d) => {
+        const owned = hasDecor(d.id);
+        const canAfford = money >= d.price;
+        return `
+          <div class="rd-item ${owned ? 'owned' : ''}">
+            <div>
+              <div style="font-size:0.83rem; font-weight:800;">${d.icon} ${d.nameAr}</div>
+              <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px; line-height:1.4;">${d.descAr}</div>
+            </div>
+            <button type="button" class="rd-buy-btn" data-buydecor="${d.id}" ${owned ? 'disabled' : ''} style="
+              background:${owned ? '#14532d' : canAfford ? 'linear-gradient(135deg,#c084fc,#9333ea)' : '#334155'};
+              color:${owned ? '#86efac' : '#fff'};
+            ">
+              ${owned ? '✓ مُركَّب' : `${d.price} €`}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      card.innerHTML = `
+        <div class="rd-head">
+          <div>
+            <strong style="font-size:0.94rem; color:#e9d5ff;">🛋️ تحويل غرفتك لاستوديو IT (${ownedCount}/${STUDIO_DECOR_CATALOG.length})</strong>
+            <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">كل قطعة تشتريها بتنزل بغرفتك فوراً · راحة ذهنية يومية: <strong style="color:#38bdf8;">-${decorRelief}/${DECOR_DAILY_RELIEF_CAP}</strong> · رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong></div>
+          </div>
+          <button type="button" id="rd-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+        </div>
+        ${rgbPickerHtml}
+        ${itemsHtml}
+      `;
+
+      card.querySelector('#rd-close')?.addEventListener('click', closeDecorModal);
+
+      card.querySelectorAll('[data-rgb]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ensureLifestyleState().rgbTheme = btn.dataset.rgb;
+          sync3D();
+          render();
+        });
+      });
+
+      card.querySelectorAll('[data-buydecor]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = STUDIO_DECOR_CATALOG.find((x) => x.id === btn.dataset.buydecor);
+          if (!item || hasDecor(item.id)) return;
+          const p = gameState.state.player;
+          if ((p.money || 0) < item.price) {
+            eventBus.emit('ui:toast', `💸 تحتاج ${item.price} € لشراء ${item.nameAr}`);
+            return;
+          }
+          p.money = Math.round(((p.money || 0) - item.price) * 100) / 100;
+          ensureLifestyleState().roomDecor.push(item.id);
+          ausbildungSystem.addTransaction(`🛋️ ديكور الغرفة: ${item.nameAr}`, -item.price);
+
+          if (p.needs) {
+            p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 12);
+            p.needs.focus = Math.min(100, (p.needs.focus ?? 70) + 8);
+          }
+          if (item.id === 'gaming_pc') {
+            const c = ausbildungSystem.ensure();
+            c.xp += 15;
+            gameState.state.meta.ausbildungXp = c.xp;
+          }
+
+          sync3D();
+          eventBus.emit('hud:refresh');
+          eventBus.emit('ui:toast', `✨ تم تركيب ${item.icon} ${item.nameAr} في غرفتك!`);
+          render();
+        });
+      });
+    };
+
+    render();
+  };
+
+  /* ---------------- Launch Button & Animation Loop ---------------- */
+
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+  const launchBtn = document.createElement('button');
+  launchBtn.type = 'button';
+  launchBtn.className = 'rd-launch-btn';
+  launchBtn.dir = 'rtl';
+  launchBtn.textContent = '🛋️ ديكور الاستوديو';
+  launchBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  launchBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openDecorModal();
+  });
+  hostParent.appendChild(launchBtn);
+
+  const unsub = eventBus.on('hud:refresh', sync3D);
+  sync3D();
+
+  const tick = (now) => {
+    if (disposed) return;
+    rafId = requestAnimationFrame(tick);
+    const dt = Math.min((now - lastNow) / 1000, 0.05);
+    lastNow = now;
+
+    if (pcGroup.visible) {
+      for (let i = 0; i < fans.length; i++) {
+        fans[i].hub.rotation.z -= dt * (9.5 + i * 0.8);
+      }
+    }
+    if (rgbGroup.visible) {
+      rgbLight.intensity = 1.2 + Math.sin(now * 0.0025) * 0.18;
+    }
+  };
+  rafId = requestAnimationFrame(tick);
+
+  return {
+    sync3D,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      unsub?.();
+      closeDecorModal();
+      launchBtn.remove();
+      root.parent?.remove(root);
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+      texs.forEach((t) => t.dispose());
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/SaveSystem.js ===
+==========================================
+import { Preferences } from '@capacitor/preferences';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+
+const SAVE_PREFIX = 'mein_weg_save_slot_';
+const MAX_SLOTS = 3;
+
+class SaveSystem {
+  _getKey(slot) {
+    return `${SAVE_PREFIX}${slot}`;
   }
 
-  _put(geo, mat, x, y, z, parent, rot = null) {
-    const mesh = new THREE.Mesh(this._g(geo), mat);
-    mesh.position.set(x, y, z);
-    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
-    parent.add(mesh);
-    return mesh;
-  }
+  async save(slot = 1) {
+    const data = gameState.serialize();
+    data.meta.saveSlot = slot;
+    const raw = JSON.stringify(data);
+    const key = this._getKey(slot);
 
-  _tagHit(mesh, payload) {
-    mesh.userData.hit = payload;
-    this._interactables.push(mesh);
-    return mesh;
-  }
-
-  _sfx(type) {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
-      const now = ctx.currentTime;
-
-      const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = wave;
-        o.frequency.setValueAtTime(f0, now + delay);
-        o.frequency.exponentialRampToValueAtTime(f1, now + delay + dur);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.007);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        o.connect(g).connect(ctx.destination);
-        o.start(now + delay);
-        o.stop(now + delay + dur + 0.02);
-      };
-
-      if (type === 'pick') {
-        tone(540, 760, 0.05, 0.06, 'triangle', 0);
-      } else if (type === 'plug') {
-        tone(340, 880, 0.04, 0.09, 'square', 0);
-        tone(1280, 1620, 0.06, 0.07, 'triangle', 0.03);
-      } else if (type === 'unplug') {
-        tone(460, 210, 0.06, 0.07, 'triangle', 0);
-      } else if (type === 'switch') {
-        tone(760, 380, 0.035, 0.08, 'square', 0);
-        tone(1120, 920, 0.03, 0.05, 'triangle', 0.02);
-      } else if (type === 'fail') {
-        tone(220, 155, 0.14, 0.09, 'sawtooth', 0);
-        tone(175, 125, 0.18, 0.08, 'sawtooth', 0.13);
-      } else if (type === 'success') {
-        tone(523.25, 523.25, 0.09, 0.08, 'triangle', 0);
-        tone(659.25, 659.25, 0.09, 0.08, 'triangle', 0.09);
-        tone(783.99, 783.99, 0.11, 0.09, 'triangle', 0.18);
-        tone(1046.5, 1046.5, 0.24, 0.10, 'triangle', 0.28);
-      }
+      await Preferences.set({ key, value: raw });
     } catch {
-      // Ignore audio errors
+      // Fallback for web browser
+    }
+    try {
+      localStorage.setItem(key, raw);
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    eventBus.emit('game:saved', { slot, updatedAt: data.meta.updatedAt });
+    return true;
+  }
+
+  async load(slot = 1) {
+    const raw = await this._readRaw(slot);
+    if (!raw) return false;
+
+    try {
+      const parsed = JSON.parse(raw);
+      gameState.loadFromObject(parsed);
+      eventBus.emit('game:loaded', { slot });
+      return true;
+    } catch (err) {
+      console.error(`[SaveSystem] Failed to parse save slot ${slot}:`, err);
+      return false;
     }
   }
 
-  _mount() {
-    injectSP3DStyles();
-    ausbildungSystem.ensure();
+  async delete(slot) {
+    const key = this._getKey(slot);
+    try {
+      await Preferences.remove({ key });
+    } catch {
+      // Fallback for web browser
+    }
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore
+    }
+    eventBus.emit('game:deleted', { slot });
+  }
 
-    const daily = getNetDailyState();
-    this.root = document.createElement('div');
-    // Includes 'spb-backdrop' so SmartThermalOptimizer automatically pauses background shadows!
-    this.root.className = 'sp3d-root spb-backdrop';
-    this.root.dir = 'rtl';
-    this.root.innerHTML = `
-      <div class="sp3d-canvas" id="sp3d-canvas"></div>
+  async listSlots() {
+    const slots = [];
+    for (let i = 1; i <= MAX_SLOTS; i++) {
+      const raw = await this._readRaw(i);
+      if (raw) {
+        try {
+          const data = JSON.parse(raw);
+          slots.push({
+            slot: i,
+            empty: false,
+            playerName: data.player?.name || 'Azubi',
+            day: data.time?.day || 1,
+            month: data.time?.month || 9,
+            year: data.time?.year || 2026,
+            money: data.player?.money ?? 0,
+            updatedAt: data.meta?.updatedAt || null
+          });
+          continue;
+        } catch {
+          // Corrupted slot treated as empty
+        }
+      }
+      slots.push({ slot: i, empty: true });
+    }
+    return slots;
+  }
 
-      <div class="sp3d-top">
-        <div class="sp3d-pill">
-          <span style="color:#38bdf8;">🌐 ${this._contract.code}</span>
-          <span>·</span>
-          <span>${this._contract.client}</span>
-          <span style="color:#94a3b8; font-size:0.68rem;">(${daily.count}/${daily.maxPaid})</span>
-        </div>
-        <div style="display:flex; gap:6px;">
-          <button type="button" class="sp3d-btn" id="sp3d-cam">🔍 تقريب</button>
-          <button type="button" class="sp3d-btn danger" id="sp3d-exit">✕ خروج</button>
-        </div>
-      </div>
+  async hasAnySave() {
+    const slots = await this.listSlots();
+    return slots.some((s) => !s.empty);
+  }
 
-      <div class="sp3d-bottom">
-        <div class="sp3d-hint" id="sp3d-hint">${this._contract.briefAr}</div>
-        <div class="sp3d-actions" id="sp3d-actions">
-          <button type="button" class="sp3d-btn success" id="sp3d-next">⚡ استلام عقد شبكة تالي</button>
-          <button type="button" class="sp3d-btn" id="sp3d-done-exit">✅ العودة للمكتب</button>
-        </div>
-      </div>
+  async getLatestSlot() {
+    const slots = await this.listSlots();
+    const filled = slots.filter((s) => !s.empty);
+    if (filled.length === 0) return null;
+    filled.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+    return filled[0].slot;
+  }
+
+  async _readRaw(slot) {
+    const key = this._getKey(slot);
+    try {
+      const res = await Preferences.get({ key });
+      if (res?.value) return res.value;
+    } catch {
+      // Fallback
+    }
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+}
+
+export const saveSystem = new SaveSystem();
+
+==========================================
+=== FILE: src/systems/ScooterRideSystem.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
+
+/**
+ * ScooterRideSystem.js
+ * Seamless in-world 3D first-person E-Scooter riding inside GermanStreetScene.js.
+ * - Zero scene switching, zero per-frame allocations, shared cached geometries/materials.
+ * - Sleek handlebar + stem + mini glowing LED speed bar + mountable Liefer-Blitz thermal bag.
+ * - Smooth acceleration up to ~22 km/h, steering bank/tilt, road vibration, dynamic FOV widen.
+ * - Procedural Web Audio electric motor hum + crisp bike-bell chime.
+ */
+
+export const SCOOTER_RENT_FEE = 1.0;
+export const SCOOTER_BUY_PRICE = 180;
+export const SCOOTER_BASE_FOV = 62;
+export const SCOOTER_MAX_FOV = 70;
+export const SCOOTER_MAX_SPEED_MPS = 6.2; // ~22.3 km/h in street scale
+
+// Shared module-level asset cache (skipped during per-scene dispose)
+let _sharedCache = null;
+
+function _markShared(obj) {
+  if (obj && obj.userData) obj.userData._sharedCache = true;
+  return obj;
+}
+
+function getSharedScooterAssets() {
+  if (_sharedCache) return _sharedCache;
+
+  const deckGeo = _markShared(new RoundedBoxGeometry(0.24, 0.055, 0.92, 2, 0.02));
+  const gripGeo = _markShared(new THREE.BoxGeometry(0.18, 0.008, 0.68));
+  const stemGeo = _markShared(new THREE.CylinderGeometry(0.022, 0.027, 1.0, 10));
+  const barGeo = _markShared(new THREE.CylinderGeometry(0.017, 0.017, 0.52, 10));
+  const handGripGeo = _markShared(new THREE.CylinderGeometry(0.023, 0.023, 0.125, 10));
+  const lampGeo = _markShared(new THREE.SphereGeometry(0.032, 8, 6));
+  const wheelGeo = _markShared(new THREE.CylinderGeometry(0.118, 0.118, 0.058, 14));
+  const rimGeo = _markShared(new THREE.CylinderGeometry(0.068, 0.068, 0.064, 10));
+  const dashGeo = _markShared(new RoundedBoxGeometry(0.13, 0.032, 0.072, 2, 0.008));
+  const bellCapGeo = _markShared(new THREE.CylinderGeometry(0.02, 0.022, 0.018, 12));
+  const leverGeo = _markShared(new THREE.BoxGeometry(0.095, 0.012, 0.022));
+  const ringGeo = _markShared(new THREE.RingGeometry(0.46, 0.58, 28));
+  const bagBodyGeo = _markShared(new RoundedBoxGeometry(0.32, 0.28, 0.24, 2, 0.03));
+  const bagLidGeo = _markShared(new RoundedBoxGeometry(0.335, 0.06, 0.255, 2, 0.02));
+  const bagStripeGeo = _markShared(new THREE.BoxGeometry(0.326, 0.04, 0.014));
+  const ledBarGeo = _markShared(new THREE.PlaneGeometry(0.096, 0.012));
+  const fpStemGeo = _markShared(new THREE.CylinderGeometry(0.022, 0.028, 0.62, 10));
+  const fpBarGeo = _markShared(new THREE.CylinderGeometry(0.018, 0.018, 0.56, 12));
+  const fpGripGeo = _markShared(new THREE.CylinderGeometry(0.026, 0.026, 0.135, 10));
+  const fpDashGeo = _markShared(new RoundedBoxGeometry(0.145, 0.034, 0.085, 2, 0.01));
+
+  const mDark = _markShared(new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.42, metalness: 0.58 }));
+  const mGrip = _markShared(new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.9, metalness: 0.08 }));
+  const mTeal = _markShared(new THREE.MeshStandardMaterial({ color: '#0d9488', roughness: 0.3, metalness: 0.48 }));
+  const mOwned = _markShared(new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.26, metalness: 0.55 }));
+  const mChrome = _markShared(new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 }));
+  const mLamp = _markShared(new THREE.MeshStandardMaterial({ color: '#fef08a', emissive: '#fde047', emissiveIntensity: 1.7 }));
+  const mTail = _markShared(new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.4 }));
+  const mRing = _markShared(new THREE.MeshBasicMaterial({ color: '#2dd4bf', transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
+  const mBagOrange = _markShared(new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.58, metalness: 0.06 }));
+  const mBagLid = _markShared(new THREE.MeshStandardMaterial({ color: '#c2410c', roughness: 0.52, metalness: 0.08 }));
+  const mBagStripe = _markShared(new THREE.MeshStandardMaterial({ color: '#e2e8f0', emissive: '#fef9c3', emissiveIntensity: 0.35, roughness: 0.35 }));
+  const mLedBg = _markShared(new THREE.MeshBasicMaterial({ color: '#020617' }));
+  const mLedGreen = _markShared(new THREE.MeshBasicMaterial({ color: '#22c55e' }));
+
+  _sharedCache = {
+    geo: {
+      deckGeo, gripGeo, stemGeo, barGeo, handGripGeo, lampGeo, wheelGeo, rimGeo,
+      dashGeo, bellCapGeo, leverGeo, ringGeo, bagBodyGeo, bagLidGeo, bagStripeGeo,
+      ledBarGeo, fpStemGeo, fpBarGeo, fpGripGeo, fpDashGeo
+    },
+    mat: {
+      mDark, mGrip, mTeal, mOwned, mChrome, mLamp, mTail, mRing,
+      mBagOrange, mBagLid, mBagStripe, mLedBg, mLedGreen
+    }
+  };
+  return _sharedCache;
+}
+
+export function ownsPersonalScooter() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  return Boolean(meta.ownsScooter);
+}
+
+export function buyPersonalScooter() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (meta.ownsScooter) {
+    eventBus.emit('ui:toast', '🛴 أنت تمتلك السكوتر الخاص بالفعل — ركوب مجاني دائماً!');
+    return { ok: true, alreadyOwned: true };
+  }
+  const p = gameState.state.player;
+  if ((p.money || 0) < SCOOTER_BUY_PRICE) {
+    eventBus.emit('ui:toast', `💸 تحتاج ${SCOOTER_BUY_PRICE} € لشراء سكوتر خاص`);
+    return { ok: false };
+  }
+  p.money = Math.round(((p.money || 0) - SCOOTER_BUY_PRICE) * 100) / 100;
+  meta.ownsScooter = true;
+  germanEconomySystem.addTransaction('🛴 شراء E-Scooter خاص', -SCOOTER_BUY_PRICE);
+  eventBus.emit('hud:refresh');
+  eventBus.emit('ui:toast', '🎉 مبروك! اشتريت E-Scooter خاص (180 €) — اركبه مجاناً دائماً!');
+  return { ok: true };
+}
+
+function buildParkedScooterMesh(assets, accentMat) {
+  const g = new THREE.Group();
+  const { geo, mat } = assets;
+
+  const deck = new THREE.Mesh(geo.deckGeo, mat.mDark);
+  deck.position.set(0, 0.145, 0);
+  g.add(deck);
+
+  const grip = new THREE.Mesh(geo.gripGeo, mat.mGrip);
+  grip.position.set(0, 0.174, 0.02);
+  g.add(grip);
+
+  const stem = new THREE.Mesh(geo.stemGeo, accentMat);
+  stem.position.set(0, 0.65, -0.35);
+  stem.rotation.x = -0.14;
+  stem.userData._accent = true;
+  g.add(stem);
+
+  const bar = new THREE.Mesh(geo.barGeo, mat.mDark);
+  bar.position.set(0, 1.13, -0.42);
+  bar.rotation.z = Math.PI / 2;
+  g.add(bar);
+
+  const gripL = new THREE.Mesh(geo.handGripGeo, mat.mGrip);
+  gripL.position.set(-0.22, 1.13, -0.42);
+  gripL.rotation.z = Math.PI / 2;
+  g.add(gripL);
+
+  const gripR = new THREE.Mesh(geo.handGripGeo, mat.mGrip);
+  gripR.position.set(0.22, 1.13, -0.42);
+  gripR.rotation.z = Math.PI / 2;
+  g.add(gripR);
+
+  const dash = new THREE.Mesh(geo.dashGeo, mat.mDark);
+  dash.position.set(0, 1.155, -0.415);
+  dash.rotation.x = -0.35;
+  g.add(dash);
+
+  const lamp = new THREE.Mesh(geo.lampGeo, mat.mLamp);
+  lamp.position.set(0, 1.05, -0.45);
+  g.add(lamp);
+
+  const tail = new THREE.Mesh(geo.lampGeo, mat.mTail);
+  tail.scale.set(0.6, 0.45, 0.5);
+  tail.position.set(0, 0.17, 0.45);
+  g.add(tail);
+
+  for (let i = 0; i < 2; i++) {
+    const wz = i === 0 ? -0.37 : 0.37;
+    const wheel = new THREE.Mesh(geo.wheelGeo, mat.mDark);
+    wheel.position.set(0, 0.118, wz);
+    wheel.rotation.z = Math.PI / 2;
+    g.add(wheel);
+
+    const rim = new THREE.Mesh(geo.rimGeo, mat.mChrome);
+    rim.position.set(0, 0.118, wz);
+    rim.rotation.z = Math.PI / 2;
+    g.add(rim);
+  }
+
+  const ring = new THREE.Mesh(geo.ringGeo, mat.mRing);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(0, 0.015, 0);
+  g.add(ring);
+
+  g.userData._ring = ring;
+  g.userData._stem = stem;
+  return g;
+}
+
+function buildThermalBagMesh(assets) {
+  const bag = new THREE.Group();
+  const { geo, mat } = assets;
+  const body = new THREE.Mesh(geo.bagBodyGeo, mat.mBagOrange);
+  bag.add(body);
+  const lid = new THREE.Mesh(geo.bagLidGeo, mat.mBagLid);
+  lid.position.y = 0.135;
+  bag.add(lid);
+  const stripeF = new THREE.Mesh(geo.bagStripeGeo, mat.mBagStripe);
+  stripeF.position.set(0, 0.01, -0.122);
+  bag.add(stripeF);
+  const stripeB = new THREE.Mesh(geo.bagStripeGeo, mat.mBagStripe);
+  stripeB.position.set(0, 0.01, 0.122);
+  bag.add(stripeB);
+  return bag;
+}
+
+export class ScooterRideSystem {
+  constructor(opts = {}) {
+    this._scene = opts.scene;
+    this._streetGroup = opts.streetGroup || opts.scene;
+    this._camera = opts.camera;
+    this._rootEl = opts.rootEl;
+    this._tr = opts.tr || ((ar) => ar);
+    this._toast = opts.toast || ((m) => eventBus.emit('ui:toast', m));
+    this._onHudRefresh = opts.onHudRefresh || (() => {});
+    this._setHandsVisible = opts.setHandsVisible || (() => {});
+    this._canMoveTo = opts.canMoveTo || (() => true);
+    this._getTraffic = opts.getTraffic || (() => null);
+    this._getPedestrians = opts.getPedestrians || (() => null);
+    this._onSfx = opts.onSfx || (() => {});
+
+    this._assets = getSharedScooterAssets();
+    this._riding = false;
+    this._activeScooterIndex = -1;
+    this._speed = 0; // m/s signed (+ forward, - reverse)
+    this._steer = 0; // smoothed -1..1
+    this._roll = 0; // camera roll rad
+    this._vibTime = 0;
+    this._hornCooldown = 0;
+    this._bellCooldown = 0;
+    this._hasBag = false;
+    this._lastKmhShown = -1;
+
+    // Audio nodes for electric motor hum
+    this._audioCtx = null;
+    this._motorOsc = null;
+    this._motorGain = null;
+
+    // Color reuse for LED speed bar (zero per-frame allocations)
+    this._colGreen = new THREE.Color('#22c55e');
+    this._colAmber = new THREE.Color('#f59e0b');
+    this._colRed = new THREE.Color('#ef4444');
+    this._ledMat = new THREE.MeshBasicMaterial({ color: '#22c55e' });
+
+    // Two street scooters: Nr. 14 home & Bus Stop 42 / EDEKA area
+    const initialSpots = [
+      { id: 'scooter_home', x: -11.2, y: 0.14, z: 4.95, yaw: -Math.PI * 0.5 },
+      { id: 'scooter_edeka', x: 13.8, y: 0.14, z: -6.95, yaw: Math.PI * 0.5 }
+    ];
+    this._scooters = initialSpots.map((sp) => {
+      const mesh = buildParkedScooterMesh(
+        this._assets,
+        ownsPersonalScooter() ? this._assets.mat.mOwned : this._assets.mat.mTeal
+      );
+      mesh.position.set(sp.x, sp.y, sp.z);
+      mesh.rotation.y = sp.yaw;
+      this._streetGroup.add(mesh);
+      return { ...sp, mesh, parked: true };
+    });
+
+    // First-person camera-attached handlebar rig
+    this._fpRig = this._buildFirstPersonRig();
+    this._fpRig.visible = false;
+    this._camera.add(this._fpRig);
+
+    // Compact riding overlay UI (speedometer pill + Dismount + Bell)
+    this._buildUI();
+  }
+
+  _buildFirstPersonRig() {
+    const rig = new THREE.Group();
+    const { geo, mat } = this._assets;
+
+    // Positioned cleanly in lower view
+    rig.position.set(0, -0.44, -0.58);
+
+    // Stem descending from dashboard
+    const stem = new THREE.Mesh(geo.fpStemGeo, ownsPersonalScooter() ? mat.mOwned : mat.mTeal);
+    stem.position.set(0, -0.25, -0.02);
+    stem.rotation.x = 0.24;
+    rig.add(stem);
+    this._fpStem = stem;
+
+    // Handlebar pivot (rotates slightly with steering)
+    const pivot = new THREE.Group();
+    rig.add(pivot);
+    this._fpBarPivot = pivot;
+
+    const bar = new THREE.Mesh(geo.fpBarGeo, mat.mDark);
+    bar.rotation.z = Math.PI / 2;
+    pivot.add(bar);
+
+    const gripL = new THREE.Mesh(geo.fpGripGeo, mat.mGrip);
+    gripL.position.set(-0.23, 0, 0);
+    gripL.rotation.z = Math.PI / 2;
+    pivot.add(gripL);
+
+    const gripR = new THREE.Mesh(geo.fpGripGeo, mat.mGrip);
+    gripR.position.set(0.23, 0, 0);
+    gripR.rotation.z = Math.PI / 2;
+    pivot.add(gripR);
+
+    // Brake lever (left) & throttle lever (right)
+    const leverL = new THREE.Mesh(geo.leverGeo, mat.mChrome);
+    leverL.position.set(-0.15, -0.008, -0.036);
+    leverL.rotation.y = 0.14;
+    pivot.add(leverL);
+
+    const bell = new THREE.Mesh(geo.bellCapGeo, mat.mChrome);
+    bell.position.set(-0.125, 0.026, -0.005);
+    pivot.add(bell);
+    this._fpBell = bell;
+
+    const dash = new THREE.Mesh(geo.fpDashGeo, mat.mDark);
+    dash.position.set(0, 0.024, 0.008);
+    dash.rotation.x = -0.52;
+    pivot.add(dash);
+
+    // Mini LED speed bar background + dynamic fill bar
+    const ledBg = new THREE.Mesh(geo.ledBarGeo, mat.mLedBg);
+    ledBg.position.set(0, 0.041, 0.022);
+    ledBg.rotation.x = -0.52;
+    pivot.add(ledBg);
+
+    const ledFill = new THREE.Mesh(geo.ledBarGeo, this._ledMat);
+    ledFill.position.set(-0.048, 0.042, 0.023);
+    ledFill.rotation.x = -0.52;
+    ledFill.scale.set(0.05, 1, 1);
+    pivot.add(ledFill);
+    this._fpLedFill = ledFill;
+
+    // Mountable Liefer-Blitz thermal bag on front of stem
+    this._fpBag = buildThermalBagMesh(this._assets);
+    this._fpBag.scale.set(0.76, 0.72, 0.72);
+    this._fpBag.position.set(0.14, -0.19, -0.09);
+    this._fpBag.rotation.set(0.08, -0.25, -0.04);
+    this._fpBag.visible = false;
+    pivot.add(this._fpBag);
+
+    return rig;
+  }
+
+  _buildUI() {
+    if (!document.getElementById('gs-scooter-styles')) {
+      const st = document.createElement('style');
+      st.id = 'gs-scooter-styles';
+      st.textContent = `
+        .sc-ride-hud {
+          position: absolute;
+          left: 50%;
+          bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+          transform: translateX(-50%);
+          z-index: 9;
+          display: none;
+          align-items: center;
+          gap: 8px;
+          padding: 6px 12px;
+          border-radius: 999px;
+          background: rgba(15, 23, 42, 0.86);
+          border: 1px solid rgba(45, 212, 191, 0.55);
+          box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+          pointer-events: none;
+          white-space: nowrap;
+        }
+        .sc-ride-hud.visible { display: inline-flex; }
+        .sc-speed-num {
+          font-size: 0.96rem;
+          font-weight: 900;
+          color: #2dd4bf;
+          font-variant-numeric: tabular-nums;
+          min-width: 34px;
+          text-align: center;
+        }
+        .sc-speed-unit {
+          font-size: 0.66rem;
+          color: #94a3b8;
+          font-weight: 700;
+        }
+        .sc-ride-btns {
+          position: absolute;
+          right: 16px;
+          bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+          z-index: 9;
+          display: none;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 8px;
+          pointer-events: none;
+        }
+        .sc-ride-btns.visible { display: flex; }
+        .sc-btn {
+          pointer-events: auto !important;
+          border: 1.5px solid rgba(255, 255, 255, 0.45);
+          border-radius: 13px;
+          padding: 9px 14px;
+          font-size: 0.8rem;
+          font-weight: 800;
+          cursor: pointer;
+          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .sc-btn-bell {
+          background: linear-gradient(135deg, #facc15, #eab308);
+          color: #1e293b;
+        }
+        .sc-btn-exit {
+          background: rgba(15, 23, 42, 0.9);
+          color: #f8fafc;
+          border-color: rgba(248, 113, 113, 0.6);
+        }
+        .sc-buy-btn {
+          display: none;
+          background: linear-gradient(135deg, #0ea5e9, #0369a1);
+          color: #f8fafc;
+          border: 1.5px solid rgba(255, 255, 255, 0.55);
+          padding: 8px 14px;
+          border-radius: 12px;
+          font-size: 0.78rem;
+          font-weight: 800;
+          cursor: pointer;
+          pointer-events: auto !important;
+          box-shadow: 0 6px 18px rgba(2, 132, 199, 0.4);
+        }
+        .sc-buy-btn.visible { display: inline-flex; align-items: center; gap: 6px; }
+      `;
+      document.head.appendChild(st);
+    }
+
+    const hud = document.createElement('div');
+    hud.className = 'sc-ride-hud';
+    hud.id = 'sc-ride-hud';
+    hud.innerHTML = `<span>🛴</span><span class="sc-speed-num" id="sc-speed-num">0</span><span class="sc-speed-unit">km/h</span>`;
+    this._rootEl.appendChild(hud);
+    this._hudEl = hud;
+    this._speedEl = hud.querySelector('#sc-speed-num');
+
+    const btns = document.createElement('div');
+    btns.className = 'sc-ride-btns';
+    btns.id = 'sc-ride-btns';
+    btns.innerHTML = `
+      <button type="button" class="sc-btn sc-btn-bell" id="sc-btn-bell">🔔 ${this._tr('جرس', 'Klingel', 'Bell')}</button>
+      <button type="button" class="sc-btn sc-btn-exit" id="sc-btn-exit">↙ ${this._tr('نزول', 'Absteigen', 'Dismount')}</button>
     `;
-    document.body.appendChild(this.root);
+    this._rootEl.appendChild(btns);
+    this._btnsEl = btns;
 
-    this._init3D();
-    this._bindEvents();
-    this._syncRackStates();
-    this._updateTerminalCanvas();
+    this._onBellClick = () => this.ringBell();
+    this._onExitClick = () => this.dismount({ silent: false });
+    btns.querySelector('#sc-btn-bell').addEventListener('click', this._onBellClick);
+    btns.querySelector('#sc-btn-exit').addEventListener('click', this._onExitClick);
 
-    this._clock.start();
-    this._loop();
-  }
-
-  _init3D() {
-    const wrap = this.root.querySelector('#sp3d-canvas');
-    const w = Math.max(window.innerWidth, 320);
-    const h = Math.max(window.innerHeight, 240);
-
-    this._scene = new THREE.Scene();
-    this._scene.background = new THREE.Color('#070d18');
-    this._scene.fog = new THREE.Fog('#070d18', 3.4, 8.5);
-
-    this._camera = new THREE.PerspectiveCamera(44, w / h, 0.04, 24);
-    this._scene.add(this._camera);
-
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-    this._renderer.setSize(w, h);
-    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.08;
-    wrap.appendChild(this._renderer.domElement);
-
-    // Server Room Cold Cyan + Overhead Work Light
-    const amb = new THREE.AmbientLight('#cbd5e1', 0.65);
-    const hemi = new THREE.HemisphereLight('#bae6fd', '#0f172a', 0.6);
-    const key = new THREE.DirectionalLight('#f8fafc', 1.35);
-    key.position.set(1.5, 2.2, 2.6);
-    const cyanRim = new THREE.DirectionalLight('#38bdf8', 0.78);
-    cyanRim.position.set(-2.2, 1.4, 0.8);
-    const warmRack = new THREE.PointLight('#e0f2fe', 1.0, 4.5, 1.5);
-    warmRack.position.set(0.0, 1.35, 0.85);
-    this._scene.add(amb, hemi, key, cyanRim, warmRack);
-
-    this._buildServerRoomBackdrop();
-    this._buildRackCabinet();
-    this._buildConsoleTerminal();
-  }
-
-  _buildServerRoomBackdrop() {
-    const mFloor = this._m({ color: '#111827', roughness: 0.75, metalness: 0.2 });
-    const mWall = this._m({ color: '#0b1220', roughness: 0.9 });
-    this._put(new THREE.BoxGeometry(4.5, 0.08, 2.4), mFloor, 0, -0.04, 0, this._scene);
-    this._put(new THREE.PlaneGeometry(6.0, 3.6), mWall, 0, 1.4, -0.85, this._scene);
-  }
-
-  _buildRackCabinet() {
-    const ct = this._contract;
-    this._rackRoot = new THREE.Group();
-    this._rackRoot.position.set(-0.22, 0.0, -0.06);
-    this._scene.add(this._rackRoot);
-
-    const mCabinet = this._m({ color: '#090e17', roughness: 0.45, metalness: 0.68 });
-    const mRail = this._m({ color: '#475569', roughness: 0.35, metalness: 0.8 });
-    const mFace = this._m({ color: '#172033', roughness: 0.48, metalness: 0.55 });
-    const mSocketIn = this._m({ color: '#020617', roughness: 0.85 });
-    const mGoldPin = this._m({ color: '#eab308', roughness: 0.25, metalness: 0.9 });
-
-    // 19" Cabinet outer frame & perforated side walls
-    this._put(new RoundedBoxGeometry(0.84, 1.18, 0.44, 2, 0.015), mCabinet, 0, 0.59, -0.22, this._rackRoot);
-    // Vertical steel mounting rails left & right
-    this._put(new THREE.BoxGeometry(0.032, 1.12, 0.025), mRail, -0.39, 0.59, -0.005, this._rackRoot);
-    this._put(new THREE.BoxGeometry(0.032, 1.12, 0.025), mRail, 0.39, 0.59, -0.005, this._rackRoot);
-
-    // Top Header Banner on Cabinet
-    const hdrTex = this._makeTex(512, 64, (g, w, h) => {
-      g.fillStyle = '#090f1c'; g.fillRect(0, 0, w, h);
-      g.fillStyle = '#38bdf8'; g.fillRect(0, h - 6, w, 6);
-      g.fillStyle = '#e2e8f0'; g.font = 'bold 26px monospace';
-      g.fillText('TECHNOVA RACK-01 · 19" CORE', 18, 40);
-      g.fillStyle = '#4ade80'; g.fillText('● PWR', 418, 40);
-    });
-    this._put(new THREE.PlaneGeometry(0.76, 0.09), this._bm({ map: hdrTex }), 0, 1.10, 0.003, this._rackRoot);
-
-    // Helper to build a single tactile 3D RJ45 port bay with label plate, LED, & hitbox
-    const buildRJ45Socket = ({ x, y, title, sub, accentCol, labelAbove, hitPayload }) => {
-      const grp = new THREE.Group();
-      grp.position.set(x, y, 0.012);
-      this._rackRoot.add(grp);
-
-      const collarMat = this._m({
-        color: accentCol,
-        emissive: accentCol,
-        emissiveIntensity: 0.22,
-        roughness: 0.35
-      });
-      const ledMat = this._m({
-        color: '#334155',
-        emissive: '#000000',
-        emissiveIntensity: 0.0
-      });
-
-      // Outer port frame + recessed RJ45 jack cavity + gold contacts
-      this._put(new RoundedBoxGeometry(0.095, 0.072, 0.022, 2, 0.004), collarMat, 0, 0, 0, grp);
-      this._put(new THREE.BoxGeometry(0.064, 0.048, 0.024), mSocketIn, 0, -0.004, 0.003, grp);
-      this._put(new THREE.BoxGeometry(0.046, 0.010, 0.010), mGoldPin, 0, -0.020, 0.012, grp);
-      // Status LED right above-right of socket
-      this._put(new THREE.SphereGeometry(0.009, 10, 8), ledMat, 0.036, 0.024, 0.014, grp);
-
-      // Selection glowing ring (shown while picking cable destination)
-      const selRingMat = this._bm({ color: '#ffffff', transparent: true, opacity: 0.0, side: THREE.DoubleSide });
-      const selRing = this._put(new THREE.RingGeometry(0.052, 0.064, 24), selRingMat, 0, 0, 0.018, grp);
-
-      // Crisp Label Plate (above for Switch ports, below for Patch Panel jacks)
-      const lblTex = this._makeTex(256, 112, (g, w, h) => {
-        g.fillStyle = '#090f1d'; g.fillRect(0, 0, w, h);
-        g.strokeStyle = accentCol; g.lineWidth = 6; g.strokeRect(4, 4, w - 8, h - 8);
-        g.fillStyle = '#ffffff'; g.font = 'bold 42px monospace';
-        g.textAlign = 'center';
-        g.fillText(title, w / 2, 52);
-        g.fillStyle = accentCol; g.font = 'bold 30px monospace';
-        g.fillText(sub, w / 2, 92);
-      });
-      this._put(
-        new THREE.PlaneGeometry(0.155, 0.066),
-        this._bm({ map: lblTex }),
-        0,
-        labelAbove ? 0.074 : -0.074,
-        0.010,
-        grp
-      );
-
-      // Generous invisible touch hitbox slightly proud in +Z for reliable mobile taps
-      const hitMesh = this._put(
-        new THREE.BoxGeometry(0.165, 0.165, 0.08),
-        this._bm({ visible: false }),
-        0,
-        labelAbove ? 0.025 : -0.025,
-        0.04,
-        grp
-      );
-      this._tagHit(hitMesh, hitPayload);
-
-      return {
-        group: grp,
-        anchor: new THREE.Vector3(x, y, 0.024),
-        collarMat,
-        ledMat,
-        selRing,
-        selRingMat
-      };
-    };
-
-    const portXs = [-0.265, -0.088, 0.088, 0.265];
-
-    /* ---- UNIT 1 (Top): Cisco Catalyst Core Switch (y = 0.90) ---- */
-    this._put(new RoundedBoxGeometry(0.75, 0.21, 0.03, 2, 0.005), mFace, 0, 0.92, -0.005, this._rackRoot);
-    ct.topPorts.forEach((tp, ti) => {
-      const ref = buildRJ45Socket({
-        x: portXs[ti],
-        y: 0.88,
-        title: tp.label,
-        sub: tp.vlan,
-        accentCol: tp.color,
-        labelAbove: true,
-        hitPayload: { kind: 'top', idx: ti }
-      });
-      this._topPortRefs.push(ref);
-    });
-
-    /* ---- UNIT 2 (Middle): Cat6A Wall Patch Panel (y = 0.56) ---- */
-    this._put(new RoundedBoxGeometry(0.75, 0.21, 0.03, 2, 0.005), mFace, 0, 0.54, -0.005, this._rackRoot);
-    ct.bottomJacks.forEach((bj, bi) => {
-      const ref = buildRJ45Socket({
-        x: portXs[bi],
-        y: 0.58,
-        title: bj.label,
-        sub: bj.hint,
-        accentCol: '#94a3b8',
-        labelAbove: false,
-        hitPayload: { kind: 'bot', idx: bi }
-      });
-      this._botJackRefs.push(ref);
-    });
-
-    /* ---- Cable Holder Group (for dynamic 3D TubeGeometry Cat6 cables!) ---- */
-    this._cableGroup = new THREE.Group();
-    this._rackRoot.add(this._cableGroup);
-
-    /* ---- UNIT 3 (Lower): Linux UFW Hardware Firewall Panel with 4 Physical 3D Switches ---- */
-    this._put(new RoundedBoxGeometry(0.75, 0.34, 0.032, 2, 0.006), mFace, 0, 0.21, -0.005, this._rackRoot);
-
-    const fwHdrTex = this._makeTex(512, 48, (g, w, h) => {
-      g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
-      g.fillStyle = '#fbbf24'; g.font = 'bold 26px monospace';
-      g.fillText('🛡️ LINUX UFW HARDWARE FIREWALL · TAP TOGGLE', 14, 33);
-    });
-    this._put(new THREE.PlaneGeometry(0.72, 0.06), this._bm({ map: fwHdrTex }), 0, 0.345, 0.013, this._rackRoot);
-
-    const mChrome = this._m({ color: '#cbd5e1', roughness: 0.22, metalness: 0.88 });
-    const mSwitchHousing = this._m({ color: '#090d16', roughness: 0.5, metalness: 0.4 });
-
-    ct.firewallRules.forEach((rule, fi) => {
-      const sx = portXs[fi];
-      const sy = 0.19;
-      const sg = new THREE.Group();
-      sg.position.set(sx, sy, 0.014);
-      this._rackRoot.add(sg);
-
-      // Switch bezel + metal toggle pivot
-      this._put(new RoundedBoxGeometry(0.088, 0.105, 0.022, 2, 0.005), mSwitchHousing, 0, 0, 0, sg);
-      this._put(new THREE.CylinderGeometry(0.016, 0.019, 0.018, 12), mChrome, 0, 0, 0.012, sg, [Math.PI / 2, 0, 0]);
-
-      const leverPivot = new THREE.Group();
-      leverPivot.position.set(0, 0, 0.014);
-      sg.add(leverPivot);
-      const leverTipMat = this._m({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 0.35, roughness: 0.3 });
-      this._put(new THREE.CylinderGeometry(0.007, 0.009, 0.055, 10), mChrome, 0, 0, 0.026, leverPivot, [Math.PI / 2, 0, 0]);
-      this._put(new THREE.SphereGeometry(0.016, 12, 10), leverTipMat, 0, 0, 0.056, leverPivot);
-
-      const ledMat = this._m({ color: '#22c55e', emissive: '#22c55e', emissiveIntensity: 1.5 });
-      this._put(new THREE.SphereGeometry(0.011, 10, 8), ledMat, 0, 0.068, 0.012, sg);
-
-      // High-contrast label under each physical switch
-      const swTex = this._makeTex(256, 112, (g, w, h) => {
-        const isDanger = !rule.required;
-        g.fillStyle = '#090f1d'; g.fillRect(0, 0, w, h);
-        g.strokeStyle = isDanger ? '#f87171' : '#38bdf8';
-        g.lineWidth = 5; g.strokeRect(4, 4, w - 8, h - 8);
-        g.fillStyle = '#ffffff'; g.font = 'bold 42px monospace'; g.textAlign = 'center';
-        g.fillText(`:${rule.port}`, w / 2, 50);
-        g.fillStyle = isDanger ? '#fca5a5' : '#93c5fd';
-        g.font = 'bold 30px monospace';
-        g.fillText(rule.name, w / 2, 92);
-      });
-      this._put(new THREE.PlaneGeometry(0.155, 0.068), this._bm({ map: swTex }), 0, -0.095, 0.006, sg);
-
-      // Generous mobile hitbox
-      const hitMesh = this._put(
-        new THREE.BoxGeometry(0.16, 0.21, 0.11),
-        this._bm({ visible: false }),
-        0, -0.02, 0.04, sg
-      );
-      this._tagHit(hitMesh, { kind: 'fw', port: rule.port });
-
-      this._fwSwitchRefs.push({
-        port: rule.port,
-        leverPivot,
-        leverTipMat,
-        ledMat
-      });
-    });
-  }
-
-  _buildConsoleTerminal() {
-    // Angled 3D Rack-Side Diagnostic Terminal + Physical 3D Green PING Pushbutton!
-    const con = new THREE.Group();
-    con.position.set(0.56, 0.0, 0.04);
-    con.rotation.y = -0.32;
-    this._scene.add(con);
-
-    const mBody = this._m({ color: '#111827', roughness: 0.44, metalness: 0.58 });
-    const mTrim = this._m({ color: '#334155', roughness: 0.35, metalness: 0.7 });
-
-    // Pedestal stand + monitor chassis
-    this._put(new RoundedBoxGeometry(0.46, 0.04, 0.30, 2, 0.008), mBody, 0, 0.02, 0, con);
-    this._put(new THREE.BoxGeometry(0.10, 0.44, 0.06), mTrim, 0, 0.24, -0.05, con);
-    this._put(new RoundedBoxGeometry(0.60, 0.42, 0.04, 2, 0.01), mBody, 0, 0.64, -0.02, con);
-
-    this._termCanvas = document.createElement('canvas');
-    this._termCanvas.width = 512;
-    this._termCanvas.height = 340;
-    this._termTex = new THREE.CanvasTexture(this._termCanvas);
-    this._termTex.colorSpace = THREE.SRGBColorSpace;
-    this._texs.push(this._termTex);
-
-    this._put(new THREE.PlaneGeometry(0.55, 0.365), this._bm({ map: this._termTex }), 0, 0.64, 0.003, con);
-
-    // Physical 3D Industrial "PING & VERIFY" Pushbutton Desk Module directly under the monitor!
-    const btnBase = new THREE.Group();
-    btnBase.position.set(0, 0.25, 0.07);
-    btnBase.rotation.x = 0.26;
-    con.add(btnBase);
-
-    this._put(new RoundedBoxGeometry(0.44, 0.14, 0.14, 2, 0.012), mBody, 0, 0, 0, btnBase);
-    this._pingBtnMat = this._m({
-      color: '#22c55e',
-      emissive: '#16a34a',
-      emissiveIntensity: 1.15,
-      roughness: 0.28
-    });
-    this._pingCap = this._put(
-      new RoundedBoxGeometry(0.32, 0.07, 0.05, 2, 0.012),
-      this._pingBtnMat,
-      0, 0.01, 0.062, btnBase
-    );
-
-    const btnTxtTex = this._makeTex(256, 64, (g, w, h) => {
-      g.fillStyle = '#052e16'; g.fillRect(0, 0, w, h);
-      g.fillStyle = '#86efac'; g.font = 'bold 30px monospace';
-      g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText('▶ PING / VERIFY', w / 2, h / 2 + 2);
-    });
-    this._put(new THREE.PlaneGeometry(0.28, 0.055), this._bm({ map: btnTxtTex }), 0, 0.01, 0.089, btnBase);
-
-    const btnHit = this._put(
-      new THREE.BoxGeometry(0.42, 0.16, 0.14),
-      this._bm({ visible: false }),
-      0, 0.01, 0.07, btnBase
-    );
-    this._tagHit(btnHit, { kind: 'verify' });
-  }
-
-  _clearDynamicCables() {
-    while (this._cableGroup.children.length > 0) {
-      this._cableGroup.remove(this._cableGroup.children[0]);
-    }
-    this._cableDynamicGeos.forEach((g) => g.dispose());
-    this._cableDynamicMats.forEach((m) => m.dispose());
-    this._cableDynamicGeos.length = 0;
-    this._cableDynamicMats.length = 0;
-    this._cablePulses.length = 0;
-  }
-
-  _rebuildCables() {
-    this._clearDynamicCables();
-    const ct = this._contract;
-
-    const addDynGeo = (geo) => { this._cableDynamicGeos.push(geo); return geo; };
-    const addDynMat = (mat) => { this._cableDynamicMats.push(mat); return mat; };
-
-    const plugGeo = addDynGeo(new RoundedBoxGeometry(0.042, 0.032, 0.048, 2, 0.005));
-    const pulseGeo = addDynGeo(new THREE.SphereGeometry(0.012, 8, 6));
-
-    // 1. Draw all plugged 3D Cat6 TubeGeometry cables!
-    Object.entries(this._links).forEach(([tiStr, bi], orderIdx) => {
-      const ti = Number(tiStr);
-      const topRef = this._topPortRefs[ti];
-      const botRef = this._botJackRefs[bi];
-      const tp = ct.topPorts[ti];
-      if (!topRef || !botRef || !tp) return;
-
-      const p0 = topRef.anchor.clone();
-      const p3 = botRef.anchor.clone();
-
-      // Natural outward 3D drape + slight depth layering per cable so crossing cables never collide!
-      const bulgeZ = 0.145 + orderIdx * 0.026 + Math.abs(ti - bi) * 0.018;
-      const p1 = new THREE.Vector3(p0.x, p0.y - 0.08, p0.z + bulgeZ);
-      const p2 = new THREE.Vector3(p3.x, p3.y + 0.07, p3.z + bulgeZ);
-
-      const curve = new THREE.CubicBezierCurve3(p0, p1, p2, p3);
-      const tubeGeo = addDynGeo(new THREE.TubeGeometry(curve, 22, 0.0115, 8, false));
-      const cableMat = addDynMat(
-        new THREE.MeshStandardMaterial({
-          color: tp.color,
-          emissive: tp.color,
-          emissiveIntensity: 0.16,
-          roughness: 0.42,
-          metalness: 0.12
-        })
-      );
-      this._cableGroup.add(new THREE.Mesh(tubeGeo, cableMat));
-
-      // Molded 3D RJ45 boot plugs at both ends
-      const plugMat = addDynMat(new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4, metalness: 0.35 }));
-      const plugTop = new THREE.Mesh(plugGeo, plugMat);
-      plugTop.position.set(p0.x, p0.y, p0.z + 0.016);
-      const plugBot = new THREE.Mesh(plugGeo, plugMat);
-      plugBot.position.set(p3.x, p3.y, p3.z + 0.016);
-      this._cableGroup.add(plugTop, plugBot);
-
-      // Animated data packet pulse traveling down the 3D Cat6 cable!
-      const pulseMat = addDynMat(new THREE.MeshBasicMaterial({ color: '#ffffff' }));
-      const pulseDot = new THREE.Mesh(pulseGeo, pulseMat);
-      this._cableGroup.add(pulseDot);
-      this._cablePulses.push({ mesh: pulseDot, curve, phase: orderIdx * 0.27 });
-    });
-
-    // 2. If user currently picked a Top Port, show a dangling loose cable end waiting to be plugged!
-    if (this._selectedTop !== null) {
-      const topRef = this._topPortRefs[this._selectedTop];
-      const tp = ct.topPorts[this._selectedTop];
-      if (topRef && tp) {
-        const p0 = topRef.anchor.clone();
-        const looseCurve = new THREE.CubicBezierCurve3(
-          p0,
-          new THREE.Vector3(p0.x, p0.y - 0.04, p0.z + 0.11),
-          new THREE.Vector3(p0.x, p0.y - 0.12, p0.z + 0.13),
-          new THREE.Vector3(p0.x, p0.y - 0.16, p0.z + 0.08)
-        );
-        const looseGeo = addDynGeo(new THREE.TubeGeometry(looseCurve, 14, 0.0115, 8, false));
-        const looseMat = addDynMat(
-          new THREE.MeshStandardMaterial({
-            color: tp.color,
-            emissive: tp.color,
-            emissiveIntensity: 0.55,
-            roughness: 0.35
-          })
-        );
-        this._cableGroup.add(new THREE.Mesh(looseGeo, looseMat));
-      }
+    const actionWrap = this._rootEl.querySelector('.gs-action-wrap');
+    if (actionWrap) {
+      const buyBtn = document.createElement('button');
+      buyBtn.type = 'button';
+      buyBtn.className = 'sc-buy-btn';
+      buyBtn.id = 'sc-buy-btn';
+      buyBtn.textContent = this._tr('🛒 شراء سكوتر خاص — €180', '🛒 E-Scooter kaufen — €180', '🛒 Buy E-Scooter — €180');
+      this._onBuyClick = () => this.tryBuyFromPrompt();
+      buyBtn.addEventListener('click', this._onBuyClick);
+      actionWrap.appendChild(buyBtn);
+      this._buyBtn = buyBtn;
     }
   }
 
-  _syncRackStates() {
-    const ct = this._contract;
-    const botToTop = {};
-    Object.entries(this._links).forEach(([ti, bi]) => {
-      botToTop[bi] = Number(ti);
-    });
-
-    // Update Top Switch LEDs & Selection Rings
-    this._topPortRefs.forEach((ref, ti) => {
-      const linked = this._links[ti] !== undefined;
-      const sel = this._selectedTop === ti;
-      ref.selRingMat.opacity = sel ? 0.95 : 0.0;
-      if (linked) {
-        ref.ledMat.color.set('#22c55e');
-        ref.ledMat.emissive.set('#22c55e');
-        ref.ledMat.emissiveIntensity = 1.8;
-      } else if (sel) {
-        ref.ledMat.color.set('#facc15');
-        ref.ledMat.emissive.set('#facc15');
-        ref.ledMat.emissiveIntensity = 1.9;
-      } else {
-        ref.ledMat.color.set('#334155');
-        ref.ledMat.emissive.set('#000000');
-        ref.ledMat.emissiveIntensity = 0;
-      }
-    });
-
-    // Update Bottom Patch Panel LEDs (Green = exact VLAN match, Red = mismatch!)
-    this._botJackRefs.forEach((ref, bi) => {
-      const linkedTi = botToTop[bi];
-      if (linkedTi !== undefined) {
-        const match = ct.topPorts[linkedTi]?.id === ct.bottomJacks[bi]?.targetId;
-        const col = match ? '#22c55e' : '#ef4444';
-        ref.ledMat.color.set(col);
-        ref.ledMat.emissive.set(col);
-        ref.ledMat.emissiveIntensity = 1.9;
-        ref.collarMat.color.set(ct.topPorts[linkedTi].color);
-      } else {
-        ref.ledMat.color.set('#334155');
-        ref.ledMat.emissive.set('#000000');
-        ref.ledMat.emissiveIntensity = 0;
-        ref.collarMat.color.set('#64748b');
-      }
-    });
-
-    // Update 3D Firewall Switch LED colors
-    this._fwSwitchRefs.forEach((sw) => {
-      const allow = Boolean(this._fwState[sw.port]);
-      const col = allow ? '#22c55e' : '#ef4444';
-      sw.ledMat.color.set(col);
-      sw.ledMat.emissive.set(col);
-      sw.leverTipMat.color.set(col);
-      sw.leverTipMat.emissive.set(col);
-    });
-
-    this._rebuildCables();
+  isRiding() {
+    return this._riding;
   }
 
-  _updateTerminalCanvas() {
-    if (!this._termCanvas || !this._termTex) return;
-    const g = this._termCanvas.getContext('2d');
-    const w = 512, h = 340;
-    const ct = this._contract;
-
-    const bg = this._termMode === 'ok' ? '#041d14' : this._termMode === 'err' ? '#1f080d' : '#081120';
-    const border = this._termMode === 'ok' ? '#22c55e' : this._termMode === 'err' ? '#ef4444' : '#38bdf8';
-
-    g.fillStyle = bg; g.fillRect(0, 0, w, h);
-    g.strokeStyle = border; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16);
-
-    g.fillStyle = border;
-    g.font = 'bold 24px monospace';
-    g.fillText(`TECHNOVA NET-CONSOLE [${ct.code}]`, 22, 46);
-
-    // Live cabling & firewall summary bar
-    const linked = Object.keys(this._links).length;
-    g.fillStyle = '#94a3b8';
-    g.font = 'bold 18px monospace';
-    g.fillText(`PATCH LINKS: ${linked}/4   HOST: ${ct.pingHost}`, 22, 82);
-
-    // Firewall live matrix on screen
-    g.fillStyle = '#cbd5e1';
-    g.font = 'bold 17px monospace';
-    ct.firewallRules.forEach((r, idx) => {
-      const allow = Boolean(this._fwState[r.port]);
-      const rx = 22 + (idx % 2) * 240;
-      const ry = 116 + Math.floor(idx / 2) * 30;
-      g.fillStyle = allow ? '#4ade80' : '#f87171';
-      g.fillText(`${allow ? '[ALLOW]' : '[BLOCK]'} :${r.port} ${r.name}`, rx, ry);
-    });
-
-    // Terminal output lines
-    g.strokeStyle = 'rgba(148,163,184,0.28)';
-    g.lineWidth = 2;
-    g.beginPath(); g.moveTo(20, 168); g.lineTo(w - 20, 168); g.stroke();
-
-    g.font = '18px monospace';
-    this._termLines.slice(0, 5).forEach((line, i) => {
-      g.fillStyle =
-        this._termMode === 'ok' ? '#86efac' :
-        this._termMode === 'err' && line.startsWith('!') ? '#fca5a5' :
-        '#e2e8f0';
-      g.fillText(line.slice(0, 44), 22, 202 + i * 28);
-    });
-
-    this._termTex.needsUpdate = true;
+  getSpeedKmh() {
+    return Math.round(Math.abs(this._speed) * 3.6);
   }
 
-  _setHint(text, mode = '') {
-    const h = this.root.querySelector('#sp3d-hint');
-    if (!h) return;
-    h.textContent = text;
-    h.classList.remove('ok', 'err');
-    if (mode) h.classList.add(mode);
+  setThermalBagVisible(visible) {
+    this._hasBag = Boolean(visible);
+    if (this._fpBag) this._fpBag.visible = this._riding && this._hasBag;
   }
 
-  _verifyNetwork() {
-    if (this._completed) return;
-    this._pingBtnPress = 1.0;
-
-    const ct = this._contract;
-    const linkedCount = Object.keys(this._links).length;
-    if (linkedCount < ct.topPorts.length) {
-      this._sfx('fail');
-      this._termMode = 'err';
-      this._termLines = [
-        `$ ping -c 2 ${ct.pingHost}`,
-        `! ERROR: Only ${linkedCount}/4 Cat6 cables linked.`,
-        `> Tap Switch port -> Tap Patch Jack!`
-      ];
-      this._setHint(`⚠️ وصّل جميع الكابلات الـ 4 أولاً (${linkedCount}/4 موصولة)`, 'err');
-      this._updateTerminalCanvas();
-      return;
+  refreshOwnedAppearance() {
+    const targetMat = ownsPersonalScooter() ? this._assets.mat.mOwned : this._assets.mat.mTeal;
+    for (let i = 0; i < this._scooters.length; i++) {
+      const stem = this._scooters[i].mesh?.userData?._stem;
+      if (stem) stem.material = targetMat;
     }
+    if (this._fpStem) this._fpStem.material = targetMat;
+  }
 
-    const wrongCables = [];
-    ct.topPorts.forEach((tp, ti) => {
-      const bi = this._links[ti];
-      const bj = ct.bottomJacks[bi];
-      if (!bj || bj.targetId !== tp.id) {
-        wrongCables.push(`${tp.label} != ${bj?.label || '?'}`);
+  getNearbyScooterSpot(playerPos) {
+    if (this._riding || !playerPos) return null;
+    for (let i = 0; i < this._scooters.length; i++) {
+      const sc = this._scooters[i];
+      if (!sc.parked) continue;
+      if (Math.hypot(playerPos.x - sc.x, playerPos.z - sc.z) <= 2.65) {
+        const owned = ownsPersonalScooter();
+        return {
+          id: 'mountScooter',
+          scooterIndex: i,
+          style: 'success',
+          label: owned
+            ? this._tr('🛴 ركوب السكوتر (خاص — مجاني)', '🛴 E-Scooter fahren (Eigen — frei)', '🛴 Ride E-Scooter (Owned — Free)')
+            : this._tr('🛴 ركوب السكوتر (€1.00)', '🛴 E-Scooter mieten (€1,00)', '🛴 Rent E-Scooter (€1.00)')
+        };
       }
-    });
-
-    if (wrongCables.length > 0) {
-      this._sfx('fail');
-      this._termMode = 'err';
-      this._termLines = [
-        `$ traceroute ${ct.pingHost}`,
-        `! VLAN MISMATCH: ${wrongCables[0]}`,
-        `> Tap red-LED port to unplug & fix VLAN!`
-      ];
-      this._setHint('⚠️ في كبل موصول بمنفذ VLAN غلط (لمبته حمراء) — اضغطه لفكّه وتعديله!', 'err');
-      this._updateTerminalCanvas();
-      return;
     }
+    return null;
+  }
 
-    const badRule = ct.firewallRules.find((r) => Boolean(this._fwState[r.port]) !== Boolean(r.required));
-    if (badRule) {
-      this._sfx('fail');
-      this._termMode = 'err';
-      this._termLines = [
-        `$ ufw status verbose`,
-        `! AUDIT FAIL: Port :${badRule.port} (${badRule.name})`,
-        badRule.required ? `> Flip switch :${badRule.port} UP (ALLOW)!` : `> Flip switch :${badRule.port} DOWN (BLOCK)!`
-      ];
-      this._setHint(
-        badRule.required
-          ? `🛡️ المنفذ :${badRule.port} (${badRule.name}) لازم يكون مفتوح ALLOW!`
-          : `🛡️ المنفذ :${badRule.port} (${badRule.name}) خطر أمني — أغلقه BLOCK!`,
-        'err'
-      );
-      this._updateTerminalCanvas();
-      return;
+  setBuyPromptVisible(visible) {
+    if (!this._buyBtn) return;
+    const show = Boolean(visible) && !this._riding && !ownsPersonalScooter();
+    this._buyBtn.classList.toggle('visible', show);
+    if (show) {
+      const canAfford = (gameState.state.player.money || 0) >= SCOOTER_BUY_PRICE;
+      this._buyBtn.style.opacity = canAfford ? '1' : '0.72';
     }
+  }
 
-    // SUCCESS!
-    this._completed = true;
-    this._termMode = 'ok';
-    this._sfx('success');
-
-    const daily = getNetDailyState();
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-    meta.netContractsDone = (Number(meta.netContractsDone) || 0) + 1;
-
-    const c = ausbildungSystem.ensure();
-    const p = gameState.state.player;
-
-    if (daily.count < daily.maxPaid) {
-      meta.netBenchCount = (Number(meta.netBenchCount) || 0) + 1;
-      const bonusMult = ausbildungSystem.hasUpgrade('thinkpad') ? 1.15 : 1.0;
-      const earnedPay = Math.round(ct.pay * bonusMult);
-      const earnedXp = Math.round(ct.xp * (ausbildungSystem.hasUpgrade('dual_monitor') ? 1.15 : 1));
-
-      p.money = Math.round(((p.money || 0) + earnedPay) * 100) / 100;
-      c.xp += earnedXp;
-      c.trust = Math.min(100, c.trust + ct.trust);
-      meta.ausbildungXp = c.xp;
-      ausbildungSystem.addTransaction(`🌐 شبكة وسيرفر (${ct.code})`, earnedPay);
-
-      if (p.needs) {
-        p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 10);
-        p.needs.focus = Math.min(100, (p.needs.focus ?? 70) + 6);
-        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 8);
-      }
-      timeSystem.advanceMinutes(35);
-
-      this._termLines = [
-        `$ ping -c 3 ${ct.pingHost}`,
-        `64 bytes: icmp_seq=1 ttl=64 time=8.2 ms`,
-        `✓ 0% packet loss · UFW ACTIVE`,
-        `✓ REWARD: +${earnedPay} EUR · +${earnedXp} XP!`
-      ];
-      this._setHint(`✅ عقد ${ct.code} ناجح! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`, 'ok');
-      eventBus.emit('ui:toast', `🌐 عقد شبكة (${ct.code}) ناجح! +${earnedPay} € · +${earnedXp} XP`);
+  tryBuyFromPrompt() {
+    const res = buyPersonalScooter();
+    if (res.ok) {
+      this._onSfx('buy');
+      this.refreshOwnedAppearance();
+      this.setBuyPromptVisible(false);
+      this._onHudRefresh();
     } else {
-      c.xp += 10;
-      meta.ausbildungXp = c.xp;
-      this._termLines = [
-        `$ ping -c 3 ${ct.pingHost}`,
-        `✓ 0% packet loss · UFW ACTIVE`,
-        `✓ LAB PRACTICE COMPLETE (+10 XP)`
-      ];
-      this._setHint('✅ فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!', 'ok');
-      eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP)');
+      this._onSfx('warn');
     }
-
-    this.root.querySelector('#sp3d-actions')?.classList.add('show');
-    this._updateTerminalCanvas();
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
   }
 
-  _handleHit(hit) {
-    if (!hit) return;
+  _ensureAudio() {
+    if (this._audioCtx) return this._audioCtx;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      this._audioCtx = new AC();
+    } catch {
+      return null;
+    }
+    return this._audioCtx;
+  }
 
-    if (hit.kind === 'verify') {
-      this._verifyNetwork();
+  _setMotorSound(active, speedRatio) {
+    if (!active) {
+      if (this._motorGain && this._audioCtx) {
+        this._motorGain.gain.setTargetAtTime(0.0, this._audioCtx.currentTime, 0.08);
+      }
       return;
     }
-
-    if (this._completed) return;
-
-    if (hit.kind === 'top') {
-      const ti = hit.idx;
-      if (this._links[ti] !== undefined) {
-        delete this._links[ti];
-        this._selectedTop = ti;
-        this._sfx('unplug');
-      } else {
-        this._selectedTop = this._selectedTop === ti ? null : ti;
-        this._sfx('pick');
-      }
-      this._syncRackStates();
-      this._updateTerminalCanvas();
-      if (this._selectedTop !== null) {
-        const tp = this._contract.topPorts[this._selectedTop];
-        this._setHint(`🔌 اختر مخرج الـ Patch Panel المطابق لـ ${tp.label} (${tp.vlan})`);
-      }
-    } else if (hit.kind === 'bot') {
-      const bi = hit.idx;
-      const existingTop = Object.keys(this._links).find((k) => this._links[k] === bi);
-
-      if (this._selectedTop !== null) {
-        if (existingTop !== undefined) delete this._links[existingTop];
-        this._links[this._selectedTop] = bi;
-        this._selectedTop = null;
-        this._sfx('plug');
-        this._setHint(this._contract.briefAr);
-      } else if (existingTop !== undefined) {
-        delete this._links[existingTop];
-        this._sfx('unplug');
-      }
-      this._syncRackStates();
-      this._updateTerminalCanvas();
-    } else if (hit.kind === 'fw') {
-      this._fwState[hit.port] = !this._fwState[hit.port];
-      this._sfx('switch');
-      this._syncRackStates();
-      this._updateTerminalCanvas();
+    const ctx = this._ensureAudio();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (!this._motorOsc) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = 110;
+      gain.gain.value = 0.0;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      this._motorOsc = osc;
+      this._motorGain = gain;
     }
+    const r = Math.min(1, Math.max(0, speedRatio));
+    this._motorOsc.frequency.setTargetAtTime(95 + r * 240, ctx.currentTime, 0.06);
+    this._motorGain.gain.setTargetAtTime(r > 0.04 ? 0.014 + r * 0.022 : 0.0, ctx.currentTime, 0.06);
   }
 
-  _bindEvents() {
-    const dom = this._renderer.domElement;
-    let pointerDown = false;
-    let downX = 0, downY = 0, lastX = 0, lastY = 0;
-    let moved = false;
-    let zoomed = false;
+  ringBell(playerPos = null) {
+    if (this._bellCooldown > 0) return;
+    this._bellCooldown = 0.55;
 
-    const onDown = (e) => {
-      pointerDown = true;
-      moved = false;
-      downX = lastX = e.clientX;
-      downY = lastY = e.clientY;
-    };
+    // Crisp bike-bell double chime (harmonic sine pair)
+    const ctx = this._ensureAudio();
+    if (ctx) {
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const ping = (offset, freq, dur, vol) => {
+        const osc = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        overtone.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + offset);
+        overtone.frequency.setValueAtTime(freq * 2.02, now + offset);
+        g.gain.setValueAtTime(0.0001, now + offset);
+        g.gain.exponentialRampToValueAtTime(vol, now + offset + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+        osc.connect(g);
+        overtone.connect(g);
+        g.connect(ctx.destination);
+        osc.start(now + offset);
+        overtone.start(now + offset);
+        osc.stop(now + offset + dur + 0.02);
+        overtone.stop(now + offset + dur + 0.02);
+      };
+      ping(0, 1568, 0.28, 0.09);
+      ping(0.11, 2093, 0.34, 0.08);
+    }
 
-    const onMove = (e) => {
-      if (!pointerDown) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
-      if (moved) {
-        this._targetYaw = THREE.MathUtils.clamp(this._targetYaw - dx * 0.0055, -0.58, 0.65);
-        this._targetPitch = THREE.MathUtils.clamp(this._targetPitch + dy * 0.0045, -0.18, 0.42);
+    // Small visual bell bounce on handlebar
+    if (this._fpBell) this._fpBell.position.y = 0.036;
+
+    // Nudge nearby pedestrians aside gently
+    const peds = this._getPedestrians();
+    const pos = playerPos || this._camera.position;
+    if (peds && Array.isArray(peds._npcs)) {
+      let reacted = null;
+      for (let i = 0; i < peds._npcs.length; i++) {
+        const npc = peds._npcs[i];
+        if (!npc || npc.boarded) continue;
+        const dx = npc.x - pos.x;
+        const dz = npc.z - pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 5.5) {
+          const pushDir = dz >= 0 ? 1 : -1;
+          const newZ = THREE.MathUtils.clamp(npc.z + pushDir * 0.65, -9.2, 5.15);
+          npc.z = newZ;
+          if (npc.group) npc.group.position.z = newZ;
+          if (!reacted) reacted = npc;
+        }
       }
-    };
-
-    const onUp = (e) => {
-      if (!pointerDown) return;
-      pointerDown = false;
-      if (moved) return;
-
-      const rect = dom.getBoundingClientRect();
-      this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      this._raycaster.setFromCamera(this._ndc, this._camera);
-
-      const hits = this._raycaster.intersectObjects(this._interactables, false);
-      if (hits.length > 0) {
-        this._handleHit(hits[0].object?.userData?.hit);
+      if (reacted) {
+        this._toast(this._tr(
+          `🔔 ترن ترن! ${reacted.name} أفسح لك الطريق`,
+          `🔔 Klingeling! ${reacted.name} macht Platz!`,
+          `🔔 Ding-ding! ${reacted.name} stepped aside!`
+        ));
+        return;
       }
-    };
+    }
+    this._toast(this._tr('🔔 ترن ترن!', '🔔 Klingeling!', '🔔 Ding-ding!'));
+  }
 
-    dom.addEventListener('pointerdown', onDown);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+  mount(scooterIndex, playerPos) {
+    if (this._riding) return true;
+    const sc = this._scooters[scooterIndex];
+    if (!sc) return false;
 
-    const onCamToggle = () => {
-      zoomed = !zoomed;
-      this._targetDist = zoomed ? 1.18 : 1.68;
-      this._targetLookAt.set(zoomed ? -0.16 : 0.11, zoomed ? 0.56 : 0.56, 0.0);
-      const btn = this.root.querySelector('#sp3d-cam');
-      if (btn) btn.textContent = zoomed ? '🔭 إبعاد' : '🔍 تقريب';
-    };
+    const owned = ownsPersonalScooter();
+    if (!owned) {
+      const p = gameState.state.player;
+      if ((p.money || 0) < SCOOTER_RENT_FEE) {
+        this._onSfx('warn');
+        this._toast(this._tr('💸 تحتاج €1.00 لاستئجار السكوتر', '💸 Du brauchst €1,00 zum Mieten', '💸 Need €1.00 to unlock scooter'));
+        return false;
+      }
+      p.money = Math.round(((p.money || 0) - SCOOTER_RENT_FEE) * 100) / 100;
+      germanEconomySystem.addTransaction('🛴 فتح واستئجار E-Scooter', -SCOOTER_RENT_FEE);
+      this._onHudRefresh();
+    }
 
-    const onExit = () => this.destroy();
-    const onNext = () => {
-      const daily = getNetDailyState();
-      const unlockedCount = Math.max(1, NETWORK_CONTRACTS.filter((c) => daily.totalDone >= c.minDone).length);
-      const nextIdx = (this._contractIdx + 1) % unlockedCount;
-      const cb = this.onClose;
-      this.destroy();
-      openServerPatch3D({ contractIdx: nextIdx, onClose: cb });
-    };
+    this._riding = true;
+    this._activeScooterIndex = scooterIndex;
+    this._speed = 0;
+    this._steer = 0;
+    this._roll = 0;
+    this._lastKmhShown = -1;
 
-    const onResize = () => {
-      if (!this._renderer || !this._camera) return;
-      const w = Math.max(window.innerWidth, 320);
-      const h = Math.max(window.innerHeight, 240);
-      this._camera.aspect = w / h;
+    sc.parked = false;
+    sc.mesh.visible = false;
+
+    this._fpRig.visible = true;
+    if (this._fpBag) this._fpBag.visible = this._hasBag;
+    this._setHandsVisible(false);
+    this._hudEl?.classList.add('visible');
+    this._btnsEl?.classList.add('visible');
+    this.setBuyPromptVisible(false);
+
+    this.ringBell(playerPos);
+    this._toast(owned
+      ? this._tr('🛴 انطلق بسكوتك الخاص! (جرس لتنبيه المشاة)', '🛴 Los geht\'s mit deinem E-Scooter!', '🛴 Riding your E-Scooter!')
+      : this._tr('🛴 تم فتح السكوتر (-€1.00) — انطلق!', '🛴 E-Scooter entsperrt (-€1,00)!', '🛴 Scooter unlocked (-€1.00)!')
+    );
+    return true;
+  }
+
+  dismount(opts = {}) {
+    if (!this._riding) return;
+    const { playerPos, yaw = 0, silent = false } = opts;
+
+    this._riding = false;
+    this._speed = 0;
+    this._steer = 0;
+    this._roll = 0;
+    this._setMotorSound(false, 0);
+
+    // Park the scooter cleanly right beside the player
+    const sc = this._scooters[this._activeScooterIndex];
+    if (sc) {
+      let px = playerPos ? playerPos.x : this._camera.position.x;
+      let pz = playerPos ? playerPos.z : this._camera.position.z;
+      px = THREE.MathUtils.clamp(px - Math.sin(yaw) * 0.9, -27.2, 23.2);
+      pz = THREE.MathUtils.clamp(pz - Math.cos(yaw) * 0.9, -9.1, 5.1);
+      const onWalk = pz > 2.02 || pz < -6.22;
+      sc.x = px;
+      sc.z = pz;
+      sc.y = onWalk ? 0.14 : 0.0;
+      sc.yaw = yaw;
+      sc.parked = true;
+      sc.mesh.position.set(sc.x, sc.y, sc.z);
+      sc.mesh.rotation.y = sc.yaw;
+      sc.mesh.visible = true;
+    }
+    this._activeScooterIndex = -1;
+
+    // Restore camera, FOV, hands, HUD
+    this._fpRig.visible = false;
+    this._camera.rotation.z = 0;
+    if (this._camera.fov !== SCOOTER_BASE_FOV) {
+      this._camera.fov = SCOOTER_BASE_FOV;
       this._camera.updateProjectionMatrix();
-      this._renderer.setSize(w, h);
-    };
+    }
+    this._setHandsVisible(true);
+    this._hudEl?.classList.remove('visible');
+    this._btnsEl?.classList.remove('visible');
 
-    this.root.querySelector('#sp3d-cam')?.addEventListener('click', onCamToggle);
-    this.root.querySelector('#sp3d-exit')?.addEventListener('click', onExit);
-    this.root.querySelector('#sp3d-done-exit')?.addEventListener('click', onExit);
-    this.root.querySelector('#sp3d-next')?.addEventListener('click', onNext);
-    window.addEventListener('resize', onResize);
-
-    this._unbind = () => {
-      dom.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('resize', onResize);
-    };
+    if (!silent) {
+      this._toast(this._tr('🛴 تم ركن السكوتر والنزول', '🛴 E-Scooter abgestellt', '🛴 Scooter parked'));
+    }
   }
 
-  _loop() {
-    if (!this._active) return;
-    this._rafId = requestAnimationFrame(() => this._loop());
+  /**
+   * Per-frame riding physics & camera feel (zero object allocations).
+   * Returns { yaw, vibY, roll, moving, speed }
+   */
+  update(dt, { moveZ, moveX, yaw, playerPos, onGroundY }) {
+    if (this._bellCooldown > 0) this._bellCooldown = Math.max(0, this._bellCooldown - dt);
+    if (this._hornCooldown > 0) this._hornCooldown = Math.max(0, this._hornCooldown - dt);
 
-    const dt = Math.min(this._clock.getDelta(), 0.05);
-    const t = this._clock.elapsedTime;
-
-    // 1. Smooth Camera Orbit
-    const lf = Math.min(1, dt * 8.0);
-    this._yaw += (this._targetYaw - this._yaw) * lf;
-    this._pitch += (this._targetPitch - this._pitch) * lf;
-    this._dist += (this._targetDist - this._dist) * lf;
-    this._lookAt.lerp(this._targetLookAt, lf);
-
-    const cx = this._lookAt.x + Math.sin(this._yaw) * Math.cos(this._pitch) * this._dist;
-    const cy = this._lookAt.y + Math.sin(this._pitch) * this._dist;
-    const cz = this._lookAt.z + Math.cos(this._yaw) * Math.cos(this._pitch) * this._dist;
-    this._camera.position.set(cx, cy, cz);
-    this._camera.lookAt(this._lookAt);
-
-    // 2. Smoothly animate 3D Firewall metallic levers (UP = ALLOW, DOWN = BLOCK)
-    for (let i = 0; i < this._fwSwitchRefs.length; i++) {
-      const sw = this._fwSwitchRefs[i];
-      const targetAngle = this._fwState[sw.port] ? -0.46 : 0.46;
-      sw.leverPivot.rotation.x += (targetAngle - sw.leverPivot.rotation.x) * Math.min(1, dt * 16);
+    // Gentle pulse on parked scooter ground rings
+    const t = performance.now() * 0.003;
+    for (let i = 0; i < this._scooters.length; i++) {
+      const sc = this._scooters[i];
+      if (!sc.parked) continue;
+      const ring = sc.mesh?.userData?._ring;
+      if (ring) {
+        const s = 1 + Math.sin(t + i * 1.7) * 0.06;
+        ring.scale.set(s, s, 1);
+      }
     }
 
-    // 3. Animate glowing data pulses streaming along every 3D Cat6 cable!
-    for (let i = 0; i < this._cablePulses.length; i++) {
-      const p = this._cablePulses[i];
-      const u = (t * 0.72 + p.phase) % 1.0;
-      p.curve.getPoint(u, p.mesh.position);
+    if (!this._riding) return { yaw, vibY: 0, roll: 0, moving: false, speed: 0 };
+
+    // Smooth bell cap return
+    if (this._fpBell && this._fpBell.position.y > 0.0265) {
+      this._fpBell.position.y += (0.026 - this._fpBell.position.y) * Math.min(1, dt * 16);
     }
 
-    // 4. Physical 3D Ping Pushbutton depress & spring-back animation
-    if (this._pingCap) {
-      this._pingBtnPress = Math.max(0, this._pingBtnPress - dt * 5.5);
-      this._pingCap.position.z = 0.062 - this._pingBtnPress * 0.022;
-      const ready = Object.keys(this._links).length === this._contract.topPorts.length && !this._completed;
-      this._pingBtnMat.emissiveIntensity = ready ? 1.1 + Math.sin(t * 5.5) * 0.55 : this._completed ? 0.5 : 0.65;
+    // Throttle: forward is negative moveZ (joystick up / W)
+    const throttle = -moveZ;
+    let targetSpeed = 0;
+    if (throttle > 0.08) {
+      targetSpeed = Math.min(1, throttle) * SCOOTER_MAX_SPEED_MPS;
+    } else if (throttle < -0.08) {
+      // Brake strongly when moving forward, else gentle reverse
+      targetSpeed = this._speed > 0.6 ? 0 : Math.max(-1, throttle) * 2.0;
     }
 
-    // 5. Pulse selected switch port ring
-    if (this._selectedTop !== null && this._topPortRefs[this._selectedTop]) {
-      const s = 1.0 + Math.sin(t * 8.0) * 0.1;
-      this._topPortRefs[this._selectedTop].selRing.scale.setScalar(s);
+    const accelRate = targetSpeed > this._speed ? 4.2 : (Math.abs(targetSpeed) < 0.05 ? 3.2 : 6.4);
+    this._speed += (targetSpeed - this._speed) * Math.min(1, dt * accelRate);
+    if (Math.abs(this._speed) < 0.03 && Math.abs(throttle) < 0.05) this._speed = 0;
+
+    // Smooth steering (turn rate scales subtly with speed so it's nimble yet stable)
+    const steerInput = Math.abs(moveX) > 0.06 ? -moveX : 0;
+    this._steer += (steerInput - this._steer) * Math.min(1, dt * 10);
+    const speedFactor = Math.min(1, 0.45 + Math.abs(this._speed) / SCOOTER_MAX_SPEED_MPS);
+    const nextYaw = yaw + this._steer * 2.15 * speedFactor * dt;
+
+    // Move along forward vector (-sin(yaw), -cos(yaw))
+    const dx = -Math.sin(nextYaw) * this._speed * dt;
+    const dz = -Math.cos(nextYaw) * this._speed * dt;
+    const tryX = playerPos.x + dx;
+    const tryZ = playerPos.z + dz;
+
+    let hitObstacle = false;
+    if (this._canMoveTo(tryX, playerPos.z, 0.34)) {
+      playerPos.x = tryX;
+    } else if (Math.abs(dx) > 0.002) {
+      hitObstacle = true;
+    }
+    if (this._canMoveTo(playerPos.x, tryZ, 0.34)) {
+      playerPos.z = tryZ;
+    } else if (Math.abs(dz) > 0.002) {
+      hitObstacle = true;
     }
 
-    this._renderer.render(this._scene, this._camera);
+    if (hitObstacle) {
+      const traffic = this._getTraffic();
+      const clippedCar = traffic?.isBlocked?.(tryX, tryZ, 0.72);
+      if (clippedCar && this._hornCooldown <= 0) {
+        this._hornCooldown = 1.8;
+        this._onSfx('horn');
+        this._toast(this._tr('🚗 بيب! انتبه من السيارات على الشارع!', '🚗 Hup! Vorsicht im Verkehr!', '🚗 Honk! Watch out for cars!'));
+      }
+      // Gentle bounce back to prevent sticking or clipping
+      this._speed *= -0.28;
+    }
+
+    const absRatio = Math.min(1, Math.abs(this._speed) / SCOOTER_MAX_SPEED_MPS);
+
+    // Subtle camera roll/bank on turns
+    const targetRoll = this._steer * 0.055 * (0.25 + absRatio * 0.75);
+    this._roll += (targetRoll - this._roll) * Math.min(1, dt * 10);
+
+    // Subtle road vibration while moving
+    this._vibTime += dt * (12 + absRatio * 20);
+    const vibY = absRatio > 0.05 ? Math.sin(this._vibTime) * 0.011 * absRatio : 0;
+
+    // Dynamic FOV widen at speed
+    const targetFov = SCOOTER_BASE_FOV + absRatio * (SCOOTER_MAX_FOV - SCOOTER_BASE_FOV);
+    if (Math.abs(this._camera.fov - targetFov) > 0.08) {
+      this._camera.fov += (targetFov - this._camera.fov) * Math.min(1, dt * 6.5);
+      this._camera.updateProjectionMatrix();
+    }
+
+    // Handlebar steering animation & mini LED speed bar
+    if (this._fpBarPivot) {
+      this._fpBarPivot.rotation.y = this._steer * 0.14;
+      this._fpBarPivot.rotation.z = -this._roll * 0.55;
+      this._fpBarPivot.position.y = vibY * 0.55;
+    }
+    if (this._fpLedFill) {
+      const fill = Math.max(0.06, absRatio);
+      this._fpLedFill.scale.x = fill;
+      this._fpLedFill.position.x = -0.048 + 0.048 * fill;
+      if (absRatio > 0.78) this._ledMat.color.copy(this._colRed);
+      else if (absRatio > 0.45) this._ledMat.color.copy(this._colAmber);
+      else this._ledMat.color.copy(this._colGreen);
+    }
+
+    // Update numeric km/h display only when changed
+    const kmh = Math.round(Math.abs(this._speed) * 3.6);
+    if (kmh !== this._lastKmhShown && this._speedEl) {
+      this._lastKmhShown = kmh;
+      this._speedEl.textContent = String(kmh);
+    }
+
+    // Update ground height target callback (slightly taller stance on scooter deck)
+    if (onGroundY) onGroundY(absRatio);
+
+    this._setMotorSound(true, absRatio);
+
+    return { yaw: nextYaw, vibY, roll: this._roll, moving: absRatio > 0.05, speed: Math.abs(this._speed) };
   }
 
-  destroy() {
-    if (!this._active) return;
-    this._active = false;
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
+  dispose() {
+    this._riding = false;
+    this._setMotorSound(false, 0);
+    if (this._motorOsc) {
+      try { this._motorOsc.stop(); } catch {}
+      try { this._motorOsc.disconnect(); } catch {}
+      this._motorOsc = null;
     }
-    this._unbind?.();
-    this._clearDynamicCables();
+    if (this._motorGain) {
+      try { this._motorGain.disconnect(); } catch {}
+      this._motorGain = null;
+    }
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
-    this._geos.forEach((g) => g?.dispose?.());
-    this._mats.forEach((m) => m?.dispose?.());
-    this._texs.forEach((t) => t?.dispose?.());
-    if (this._renderer) {
-      this._renderer.dispose();
-      this._renderer.forceContextLoss();
-      this._renderer = null;
+    if (this._btnsEl) {
+      this._btnsEl.querySelector('#sc-btn-bell')?.removeEventListener('click', this._onBellClick);
+      this._btnsEl.querySelector('#sc-btn-exit')?.removeEventListener('click', this._onExitClick);
+      this._btnsEl.remove();
+      this._btnsEl = null;
     }
-    this.root?.remove();
-    if (activePatch3D === this) activePatch3D = null;
-    this.onClose?.();
+    if (this._buyBtn) {
+      this._buyBtn.removeEventListener('click', this._onBuyClick);
+      this._buyBtn.remove();
+      this._buyBtn = null;
+    }
+    this._hudEl?.remove();
+    this._hudEl = null;
+    if (this._fpRig) {
+      this._camera?.remove(this._fpRig);
+      this._fpRig = null;
+    }
+    for (let i = 0; i < this._scooters.length; i++) {
+      this._streetGroup?.remove(this._scooters[i].mesh);
+    }
+    this._scooters = [];
+    this._ledMat?.dispose();
+    this._ledMat = null;
+    document.getElementById('gs-scooter-styles')?.remove();
   }
-}
-
-export function closeServerPatch3D() {
-  if (activePatch3D) {
-    activePatch3D.destroy();
-    activePatch3D = null;
-  }
-}
-
-export function openServerPatch3D(opts = {}) {
-  closeServerPatch3D();
-  activePatch3D = new ServerPatch3DSession(opts);
-  return activePatch3D;
 }
 

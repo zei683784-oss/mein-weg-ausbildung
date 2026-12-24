@@ -1,1324 +1,1651 @@
 ==========================================
-=== FILE: src/world/AtmosphereModule.js ===
+=== FILE: src/ui/HUD.js ===
+==========================================
+import { i18n } from '../systems/I18nSystem.js';
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
+import { LaptopUI } from './LaptopUI.js';
+import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
+
+export class HUD {
+  constructor(container) {
+    this.container = container;
+    this._toastTimer = null;
+    this._keys = { w: false, a: false, s: false, d: false };
+    this._joyActive = false;
+    this._joyPointerId = null;
+    this._currentTarget = null;
+    this._laptop = new LaptopUI();
+
+    this._unsubTime = eventBus.on('time:tick', () => this._updateClock());
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+    this._unsubInteract = eventBus.on('interaction:available', (target) => {
+      this._updateInteractButton(target);
+    });
+    this._unsubToast = eventBus.on('ui:toast', (msg) => this._showToast(msg));
+    this._unsubLaptopOpen = eventBus.on('laptop:open', () => this._laptop.open());
+    this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
+
+    this._onKeyDown = (e) => this._handleKey(e, true);
+    this._onKeyUp = (e) => this._handleKey(e, false);
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+  }
+
+  render() {
+    const p = gameState.state.player;
+    const needs = p.needs || {
+      hunger: 80,
+      energy: 90,
+      hygiene: 85,
+      stress: 15,
+      focus: 75
+    };
+
+    const needKeys = ['hunger', 'energy', 'hygiene', 'stress', 'focus'];
+    const needsHtml = needKeys
+      .map((k) => {
+        const val = Math.max(0, Math.min(100, Math.round(needs[k] ?? 50)));
+        return `
+          <div class="need-item">
+            <span dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
+            <div class="need-bar">
+              <div class="need-fill" data-need="${k}" style="width: ${val}%;"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const playerName = String(p.name || 'Azubi');
+    const roomLabel = String(i18n.t('hud.locationBedroom'));
+    const formattedDate = String(timeSystem.getFormattedDate());
+    const formattedTime = String(timeSystem.getFormattedTime());
+    const weekdayInfo = timeSystem.getWeekdayInfo();
+    const isDe = (i18n.currentLanguage || 'ar') === 'de';
+    const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
+    const seasonIcon = seasonAndCalendarSystem.getCalendarInfo().icon;
+
+    this.container.innerHTML = `
+      <div class="hud-top">
+        <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
+          <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
+          <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
+            <span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span>
+            <span> • </span>
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
+            <span> • </span>
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>
+          </div>
+        </div>
+
+        <div class="row" style="pointer-events: auto;">
+          <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
+            ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
+          </div>
+          <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
+          <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
+        </div>
+      </div>
+
+      <div id="fp-crosshair" style="
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.75);
+        box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        z-index: 30;
+        transition: transform 0.15s ease, background 0.15s ease;
+      "></div>
+
+      <div id="joy-base" style="
+        position: fixed;
+        bottom: 84px;
+        left: 26px;
+        width: 112px;
+        height: 112px;
+        border-radius: 50%;
+        background: rgba(15, 23, 42, 0.35);
+        border: 2px solid rgba(255, 255, 255, 0.25);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        touch-action: none;
+        pointer-events: auto;
+        z-index: 40;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+      ">
+        <div id="joy-knob" style="
+          width: 46px;
+          height: 46px;
+          border-radius: 50%;
+          background: rgba(255, 255, 255, 0.88);
+          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+          transform: translate3d(0px, 0px, 0px);
+          transition: transform 0.08s ease-out;
+          pointer-events: none;
+        "></div>
+      </div>
+
+      <button id="hud-interact-btn" dir="rtl" style="
+        position: fixed;
+        bottom: 96px;
+        right: 28px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 13px 20px;
+        border-radius: 999px;
+        border: 1.5px solid rgba(56, 189, 248, 0.65);
+        background: linear-gradient(135deg, rgba(15, 23, 42, 0.88), rgba(30, 41, 59, 0.92));
+        color: #f8fafc;
+        font-weight: 700;
+        font-size: 0.95rem;
+        letter-spacing: 0.2px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px rgba(56, 189, 248, 0.25);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        pointer-events: none;
+        opacity: 0;
+        transform: translateY(14px) scale(0.92);
+        transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+        z-index: 45;
+        cursor: pointer;
+        unicode-bidi: plaintext;
+      ">
+        <span id="hud-interact-icon" style="font-size: 1.2rem; line-height: 1;">✨</span>
+        <span id="hud-interact-label" style="unicode-bidi: plaintext;">${String(i18n.t('hud.interact'))}</span>
+      </button>
+
+      <div class="hud-bottom">
+        <div class="needs-grid">${needsHtml}</div>
+      </div>
+    `;
+
+    this.container.querySelector('#hud-save').addEventListener('click', async () => {
+      const slot = gameState.state.meta?.saveSlot || 1;
+      await saveSystem.save(slot);
+      this._showToast(i18n.t('hud.saved'));
+    });
+
+    this.container.querySelector('#hud-menu').addEventListener('click', () => {
+      eventBus.emit('input:move', { x: 0, y: 0 });
+      eventBus.emit('ui:pause');
+    });
+
+    this.container.querySelector('#hud-interact-btn').addEventListener('click', () => {
+      if (this._currentTarget) {
+        eventBus.emit('interaction:trigger', this._currentTarget);
+      }
+    });
+
+    this._initJoystick();
+    this._updateInteractButton(this._currentTarget);
+  }
+
+  _updateInteractButton(target) {
+    this._currentTarget = target || null;
+    const btn = this.container.querySelector('#hud-interact-btn');
+    const iconEl = this.container.querySelector('#hud-interact-icon');
+    const labelEl = this.container.querySelector('#hud-interact-label');
+    const dot = this.container.querySelector('#fp-crosshair');
+    if (!btn) return;
+
+    if (target) {
+      iconEl.textContent = target.icon || '✨';
+      labelEl.textContent = String(target.label || i18n.t('hud.interact'));
+      btn.style.opacity = '1';
+      btn.style.transform = 'translateY(0) scale(1)';
+      btn.style.pointerEvents = 'auto';
+      if (dot) {
+        dot.style.transform = 'translate(-50%, -50%) scale(1.7)';
+        dot.style.background = '#38bdf8';
+      }
+    } else {
+      btn.style.opacity = '0';
+      btn.style.transform = 'translateY(14px) scale(0.92)';
+      btn.style.pointerEvents = 'none';
+      if (dot) {
+        dot.style.transform = 'translate(-50%, -50%) scale(1)';
+        dot.style.background = 'rgba(255, 255, 255, 0.75)';
+      }
+    }
+  }
+
+  _initJoystick() {
+    const base = this.container.querySelector('#joy-base');
+    const knob = this.container.querySelector('#joy-knob');
+    if (!base || !knob) return;
+
+    const maxRadius = 36;
+    const deadzone = 0.08;
+
+    const updateStick = (clientX, clientY) => {
+      const rect = base.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > maxRadius) {
+        dx = (dx / dist) * maxRadius;
+        dy = (dy / dist) * maxRadius;
+      }
+
+      knob.style.transition = 'none';
+      knob.style.transform = `translate3d(${dx}px, ${dy}px, 0px)`;
+
+      let nx = dx / maxRadius;
+      let ny = dy / maxRadius;
+      if (Math.hypot(nx, ny) < deadzone) {
+        nx = 0;
+        ny = 0;
+      }
+
+      eventBus.emit('input:move', { x: nx, y: ny });
+    };
+
+    const resetStick = () => {
+      this._joyActive = false;
+      this._joyPointerId = null;
+      knob.style.transition = 'transform 0.14s ease-out';
+      knob.style.transform = 'translate3d(0px, 0px, 0px)';
+      eventBus.emit('input:move', { x: 0, y: 0 });
+    };
+
+    base.addEventListener('pointerdown', (e) => {
+      if (this._joyActive) return;
+      this._joyActive = true;
+      this._joyPointerId = e.pointerId;
+      base.setPointerCapture(e.pointerId);
+      updateStick(e.clientX, e.clientY);
+    });
+
+    base.addEventListener('pointermove', (e) => {
+      if (!this._joyActive || e.pointerId !== this._joyPointerId) return;
+      updateStick(e.clientX, e.clientY);
+    });
+
+    base.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this._joyPointerId) return;
+      resetStick();
+    });
+
+    base.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this._joyPointerId) return;
+      resetStick();
+    });
+  }
+
+  _handleKey(e, isDown) {
+    if (document.getElementById('pause-overlay')) return;
+    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'e' && isDown && this._currentTarget) {
+      eventBus.emit('interaction:trigger', this._currentTarget);
+      return;
+    }
+    if (k === 'w' || k === 'arrowup') this._keys.w = isDown;
+    else if (k === 's' || k === 'arrowdown') this._keys.s = isDown;
+    else if (k === 'a' || k === 'arrowleft') this._keys.a = isDown;
+    else if (k === 'd' || k === 'arrowright') this._keys.d = isDown;
+    else return;
+
+    if (this._joyActive) return;
+
+    let x = (this._keys.d ? 1 : 0) - (this._keys.a ? 1 : 0);
+    let y = (this._keys.s ? 1 : 0) - (this._keys.w ? 1 : 0);
+    const len = Math.hypot(x, y);
+    if (len > 1) {
+      x /= len;
+      y /= len;
+    }
+    eventBus.emit('input:move', { x, y });
+  }
+
+  _updateNeeds() {
+    const needs = gameState.state.player.needs;
+    if (!needs) return;
+    this.container.querySelectorAll('.need-fill').forEach((el) => {
+      const v = Math.max(0, Math.min(100, Math.round(needs[el.dataset.need] ?? 50)));
+      el.style.width = v + '%';
+    });
+  }
+
+  _updateClock() {
+    this._updateNeeds();
+    const el = this.container.querySelector('#hud-clock');
+    if (el) {
+      const formattedDate = String(timeSystem.getFormattedDate());
+      const formattedTime = String(timeSystem.getFormattedTime());
+      const weekdayInfo = timeSystem.getWeekdayInfo();
+      const isDe = (i18n.currentLanguage || 'ar') === 'de';
+      const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
+      const seasonIcon = seasonAndCalendarSystem.getCalendarInfo().icon;
+      el.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
+    }
+  }
+
+  _showToast(message) {
+    const existing = document.querySelector('.toast');
+    if (existing) existing.remove();
+
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.setAttribute('dir', 'rtl');
+    toast.style.unicodeBidi = 'plaintext';
+    toast.textContent = String(message);
+    document.body.appendChild(toast);
+
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => toast.remove(), 2200);
+  }
+
+  destroy() {
+    if (this._unsubTime) this._unsubTime();
+    if (this._unsubLang) this._unsubLang();
+    if (this._unsubInteract) this._unsubInteract();
+    if (this._unsubToast) this._unsubToast();
+    if (this._unsubLaptopOpen) this._unsubLaptopOpen();
+    if (this._unsubRefresh) this._unsubRefresh();
+    this._laptop.close();
+    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keyup', this._onKeyUp);
+    eventBus.emit('input:move', { x: 0, y: 0 });
+    clearTimeout(this._toastTimer);
+    this.container.innerHTML = '';
+  }
+}
+
+==========================================
+=== FILE: src/ui/LaptopUI.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+
+export class LaptopUI {
+  constructor() {
+    this._el = null;
+    this._activeTab = 'mail';
+    this._heaterLevel = 3;
+    this._emails = [
+      {
+        id: 1,
+        from: 'Herr Weber (Ausbilder)',
+        subject: 'Willkommen im Team! – الأسبوع الأول',
+        body: 'أهلاً بك في التدريب المهني (Fachinformatiker). لا تنسَ كتابة تقريرك الأسبوعي في تطبيق Berichtsheft وإنجاز مهمة البرمجة اليومية.',
+        read: false
+      },
+      {
+        id: 2,
+        from: 'Berufsschule IT',
+        subject: 'جدول الدوام المدرسي',
+        body: 'الدوام المدرسي يبدأ قريباً. راجع أساسيات الشبكات (IP/Subnetting) و C++ لتكون جاهزاً.',
+        read: false
+      },
+      {
+        id: 3,
+        from: 'Hausverwaltung',
+        subject: 'تأكيد استلام إيجار الغرفة',
+        body: 'تم استلام إيجار الشهر الأول بنجاح (420 €). التدفئة والإنترنت مشمولان بالعقد.',
+        read: true
+      }
+    ];
+    this._tasks = [
+      {
+        id: 't1',
+        title: 'إصلاح خطأ حلقة C++',
+        question: 'ما ناتج: for(int i=0; i<3; i++) sum += i; (إذا sum=0)؟',
+        options: ['3', '6', '2'],
+        answer: 0,
+        reward: 25,
+        done: false
+      },
+      {
+        id: 't2',
+        title: 'أساسيات الشبكات (IP)',
+        question: 'أي بورت يُستخدم افتراضياً لبروتوكول HTTPS؟',
+        options: ['80', '443', '22'],
+        answer: 1,
+        reward: 30,
+        done: false
+      },
+      {
+        id: 't3',
+        title: 'أوامر Linux',
+        question: 'أي أمر يُظهر المسار الحالي في الطرفية (Terminal)؟',
+        options: ['ls', 'cd', 'pwd'],
+        answer: 2,
+        reward: 20,
+        done: false
+      }
+    ];
+    this._reportSubmittedToday = false;
+
+    // Listen directly for radiator & bed without touching other files
+    if (window.__azubiRoomUnsub) window.__azubiRoomUnsub();
+    window.__azubiRoomUnsub = eventBus.on('interaction:trigger', (target) => {
+      if (!target || this._el) return;
+      if (target.id === 'radiator') {
+        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
+        this.openRadiator();
+      } else if (target.id === 'bed') {
+        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
+        this.openSleep();
+      }
+    });
+  }
+
+  _createOverlay() {
+    this._el = document.createElement('div');
+    this._el.id = 'azubi-os-overlay';
+    this._el.style.cssText = `
+      position: fixed; inset: 0; z-index: 90;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(10px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 14px; font-family: system-ui, sans-serif; color: #f8fafc;
+    `;
+    // Prevent 3D camera from rotating while modal is open
+    this._el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this._el.addEventListener('pointermove', (e) => e.stopPropagation());
+    document.body.appendChild(this._el);
+  }
+
+  open() {
+    if (this._el) return;
+    this._createOverlay();
+    this._render();
+  }
+
+  openRadiator() {
+    if (this._el) return;
+    this._createOverlay();
+    const temps = ['14°C (مطفأة)', '16°C (باردة)', '18°C (معتدلة)', '20°C (مثالية)', '22°C (دافئة)', '25°C (حارة)'];
+
+    const renderHeater = () => {
+      this._el.innerHTML = `
+        <div style="
+          width: 100%; max-width: 420px; background: #0f172a;
+          border: 1.5px solid #334155; border-radius: 16px; padding: 18px;
+          box-shadow: 0 20px 50px rgba(0,0,0,0.65); text-align: center;
+        ">
+          <div style="font-size: 1.3rem; font-weight: 800; margin-bottom: 6px;">🔥 التحكم بالتدفئة (Heizung)</div>
+          <div style="font-size: 0.9rem; color: #94a3b8; margin-bottom: 14px;">
+            الحرارة الحالية: <strong style="color:#fb923c;">${temps[this._heaterLevel]}</strong>
+          </div>
+          <div style="display:flex; justify-content:center; gap:8px; margin-bottom: 18px;">
+            ${[0, 1, 2, 3, 4, 5].map((lvl) => `
+              <button data-lvl="${lvl}" style="
+                width: 46px; height: 46px; border-radius: 12px; border: none; cursor: pointer;
+                font-weight: 800; font-size: 1rem;
+                background: ${this._heaterLevel === lvl ? '#ea580c' : '#1e293b'};
+                color: #fff; box-shadow: ${this._heaterLevel === lvl ? '0 0 12px #ea580c88' : 'none'};
+              ">${lvl}</button>
+            `).join('')}
+          </div>
+          <button id="modal-close" style="
+            width: 100%; padding: 10px; border-radius: 10px; border: none;
+            background: #334155; color: #fff; font-weight: 700; cursor: pointer;
+          ">حفظ وإغلاق</button>
+        </div>
+      `;
+
+      this._el.querySelectorAll('[data-lvl]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this._heaterLevel = Number(btn.dataset.lvl);
+          const needs = gameState.state.player.needs;
+          if (needs && this._heaterLevel === 3) {
+            needs.stress = Math.max(0, (needs.stress ?? 15) - 3);
+            eventBus.emit('hud:refresh');
+          }
+          renderHeater();
+        });
+      });
+
+      this._el.querySelector('#modal-close').addEventListener('click', () => {
+        this.close();
+        eventBus.emit('ui:toast', `🔥 تم ضبط التدفئة على الدرجة ${this._heaterLevel}`);
+      });
+    };
+
+    renderHeater();
+  }
+
+  openSleep() {
+    if (this._el) return;
+    this._createOverlay();
+    const energy = Math.round(gameState.state.player.needs?.energy ?? 90);
+
+    this._el.innerHTML = `
+      <div style="
+        width: 100%; max-width: 420px; background: #0f172a;
+        border: 1.5px solid #334155; border-radius: 16px; padding: 20px;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.65); text-align: center;
+      ">
+        <div style="font-size: 2rem; margin-bottom: 6px;">🛏️</div>
+        <div style="font-size: 1.25rem; font-weight: 800; margin-bottom: 6px;">النوم حتى صباح الغد؟</div>
+        <div style="font-size: 0.88rem; color: #94a3b8; margin-bottom: 16px; line-height: 1.5;">
+          طاقتك الحالية: <strong style="color:#38bdf8;">${energy}%</strong><br>
+          سيتم شحن الطاقة لـ 100% وتقليل التوتر والانتقال لليوم التالي (07:00).
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="sleep-confirm" style="
+            flex: 1; padding: 11px; border-radius: 10px; border: none;
+            background: #0284c7; color: #fff; font-weight: 700; cursor: pointer;
+          ">نعم، نم الآن 🌙</button>
+          <button id="sleep-cancel" style="
+            flex: 1; padding: 11px; border-radius: 10px; border: none;
+            background: #334155; color: #fff; font-weight: 700; cursor: pointer;
+          ">إلغاء</button>
+        </div>
+      </div>
+    `;
+    this._el.querySelector('#sleep-cancel').addEventListener('click', () => this.close());
+    this._el.querySelector('#sleep-confirm').addEventListener('click', () => {
+      const needs = gameState.state.player.needs;
+      if (needs) {
+        needs.energy = 100;
+        needs.stress = Math.max(0, (needs.stress ?? 15) - 20);
+        needs.hunger = Math.max(15, (needs.hunger ?? 80) - 15);
+      }
+      if (gameState.state.time) {
+        gameState.state.time.day = (gameState.state.time.day ?? 1) + 1;
+        gameState.state.time.hour = 7;
+        gameState.state.time.minute = 0;
+      }
+      this._reportSubmittedToday = false;
+      this.close();
+      eventBus.emit('time:tick');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '☀️ صباح الخير! يوم جديد وطاقة 100%');
+    });
+  }
+
+  close() {
+    if (this._el) {
+      this._el.remove();
+      this._el = null;
+    }
+    eventBus.emit('laptop:close');
+  }
+
+  _render() {
+    if (!this._el) return;
+    const p = gameState.state.player;
+    const unread = this._emails.filter((e) => !e.read).length;
+
+    const tabs = [
+      { id: 'mail', icon: '📧', label: `البريد${unread ? ` (${unread})` : ''}` },
+      { id: 'report', icon: '📝', label: 'Berichtsheft' },
+      { id: 'code', icon: '💻', label: 'مهمات IT' },
+      { id: 'bank', icon: '🏦', label: 'البنك' }
+    ];
+
+    this._el.innerHTML = `
+      <div style="
+        width: 100%; max-width: 780px; height: 100%; max-height: 420px;
+        background: #0f172a; border: 1.5px solid #334155; border-radius: 16px;
+        display: flex; flex-direction: column; overflow: hidden;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+      ">
+        <div style="
+          display: flex; align-items: center; justify-content: space-between;
+          padding: 10px 16px; background: #1e293b; border-bottom: 1px solid #334155;
+        ">
+          <div style="display:flex; align-items:center; gap:8px; font-weight:700;">
+            <span>🖥️</span>
+            <span>Azubi OS v1.0</span>
+            <span style="font-size:0.78rem; color:#94a3b8; font-weight:400;">
+              • ${timeSystem.getFormattedTime()} • ${p.money ?? 850} €
+            </span>
+          </div>
+          <button id="os-close" style="
+            background: #ef4444; color: #fff; border: none; border-radius: 8px;
+            padding: 5px 12px; font-weight: 700; cursor: pointer;
+          ">إغلاق ✕</button>
+        </div>
+
+        <div style="display: flex; flex: 1; overflow: hidden;">
+          <div style="
+            width: 155px; background: #162032; border-left: 1px solid #334155;
+            padding: 10px; display: flex; flex-direction: column; gap: 8px;
+          ">
+            ${tabs.map((t) => `
+              <button data-tab="${t.id}" style="
+                display:flex; align-items:center; gap:8px; width:100%;
+                padding: 10px 10px; border-radius: 10px; border: none; cursor: pointer;
+                text-align: right; font-weight: 600; font-size: 0.88rem;
+                background: ${this._activeTab === t.id ? '#0284c7' : 'transparent'};
+                color: ${this._activeTab === t.id ? '#fff' : '#cbd5e1'};
+              ">
+                <span>${t.icon}</span><span>${t.label}</span>
+              </button>
+            `).join('')}
+          </div>
+
+          <div id="os-content" style="flex: 1; padding: 14px; overflow-y: auto;">
+            ${this._renderTabContent()}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this._el.querySelector('#os-close').addEventListener('click', () => this.close());
+    this._el.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._activeTab = btn.dataset.tab;
+        this._render();
+      });
+    });
+
+    this._bindTabActions();
+  }
+
+  _renderTabContent() {
+    if (this._activeTab === 'mail') {
+      return this._emails.map((m) => `
+        <div data-mail="${m.id}" style="
+          padding: 12px; margin-bottom: 10px; border-radius: 10px; cursor: pointer;
+          background: ${m.read ? '#1e293b' : '#172554'};
+          border: 1px solid ${m.read ? '#334155' : '#38bdf8'};
+        ">
+          <div style="display:flex; justify-content:space-between; font-size:0.8rem; color:#94a3b8;">
+            <span>${m.from}</span>
+            <span>${m.read ? 'مقروء' : '🔵 جديد'}</span>
+          </div>
+          <div style="font-weight:700; margin: 4px 0;">${m.subject}</div>
+          <div style="font-size:0.86rem; color:#cbd5e1; line-height:1.45;">${m.body}</div>
+        </div>
+      `).join('');
+    }
+
+    if (this._activeTab === 'report') {
+      if (this._reportSubmittedToday) {
+        return `
+          <div style="padding:20px; text-align:center; background:#14532d55; border:1px solid #22c55e; border-radius:12px;">
+            <div style="font-size:1.8rem;">✅</div>
+            <div style="font-weight:700; margin-top:6px;">تم تسليم تقرير اليوم (Berichtsheft)!</div>
+            <div style="font-size:0.85rem; color:#cbd5e1; margin-top:4px;">تمت زيادة التركيز وتقليل التوتر.</div>
+          </div>
+        `;
+      }
+      return `
+        <div style="font-weight:700; margin-bottom:8px;">📝 دفتر التقارير (Berichtsheft)</div>
+        <p style="font-size:0.85rem; color:#94a3b8; margin-bottom:10px;">
+          اكتب ملخص ما تعلمته اليوم لتسليمه للمشرف (Ausbilder):
+        </p>
+        <textarea id="report-text" rows="4" placeholder="مثال: قمت بمراجعة أساسيات C++ وإعداد بيئة العمل..." style="
+          width:100%; padding:10px; border-radius:10px; border:1px solid #475569;
+          background:#1e293b; color:#f8fafc; resize:none; font-family:inherit;
+        "></textarea>
+        <button id="report-submit" style="
+          margin-top:10px; padding:10px 18px; border-radius:10px; border:none;
+          background:#10b981; color:#fff; font-weight:700; cursor:pointer;
+        ">تسليم التقرير (+10 تركيز)</button>
+      `;
+    }
+
+    if (this._activeTab === 'code') {
+      return this._tasks.map((t) => `
+        <div style="
+          padding: 12px; margin-bottom: 10px; border-radius: 10px;
+          background: #1e293b; border: 1px solid ${t.done ? '#22c55e' : '#334155'};
+        ">
+          <div style="display:flex; justify-content:space-between; font-weight:700;">
+            <span>${t.title}</span>
+            <span style="color:#34d399;">+${t.reward} €</span>
+          </div>
+          <div style="font-size:0.85rem; color:#cbd5e1; margin:6px 0 10px;">${t.question}</div>
+          ${t.done
+            ? `<div style="color:#4ade80; font-size:0.85rem; font-weight:700;">✅ تم الإنجاز</div>`
+            : `<div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${t.options.map((opt, idx) => `
+                  <button data-task="${t.id}" data-opt="${idx}" style="
+                    padding:6px 14px; border-radius:8px; border:1px solid #475569;
+                    background:#0f172a; color:#f8fafc; cursor:pointer; font-weight:600;
+                  ">${opt}</button>
+                `).join('')}
+              </div>`
+          }
+        </div>
+      `).join('');
+    }
+
+    const money = gameState.state.player.money ?? 850;
+    return `
+      <div style="padding:16px; border-radius:12px; background:linear-gradient(135deg,#0f766e,#0284c7); margin-bottom:12px;">
+        <div style="font-size:0.85rem; opacity:0.9;">الرصيد الحالي (Sparkasse Azubi)</div>
+        <div style="font-size:2rem; font-weight:800; margin-top:4px;">${money} €</div>
+      </div>
+      <div style="background:#1e293b; border-radius:10px; padding:12px; font-size:0.88rem; display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between;">
+          <span>راتب الأوسبيلدونغ الشهري</span><span style="color:#4ade80;">+850 €</span>
+        </div>
+        <div style="display:flex; justify-content:space-between;">
+          <span>إيجار الغرفة (WG-Zimmer)</span><span style="color:#f87171;">-420 €</span>
+        </div>
+        <div style="display:flex; justify-content:space-between;">
+          <span>Deutschlandticket</span><span style="color:#f87171;">-49 €</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _bindTabActions() {
+    this._el.querySelectorAll('[data-mail]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const m = this._emails.find((x) => x.id === Number(card.dataset.mail));
+        if (m && !m.read) {
+          m.read = true;
+          this._render();
+        }
+      });
+    });
+
+    const submitBtn = this._el.querySelector('#report-submit');
+    if (submitBtn) {
+      submitBtn.addEventListener('click', () => {
+        const txt = (this._el.querySelector('#report-text')?.value || '').trim();
+        if (txt.length < 4) {
+          eventBus.emit('ui:toast', 'اكتب بضع كلمات في التقرير أولاً');
+          return;
+        }
+        this._reportSubmittedToday = true;
+        const needs = gameState.state.player.needs;
+        if (needs) {
+          needs.focus = Math.min(100, (needs.focus ?? 75) + 10);
+          needs.stress = Math.max(0, (needs.stress ?? 15) - 5);
+        }
+        eventBus.emit('hud:refresh');
+        eventBus.emit('ui:toast', '✅ تم تسليم Berichtsheft بنجاح!');
+        this._render();
+      });
+    }
+
+    this._el.querySelectorAll('[data-task]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const task = this._tasks.find((t) => t.id === btn.dataset.task);
+        const opt = Number(btn.dataset.opt);
+        if (!task || task.done) return;
+
+        if (opt === task.answer) {
+          task.done = true;
+          gameState.state.player.money = (gameState.state.player.money ?? 850) + task.reward;
+          const needs = gameState.state.player.needs;
+          if (needs) {
+            needs.energy = Math.max(0, (needs.energy ?? 90) - 8);
+            needs.focus = Math.min(100, (needs.focus ?? 75) + 5);
+          }
+          eventBus.emit('hud:refresh');
+          eventBus.emit('ui:toast', `🎉 إجابة صحيحة! ربحت +${task.reward} €`);
+          this._render();
+        } else {
+          eventBus.emit('ui:toast', '❌ إجابة خاطئة، حاول مرة أخرى!');
+        }
+      });
+    });
+  }
+}
+
+==========================================
+=== FILE: src/ui/MainMenu.js ===
+==========================================
+import { i18n } from '../systems/I18nSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export class MainMenu {
+  constructor(container) {
+    this.container = container;
+    this._mode = 'main'; // 'main' | 'load'
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+  }
+
+  async render() {
+    if (this._mode === 'load') {
+      await this._renderLoadMenu();
+      return;
+    }
+
+    const hasSave = await saveSystem.hasAnySave();
+    const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h1 class="title">${i18n.t('app.title')}</h1>
+          <p class="subtitle">${i18n.t('app.subtitle')}</p>
+          <div class="btn-stack">
+            ${
+              hasSave
+                ? `<button class="btn btn-primary" id="btn-continue">${i18n.t('menu.continue')}</button>`
+                : ''
+            }
+            <button class="btn ${hasSave ? '' : 'btn-primary'}" id="btn-new">${i18n.t('menu.newGame')}</button>
+            <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
+            <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
+          </div>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    const continueBtn = this.container.querySelector('#btn-continue');
+    if (continueBtn) {
+      continueBtn.addEventListener('click', async () => {
+        let slotNum =
+          typeof latestSlot === 'object' && latestSlot !== null
+            ? latestSlot.slot
+            : latestSlot;
+
+        if (slotNum === null || slotNum === undefined) {
+          const slots = await saveSystem.listSlots();
+          const firstValid = slots.find((s) => !s.empty);
+          slotNum = firstValid ? firstValid.slot : 1;
+        }
+
+        await this._loadAndStart(slotNum);
+      });
+    }
+
+    this.container.querySelector('#btn-new').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'creation' });
+    });
+
+    this.container.querySelector('#btn-load').addEventListener('click', () => {
+      this._mode = 'load';
+      this.render();
+    });
+
+    this.container.querySelector('#btn-settings').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'settings', returnTo: 'menu' });
+    });
+  }
+
+  _showError(message) {
+    const el = this.container.querySelector('#menu-error');
+    if (!el) return;
+    el.style.display = 'block';
+    el.textContent = String(message);
+  }
+
+  async _loadAndStart(slot) {
+    try {
+      const ok = await saveSystem.load(slot);
+      if (ok === false) {
+        this._showError(
+          `Load failed (slot ${slot}). Save is empty or incompatible. Start a new game and save again.`
+        );
+        return;
+      }
+      eventBus.emit('ui:navigate', { screen: 'gameplay' });
+    } catch (err) {
+      console.error('[MainMenu] load/navigate error:', err);
+      this._showError(`Error: ${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async _renderLoadMenu() {
+    const slots = await saveSystem.listSlots();
+
+    const slotsHtml = slots
+      .map((s) => {
+        if (s.empty) {
+          return `
+            <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+              <div>
+                <strong>${i18n.t('menu.slot', { slot: s.slot })}</strong>
+                <div style="font-size: 0.82rem; color: var(--text-muted);">${i18n.t('menu.emptySlot')}</div>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+            <div>
+              <strong>${s.playerName}</strong>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">
+                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" data-load="${s.slot}">${i18n.t('menu.continue')}</button>
+              <button class="btn btn-danger btn-sm" data-del="${s.slot}">${i18n.t('menu.delete')}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('menu.loadGame')}</h2>
+          <div style="margin: 14px 0 18px;">${slotsHtml}</div>
+          <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    this.container.querySelectorAll('[data-load]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-load'));
+        await this._loadAndStart(slot);
+      });
+    });
+
+    this.container.querySelectorAll('[data-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-del'));
+        await saveSystem.delete(slot);
+        this.render();
+      });
+    });
+
+    this.container.querySelector('#btn-back').addEventListener('click', () => {
+      this._mode = 'main';
+      this.render();
+    });
+  }
+
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
+  }
+}
+
+==========================================
+=== FILE: src/ui/Polish.js ===
 ==========================================
 import * as THREE from 'three';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
-import { StreetClutterModule } from './StreetClutterModule.js';
-import { WeatherModule } from './WeatherModule.js';
 
-const HOUR_KEYS = [
-  { h: 0,    top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 1.00 },
-  { h: 4.5,  top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 1.00 },
-  { h: 5.6,  top: '#1f2e54', hor: '#8c5a62', sun: '#e0a57c', sunI: 0.55, hs: '#686b86', hg: '#282530', hi: 0.48, fogN: 20, fogF: 64, fogD: 0.016, night: 0.80 },
-  { h: 6.8,  top: '#446aa4', hor: '#f2b886', sun: '#ffc788', sunI: 0.92, hs: '#afc0d8', hg: '#49423c', hi: 0.72, fogN: 24, fogF: 74, fogD: 0.012, night: 0.30 },
-  { h: 8.5,  top: '#4b86cc', hor: '#d9ecfb', sun: '#fff1cc', sunI: 1.22, hs: '#cfe1f5', hg: '#5b564d', hi: 0.90, fogN: 30, fogF: 88, fogD: 0.0085, night: 0.02 },
-  { h: 12.5, top: '#3574c9', hor: '#cce3f8', sun: '#fffaf0', sunI: 1.38, hs: '#deecfc', hg: '#6c685d', hi: 1.02, fogN: 34, fogF: 94, fogD: 0.0072, night: 0.00 },
-  { h: 16.2, top: '#4a7cbd', hor: '#edd9bc', sun: '#ffe3b0', sunI: 1.22, hs: '#d3dceb', hg: '#625a50', hi: 0.92, fogN: 30, fogF: 88, fogD: 0.0088, night: 0.02 },
-  { h: 18.4, top: '#5a4d84', hor: '#f59c5b', sun: '#ff9e4a', sunI: 0.96, hs: '#c9b0ba', hg: '#4f403b', hi: 0.74, fogN: 24, fogF: 76, fogD: 0.0115, night: 0.24 },
-  { h: 19.8, top: '#2f275a', hor: '#c96f5d', sun: '#e58a5e', sunI: 0.62, hs: '#7d6e8c', hg: '#372e30', hi: 0.50, fogN: 20, fogF: 68, fogD: 0.0135, night: 0.62 },
-  { h: 21.0, top: '#0a0f22', hor: '#1a1e3d', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 0.95 },
-  { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 1.00 }
-];
-
-// Reusable scratch colors/vectors — zero per-frame allocations!
-const _tmpA = new THREE.Color();
-const _tmpB = new THREE.Color();
-const _kTop = new THREE.Color();
-const _kHor = new THREE.Color();
-const _kSun = new THREE.Color();
-const _kHs = new THREE.Color();
-const _kHg = new THREE.Color();
-const _kOutTop = new THREE.Color();
-const _kOutHor = new THREE.Color();
-const _cloudCol = new THREE.Color('#8895a8');
-const _tmpDir = new THREE.Vector3();
-const _tmpK = {
-  top: _kTop,
-  hor: _kHor,
-  sunCol: _kSun,
-  sunI: 1,
-  hemiSky: _kHs,
-  hemiGround: _kHg,
-  hemiI: 1,
-  fogNear: 28,
-  fogFar: 86,
-  fogDensity: 0.008,
-  night: 0
+// مكان المعيّن فوق كل غرض (x, y, z) حسب مجسمات الشقة
+const MARKERS = {
+  laptop: [2.67, 1.15, -1.6],
+  bed: [-2.15, 0.95, -2.0],
+  window: [0, 2.15, -3.3],
+  wardrobe: [2.7, 2.3, -2.55],
+  fridge: [3.03, 2.1, 1.6],
+  trash: [1.31, 0.75, 3.3],
+  shower: [-2.9, 2.2, 1.2],
+  toilet: [-3.0, 0.8, 2.35],
+  sink: [-1.65, 1.1, 3.37],
+  door: [-0.15, 2.35, 3.5]
 };
 
-function makeRng(seed) {
-  let s = seed;
-  return () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
-  };
-}
-
-function lerpColorInto(out, hexA, hexB, t) {
-  _tmpA.set(hexA);
-  _tmpB.set(hexB);
-  return out.copy(_tmpA).lerp(_tmpB, t);
-}
-
-function lerpKeysInto(hour, out) {
-  let a = HOUR_KEYS[0];
-  let b = HOUR_KEYS[HOUR_KEYS.length - 1];
-  for (let i = 0; i < HOUR_KEYS.length - 1; i++) {
-    if (hour >= HOUR_KEYS[i].h && hour <= HOUR_KEYS[i + 1].h) {
-      a = HOUR_KEYS[i];
-      b = HOUR_KEYS[i + 1];
-      break;
-    }
+class Polish {
+  constructor() {
+    this._started = false;
+    this._scene = null;
+    this._group = null;
+    this._target = null;
+    this._t = 0;
+    this._placed = false;
+    this._wakeTimer = null;
   }
-  const span = Math.max(0.0001, b.h - a.h);
-  const t = THREE.MathUtils.clamp((hour - a.h) / span, 0, 1);
 
-  lerpColorInto(out.top, a.top, b.top, t);
-  lerpColorInto(out.hor, a.hor, b.hor, t);
-  lerpColorInto(out.sunCol, a.sun, b.sun, t);
-  lerpColorInto(out.hemiSky, a.hs, b.hs, t);
-  lerpColorInto(out.hemiGround, a.hg, b.hg, t);
-  out.sunI = THREE.MathUtils.lerp(a.sunI, b.sunI, t);
-  out.hemiI = THREE.MathUtils.lerp(a.hi, b.hi, t);
-  out.fogNear = THREE.MathUtils.lerp(a.fogN, b.fogN, t);
-  out.fogFar = THREE.MathUtils.lerp(a.fogF, b.fogF, t);
-  out.fogDensity = THREE.MathUtils.lerp(a.fogD, b.fogD, t);
-  out.night = THREE.MathUtils.lerp(a.night, b.night, t);
-  return out;
-}
+  start() {
+    if (this._started) return;
+    this._started = true;
+    this._injectStyle();
 
-export class AtmosphereModule {
-  constructor(scene) {
-    this.scene = scene;
-    window.__atmosphere = this;
-
-    this._disposed = false;
-    this._lastUpdate = 0;
-    this._lastClockText = '';
-    this._clutterTried = false;
-    this._weatherTried = false;
-
-    this._rootEl = document.querySelector('.gs-root');
-    this._sunLight = null;
-    this._hemiLight = null;
-    this._windowMats = [];
-    this._lampBulbMats = [];
-    this._lampLights = [];
-
-    this._glassDay = new THREE.Color();
-    this._cGlassBase = new THREE.Color('#46607c');
-    this._cDayBody = new THREE.Color('#b6b2a8');
-    this._cNightBody = new THREE.Color('#0a0f1c');
-    this._cDayRoof = new THREE.Color('#9a5a45');
-    this._cNightRoof = new THREE.Color('#0d111b');
-    this._cCloudTint = new THREE.Color('#8c95a3');
-
-    this._collectLights();
-    this._collectMaterials();
-    this._buildSky();
-    this._buildSunMoon();
-    this._buildStars();
-    this._buildSkyline();
-    this._buildLampLights();
-
-    this.scene.background = null;
-    this._applyTime();
-
-    this._unsubTime = eventBus.on('time:tick', () => {
-      if (!this._disposed && !document.hidden) {
-        this._updateStreetClock();
-      }
+    eventBus.on('interaction:available', (t) => {
+      this._target = t && MARKERS[t.id] ? t.id : null;
     });
-
-    this._tick = this._tick.bind(this);
-    this._rafId = requestAnimationFrame(this._tick);
-  }
-
-  static tryAttach(scene) {
-    if (!scene || !scene.isScene) return null;
-    const prev = scene.userData?._atmosphere;
-    if (prev && !prev._disposed) return prev;
-    const fog = scene.fog;
-    if (!fog || (!fog.isFogExp2 && fog.far < 50)) return null;
-    try {
-      const atm = new AtmosphereModule(scene);
-      scene.userData._atmosphere = atm;
-      return atm;
-    } catch (e) {
-      console.warn('[Atmosphere] init failed', e);
-      return null;
-    }
-  }
-
-  _collectLights() {
-    this.scene.traverse((o) => {
-      if (o.isDirectionalLight && !this._sunLight) this._sunLight = o;
-      if (o.isHemisphereLight && !this._hemiLight) this._hemiLight = o;
+    eventBus.on('ui:navigate', () => {
+      this._target = null;
+    });
+    // بعد النوم بتطلع رسالة "نمت جيداً"، منستغلها لعرض بطاقة الصباح
+    eventBus.on('ui:toast', (msg) => {
+      if (typeof msg === 'string' && msg.includes('نمت جيداً')) this._showWake();
     });
   }
 
-  _collectMaterials() {
-    const winSet = new Set();
-    const bulbSet = new Set();
-    this.scene.traverse((o) => {
-      if (!o.isMesh || !o.material || !o.material.isMeshStandardMaterial) return;
-      const m = o.material;
-      const emHex = m.emissive ? m.emissive.getHex() : 0;
-      const ei = typeof m.emissiveIntensity === 'number' ? m.emissiveIntensity : 0;
-      const v2Win = emHex === 0xf59e0b && Math.abs(ei - 0.85) < 0.1;
-      const legacyWin = emHex === 0xfacc15 && ei > 0.5;
-      if (v2Win || legacyWin) winSet.add(m);
-      else if (emHex === 0xfde047) bulbSet.add(m);
-    });
+  /* ---------------- 3D marker ---------------- */
 
-    this._windowMats = [...winSet].map((m) => {
-      if (!m.userData._nightColor) {
-        m.userData._nightColor = m.color.clone();
-      }
-      if (typeof m.userData._baseEmissiveI !== 'number') {
-        m.userData._baseEmissiveI = m.emissiveIntensity || 0.85;
-      }
-      return m;
-    });
-    this._lampBulbMats = [...bulbSet];
-  }
+  _build(scene) {
+    this._disposeGroup();
+    const g = new THREE.Group();
+    g.visible = false;
 
-  _buildSky() {
-    const geo = new THREE.SphereGeometry(88, 24, 16);
-    this._skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: {
-        topColor: { value: new THREE.Color('#3574c9') },
-        horizonColor: { value: new THREE.Color('#cce3f8') },
-        bottomColor: { value: new THREE.Color('#7d8898') }
-      },
-      vertexShader: `
-        varying vec3 vPos;
-        void main() {
-          vPos = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 topColor;
-        uniform vec3 horizonColor;
-        uniform vec3 bottomColor;
-        varying vec3 vPos;
-        void main() {
-          float h = normalize(vPos).y;
-          vec3 col;
-          if (h >= 0.0) {
-            col = mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.55));
-          } else {
-            col = mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.6));
-          }
-          gl_FragColor = vec4(col, 1.0);
-          #include <colorspace_fragment>
-        }
-      `
-    });
-    this._skyMesh = new THREE.Mesh(geo, this._skyMat);
-    this._skyMesh.renderOrder = -1000;
-    this._skyMesh.frustumCulled = false;
-    this.scene.add(this._skyMesh);
-  }
-
-  _makeGlowTexture(inner, outer) {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
-    const ctx = c.getContext('2d');
-    const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
-    g.addColorStop(0, inner);
-    g.addColorStop(0.45, outer);
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
-
-  _buildSunMoon() {
-    const sunTex = this._makeGlowTexture('rgba(255,250,230,1)', 'rgba(255,210,130,0.75)');
-    const moonTex = this._makeGlowTexture('rgba(235,240,255,1)', 'rgba(170,195,235,0.55)');
-
-    this._sunSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: sunTex,
-        transparent: true,
-        depthWrite: false,
-        fog: false,
-        blending: THREE.AdditiveBlending,
-        opacity: 0.95
-      })
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.08, 0),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.95, depthTest: true })
     );
-    this._sunSprite.scale.set(16, 16, 1);
-    this._sunSprite.position.set(40, 40, 20);
-    this.scene.add(this._sunSprite);
-
-    this._moonSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: moonTex,
-        transparent: true,
-        depthWrite: false,
-        fog: false,
-        blending: THREE.AdditiveBlending,
-        opacity: 0
-      })
+    const halo = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.13, 0),
+      new THREE.MeshBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.28, wireframe: true, depthTest: true })
     );
-    this._moonSprite.scale.set(9, 9, 1);
-    this._moonSprite.position.set(-30, 35, -20);
-    this.scene.add(this._moonSprite);
+    core.renderOrder = 999;
+    halo.renderOrder = 998;
+    g.add(core, halo);
+    this._core = core;
+    this._halo = halo;
+
+    scene.scene.add(g);
+    this._group = g;
+    this._scene = scene;
+    this._placed = false;
   }
 
-  _buildStars() {
-    const count = 420;
-    const pos = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(0.08 + Math.random() * 0.88);
-      const r = 82;
-      pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      pos[i * 3 + 1] = r * Math.cos(phi);
-      pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({
-      color: '#e6ecf5',
-      size: 0.6,
-      sizeAttenuation: true,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      fog: false
+  _disposeGroup() {
+    if (!this._group) return;
+    this._group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
     });
-    this._stars = new THREE.Points(geo, mat);
-    this._stars.frustumCulled = false;
-    this._stars.visible = false;
-    this.scene.add(this._stars);
+    if (this._group.parent) this._group.parent.remove(this._group);
+    this._group = null;
   }
 
-  /* Distant German skyline ring pushed out to 68..80m so it never cuts across the road */
-  _buildSkyline() {
-    const rng = makeRng(77);
-    const candidates = [];
-    const totalAngles = 54;
+  update(scene, dt = 0.016) {
+    if (!scene || !scene.scene || !scene.camera) return;
+    if (scene !== this._scene) this._build(scene);
+    if (!this._group) return;
 
-    for (let i = 0; i < totalAngles; i++) {
-      const a = (i / totalAngles) * Math.PI * 2 + (rng() - 0.5) * 0.06;
-      const r = 68 + rng() * 12;
-      const x = Math.cos(a) * r;
-      const z = Math.sin(a) * r;
-      if (Math.abs(z) < 16) continue;
-      candidates.push({
-        a, x, z,
-        w: 9 + rng() * 7,
-        d: 9 + rng() * 7,
-        h: 12 + rng() * 12,
-        roofH: 3 + rng() * 3,
-        hue: 0.09 + rng() * 0.05,
-        sat: 0.08 + rng() * 0.1,
-        lig: 0.78 + rng() * 0.2,
-        roofLig: 0.8 + rng() * 0.2
+    if (!this._target) {
+      this._group.visible = false;
+      this._placed = false;
+      return;
+    }
+
+    this._t += dt;
+    const [x, y, z] = MARKERS[this._target];
+    const by = y + Math.sin(this._t * 3) * 0.04;
+
+    if (!this._placed) {
+      this._group.position.set(x, by, z);
+      this._placed = true;
+    } else {
+      const k = 1 - Math.exp(-12 * dt);
+      this._group.position.x += (x - this._group.position.x) * k;
+      this._group.position.y += (by - this._group.position.y) * k;
+      this._group.position.z += (z - this._group.position.z) * k;
+    }
+
+    // كبّر المعيّن شوي كل ما بعدت الكاميرا عشان يضل واضح
+    const d = scene.camera.position.distanceTo(this._group.position);
+    const s = Math.max(0.9, Math.min(2.2, d * 0.28));
+    this._group.scale.setScalar(s);
+    this._core.rotation.y += dt * 2.2;
+    this._halo.rotation.y -= dt * 1.4;
+    this._halo.rotation.x += dt * 0.8;
+    this._group.visible = true;
+  }
+
+  /* ---------------- wake-up card ---------------- */
+
+  _injectStyle() {
+    if (document.getElementById('polish-style')) return;
+    const st = document.createElement('style');
+    st.id = 'polish-style';
+    st.textContent = `
+      @keyframes pl-wake {
+        0% { opacity: 0; transform: translate(-50%, -46%) scale(0.96); }
+        18% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+        78% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+        100% { opacity: 0; transform: translate(-50%, -54%) scale(1); }
+      }
+      .pl-wake {
+        position: fixed; top: 38%; left: 50%;
+        min-width: 220px; padding: 16px 26px; text-align: center;
+        border-radius: 18px; z-index: 120; pointer-events: none;
+        color: #f8fafc;
+        background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94));
+        border: 1px solid rgba(251, 191, 36, 0.55);
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5), 0 0 24px rgba(251, 191, 36, 0.18);
+        animation: pl-wake 2.8s ease-out forwards;
+      }
+      .pl-wake .t1 { font-size: 1.35rem; font-weight: 800; }
+      .pl-wake .t2 { margin-top: 6px; font-size: 0.95rem; color: #fcd34d; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  _showWake() {
+    document.querySelectorAll('.pl-wake').forEach((n) => n.remove());
+    clearTimeout(this._wakeTimer);
+
+    const dateStr = String(timeSystem.getFormattedDate());
+    let line = dateStr;
+    const m = dateStr.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+    if (m) {
+      try {
+        const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+        const wd = d.toLocaleDateString('ar', { weekday: 'long' });
+        line = `${wd} • ${dateStr}`;
+      } catch {
+        line = dateStr;
+      }
+    }
+
+    const el = document.createElement('div');
+    el.className = 'pl-wake';
+    el.setAttribute('dir', 'rtl');
+    el.innerHTML = `<div class="t1">☀️ صباح الخير</div><div class="t2" dir="rtl">${line}</div>`;
+    document.body.appendChild(el);
+    this._wakeTimer = setTimeout(() => el.remove(), 2900);
+  }
+}
+
+export const polish = new Polish();
+
+==========================================
+=== FILE: src/ui/SettingsScreen.js ===
+==========================================
+import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from '../systems/SettingsSystem.js';
+import { i18n } from '../systems/I18nSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export class SettingsScreen {
+  constructor(container, returnTo = 'menu', options = {}) {
+    this.container = container;
+    this.returnTo = returnTo;
+    this._onClose = typeof options.onClose === 'function' ? options.onClose : null;
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+    this.render();
+  }
+
+  render() {
+    const s = settingsSystem.settings || settingsSystem.all || {
+      language: 'de',
+      graphicsQuality: 'medium',
+      fpsLimit: 60,
+      showFps: false,
+      masterVolume: 0.8,
+      musicVolume: 0.6,
+      sfxVolume: 0.8,
+      vibration: true
+    };
+    const activeFps = normalizeFpsLimit(s.fpsLimit);
+    const fpsButtonsHtml = FPS_OPTIONS.map(
+      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
+    ).join('');
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('settings.title')}</h2>
+
+          <div class="field">
+            <label>${i18n.t('settings.language')}</label>
+            <select class="select" id="set-lang">
+              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
+              <option value="ar" ${s.language === 'ar' ? 'selected' : ''}>العربية</option>
+              <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.graphics')}</label>
+            <select class="select" id="set-graphics">
+              <option value="low" ${s.graphicsQuality === 'low' ? 'selected' : ''}>${i18n.t('settings.graphicsLow')}</option>
+              <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>${i18n.t('settings.graphicsMedium')}</option>
+              <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>${i18n.t('settings.graphicsHigh')}</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.fpsLimit')}</label>
+            <div class="fps-selector" id="set-fps-limit">${fpsButtonsHtml}</div>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.masterVolume')}: <span id="val-master">${Math.round((s.masterVolume ?? 0.8) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.masterVolume ?? 0.8) * 100)}" id="set-master" style="width:100%;" />
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.musicVolume')}: <span id="val-music">${Math.round((s.musicVolume ?? 0.6) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.musicVolume ?? 0.6) * 100)}" id="set-music" style="width:100%;" />
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.sfxVolume')}: <span id="val-sfx">${Math.round((s.sfxVolume ?? 0.8) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.sfxVolume ?? 0.8) * 100)}" id="set-sfx" style="width:100%;" />
+          </div>
+
+          <div class="field row">
+            <label style="margin:0;">${i18n.t('settings.showFps')}</label>
+            <input type="checkbox" id="set-fps" ${s.showFps ? 'checked' : ''} />
+          </div>
+
+          <div class="field row">
+            <label style="margin:0;">${i18n.t('settings.vibration')}</label>
+            <input type="checkbox" id="set-vib" ${s.vibration !== false ? 'checked' : ''} />
+          </div>
+
+          <div class="btn-stack" style="margin-top: 18px;">
+            <button class="btn btn-primary" id="btn-save">${i18n.t('settings.save')}</button>
+            <button class="btn btn-danger" id="btn-reset">${i18n.t('settings.reset')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    const langEl = this.container.querySelector('#set-lang');
+    const gfxEl = this.container.querySelector('#set-graphics');
+    const masterEl = this.container.querySelector('#set-master');
+    const musicEl = this.container.querySelector('#set-music');
+    const sfxEl = this.container.querySelector('#set-sfx');
+    const fpsEl = this.container.querySelector('#set-fps');
+    const vibEl = this.container.querySelector('#set-vib');
+
+    langEl.addEventListener('change', async () => {
+      const lang = langEl.value;
+      await settingsSystem.update({ language: lang });
+      i18n.setLanguage(lang);
+    });
+
+    gfxEl.addEventListener('change', async () => {
+      await settingsSystem.update({ graphicsQuality: gfxEl.value });
+    });
+
+    this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fps = Number(btn.getAttribute('data-fps'));
+        this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        await settingsSystem.update({ fpsLimit: fps });
       });
-    }
-
-    const N = candidates.length;
-    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const roofGeo = new THREE.ConeGeometry(1, 1, 4, 1);
-    roofGeo.rotateY(Math.PI / 4);
-
-    this._skyBodyMat = new THREE.MeshBasicMaterial({ color: '#b6b2a8' });
-    this._skyRoofMat = new THREE.MeshBasicMaterial({ color: '#9a5a45' });
-
-    const bodies = new THREE.InstancedMesh(boxGeo, this._skyBodyMat, N);
-    const roofs = new THREE.InstancedMesh(roofGeo, this._skyRoofMat, N);
-    const dummy = new THREE.Object3D();
-    const tint = new THREE.Color();
-    const bottom = -8;
-
-    candidates.forEach((b, i) => {
-      dummy.position.set(b.x, bottom + (b.h - bottom) / 2, b.z);
-      dummy.rotation.set(0, -b.a, 0);
-      dummy.scale.set(b.w, b.h - bottom, b.d);
-      dummy.updateMatrix();
-      bodies.setMatrixAt(i, dummy.matrix);
-      bodies.setColorAt(i, tint.setHSL(b.hue, b.sat, b.lig));
-
-      dummy.position.set(b.x, b.h + b.roofH / 2, b.z);
-      dummy.rotation.set(0, -b.a, 0);
-      dummy.scale.set((b.w * 1.04) / 1.4142, b.roofH, (b.d * 1.04) / 1.4142);
-      dummy.updateMatrix();
-      roofs.setMatrixAt(i, dummy.matrix);
-      roofs.setColorAt(i, tint.setHSL(0, 0, b.roofLig));
     });
 
-    bodies.instanceMatrix.needsUpdate = true;
-    roofs.instanceMatrix.needsUpdate = true;
-    if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
-    if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
-    bodies.frustumCulled = false;
-    roofs.frustumCulled = false;
+    masterEl.addEventListener('input', () => {
+      this.container.querySelector('#val-master').textContent = `${masterEl.value}%`;
+    });
+    masterEl.addEventListener('change', async () => {
+      await settingsSystem.update({ masterVolume: Number(masterEl.value) / 100 });
+    });
 
-    this._skyline = new THREE.Group();
-    this._skyline.name = 'distant-skyline';
-    this._skyline.add(bodies, roofs);
-    this.scene.add(this._skyline);
-  }
+    musicEl.addEventListener('input', () => {
+      this.container.querySelector('#val-music').textContent = `${musicEl.value}%`;
+    });
+    musicEl.addEventListener('change', async () => {
+      await settingsSystem.update({ musicVolume: Number(musicEl.value) / 100 });
+    });
 
-  _buildLampLights() {
-    // Lean mobile light budget: max 2 warm accent PointLights (ground pools illuminate all poles)
-    const xs = [-9, 10.6];
-    for (const x of xs) {
-      const l = new THREE.PointLight('#ffdca0', 0, 20, 1.5);
-      l.position.set(x, 4.45, 1.35);
-      this.scene.add(l);
-      this._lampLights.push(l);
-    }
-  }
+    sfxEl.addEventListener('input', () => {
+      this.container.querySelector('#val-sfx').textContent = `${sfxEl.value}%`;
+    });
+    sfxEl.addEventListener('change', async () => {
+      await settingsSystem.update({ sfxVolume: Number(sfxEl.value) / 100 });
+    });
 
-  _applyTime() {
-    if (this._disposed) return;
+    fpsEl.addEventListener('change', async () => {
+      await settingsSystem.update({ showFps: fpsEl.checked });
+    });
 
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const k = lerpKeysInto(hour, _tmpK);
+    vibEl.addEventListener('change', async () => {
+      await settingsSystem.update({ vibration: vibEl.checked });
+    });
 
-    const w = this.scene.userData?._weatherParams;
-    const wCloud = w?.cloud || 0;
-    const wSunRed = w?.sunRed || 0;
-    const wFog = w?.fog || 0;
+    this.container.querySelector('#btn-reset').addEventListener('click', async () => {
+      await settingsSystem.reset();
+      i18n.setLanguage((settingsSystem.settings || settingsSystem.all).language);
+      this.render();
+    });
 
-    _kOutTop.copy(k.top);
-    _kOutHor.copy(k.hor);
-    if (wCloud > 0.01) {
-      _kOutTop.lerp(_cloudCol, wCloud * 0.75);
-      _kOutHor.lerp(_cloudCol, wCloud * 0.5);
-    }
-
-    if (this._skyMat) {
-      this._skyMat.uniforms.topColor.value.copy(_kOutTop);
-      this._skyMat.uniforms.horizonColor.value.copy(_kOutHor);
-      this._skyMat.uniforms.bottomColor.value.copy(_kOutHor).multiplyScalar(0.55);
-    }
-
-    if (this.scene.fog) {
-      this.scene.fog.color.copy(_kOutHor);
-      if (this.scene.fog.isFogExp2) {
-        this.scene.fog.density = Math.min(0.042, k.fogDensity * (1 + wFog * 1.45));
-      } else {
-        const fogFar = k.fogFar * (1 - wFog * 0.68);
-        const fogNear = k.fogNear * (1 - wFog * 0.35);
-        this.scene.fog.near = Math.max(4, fogNear);
-        this.scene.fog.far = Math.max(24, fogFar);
-      }
-    }
-
-    const sunPhase = ((hour - 6) / 12) * Math.PI;
-    const elev = Math.sin(sunPhase);
-    const azim = Math.cos(sunPhase);
-
-    if (this._sunLight) {
-      this._sunLight.color.copy(k.sunCol);
-      this._sunLight.intensity = k.sunI * (1 - wSunRed * 0.8);
-
-      if (elev > 0.06) {
-        _tmpDir.set(azim * 0.8, Math.max(elev, 0.18), 0.42).normalize();
-      } else if (elev > -0.25) {
-        _tmpDir.set(azim * 0.8, 0.22, 0.42).normalize();
-      } else {
-        _tmpDir.set(-azim * 0.55, 0.75, 0.35).normalize();
-      }
-      this._sunLight.position.copy(_tmpDir).multiplyScalar(60);
-    }
-
-    if (this._hemiLight) {
-      this._hemiLight.color.copy(k.hemiSky);
-      this._hemiLight.groundColor.copy(k.hemiGround);
-      this._hemiLight.intensity = k.hemiI * (1 - wSunRed * 0.4);
-    }
-
-    if (this._sunSprite) {
-      _tmpDir.set(azim * 0.85, elev, 0.35).normalize();
-      this._sunSprite.position.copy(_tmpDir).multiplyScalar(78);
-      const dayVis = THREE.MathUtils.smoothstep(elev, -0.22, 0.02);
-      const wf = Math.max(0, 1 - wCloud * 0.9 - wSunRed * 0.5);
-      const op = 0.95 * dayVis * wf;
-      this._sunSprite.material.opacity = op;
-      this._sunSprite.visible = op > 0.02;
-    }
-
-    if (this._moonSprite) {
-      _tmpDir.set(-azim * 0.6, Math.max(0.35, -elev * 0.8), -0.4).normalize();
-      this._moonSprite.position.copy(_tmpDir).multiplyScalar(78);
-      const moonVis = THREE.MathUtils.smoothstep(k.night, 0.35, 0.85);
-      const wf = Math.max(0, 1 - wCloud * 0.85);
-      const op = 0.9 * moonVis * wf;
-      this._moonSprite.material.opacity = op;
-      this._moonSprite.visible = op > 0.02;
-    }
-
-    if (this._stars) {
-      const so = THREE.MathUtils.smoothstep(k.night, 0.45, 0.9) * 0.9;
-      const wf = Math.max(0, 1 - wCloud);
-      const op = so * wf;
-      this._stars.material.opacity = op;
-      this._stars.visible = op > 0.02;
-    }
-
-    const night = k.night;
-
-    this._glassDay.copy(_kOutHor).lerp(this._cGlassBase, 0.5);
-    for (let i = 0; i < this._windowMats.length; i++) {
-      const m = this._windowMats[i];
-      m.color.copy(this._glassDay).lerp(m.userData._nightColor, night);
-      m.emissiveIntensity = (m.userData._baseEmissiveI || 0.85) * night;
-    }
-
-    if (this._skyline) {
-      this._skyline.visible = !this.scene.userData?._insideBus;
-    }
-
-    if (this._skyBodyMat && this._skyRoofMat) {
-      this._skyBodyMat.color.copy(this._cDayBody).lerp(this._cNightBody, night);
-      this._skyRoofMat.color.copy(this._cDayRoof).lerp(this._cNightRoof, night);
-      if (wCloud > 0.01) {
-        this._skyBodyMat.color.lerp(this._cCloudTint, wCloud * 0.35 * (1 - night));
-        this._skyRoofMat.color.lerp(this._cCloudTint, wCloud * 0.25 * (1 - night));
-      }
-    }
-
-    for (let i = 0; i < this._lampBulbMats.length; i++) {
-      this._lampBulbMats[i].emissiveIntensity = 0.15 + 1.9 * night;
-    }
-    for (let i = 0; i < this._lampLights.length; i++) {
-      this._lampLights[i].intensity = 1.95 * night;
-    }
-  }
-
-  _updateStreetClock() {
-    const root = this._rootEl;
-    if (!root || !root.isConnected) return;
-    const gsClock = root.querySelector('#gs-clock');
-    if (!gsClock) return;
-    const txt = `🕒 ${timeSystem.getFormattedTime()}`;
-    if (txt !== this._lastClockText) {
-      this._lastClockText = txt;
-      gsClock.textContent = txt;
-    }
-  }
-
-  _tick() {
-    if (this._disposed) return;
-    this._rafId = requestAnimationFrame(this._tick);
-
-    if (document.hidden || document.querySelector('.ed-root')) return;
-
-    if (!this._clutterTried) {
-      this._clutterTried = true;
-      try {
-        StreetClutterModule.attach(this.scene);
-      } catch (e) {
-        console.warn('[Atmosphere] StreetClutter attach failed', e);
-      }
-    }
-
-    if (!this._weatherTried) {
-      this._weatherTried = true;
-      try {
-        WeatherModule.tryAttach(this.scene);
-      } catch (e) {
-        console.warn('[Atmosphere] Weather attach failed', e);
-      }
-    }
-
-    const now = performance.now();
-    if (now - this._lastUpdate > 120) {
-      this._lastUpdate = now;
-      if (this._rootEl && !this._rootEl.isConnected) {
-        this.dispose();
+    this.container.querySelector('#btn-save').addEventListener('click', () => {
+      if (this._onClose) {
+        this._onClose();
         return;
       }
-      this._applyTime();
-      this._updateStreetClock();
-    }
-  }
-
-  dispose() {
-    if (this._disposed) return;
-    this._disposed = true;
-    if (window.__atmosphere === this) window.__atmosphere = null;
-
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-    if (this._unsubTime) {
-      this._unsubTime();
-      this._unsubTime = null;
-    }
-
-    const disposeObj = (obj) => {
-      if (!obj) return;
-      this.scene.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m.map) m.map.dispose();
-          m.dispose();
-        }
-      }
-    };
-
-    disposeObj(this._skyMesh);
-    disposeObj(this._sunSprite);
-    disposeObj(this._moonSprite);
-    disposeObj(this._stars);
-
-    if (this._skyline) {
-      this._skyline.children.forEach((c) => {
-        if (c.geometry) c.geometry.dispose();
-        if (c.material) c.material.dispose();
-        if (c.dispose) c.dispose();
-      });
-      this.scene.remove(this._skyline);
-      this._skyline = null;
-    }
-
-    for (const l of this._lampLights) this.scene.remove(l);
-    this._lampLights = [];
-    this._windowMats = [];
-    this._lampBulbMats = [];
-
-    if (this.scene.userData?._atmosphere === this) {
-      delete this.scene.userData._atmosphere;
-    }
-  }
-}
-
-==========================================
-=== FILE: src/world/AudioModule.js ===
-==========================================
-import { timeSystem } from '../systems/TimeSystem.js';
-
-class AudioModule {
-  constructor() {
-    this.ctx = null;
-    this.masterGain = null;
-    this._initialized = false;
-    this._currentScene = null;
-    this._currentIsNight = false;
-    this._ambientNodes = [];
-    this._ambientTimers = [];
-    this._pollTimer = null;
-  }
-
-  init() {
-    if (this._initialized) return;
-    this._initialized = true;
-    this._pollTimer = setInterval(() => this._pollScene(), 800);
-  }
-
-  _ensureCtx() {
-    if (this.ctx) return this.ctx;
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    try {
-      this.ctx = new Ctx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.55;
-      this.masterGain.connect(this.ctx.destination);
-    } catch (e) {
-      return null;
-    }
-    return this.ctx;
-  }
-
-  _resume() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      try {
-        ctx.resume().catch(() => {});
-      } catch (e) {}
-    }
-  }
-
-  _isNight() {
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    return h < 5.5 || h >= 21;
-  }
-
-  _pollScene() {
-    if (!this._initialized) return;
-
-    let scene = 'none';
-    if (document.querySelector('.gs-root')) {
-      const busUI = document.querySelector('.gs-bus-ui.active');
-      scene = busUI ? 'bus' : 'street';
-    } else if (document.querySelector('.st-root')) {
-      scene = 'stairwell';
-    } else if (document.querySelector('#hud-interact-btn')) {
-      scene = 'apartment';
-    }
-
-    const nowNight = this._isNight();
-
-    if (scene !== this._currentScene) {
-      this._stopAmbient();
-      this._currentScene = scene;
-      this._currentIsNight = nowNight;
-      if (scene !== 'none') {
-        this._resume();
-        this._startAmbient(scene);
-      }
-    } else if (scene === 'street' && nowNight !== this._currentIsNight) {
-      this._stopAmbient();
-      this._currentIsNight = nowNight;
-      this._startAmbient(scene);
-    }
-  }
-
-  _stopAmbient() {
-    this._ambientTimers.forEach((t) => clearTimeout(t));
-    this._ambientTimers = [];
-    this._ambientNodes.forEach((n) => {
-      try {
-        if (n.src && n.src.stop) n.src.stop();
-      } catch (e) {}
-      try {
-        if (n.src) n.src.disconnect();
-        if (n.gain) n.gain.disconnect();
-      } catch (e) {}
+      eventBus.emit('ui:navigate', { screen: this.returnTo });
     });
-    this._ambientNodes = [];
   }
 
-  _schedule(cb, minMs, maxMs) {
-    const run = () => {
-      if (!this._initialized) return;
-      cb();
-      const nextDelay = minMs + Math.random() * (maxMs - minMs);
-      const t = setTimeout(run, nextDelay);
-      this._ambientTimers.push(t);
-    };
-    const firstDelay = minMs + Math.random() * (maxMs - minMs);
-    const t = setTimeout(run, firstDelay);
-    this._ambientTimers.push(t);
-  }
-
-  _startAmbient(scene) {
-    const isNight = this._currentIsNight;
-
-    if (scene === 'street') {
-      this._startTrafficHum(isNight ? 0.035 : 0.05);
-      if (!isNight) {
-        this._schedule(() => this._playBirdChirp(), 4000, 11000);
-      } else {
-        this._schedule(() => this._playCricket(), 3500, 9000);
-      }
-      this._schedule(
-        () => this._playCarPass(),
-        isNight ? 22000 : 13000,
-        isNight ? 42000 : 26000
-      );
-    } else if (scene === 'bus') {
-      this._startBusEngine();
-      this._schedule(() => this._playBusBell(), 9000, 20000);
-    } else if (scene === 'apartment') {
-      this._startFridgeHum();
-      this._startTrafficHum(0.025);
-      this._schedule(() => this._playMuffledNeighbor(), 25000, 55000);
-    } else if (scene === 'stairwell') {
-      this._startTrafficHum(0.015);
-      this._schedule(() => this._playDistantFootsteps(), 15000, 35000);
-    }
-  }
-
-  /* ============ Footsteps ============ */
-
-  footstep(surface = 'wood') {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    this._resume();
-
-    const now = ctx.currentTime;
-    const duration =
-      surface === 'asphalt' ? 0.13 : surface === 'wood' ? 0.11 : 0.09;
-
-    const bufSize = Math.floor(ctx.sampleRate * duration);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      data[i] =
-        (Math.random() * 2 - 1) * Math.pow(1 - i / bufSize, 1.7);
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = 0.92 + Math.random() * 0.16;
-
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-    let peak = 0.09;
-
-    if (surface === 'wood') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 650;
-      filter.Q.value = 1.3;
-      peak = 0.11;
-    } else if (surface === 'tile') {
-      filter.type = 'bandpass';
-      filter.frequency.value = 2600;
-      filter.Q.value = 1.1;
-      peak = 0.085;
-    } else if (surface === 'asphalt') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 1000;
-      filter.Q.value = 0.8;
-      peak = 0.14;
-    } else {
-      filter.type = 'lowpass';
-      filter.frequency.value = 1400;
-    }
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(peak, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + duration + 0.02);
-  }
-
-  /* ============ One-shot SFX ============ */
-
-  sfx(type) {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    this._resume();
-
-    if (type === 'pickup') {
-      this._tone(660, 0.06, 0.06, 'sine', 0);
-      this._tone(880, 0.09, 0.06, 'sine', 0.05);
-    } else if (type === 'drop') {
-      this._tone(440, 0.09, 0.05, 'sine');
-    } else if (type === 'bell') {
-      this._tone(880, 0.5, 0.12, 'sine');
-      this._tone(1320, 0.6, 0.1, 'sine', 0.1);
-    } else if (type === 'alert') {
-      this._tone(660, 0.12, 0.09, 'sine');
-      this._tone(990, 0.12, 0.09, 'sine', 0.14);
-    } else if (type === 'door') {
-      this._playDoor();
-    }
-  }
-
-  _tone(freq, dur, gainVal = 0.08, wave = 'sine', delay = 0) {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, now + delay);
-    g.gain.setValueAtTime(0.0001, now + delay);
-    g.gain.exponentialRampToValueAtTime(gainVal, now + delay + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(now + delay);
-    osc.stop(now + delay + dur + 0.02);
-  }
-
-  _playDoor() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    this._tone(90, 0.13, 0.16, 'sine');
-
-    const bufSize = Math.floor(ctx.sampleRate * 0.35);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      data[i] =
-        (Math.random() * 2 - 1) * Math.pow(1 - i / bufSize, 1.3);
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 1400;
-    filter.Q.value = 0.9;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.07, now + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.38);
-  }
-
-  /* ============ Ambient generators ============ */
-
-  _startTrafficHum(volume = 0.05) {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const bufSize = ctx.sampleRate * 2;
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < bufSize; i++) {
-      const white = Math.random() * 2 - 1;
-      data[i] = (lastOut + 0.02 * white) / 1.02;
-      lastOut = data[i];
-      data[i] *= 3.2;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 320;
-    const gain = ctx.createGain();
-    gain.gain.value = volume;
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start();
-    this._ambientNodes.push({ src, gain });
-  }
-
-  _startFridgeHum() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.value = 50;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 140;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.045;
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start();
-    this._ambientNodes.push({ src: osc, gain });
-  }
-
-  _startBusEngine() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const bufSize = ctx.sampleRate * 2;
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < bufSize; i++) {
-      const white = Math.random() * 2 - 1;
-      data[i] = (lastOut + 0.02 * white) / 1.02;
-      lastOut = data[i];
-      data[i] *= 3.5;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 180;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.10;
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start();
-    this._ambientNodes.push({ src, gain });
-  }
-
-  _playBirdChirp() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const chirps = 2 + Math.floor(Math.random() * 3);
-    let delay = 0;
-    for (let i = 0; i < chirps; i++) {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      const baseFreq = 2000 + Math.random() * 1400;
-      const dur = 0.035 + Math.random() * 0.04;
-      const t0 = ctx.currentTime + delay;
-      osc.frequency.setValueAtTime(baseFreq, t0);
-      osc.frequency.exponentialRampToValueAtTime(
-        baseFreq * 1.45,
-        t0 + dur * 0.4
-      );
-      osc.frequency.exponentialRampToValueAtTime(
-        baseFreq * 0.88,
-        t0 + dur
-      );
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.055, t0 + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.connect(g);
-      g.connect(this.masterGain);
-      osc.start(t0);
-      osc.stop(t0 + dur + 0.02);
-      delay += dur + 0.04 + Math.random() * 0.06;
-    }
-  }
-
-  _playCricket() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.value = 3400;
-    const t0 = ctx.currentTime;
-    for (let i = 0; i < 8; i++) {
-      const t = t0 + i * 0.04;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.03, t + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
-    }
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(t0);
-    osc.stop(t0 + 0.4);
-  }
-
-  _playCarPass() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const t0 = ctx.currentTime;
-    const dur = 2.5;
-    const bufSize = Math.floor(ctx.sampleRate * dur);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < bufSize; i++) {
-      const white = Math.random() * 2 - 1;
-      data[i] = (lastOut + 0.02 * white) / 1.02;
-      lastOut = data[i];
-      const env = Math.sin((Math.PI * i) / bufSize);
-      data[i] *= 2.5 * env * env;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(350, t0);
-    filter.frequency.linearRampToValueAtTime(700, t0 + dur * 0.5);
-    filter.frequency.linearRampToValueAtTime(350, t0 + dur);
-    const g = ctx.createGain();
-    g.gain.value = 0.15;
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(t0);
-    src.stop(t0 + dur);
-  }
-
-  _playBusBell() {
-    this._tone(880, 0.18, 0.08, 'sine');
-    this._tone(660, 0.3, 0.07, 'sine', 0.2);
-  }
-
-  _playMuffledNeighbor() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const t0 = ctx.currentTime;
-    const dur = 0.6;
-    const bufSize = Math.floor(ctx.sampleRate * dur);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      const env = Math.pow(1 - i / bufSize, 1.8);
-      data[i] = (Math.random() * 2 - 1) * env * 0.5;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 280;
-    const g = ctx.createGain();
-    g.gain.value = 0.06;
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(t0);
-    src.stop(t0 + dur);
-  }
-
-  _playDistantFootsteps() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const count = 3 + Math.floor(Math.random() * 3);
-    const stepGap = 0.55 + Math.random() * 0.15;
-    for (let i = 0; i < count; i++) {
-      const t0 = ctx.currentTime + i * stepGap;
-      const bufSize = Math.floor(ctx.sampleRate * 0.09);
-      const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let j = 0; j < bufSize; j++) {
-        data[j] =
-          (Math.random() * 2 - 1) * Math.pow(1 - j / bufSize, 1.6);
-      }
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 350;
-      const g = ctx.createGain();
-      g.gain.value = 0.04;
-      src.connect(filter);
-      filter.connect(g);
-      g.connect(this.masterGain);
-      src.start(t0);
-      src.stop(t0 + 0.1);
-    }
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
   }
 }
 
-export const audioModule = new AudioModule();
-
 ==========================================
-=== FILE: src/world/GermanArchitecture.js ===
+=== FILE: src/ui/styles.css ===
 ==========================================
-import * as THREE from 'three';
-import {
-  createPutzTexture,
-  createRoofTileTexture,
-  createStoneBaseTexture,
-  createShopSignTexture,
-  createCanvasTexture
-} from './GermanWorldTextures.js';
-
-function makeRng(seed) {
-  let s = seed;
-  return () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
-  };
+:root {
+  --bg-dark: #0b1220;
+  --panel-bg: rgba(15, 23, 42, 0.86);
+  --panel-border: rgba(148, 163, 184, 0.22);
+  --primary: #38bdf8;
+  --primary-hover: #0ea5e9;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --radius: 14px;
 }
 
-export class GermanArchitectureBuilder {
-  constructor(texturesSink = []) {
-    this._textures = texturesSink;
-    this._matCache = new Map();
-    this._putzColors = ['#d8c8a8', '#c9b99a', '#e2d6bd', '#b8a58a', '#c4a484', '#cfc5b4'];
-    this._rnd = makeRng(777);
-  }
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
 
-  _track(t) {
-    if (t && Array.isArray(this._textures)) this._textures.push(t);
-    return t;
-  }
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-dark);
+  color: var(--text-main);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
 
-  _getPutzMat(color, rx = 4, ry = 4) {
-    const key = `${color}|${rx}|${ry}`;
-    if (!this._matCache.has(key)) {
-      const tex = this._track(createPutzTexture(color, rx, ry));
-      this._matCache.set(key, new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }));
-    }
-    return this._matCache.get(key);
-  }
+#game-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
 
-  _getSharedMats() {
-    if (!this._shared) {
-      const roofTex = this._track(createRoofTileTexture(5, 3));
-      const baseTex = this._track(createStoneBaseTexture(4, 1));
-      this._shared = {
-        roof: new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.85 }),
-        base: new THREE.MeshStandardMaterial({ map: baseTex, roughness: 0.88 }),
-        trim: new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.55 }),
-        darkMetal: new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4, metalness: 0.65 }),
-        glassDark: new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.25 }),
-        glassLit: new THREE.MeshStandardMaterial({
-          color: '#fef3c7',
-          emissive: '#f59e0b',
-          emissiveIntensity: 0.75,
-          roughness: 0.2
-        }),
-        glassDim: new THREE.MeshStandardMaterial({
-          color: '#334155',
-          roughness: 0.2,
-          metalness: 0.3
-        }),
-        doorWood: new THREE.MeshStandardMaterial({ color: '#6b3f1d', roughness: 0.65 }),
-        awningRed: new THREE.MeshStandardMaterial({ color: '#991b1b', roughness: 0.8 }),
-        awningGreen: new THREE.MeshStandardMaterial({ color: '#166534', roughness: 0.8 }),
-        awningYellow: new THREE.MeshStandardMaterial({ color: '#ca8a04', roughness: 0.8 })
-      };
-    }
-    return this._shared;
-  }
+#ui-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
 
-  /**
-   * Builds a realistic German Altbau / modern building facade with depth, windows,
-   * balconies, roof, downspouts and optional ground-floor shopfront.
-   * Facade faces -X if side='right' (building at +X), or +X if side='left' (building at -X).
-   */
-  buildBuilding(parent, opts) {
-    const {
-      x,
-      z,
-      width = 16,       // along Z
-      depth = 9,        // along X
-      floors = 4,
-      floorHeight = 3.0,
-      side = 'right',   // 'right' => facade at x, body goes +X; 'left' => facade at x, body goes -X
-      wallColor = null,
-      shop = null,      // { title, subtitle, bg, fg, accent, awning }
-      style = 'altbau', // 'altbau' | 'modern'
-      hasHomeDoor = false,
-      doorLabel = null,
-      seed = 1
-    } = opts;
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: auto;
+}
 
-    const rng = makeRng(seed * 97 + 13);
-    const S = this._getSharedMats();
-    const color = wallColor || this._putzColors[Math.floor(rng() * this._putzColors.length)];
-    const wallMat = this._getPutzMat(color, 4, 4);
+.overlay-bg {
+  background: radial-gradient(circle at top, rgba(30, 58, 138, 0.45), rgba(11, 18, 32, 0.92));
+  backdrop-filter: blur(6px);
+}
 
-    const g = new THREE.Group();
-    g.position.set(x, 0, z);
-    parent.add(g);
+.card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  padding: 22px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
 
-    const dir = side === 'right' ? 1 : -1; // body extends in +X or -X from facade plane x=0
-    const h = floors * floorHeight + (shop ? 3.4 : 0);
+.title {
+  margin: 0 0 6px;
+  font-size: 1.55rem;
+  font-weight: 800;
+  text-align: center;
+  color: var(--text-main);
+}
 
-    const addBox = (w, hh, d, mat, px, py, pz, cast = true, rec = true) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, hh, d), mat);
-      m.position.set(px, py, pz);
-      m.castShadow = cast;
-      m.receiveShadow = rec;
-      g.add(m);
-      return m;
-    };
+.subtitle {
+  margin: 0 0 22px;
+  font-size: 0.92rem;
+  text-align: center;
+  color: var(--text-muted);
+}
 
-    // Main body behind facade
-    addBox(depth - 0.25, h, width - 0.2, wallMat, dir * (depth / 2 + 0.15), h / 2, 0);
+.btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 
-    // Stone base (Sockel)
-    addBox(0.18, 1.25, width, S.base, dir * 0.02, 0.625, 0);
+.btn {
+  width: 100%;
+  padding: 13px 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.9);
+  color: var(--text-main);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
 
-    // Horizontal cornices (Gesims) between floors
-    for (let f = 1; f <= floors; f++) {
-      const cy = (shop ? 3.4 : 0) + f * floorHeight;
-      addBox(0.22, 0.14, width + 0.06, S.trim, dir * 0.05, cy, 0, false, true);
-    }
+.btn:active {
+  transform: scale(0.98);
+}
 
-    // Roof (pitched Mansard/Giebel)
-    const roofH = style === 'altbau' ? 2.4 : 1.4;
-    const roofGeo = new THREE.ConeGeometry(Math.max(width, depth) * 0.72, roofH, 4);
-    roofGeo.rotateY(Math.PI / 4);
-    const roof = new THREE.Mesh(roofGeo, S.roof);
-    roof.scale.set((depth / Math.max(width, depth)) * 1.38, 1, (width / Math.max(width, depth)) * 1.38);
-    roof.position.set(dir * (depth / 2 + 0.1), h + roofH / 2 - 0.1, 0);
-    roof.castShadow = true;
-    g.add(roof);
+.btn-primary {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
 
-    // Downspout (Regenrohr)
-    for (const oz of [-width / 2 + 0.35, width / 2 - 0.35]) {
-      addBox(0.09, h, 0.09, S.darkMetal, dir * 0.22, h / 2, oz, false, false);
-    }
+.btn-danger {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.4);
+}
 
-    // Ground floor shopfront OR home entrance
-    const gfY = 1.7;
-    if (shop) {
-      const signTex = this._track(createShopSignTexture(shop.title, shop.subtitle || '', shop.bg || '#1e293b', shop.fg || '#f8fafc', shop.accent || '#38bdf8'));
-      const signMat = new THREE.MeshBasicMaterial({ map: signTex });
-      // Fascia board
-      addBox(0.24, 0.85, width - 0.8, S.darkMetal, dir * 0.08, 2.75, 0);
-      const sign = new THREE.Mesh(new THREE.PlaneGeometry(width - 1.1, 0.72), signMat);
-      sign.position.set(dir * 0.21, 2.75, 0);
-      sign.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-      g.add(sign);
+.btn-sm {
+  width: auto;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+}
 
-      // Display windows
-      const winW = width - 2.6;
-      addBox(0.08, 1.8, winW, S.glassLit, dir * 0.05, 1.25, 0, false, false);
-      // Mullions
-      for (let i = -2; i <= 2; i++) {
-        addBox(0.1, 1.86, 0.08, S.darkMetal, dir * 0.07, 1.25, (winW / 5) * i, false, false);
-      }
-      // Awning
-      const awnMat = shop.awning === 'red' ? S.awningRed : shop.awning === 'green' ? S.awningGreen : S.awningYellow;
-      const awn = addBox(1.1, 0.08, width - 1.4, awnMat, dir * 0.55, 2.15, 0);
-      awn.rotation.z = -dir * 0.22;
-    }
+.field {
+  margin-bottom: 14px;
+}
 
-    if (hasHomeDoor) {
-      // Building 14 entrance on right facade
-      addBox(0.16, 2.35, 1.25, S.trim, dir * 0.08, 1.18, 0);
-      addBox(0.1, 2.15, 0.98, S.doorWood, dir * 0.12, 1.08, 0);
-      addBox(0.06, 1.0, 0.62, S.glassDark, dir * 0.16, 1.35, 0, false, false);
-      // Small canopy
-      addBox(0.85, 0.1, 1.5, S.darkMetal, dir * 0.45, 2.55, 0);
-      if (doorLabel) {
-        const lblTex = this._track(createCanvasTexture(256, 128, (ctx, w, hh) => {
-          ctx.fillStyle = '#0f172a';
-          ctx.fillRect(0, 0, w, hh);
-          ctx.fillStyle = '#f8fafc';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.font = 'bold 44px sans-serif';
-          ctx.fillText(doorLabel, w / 2, hh / 2);
-        }));
-        const lbl = new THREE.Mesh(new THREE.PlaneGeometry(0.45, 0.22), new THREE.MeshBasicMaterial({ map: lblTex }));
-        lbl.position.set(dir * 0.19, 1.95, 0);
-        lbl.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-        g.add(lbl);
-      }
-    }
+.field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
 
-    // Upper floors: windows + optional balconies
-    const startY = shop ? 3.4 : 0;
-    const cols = Math.max(3, Math.floor(width / 2.7));
-    const colSpacing = (width - 1.6) / cols;
+.input,
+.select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.95);
+  color: var(--text-main);
+  font-size: 0.95rem;
+}
 
-    for (let f = 0; f < floors; f++) {
-      const fy = startY + f * floorHeight + 1.65;
-      for (let c = 0; c < cols; c++) {
-        const wz = -width / 2 + 0.9 + colSpacing * (c + 0.5);
-        const lit = rng() > 0.55;
-        const glassMat = lit ? S.glassLit : S.glassDim;
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
 
-        // Window recess + frame
-        addBox(0.12, 1.45, 1.08, S.trim, dir * 0.04, fy, wz, false, false);
-        addBox(0.06, 1.25, 0.9, glassMat, dir * 0.08, fy, wz, false, false);
-        // Sprossen (mullions)
-        addBox(0.09, 1.27, 0.05, S.trim, dir * 0.09, fy, wz, false, false);
-        addBox(0.09, 0.05, 0.92, S.trim, dir * 0.09, fy, wz, false, false);
-        // Windowsill
-        addBox(0.24, 0.08, 1.2, S.trim, dir * 0.1, fy - 0.76, wz, false, true);
+.swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 
-        // Small Altbau balcony on 2nd floor every other window
-        if (style === 'altbau' && f === 1 && c % 2 === 0) {
-          addBox(0.75, 0.1, 1.35, S.base, dir * 0.38, fy - 0.85, wz);
-          // railing bars
-          addBox(0.04, 0.04, 1.35, S.darkMetal, dir * 0.74, fy - 0.05, wz, false, false);
-          for (let b = -2; b <= 2; b++) {
-            addBox(0.025, 0.78, 0.025, S.darkMetal, dir * 0.74, fy - 0.44, wz + b * 0.26, false, false);
-          }
-        }
-      }
-    }
+.swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
 
-    return g;
-  }
+.swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--primary);
+}
+
+/* Character Creation split layout */
+.creation-screen {
+  justify-content: flex-end;
+  background: linear-gradient(to top, rgba(11, 18, 32, 0.96) 35%, transparent 65%);
+}
+
+.creation-card {
+  max-height: 56vh;
+}
+
+/* HUD */
+.hud-top {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.hud-pill {
+  pointer-events: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  backdrop-filter: blur(6px);
+}
+
+.hud-bottom {
+  position: absolute;
+  bottom: 14px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.needs-grid {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px;
+}
+
+.need-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.need-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.need-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.toast {
+  position: fixed;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--success);
+  color: #052e16;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  z-index: 50;
+}
+
+.fps-badge {
+  position: fixed;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.72rem;
+  color: #38bdf8;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 2px 8px;
+  border-radius: 6px;
+  z-index: 60;
+}
+
+.fps-selector {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  direction: ltr;
+}
+
+.fps-opt {
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.9);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.fps-opt.active {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.inner-life-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.9s ease;
+  background: radial-gradient(circle at center, rgba(15, 23, 42, 0) 48%, rgba(30, 27, 24, 0.52) 100%);
 }
 
