@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
  * SimulatorCameraFeel.js
@@ -187,6 +188,10 @@ export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'in
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
+    if (document.hidden || isFullScreenUIOverlayOpen()) {
+      lastNow = now;
+      return;
+    }
 
     const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
     lastNow = now;

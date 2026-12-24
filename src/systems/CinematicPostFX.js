@@ -3,14 +3,20 @@ import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { eventBus } from '../core/EventBus.js';
+import { getActiveGraphicsQuality } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
  * CinematicPostFX.js
- * Lightweight mobile-optimized Post-Processing pipeline:
- *  - Selective HDR UnrealBloom (only bright LEDs, screens & street lamps glow)
- *  - ACES Filmic tone mapping + subtle contrast & saturation grade
- *  - Soft cinematic Vignette + accurate Linear-to-sRGB output
- *  - Non-invasive hook on renderer.render (zero edits to existing scenes!)
+ * Quality-gated mobile-optimized Post-Processing pipeline:
+ *  - 'low' / 'medium' (default mobile tiers): Skips EffectComposer,
+ *    UnrealBloomPass, and HalfFloatType render targets completely. Renders
+ *    directly via WebGLRenderer with ACESFilmicToneMapping + lightweight CSS
+ *    vignette — massive GPU VRAM/bandwidth savings with warm cinematic tone.
+ *  - 'high': Enables selective HDR UnrealBloom + ACES grade with pixelRatio
+ *    capped safely (<= 1.0) and half-resolution bloom pass.
+ *  - Live `settings:changed` handling cleanly allocates or disposes render
+ *    targets with zero leaks.
  * ============================================================================ */
 
 const PRESET_TUNING = {
@@ -85,14 +91,10 @@ const CinematicGradeShader = {
   `
 };
 
-/**
- * Fallback lightweight CSS vignette for scenes that don't expose their renderer
- * (e.g., BedroomScene uses main app renderer externally).
- */
-function attachCssVignette(strength = 0.26) {
-  const id = `azubi-cinematic-vig-${Math.floor(Math.random() * 1e6)}`;
+function createCssVignetteElement(strength = 0.22) {
+  if (typeof document === 'undefined' || !document.body) return null;
   const el = document.createElement('div');
-  el.id = id;
+  el.id = `azubi-cinematic-vig-${Math.floor(Math.random() * 1e6)}`;
   el.style.cssText = `
     position: fixed; inset: 0; z-index: 2;
     pointer-events: none;
@@ -101,31 +103,33 @@ function attachCssVignette(strength = 0.26) {
       rgba(2,6,23,${(strength * 0.75).toFixed(2)}) 100%);
   `;
   document.body.appendChild(el);
-  return {
-    setWeatherMood() {},
-    dispose() {
-      el.remove();
-    }
-  };
+  return el;
 }
 
 /**
- * Attaches mobile-friendly Bloom + ACES + Vignette post-processing directly onto
- * an existing Three.js renderer without modifying the scene's own render loop.
+ * Attaches quality-gated cinematic look onto an existing Three.js renderer.
+ * - 'low' / 'medium': Direct WebGLRenderer with ACESFilmicToneMapping + lightweight CSS vignette.
+ * - 'high': Selective HDR UnrealBloom (half-res) + ACES grade with pixelRatio capped <= 1.0.
  */
-export function attachCinematicPostFX(scene, renderer, { preset = 'interior' } = {}) {
-  if (!scene) return { setWeatherMood() {}, dispose() {} };
+export function attachCinematicPostFX(
+  scene,
+  renderer,
+  { preset = 'interior', quality = null } = {}
+) {
+  if (!scene) {
+    return {
+      setWeatherMood() {},
+      setQuality() {},
+      isComposerActive: () => false,
+      getQuality: () => getActiveGraphicsQuality(quality),
+      dispose() {}
+    };
+  }
+
   const cfg = PRESET_TUNING[preset] || PRESET_TUNING.interior;
-
-  // If no dedicated renderer reference was passed, provide subtle lens framing
-  if (!renderer || typeof renderer.render !== 'function' || !renderer.domElement) {
-    return attachCssVignette(cfg.vignette);
-  }
-
-  // Avoid double-hooking the same renderer
-  if (renderer.__azubiPostFXActive) {
-    return { setWeatherMood() {}, dispose() {} };
-  }
+  const hasDedicatedRenderer = Boolean(
+    renderer && typeof renderer.render === 'function' && renderer.domElement
+  );
 
   let composer = null;
   let renderTarget = null;
@@ -133,99 +137,196 @@ export function attachCinematicPostFX(scene, renderer, { preset = 'interior' } =
   let bloomPass = null;
   let gradePass = null;
   let origRender = null;
+  let cssVigEl = null;
   let disposed = false;
+  let currentQuality = getActiveGraphicsQuality(quality);
+  let lastRainy = false;
 
-  try {
-    const dom = renderer.domElement;
-    const initW = Math.max(dom.clientWidth || window.innerWidth || 320, 64);
-    const initH = Math.max(dom.clientHeight || window.innerHeight || 240, 64);
-    const isWebGL2 = Boolean(renderer.capabilities?.isWebGL2);
+  const ensureDirectToneMapping = () => {
+    if (!renderer) return;
+    try {
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    } catch { /* ignore */ }
+  };
 
-    // Use HalfFloatType on WebGL2 so only true HDR emissives (>0.9) bloom cleanly
-    const rtType = isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
-    renderTarget = new THREE.WebGLRenderTarget(initW, initH, {
-      type: rtType,
-      samples: 0
-    });
+  const disposeCssVignette = () => {
+    if (cssVigEl) {
+      cssVigEl.remove();
+      cssVigEl = null;
+    }
+  };
 
-    composer = new EffectComposer(renderer, renderTarget);
-    const cappedPR = Math.min(renderer.getPixelRatio ? renderer.getPixelRatio() : 1, 1.5);
-    composer.setPixelRatio(cappedPR);
-    composer.setSize(initW, initH);
+  const ensureCssVignette = (rainy = lastRainy) => {
+    const vigStrength = rainy ? cfg.vignette + 0.08 : cfg.vignette;
+    if (!cssVigEl) {
+      cssVigEl = createCssVignetteElement(vigStrength);
+    } else if (cssVigEl.style) {
+      cssVigEl.style.background = `radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 58%, rgba(2,6,23,${(vigStrength * 0.75).toFixed(2)}) 100%)`;
+    }
+  };
 
-    // Dummy camera replaced dynamically on every render call
-    renderPass = new RenderPass(scene, new THREE.PerspectiveCamera());
-    composer.addPass(renderPass);
+  const disposeComposer = () => {
+    if (origRender && renderer) {
+      renderer.render = origRender;
+      origRender = null;
+    }
+    if (renderer && renderer.__azubiPostFXActive) {
+      renderer.__azubiPostFXActive = false;
+    }
+    try { bloomPass?.dispose?.(); } catch { /* ignore */ }
+    try { gradePass?.dispose?.(); } catch { /* ignore */ }
+    try { composer?.dispose?.(); } catch { /* ignore */ }
+    try { renderTarget?.dispose?.(); } catch { /* ignore */ }
+    bloomPass = null;
+    gradePass = null;
+    renderPass = null;
+    composer = null;
+    renderTarget = null;
+  };
 
-    bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.floor(initW * 0.5), Math.floor(initH * 0.5)),
-      cfg.bloomStrength,
-      cfg.bloomRadius,
-      isWebGL2 ? cfg.bloomThreshold : 0.84
-    );
-    composer.addPass(bloomPass);
+  const initComposer = () => {
+    if (composer || !hasDedicatedRenderer || renderer.__azubiPostFXActive) return Boolean(composer);
 
-    gradePass = new ShaderPass(CinematicGradeShader);
-    gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
-    gradePass.uniforms.uSaturation.value = cfg.saturation;
-    gradePass.uniforms.uContrast.value = cfg.contrast;
-    gradePass.uniforms.uVignette.value = cfg.vignette;
-    composer.addPass(gradePass);
+    try {
+      const dom = renderer.domElement;
+      const winW = typeof window !== 'undefined' ? window.innerWidth : 320;
+      const winH = typeof window !== 'undefined' ? window.innerHeight : 240;
+      const initW = Math.max(dom.clientWidth || winW || 320, 64);
+      const initH = Math.max(dom.clientHeight || winH || 240, 64);
+      const isWebGL2 = Boolean(renderer.capabilities?.isWebGL2);
 
-    origRender = renderer.render.bind(renderer);
-    let insideComposer = false;
-    let lastW = initW;
-    let lastH = initH;
+      // Use HalfFloatType on WebGL2 only on High tier so HDR emissives bloom cleanly
+      const rtType = isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
+      renderTarget = new THREE.WebGLRenderTarget(initW, initH, {
+        type: rtType,
+        samples: 0
+      });
 
-    renderer.__azubiPostFXActive = true;
-    renderer.render = function (targetScene, targetCamera) {
-      if (disposed || insideComposer || targetScene !== scene || !targetCamera) {
-        return origRender(targetScene, targetCamera);
-      }
+      composer = new EffectComposer(renderer, renderTarget);
+      // Cap PostFX pixelRatio safely <= 1.0 to keep High mode thermally controlled on mobile
+      const rendererPR = typeof renderer.getPixelRatio === 'function' ? renderer.getPixelRatio() : 1;
+      const cappedPR = Math.min(rendererPR || 1, 1.0);
+      composer.setPixelRatio(cappedPR);
+      composer.setSize(initW, initH);
 
-      try {
-        const curW = Math.max(dom.clientWidth || window.innerWidth || 320, 64);
-        const curH = Math.max(dom.clientHeight || window.innerHeight || 240, 64);
-        if (curW !== lastW || curH !== lastH) {
-          lastW = curW;
-          lastH = curH;
-          composer.setSize(curW, curH);
+      // Dummy camera replaced dynamically on every render call
+      renderPass = new RenderPass(scene, new THREE.PerspectiveCamera());
+      composer.addPass(renderPass);
+
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(Math.max(1, Math.floor(initW * 0.5)), Math.max(1, Math.floor(initH * 0.5))),
+        lastRainy ? cfg.bloomStrength + 0.09 : cfg.bloomStrength,
+        cfg.bloomRadius,
+        isWebGL2 ? cfg.bloomThreshold : 0.84
+      );
+      composer.addPass(bloomPass);
+
+      gradePass = new ShaderPass(CinematicGradeShader);
+      gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
+      gradePass.uniforms.uSaturation.value = lastRainy ? 0.94 : cfg.saturation;
+      gradePass.uniforms.uContrast.value = cfg.contrast;
+      gradePass.uniforms.uVignette.value = lastRainy ? cfg.vignette + 0.08 : cfg.vignette;
+      composer.addPass(gradePass);
+
+      origRender = renderer.render.bind(renderer);
+      let insideComposer = false;
+      let lastW = initW;
+      let lastH = initH;
+
+      renderer.__azubiPostFXActive = true;
+      renderer.render = function (targetScene, targetCamera) {
+        if (disposed || insideComposer || targetScene !== scene || !targetCamera || !composer) {
+          return origRender(targetScene, targetCamera);
         }
 
-        renderPass.scene = targetScene;
-        renderPass.camera = targetCamera;
-        gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
+        try {
+          const cw = typeof window !== 'undefined' ? window.innerWidth : 320;
+          const ch = typeof window !== 'undefined' ? window.innerHeight : 240;
+          const curW = Math.max(dom.clientWidth || cw || 320, 64);
+          const curH = Math.max(dom.clientHeight || ch || 240, 64);
+          if (curW !== lastW || curH !== lastH) {
+            lastW = curW;
+            lastH = curH;
+            composer.setSize(curW, curH);
+          }
 
-        insideComposer = true;
-        composer.render();
-        insideComposer = false;
-      } catch {
-        insideComposer = false;
-        origRender(targetScene, targetCamera);
-      }
-    };
-  } catch {
-    // Safe fallback if GPU doesn't support float targets
-    return attachCssVignette(cfg.vignette);
-  }
+          renderPass.scene = targetScene;
+          renderPass.camera = targetCamera;
+          gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
+
+          insideComposer = true;
+          composer.render();
+          insideComposer = false;
+        } catch {
+          insideComposer = false;
+          origRender(targetScene, targetCamera);
+        }
+      };
+
+      disposeCssVignette();
+      return true;
+    } catch {
+      // Safe fallback if GPU doesn't support float targets
+      disposeComposer();
+      ensureDirectToneMapping();
+      ensureCssVignette(lastRainy);
+      return false;
+    }
+  };
+
+  const applyQuality = (nextQuality) => {
+    if (disposed) return;
+    currentQuality = getActiveGraphicsQuality(nextQuality);
+
+    // On low & medium (default mobile tiers): skip EffectComposer / UnrealBloomPass / HalfFloatType completely
+    if (currentQuality !== 'high' || !hasDedicatedRenderer) {
+      disposeComposer();
+      ensureDirectToneMapping();
+      ensureCssVignette(lastRainy);
+      return;
+    }
+
+    initComposer();
+  };
+
+  applyQuality(currentQuality);
+
+  const unsubSettings =
+    quality == null
+      ? eventBus.on('settings:changed', (next) => {
+          if (disposed) return;
+          applyQuality(next?.graphicsQuality || getActiveGraphicsQuality());
+        })
+      : null;
 
   return {
     setWeatherMood({ rainy = false } = {}) {
-      if (!gradePass || !bloomPass || disposed) return;
-      gradePass.uniforms.uSaturation.value = rainy ? 0.94 : cfg.saturation;
-      gradePass.uniforms.uVignette.value = rainy ? cfg.vignette + 0.08 : cfg.vignette;
-      bloomPass.strength = rainy ? cfg.bloomStrength + 0.09 : cfg.bloomStrength;
+      lastRainy = Boolean(rainy);
+      if (disposed) return;
+      if (gradePass && bloomPass) {
+        gradePass.uniforms.uSaturation.value = lastRainy ? 0.94 : cfg.saturation;
+        gradePass.uniforms.uVignette.value = lastRainy ? cfg.vignette + 0.08 : cfg.vignette;
+        bloomPass.strength = lastRainy ? cfg.bloomStrength + 0.09 : cfg.bloomStrength;
+      } else if (cssVigEl) {
+        ensureCssVignette(lastRainy);
+      }
+    },
+    setQuality(nextQuality) {
+      applyQuality(nextQuality);
+    },
+    isComposerActive() {
+      return Boolean(composer && !disposed);
+    },
+    getQuality() {
+      return currentQuality;
     },
     dispose() {
       if (disposed) return;
       disposed = true;
-      if (origRender) {
-        renderer.render = origRender;
-      }
-      renderer.__azubiPostFXActive = false;
-      bloomPass?.dispose?.();
-      composer?.dispose?.();
-      renderTarget?.dispose?.();
+      unsubSettings?.();
+      disposeComposer();
+      disposeCssVignette();
     }
   };
 }

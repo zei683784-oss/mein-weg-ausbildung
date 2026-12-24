@@ -20,6 +20,11 @@ import {
   disposeRendererPMREM
 } from '../core/GraphicsCache.js';
 import {
+  getRendererThermalConfig,
+  isFullScreenUIOverlayOpen,
+  shouldRenderFrame
+} from '../systems/SmartThermalOptimizer.js';
+import {
   preloadModels,
   getCachedNormalizedClone,
   loadNormalizedClone
@@ -627,8 +632,12 @@ export class EdekaShopScene {
     this._camera.rotation.order = 'YXZ';
     this._scene.add(this._camera);
 
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const thermalCfg = getRendererThermalConfig();
+    this._renderer = new THREE.WebGLRenderer({
+      antialias: thermalCfg.antialias,
+      powerPreference: thermalCfg.powerPreference
+    });
+    this._renderer.setPixelRatio(thermalCfg.pixelRatio);
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1605,9 +1614,16 @@ export class EdekaShopScene {
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
-    if (document.hidden) return;
+    const now = performance.now();
+    if (document.hidden || isFullScreenUIOverlayOpen(this.root)) {
+      this._clock.getDelta();
+      this._lastRenderTime = 0;
+      return;
+    }
+    if (!shouldRenderFrame(this._lastRenderTime || 0, now)) return;
+    this._lastRenderTime = now;
     const dt = Math.min(this._clock.getDelta(), 0.05);
-    const t = performance.now() * 0.001;
+    const t = now * 0.001;
 
     this._updateWalk(dt);
     this._updateWorldAnimations(dt, t);

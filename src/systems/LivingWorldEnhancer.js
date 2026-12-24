@@ -7,6 +7,7 @@ import {
   safeDisposeMat,
   safeDisposeTex
 } from '../core/GraphicsCache.js';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
  * LivingWorldEnhancer.js
@@ -370,7 +371,7 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
-    if (document.hidden || (preset === 'street' && document.querySelector('.ed-root'))) {
+    if (document.hidden || isFullScreenUIOverlayOpen() || (preset === 'street' && document.querySelector('.ed-root'))) {
       lastNow = now;
       return;
     }

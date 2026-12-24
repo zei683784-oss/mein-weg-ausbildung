@@ -147,6 +147,68 @@ function injectGtaPhoneStyles() {
   document.head.appendChild(s);
 }
 
+/* ---------------- shared AudioContext singleton ---------------- */
+
+let _sharedAudioCtx = null;
+let _sharedVisBound = false;
+let _sharedWasRunningBeforeHide = false;
+
+function bindSharedAudioVisibility() {
+  if (_sharedVisBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
+    return;
+  }
+  _sharedVisBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (!_sharedAudioCtx || _sharedAudioCtx.state === 'closed') return;
+    if (document.hidden) {
+      _sharedWasRunningBeforeHide = _sharedAudioCtx.state === 'running';
+      if (_sharedAudioCtx.state === 'running' && typeof _sharedAudioCtx.suspend === 'function') {
+        try {
+          const p = _sharedAudioCtx.suspend();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch { /* ignore */ }
+      }
+    } else if (_sharedWasRunningBeforeHide && _sharedAudioCtx.state === 'suspended') {
+      _sharedWasRunningBeforeHide = false;
+      if (typeof _sharedAudioCtx.resume === 'function') {
+        try {
+          const p = _sharedAudioCtx.resume();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        } catch { /* ignore */ }
+      }
+    }
+  });
+}
+
+export function getSharedAudioContext() {
+  if (_sharedAudioCtx && _sharedAudioCtx.state !== 'closed') {
+    return _sharedAudioCtx;
+  }
+  if (typeof window === 'undefined') return null;
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+
+  try {
+    _sharedAudioCtx = new AudioCtx();
+    bindSharedAudioVisibility();
+    return _sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+export function resumeSharedAudioContext() {
+  const ctx = getSharedAudioContext();
+  if (ctx && ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+    if (typeof document !== 'undefined' && document.hidden) return ctx;
+    try {
+      const p = ctx.resume();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch { /* ignore */ }
+  }
+  return ctx;
+}
+
 class AudioAndPhoneSystem {
   constructor() {
     this._ctx = null;
@@ -188,16 +250,10 @@ class AudioAndPhoneSystem {
   /* ---------------- audio context ---------------- */
 
   _ensureContext() {
-    if (this._initialized) return this._ctx;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-
-    try {
-      this._ctx = new AudioCtx();
-    } catch {
-      return null;
-    }
-    const ctx = this._ctx;
+    if (this._initialized && this._ctx && this._ctx.state !== 'closed') return this._ctx;
+    const ctx = getSharedAudioContext();
+    if (!ctx) return null;
+    this._ctx = ctx;
 
     this._sfxBus = ctx.createGain();
     this._sfxBus.gain.value = 1;
@@ -219,7 +275,7 @@ class AudioAndPhoneSystem {
 
   _resume() {
     const ctx = this._ensureContext();
-    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (ctx) resumeSharedAudioContext();
     return ctx;
   }
 

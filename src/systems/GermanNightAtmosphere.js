@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { timeSystem } from './TimeSystem.js';
 import { SCENE_ANCHORS } from '../core/SceneRegistry.js';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 const TIME_MODES = ['auto', 'dusk', 'night'];
 const TIME_MODE_LABELS = {
@@ -259,7 +260,7 @@ export function attachGermanNightAtmosphere(scene, renderer = null, { preset = '
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
-    if (document.hidden || document.querySelector('.ed-root')) return;
+    if (document.hidden || isFullScreenUIOverlayOpen() || document.querySelector('.ed-root')) return;
     applyAtmosphere(now, false);
   };
 

@@ -323,6 +323,7 @@ export function applyVisualUpgrade(
 
   return {
     envMap: envTex,
+    postFX,
     weather,
     nightAtmo,
     roomLifestyle,

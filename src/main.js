@@ -29,6 +29,11 @@ import { seasonAndCalendarSystem } from './systems/SeasonAndCalendarSystem.js';
 import { opportunityWindowSystem } from './systems/OpportunityWindowSystem.js';
 import { dynamicEconomyPulseSystem } from './systems/DynamicEconomyPulseSystem.js';
 import { careerPathSystem } from './systems/CareerPathSystem.js';
+import {
+  getRendererThermalConfig,
+  isFullScreenUIOverlayOpen,
+  shouldRenderFrame
+} from './systems/SmartThermalOptimizer.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -43,10 +48,11 @@ class App {
     this.canvas = document.getElementById('game-canvas');
     this.uiRoot = document.getElementById('ui-root');
 
+    const thermalCfg = getRendererThermalConfig();
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
-      powerPreference: 'high-performance'
+      antialias: thermalCfg.antialias,
+      powerPreference: thermalCfg.powerPreference
     });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -137,17 +143,15 @@ class App {
   }
 
   _applyGraphicsSettings(settings) {
-    const quality = settings.graphicsQuality || 'medium';
-    const dpr = window.devicePixelRatio || 1;
-    const dprCap = isMobileDevice() ? 1.5 : 1.75;
-    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(dpr, dprCap) : Math.min(dpr, 1.5);
-    this.renderer.setPixelRatio(maxDpr);
-    this.renderer.shadowMap.enabled = quality !== 'low';
+    const s = settings || {};
+    const thermalCfg = getRendererThermalConfig(s.graphicsQuality || 'medium', s.fpsLimit);
+    this.renderer.setPixelRatio(thermalCfg.pixelRatio);
+    this.renderer.shadowMap.enabled = thermalCfg.shadowsEnabled;
 
-    this._fpsLimit = normalizeFpsLimit(settings.fpsLimit);
+    this._fpsLimit = normalizeFpsLimit(s.fpsLimit);
     this._frameIntervalMs = 1000 / this._fpsLimit;
 
-    if (settings.showFps) {
+    if (s.showFps) {
       if (!this._fpsEl) {
         this._fpsEl = document.createElement('div');
         this._fpsEl.className = 'fps-badge';
@@ -358,12 +362,19 @@ class App {
 
     this._rafId = requestAnimationFrame((t) => this._loop(t));
 
-    const elapsedSinceRender = now - this._lastRenderTime;
-    if (this._frameIntervalMs > 0 && elapsedSinceRender < this._frameIntervalMs - 1.5) {
+    if (isFullScreenUIOverlayOpen()) {
+      this._lastTime = now;
       return;
     }
+
+    if (!shouldRenderFrame(this._lastRenderTime, now, this._fpsLimit)) {
+      return;
+    }
+    const elapsedSinceRender = now - this._lastRenderTime;
     this._lastRenderTime =
-      this._frameIntervalMs > 0 ? now - (elapsedSinceRender % this._frameIntervalMs) : now;
+      this._frameIntervalMs > 0 && elapsedSinceRender <= this._frameIntervalMs * 2
+        ? now - (elapsedSinceRender % this._frameIntervalMs)
+        : now;
 
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;

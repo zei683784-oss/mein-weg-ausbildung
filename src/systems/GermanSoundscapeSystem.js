@@ -1,6 +1,7 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * GermanSoundscapeSystem.js
@@ -9,8 +10,11 @@ import { timeSystem } from './TimeSystem.js';
  *  - 'office' (TechNova / School): Server/HVAC drone + subtle colleague typing
  *  - 'interior' (Apartment): Soft warm lo-fi study chord pad + cozy room tone
  *  - 'street' (Lindenstraße): Airy city breeze + distant traffic + daytime birds
- * Respects settings volume/mute & unlocks cleanly on first mobile touch.
+ * Shares the single lazily-created AudioContext singleton from AudioAndPhone.js.
  * ============================================================================ */
+
+let _cachedPinkNoiseCtx = null;
+let _cachedPinkNoiseBuf = null;
 
 function getAmbienceGain() {
   const s = gameState.state?.settings || {};
@@ -24,7 +28,8 @@ function getAmbienceGain() {
   return master * music;
 }
 
-function createPinkNoiseBuffer(ctx, seconds = 3) {
+function getSharedPinkNoiseBuffer(ctx, seconds = 3) {
+  if (_cachedPinkNoiseCtx === ctx && _cachedPinkNoiseBuf) return _cachedPinkNoiseBuf;
   const len = Math.floor(ctx.sampleRate * seconds);
   const buf = ctx.createBuffer(1, len, ctx.sampleRate);
   const data = buf.getChannelData(0);
@@ -40,6 +45,8 @@ function createPinkNoiseBuffer(ctx, seconds = 3) {
     data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.06;
     b6 = w * 0.115926;
   }
+  _cachedPinkNoiseCtx = ctx;
+  _cachedPinkNoiseBuf = buf;
   return buf;
 }
 
@@ -145,24 +152,19 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
   const startSoundscape = () => {
     if (disposed) return;
     if (started) {
-      if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+      if (ctx) resumeSharedAudioContext();
       return;
     }
 
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-
-    try {
-      ctx = new Ctx();
-    } catch {
-      return;
-    }
+    ctx = getSharedAudioContext();
+    if (!ctx) return;
     started = true;
+    resumeSharedAudioContext();
 
     masterGain = ctx.createGain();
     masterGain.gain.value = 0.0001;
     masterGain.connect(ctx.destination);
-    noiseBuf = createPinkNoiseBuffer(ctx, 3);
+    noiseBuf = getSharedPinkNoiseBuffer(ctx, 3);
 
     if (preset === 'shop') {
       // EDEKA: Supermarket chiller hum + distant checkout beeps + 3-note German PA chime
@@ -269,17 +271,24 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
       timers.length = 0;
 
       activeNodes.forEach((n) => {
-        try { n.stop(); } catch { /* ignore */ }
+        try { n.stop?.(); } catch { /* ignore */ }
+        try { n.disconnect?.(); } catch { /* ignore */ }
       });
       activeNodes.length = 0;
 
       if (ctx) {
         const cRef = ctx;
+        const gRef = masterGain;
         ctx = null;
-        try {
-          if (masterGain) masterGain.gain.setTargetAtTime(0.0001, cRef.currentTime, 0.05);
-        } catch { /* ignore */ }
-        setTimeout(() => cRef.close().catch(() => {}), 120);
+        masterGain = null;
+        if (gRef) {
+          try {
+            gRef.gain.setTargetAtTime(0.0001, cRef.currentTime, 0.05);
+          } catch { /* ignore */ }
+          setTimeout(() => {
+            try { gRef.disconnect?.(); } catch { /* ignore */ }
+          }, 120);
+        }
       }
     }
   };
