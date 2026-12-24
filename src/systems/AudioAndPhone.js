@@ -706,9 +706,9 @@ class AudioAndPhoneSystem {
               const statusText = b.mahnstufe === 3
                 ? '⛔ Abmahnung vom Vermieter'
                 : b.mahnstufe === 2
-                  ? `🚨 2. Mahnung (+${b.lateFee.toFixed(2)} €)`
+                  ? `🚨 2. Mahnung (+${Number(b.lateFee || 0).toFixed(2)} €)`
                   : b.mahnstufe === 1
-                    ? `⚠️ 1. Mahnung (+${b.lateFee.toFixed(2)} €)`
+                    ? `⚠️ 1. Mahnung (+${Number(b.lateFee || 0).toFixed(2)} €)`
                     : `استحقاق: يوم ${b.dueDay}`;
 
               return `
@@ -797,7 +797,7 @@ class AudioAndPhoneSystem {
         <!-- Market Pulse Pill -->
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
           <div style="font-size:0.64rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
-          <div style="font-size:0.58rem; color:#e2e8f0;">${ecoHead.summaryAr.split('،')[0]}</div>
+          <div style="font-size:0.58rem; color:#e2e8f0;">${String(ecoHead?.summaryAr || '').split('،')[0]}</div>
         </div>
 
         ${housingCardHtml}
@@ -1109,7 +1109,7 @@ class AudioAndPhoneSystem {
           .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد إشعارات رسمية</div>';
 
         bodyHtml = subBar + legacyHtml;
-      } else if (this._activeChatActorId) {
+      } else if (this._activeChatActorId && socialGraphSystem.getContactMeta(this._activeChatActorId)) {
         const meta = socialGraphSystem.getContactMeta(this._activeChatActorId);
         const st = socialGraphSystem.getContactState(this._activeChatActorId);
         const rel = socialGraphSystem.getRelationshipLabel(this._activeChatActorId);
@@ -1168,13 +1168,15 @@ class AudioAndPhoneSystem {
           <div style="display:flex; flex-direction:column;">${threadHtml}</div>
         `;
       } else {
+        if (this._activeChatActorId) this._activeChatActorId = null;
         const castHtml = socialGraphSystem.getCast().map((c) => {
           const st = socialGraphSystem.getContactState(c.id);
           const rel = socialGraphSystem.getRelationshipLabel(c.id);
           const unread = socialGraphSystem.getUnreadCount(c.id);
           const thread = socialGraphSystem.getThread(c.id);
           const last = thread[thread.length - 1];
-          const preview = last ? (last.text.length > 42 ? `${last.text.slice(0, 40)}…` : last.text) : c.roleAr;
+          const lastText = String(last?.text ?? '');
+          const preview = last ? (lastText.length > 42 ? `${lastText.slice(0, 40)}…` : lastText) : c.roleAr;
 
           return `
             <button type="button" data-openchat="${c.id}" style="
@@ -1187,7 +1189,7 @@ class AudioAndPhoneSystem {
               <span style="flex:1; min-width:0;">
                 <span style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
                   <strong style="font-size:0.72rem; color:#f8fafc;">${c.name}</strong>
-                  ${unread ? `<span style="background:#ef4444; color:#fff; border-radius:999px; font-size:0.58rem; font-weight:900; padding:1px 5px;">${unread}</span>` : `<span style="font-size:0.58rem; color:#64748b;">${st.mood}</span>`}
+                  ${unread ? `<span style="background:#ef4444; color:#fff; border-radius:999px; font-size:0.58rem; font-weight:900; padding:1px 5px;">${unread}</span>` : `<span style="font-size:0.58rem; color:#64748b;">${st?.mood ?? ''}</span>`}
                 </span>
                 <span style="display:block; font-size:0.6rem; color:${rel.color}; font-weight:700; margin-top:1px;">${rel.labelAr}</span>
                 <span style="display:block; font-size:0.61rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">${preview}</span>

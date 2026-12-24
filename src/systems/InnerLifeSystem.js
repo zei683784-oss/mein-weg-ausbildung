@@ -111,7 +111,8 @@ class InnerLifeSystem {
     });
 
     // Behavior & habit signals from real gameplay events
-    eventBus.on('career:shiftCompleted', ({ destination, score }) => {
+    eventBus.on('career:shiftCompleted', (payload) => {
+      const { destination, score } = payload || {};
       this._bumpHabit('punctuality', (score || 0) >= 2 ? 1 : 0);
       this._bumpHabit('overwork', destination === 'work' ? 1 : 0);
       this.addCognitiveDebt(destination === 'work' ? 9 : 6, 'shift');
@@ -128,7 +129,8 @@ class InnerLifeSystem {
       this.addCognitiveDebt(10, 'freelance');
     });
 
-    eventBus.on('economy:billPaid', ({ bill }) => {
+    eventBus.on('economy:billPaid', (payload) => {
+      const { bill } = payload || {};
       if ((bill?.mahnstufe || 0) === 0) {
         this._bumpHabit('punctuality', 1);
       }
@@ -154,7 +156,8 @@ class InnerLifeSystem {
       this.relieveCognitiveDebt(6 + bonus, 'doener');
     });
 
-    eventBus.on('social:replied', ({ actorId }) => {
+    eventBus.on('social:replied', (payload) => {
+      const { actorId } = payload || {};
       this._bumpHabit('socialWarmth', 1);
       if (actorId === 'lukas' || actorId === 'anna') {
         this.relieveCognitiveDebt(8, `chat_${actorId}`);
@@ -163,11 +166,13 @@ class InnerLifeSystem {
       }
     });
 
-    eventBus.on('innerLife:calmBreak', ({ relief = 12, reason = 'rest' } = {}) => {
+    eventBus.on('innerLife:calmBreak', (payload) => {
+      const { relief = 12, reason = 'rest' } = payload || {};
       this.relieveCognitiveDebt(relief, reason);
     });
 
-    eventBus.on('time:newDay', ({ day }) => {
+    eventBus.on('time:newDay', (payload) => {
+      const { day } = payload || {};
       this._syncDeliveries();
       this._onNewDay(day);
     });

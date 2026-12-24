@@ -2203,9 +2203,11 @@ export class GermanStreetScene {
       }
       this._boughtCoffee = true;
       gameState.state.player.money -= bakeryCost;
-      n.hunger = Math.min(100, (n.hunger || 50) + 22);
-      n.energy = Math.min(100, (n.energy || 50) + 15);
-      n.mood = Math.min(100, (n.mood || 60) + 10);
+      if (n) {
+        n.hunger = Math.min(100, (n.hunger || 50) + 22);
+        n.energy = Math.min(100, (n.energy || 50) + 15);
+        n.mood = Math.min(100, (n.mood || 60) + 10);
+      }
       this._sfx('buy');
       eventBus.emit('world:bakeryBought');
       this._updateHudStats();
@@ -2219,9 +2221,11 @@ export class GermanStreetScene {
         return;
       }
       gameState.state.player.money = Math.round((gameState.state.player.money - price) * 100) / 100;
-      n.energy = Math.min(100, (n.energy || 50) + 14);
-      n.hunger = Math.min(100, (n.hunger || 50) + 20);
-      n.mood = Math.min(100, (n.mood || 60) + 8);
+      if (n) {
+        n.energy = Math.min(100, (n.energy || 50) + 14);
+        n.hunger = Math.min(100, (n.hunger || 50) + 20);
+        n.mood = Math.min(100, (n.mood || 60) + 8);
+      }
       this._addEmptyPfandBottle(1);
       if (isSun && getFridgeMeals() === 0) {
         addFridgeMeals(1);
@@ -2242,9 +2246,11 @@ export class GermanStreetScene {
       }
       this._boughtMed = true;
       gameState.state.player.money -= 5;
-      n.stress = Math.max(0, (n.stress || 20) - 22);
-      n.energy = Math.min(100, (n.energy || 50) + 18);
-      n.focus = Math.min(100, (n.focus || 60) + 15);
+      if (n) {
+        n.stress = Math.max(0, (n.stress || 20) - 22);
+        n.energy = Math.min(100, (n.energy || 50) + 18);
+        n.focus = Math.min(100, (n.focus || 60) + 15);
+      }
       this._sfx('buy');
       this._updateHudStats();
       this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
@@ -2262,9 +2268,11 @@ export class GermanStreetScene {
       }
       this._boughtDoener = true;
       gameState.state.player.money -= doenerPrice;
-      n.hunger = Math.min(100, (n.hunger || 40) + 40);
-      n.mood = Math.min(100, (n.mood || 60) + 14);
-      n.stress = Math.max(0, (n.stress || 20) - 8);
+      if (n) {
+        n.hunger = Math.min(100, (n.hunger || 40) + 40);
+        n.mood = Math.min(100, (n.mood || 60) + 14);
+        n.stress = Math.max(0, (n.stress || 20) - 8);
+      }
       this._sfx('buy');
       eventBus.emit('world:doenerBought');
       this._updateHudStats();
@@ -2282,9 +2290,11 @@ export class GermanStreetScene {
       }
       this._boughtCafe = true;
       gameState.state.player.money = Math.round((gameState.state.player.money - 4.5) * 100) / 100;
-      n.energy = Math.min(100, (n.energy || 50) + 25);
-      n.focus = Math.min(100, (n.focus || 60) + 18);
-      n.mood = Math.min(100, (n.mood || 60) + 12);
+      if (n) {
+        n.energy = Math.min(100, (n.energy || 50) + 25);
+        n.focus = Math.min(100, (n.focus || 60) + 18);
+        n.mood = Math.min(100, (n.mood || 60) + 12);
+      }
       eventBus.emit('innerLife:calmBreak', { relief: 14, reason: 'cafe_pause' });
       this._sfx('buy');
       this._updateHudStats();
@@ -2310,9 +2320,11 @@ export class GermanStreetScene {
       }
       this._boughtEdeka = true;
       gameState.state.player.money -= 7;
-      n.hunger = Math.min(100, (n.hunger || 40) + 42);
-      n.energy = Math.min(100, (n.energy || 50) + 12);
-      n.mood = Math.min(100, (n.mood || 60) + 8);
+      if (n) {
+        n.hunger = Math.min(100, (n.hunger || 40) + 42);
+        n.energy = Math.min(100, (n.energy || 50) + 12);
+        n.mood = Math.min(100, (n.mood || 60) + 8);
+      }
       this._addEmptyPfandBottle(1);
       this._sfx('buy');
       this._updateHudStats();
@@ -2908,7 +2920,11 @@ export class GermanStreetScene {
     if (this._renderer) {
       disposeRendererPMREM(this._renderer);
       this._renderer.dispose();
-      this._renderer.forceContextLoss();
+      try {
+        this._renderer.forceContextLoss?.();
+      } catch {
+        // Ignore if WebGL context is already lost on Android WebView
+      }
       this._renderer = null;
     }
     this.root?.remove();

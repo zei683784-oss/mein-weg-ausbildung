@@ -552,8 +552,8 @@ class MailboxSystem {
                   <div style="display:flex; justify-content:space-between; align-items:center;">
                     <div>
                       <div style="font-size:0.68rem; color:#64748b;">المبلغ الإجمالي المستحق:</div>
-                      <div style="font-size:1.15rem; font-weight:900; color:${isPaid ? '#16a34a' : '#0f172a'};">${totalAmount.toFixed(2)} €</div>
-                      ${letter.lateFee > 0 ? `<div style="font-size:0.66rem; color:#ef4444; font-weight:800;">(يتضمن ${letter.lateFee.toFixed(2)} € غرامة تأخير Mahngebühr)</div>` : ''}
+                      <div style="font-size:1.15rem; font-weight:900; color:${isPaid ? '#16a34a' : '#0f172a'};">${Number(totalAmount || 0).toFixed(2)} €</div>
+                      ${letter.lateFee > 0 ? `<div style="font-size:0.66rem; color:#ef4444; font-weight:800;">(يتضمن ${Number(letter.lateFee || 0).toFixed(2)} € غرامة تأخير Mahngebühr)</div>` : ''}
                     </div>
                     <div style="text-align:left;">
                       <div style="font-size:0.68rem; color:#64748b;">تاريخ الاستحقاق:</div>
@@ -573,7 +573,7 @@ class MailboxSystem {
                   letter.isBill && !isPaid
                     ? `
                   <button type="button" class="mb-act-btn mb-act-sepa" id="mb-pay-now-btn">
-                    💳 دفع الآن عبر SEPA (${totalAmount.toFixed(2)} €)
+                    💳 دفع الآن عبر SEPA (${Number(totalAmount || 0).toFixed(2)} €)
                   </button>
                   <button type="button" class="mb-act-btn mb-act-save" id="mb-save-bill-btn">
                     📥 حفظ في فواتير Sparkasse
@@ -648,7 +648,7 @@ class MailboxSystem {
                   ${
                     l.isBill
                       ? `<div style="font-size:0.73rem; font-weight:800; color:${isPaid ? '#16a34a' : '#dc2626'}; margin-top:4px;">
-                          ${isPaid ? '✓ مسددة' : `المطلوب: ${(l.totalDue || l.amount).toFixed(2)} € (استحقاق: يوم ${l.dueDay})`}
+                          ${isPaid ? '✓ مسددة' : `المطلوب: ${Number(l?.totalDue ?? l?.amount ?? 0).toFixed(2)} € (استحقاق: يوم ${l.dueDay})`}
                         </div>`
                       : ''
                   }
