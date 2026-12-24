@@ -1,6 +1,7 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
+import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 
 /* ============================================================================
  * InnerLifeSystem.js
@@ -142,13 +143,15 @@ class InnerLifeSystem {
     });
 
     eventBus.on('world:bakeryBought', () => {
+      const bonus = seasonAndCalendarSystem.getEconomicModifiers().comfortDebtReliefBonus || 0;
       this._bumpHabit('socialWarmth', 1);
-      this.relieveCognitiveDebt(5, 'bakery');
+      this.relieveCognitiveDebt(5 + bonus, 'bakery');
     });
 
     eventBus.on('world:doenerBought', () => {
+      const bonus = seasonAndCalendarSystem.getEconomicModifiers().comfortDebtReliefBonus || 0;
       this._bumpHabit('socialWarmth', 1);
-      this.relieveCognitiveDebt(6, 'doener');
+      this.relieveCognitiveDebt(6 + bonus, 'doener');
     });
 
     eventBus.on('social:replied', ({ actorId }) => {

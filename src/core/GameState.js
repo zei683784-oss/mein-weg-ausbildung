@@ -96,6 +96,24 @@ function createDefaultInnerLifeState() {
   };
 }
 
+function createDefaultSeasonCalendarState() {
+  return {
+    year: 1,
+    season: 'spring',
+    dayInSeason: 1,
+    lastFestivalKey: ''
+  };
+}
+
+function createDefaultOpportunitiesState() {
+  return {
+    active: [],
+    history: [],
+    lastSpawnDay: 0,
+    seq: 1
+  };
+}
+
 function createDefaultState() {
   return {
     meta: {
@@ -151,7 +169,9 @@ function createDefaultState() {
     socialGraph: createDefaultSocialGraphState(),
     lifeCompass: createDefaultLifeCompassState(),
     npcLifeLoop: createDefaultNPCLifeLoopState(),
-    innerLife: createDefaultInnerLifeState()
+    innerLife: createDefaultInnerLifeState(),
+    seasonCalendar: createDefaultSeasonCalendarState(),
+    opportunities: createDefaultOpportunitiesState()
   };
 }
 
@@ -317,6 +337,33 @@ class GameState {
           languageProgressBonus: Number.isFinite(Number(raw.languageProgressBonus))
             ? Math.max(0, Number(raw.languageProgressBonus))
             : 0
+        };
+      })(),
+      seasonCalendar: (() => {
+        const raw = data.seasonCalendar && typeof data.seasonCalendar === 'object' ? data.seasonCalendar : {};
+        const day = Math.max(1, Math.floor(Number(data.time?.day) || 1));
+        const zeroIdx = day - 1;
+        const derivedYear = Math.floor(zeroIdx / 40) + 1;
+        const seasonOrder = ['spring', 'summer', 'autumn', 'winter'];
+        const dayInYear = zeroIdx % 40;
+        const derivedSeason = seasonOrder[Math.floor(dayInYear / 10)] || 'spring';
+        const derivedDayInSeason = (dayInYear % 10) + 1;
+        return {
+          year: Number.isFinite(Number(raw.year)) && Number(raw.year) >= 1 ? Math.floor(Number(raw.year)) : derivedYear,
+          season: seasonOrder.includes(raw.season) ? raw.season : derivedSeason,
+          dayInSeason: Number.isFinite(Number(raw.dayInSeason)) && Number(raw.dayInSeason) >= 1 && Number(raw.dayInSeason) <= 10
+            ? Math.floor(Number(raw.dayInSeason))
+            : derivedDayInSeason,
+          lastFestivalKey: typeof raw.lastFestivalKey === 'string' ? raw.lastFestivalKey : ''
+        };
+      })(),
+      opportunities: (() => {
+        const raw = data.opportunities && typeof data.opportunities === 'object' ? data.opportunities : {};
+        return {
+          active: Array.isArray(raw.active) ? raw.active : [],
+          history: Array.isArray(raw.history) ? raw.history : [],
+          lastSpawnDay: Number.isFinite(Number(raw.lastSpawnDay)) ? Math.max(0, Number(raw.lastSpawnDay)) : 0,
+          seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Math.floor(Number(raw.seq)) : 1
         };
       })()
     };

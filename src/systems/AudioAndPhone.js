@@ -22,6 +22,8 @@ import { socialGraphSystem } from './SocialGraphSystem.js';
 import { lifeCompassSystem, MAX_ACTIVE_ASPIRATIONS } from './LifeCompassSystem.js';
 import { npcLifeLoopSystem } from './NPCLifeLoopSystem.js';
 import { innerLifeSystem } from './InnerLifeSystem.js';
+import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
+import { opportunityWindowSystem } from './OpportunityWindowSystem.js';
 
 function injectGtaPhoneStyles() {
   document.getElementById('azubi-gtaphone-styles')?.remove();
@@ -884,11 +886,49 @@ class AudioAndPhoneSystem {
           `).join('')
         : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:7px; font-size:0.61rem; color:#94a3b8; text-align:center;">عاداتك تتشكّل بصمت مع روتينك اليومي وأسلوب تعاملك.</div>`;
 
+      const calInfo = seasonAndCalendarSystem.getCalendarInfo();
+      const econMod = seasonAndCalendarSystem.getEconomicModifiers();
+      const activeOpps = opportunityWindowSystem.getActiveOpportunities();
+      const festivalBadge = calInfo.activeFestival
+        ? `<div style="font-size:0.57rem; color:#fde68a; margin-top:3px; font-weight:700;">${calInfo.activeFestival.icon} ${calInfo.activeFestival.titleAr}</div>`
+        : '';
+
+      const oppsHtml = activeOpps.length > 0
+        ? activeOpps.map((o) => {
+            const remLabel = opportunityWindowSystem.getRemainingLabelAr(o);
+            const moneyTag = o.moneyDelta > 0
+              ? `<span style="color:#4ade80; font-weight:800;">+${o.moneyDelta} €</span>`
+              : o.moneyDelta < 0
+                ? `<span style="color:#fbbf24; font-weight:800;">${o.moneyDelta} €</span>`
+                : '';
+            return `
+              <div style="background:rgba(15,23,42,0.92); border:1px solid rgba(251,191,36,0.42); border-radius:9px; padding:7px 8px; margin-bottom:5px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; margin-bottom:2px;">
+                  <span style="font-size:0.68rem; font-weight:800; color:#fef08a;">${o.icon} ${o.titleAr}</span>
+                  <span style="font-size:0.55rem; color:#fca5a5; white-space:nowrap; font-weight:700;">${remLabel}</span>
+                </div>
+                <div style="font-size:0.59rem; color:#cbd5e1; line-height:1.3; margin-bottom:5px;">${o.descAr} ${moneyTag}</div>
+                <div style="display:flex; gap:5px;">
+                  <button type="button" data-opp-accept="${o.id}" style="flex:1; padding:4px 6px; border-radius:6px; border:none; background:#16a34a; color:#fff; font-size:0.63rem; font-weight:800; cursor:pointer;">✓ قبول</button>
+                  <button type="button" data-opp-decline="${o.id}" style="padding:4px 8px; border-radius:6px; border:1px solid #475569; background:#1e293b; color:#cbd5e1; font-size:0.61rem; font-weight:700; cursor:pointer;">تجاهل</button>
+                </div>
+              </div>
+            `;
+          }).join('')
+        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:7px; font-size:0.6rem; color:#94a3b8; text-align:center;">لا توجد فرص عابرة اليوم — تفقّد البوصلة مع مرور الأيام.</div>`;
+
       bodyHtml = `
         <div style="background:linear-gradient(135deg, rgba(14,165,233,0.18), rgba(15,23,42,0.92)); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:7px 8px; margin-bottom:7px;">
-          <div style="font-size:0.75rem; font-weight:900; color:#7dd3fc;">🧭 بوصلة الحياة (Kompass)</div>
-          <div style="font-size:0.6rem; color:#cbd5e1;">اختر ما يهمّك في ألمانيا — قصتك تُكتب من أفعالك وذاكرة الناس لك.</div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.75rem; font-weight:900; color:#7dd3fc;">🧭 بوصلة الحياة (Kompass)</div>
+            <div style="font-size:0.6rem; font-weight:800; color:#e0f2fe; background:rgba(2,132,199,0.28); padding:2px 6px; border-radius:999px;">${calInfo.labelAr}</div>
+          </div>
+          <div style="font-size:0.58rem; color:#cbd5e1; margin-top:2px;">يوم ${calInfo.dayInSeason}/${calInfo.daysPerSeason} في ${calInfo.nameDe} • ${econMod.noteAr}</div>
+          ${festivalBadge}
         </div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#fca5a5; margin-bottom:4px;">⏳ فرص عابرة (${activeOpps.length})</div>
+        <div style="margin-bottom:8px;">${oppsHtml}</div>
 
         <div style="background:${mental.bg}; border:1px solid ${mental.color}55; border-radius:9px; padding:6px 8px; margin-bottom:6px;">
           <div style="font-size:0.65rem; font-weight:900; color:${mental.color};">🫧 الحالة الذهنية: ${mental.labelAr}</div>
@@ -1226,6 +1266,24 @@ class AudioAndPhoneSystem {
     this._phoneShell.querySelectorAll('[data-asp]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const res = lifeCompassSystem.toggleAspiration(btn.dataset.asp);
+        this.playTone('click');
+        if (res?.msg) eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-opp-accept]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = opportunityWindowSystem.acceptOpportunity(btn.dataset.oppAccept);
+        this.playTone(res?.ok ? 'cash' : 'warn');
+        if (res?.msg) eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-opp-decline]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = opportunityWindowSystem.declineOpportunity(btn.dataset.oppDecline);
         this.playTone('click');
         if (res?.msg) eventBus.emit('ui:toast', res.msg);
         this._renderPhone();

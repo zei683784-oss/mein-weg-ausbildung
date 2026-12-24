@@ -1,6 +1,7 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
+import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 
 /* ============================================================================
  * GermanEconomySystem.js
@@ -528,6 +529,11 @@ class GermanEconomySystem {
     if (dayInCycle === 1 && cycleNum > 1) {
       const hasCycleBills = eco.bills.some((b) => b.cycle === cycleNum);
       if (!hasCycleBills) {
+        const econMod = seasonAndCalendarSystem.getEconomicModifiers();
+        const stromAmount = Math.round(55.00 * (econMod.stromMultiplier || 1) * 100) / 100;
+        const stromNote = econMod.season === 'winter'
+          ? ' (يشمل فرق التدفئة الشتوية +12%)'
+          : '';
         eco.bills.push(
           {
             id: `bill_rent_c${cycleNum}`,
@@ -547,10 +553,10 @@ class GermanEconomySystem {
           {
             id: `bill_strom_c${cycleNum}`,
             category: 'strom',
-            titleAr: 'فاتورة الكهرباء والإنترنت (Strom & WLAN)',
+            titleAr: `فاتورة الكهرباء والتدفئة والإنترنت (Strom & WLAN)${stromNote}`,
             titleDe: `Abschlagsrechnung Strom & WLAN (Monat ${cycleNum})`,
             senderDe: 'Stadtwerke Berlin GmbH',
-            amount: 55.00,
+            amount: stromAmount,
             issuedDay: currentDay,
             dueDay: currentDay + 3,
             status: 'pending',
@@ -575,7 +581,7 @@ class GermanEconomySystem {
             cycle: cycleNum
           }
         );
-        eventBus.emit('ui:toast', '📬 صدرت فواتير الشهر الجديد (Warmmiete, Strom, GEZ) — تفقّد صندوق البريد وتطبيق Sparkasse!');
+        eventBus.emit('ui:toast', `📬 صدرت فواتير الشهر الجديد (Warmmiete, Strom ${stromAmount.toFixed(2)}€, GEZ) — تفقّد صندوق البريد وتطبيق Sparkasse!`);
       }
     }
 

@@ -4,6 +4,7 @@ import { timeSystem } from '../systems/TimeSystem.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { LaptopUI } from './LaptopUI.js';
+import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
 
 export class HUD {
   constructor(container) {
@@ -62,13 +63,14 @@ export class HUD {
     const weekdayInfo = timeSystem.getWeekdayInfo();
     const isDe = (i18n.currentLanguage || 'ar') === 'de';
     const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
+    const seasonIcon = seasonAndCalendarSystem.getCalendarInfo().icon;
 
     this.container.innerHTML = `
       <div class="hud-top">
         <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
           <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
           <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
-            <span style="color: #38bdf8; font-weight: 700;">${weekdayLabel}</span>
+            <span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span>
             <span> • </span>
             <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
             <span> • </span>
@@ -327,7 +329,8 @@ export class HUD {
       const weekdayInfo = timeSystem.getWeekdayInfo();
       const isDe = (i18n.currentLanguage || 'ar') === 'de';
       const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
-      el.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${weekdayLabel}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
+      const seasonIcon = seasonAndCalendarSystem.getCalendarInfo().icon;
+      el.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
     }
   }
 
