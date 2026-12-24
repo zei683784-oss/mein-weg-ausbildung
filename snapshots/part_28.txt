@@ -844,38 +844,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       onInteract: () => openServerPatch3D()
     });
   } else if (preset === 'street') {
-    const scPos = new THREE.Vector3(-11.2, 0.14, 4.95);
-    const sc = new THREE.Group();
-    sc.position.copy(scPos);
-    sc.rotation.y = -Math.PI / 2;
-    root.add(sc);
-
-    const mScDark = mTrack({ color: '#111827', roughness: 0.45, metalness: 0.55 });
-    const mScTeal = mTrack({ color: '#0d9488', roughness: 0.32, metalness: 0.4 });
-    const mScLamp = mTrack({ color: '#fef08a', emissive: '#fde047', emissiveIntensity: 1.8 });
-
-    put(new RoundedBoxGeometry(0.22, 0.06, 0.88, 2, 0.02), mScDark, 0, 0.16, 0, sc);
-    put(new THREE.CylinderGeometry(0.024, 0.028, 0.98, 10), mScTeal, 0, 0.66, -0.36, sc, [-0.12, 0, 0]);
-    put(new THREE.CylinderGeometry(0.018, 0.018, 0.48, 10), mScDark, 0, 1.14, -0.42, sc, [0, 0, Math.PI / 2]);
-    put(new THREE.SphereGeometry(0.032, 8, 6), mScLamp, 0, 1.06, -0.44, sc);
-    [-0.38, 0.38].forEach((wz) => {
-      put(new THREE.CylinderGeometry(0.12, 0.12, 0.06, 14), mScDark, 0, 0.12, wz, sc, [0, 0, Math.PI / 2]);
-    });
-
-    addStation({
-      id: 'parked_scooter',
-      pos: new THREE.Vector3(scPos.x, 0.85, scPos.z),
-      ringY: 0.162,
-      range: 2.9,
-      minDot: 0.72,
-      ringColor: '#2dd4bf',
-      ringScale: 1.5,
-      label: () => (ownsPersonalScooter() ? '🛴 ركوب الـ E-Scooter (مجاناً)' : '🛴 ركوب الـ E-Scooter (2 €)'),
-      onInteract: () => launchDirectVehicleDrive('scooter'),
-      secondaryLabel: () => (ownsPersonalScooter() ? '' : '🛒 شراء دائم (180 €)'),
-      onSecondary: () => buyPersonalScooter()
-    });
-
+    // Seamless in-world E-Scooters are now owned directly by ScooterRideSystem inside GermanStreetScene.js
     const carPos = new THREE.Vector3(-5.5, 0.0, -5.12);
     const parkedCarRig = createEuropeanCarRig('hatchback', EUROPEAN_PAINT_PALETTE.navy, {
       dynamicLights: false,

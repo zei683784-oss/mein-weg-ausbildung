@@ -33,6 +33,7 @@ src/systems/AusbildungSystem.js
 src/systems/CinematicPostFX.js
 src/systems/CrosshairAimSystem.js
 src/systems/DailyEventsSystem.js
+src/systems/DeliveryGigSystem.js
 src/systems/GermanArchitectureKit.js
 src/systems/GermanEconomySystem.js
 src/systems/GermanLifeModule.js
@@ -61,6 +62,7 @@ src/systems/PfandModule.js
 src/systems/RoomDepthAOSystem.js
 src/systems/RoomLifestyleSystem.js
 src/systems/SaveSystem.js
+src/systems/ScooterRideSystem.js
 src/systems/ServerPatch3DMode.js
 src/systems/ServerPatchBench.js
 src/systems/SettingsSystem.js
@@ -115,7 +117,7 @@ src/world/WeatherModule.js
 [part_4.txt] (65.1 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (101.5 KB):
+[part_5.txt] (104.8 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (54.8 KB):
@@ -127,7 +129,7 @@ src/world/WeatherModule.js
 [part_8.txt] (75.8 KB):
   - src/commute/WorkdayInteriorScene.js
 
-[part_9.txt] (60.7 KB):
+[part_9.txt] (61.1 KB):
   - src/commute/WorkdayMiniGames.js
   - src/commute/WorkdayModule.js
   - src/core/Engine.js
@@ -150,7 +152,7 @@ src/world/WeatherModule.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
 
-[part_12.txt] (50.4 KB):
+[part_12.txt] (53.4 KB):
   - src/src/core/SceneRegistry.js
   - src/systems/AudioAndPhone.js
 
@@ -160,7 +162,8 @@ src/world/WeatherModule.js
   - src/systems/CrosshairAimSystem.js
   - src/systems/DailyEventsSystem.js
 
-[part_14.txt] (34.6 KB):
+[part_14.txt] (54.7 KB):
+  - src/systems/DeliveryGigSystem.js
   - src/systems/GermanArchitectureKit.js
   - src/systems/GermanEconomySystem.js
   - src/systems/GermanLifeModule.js
@@ -206,9 +209,10 @@ src/world/WeatherModule.js
   - src/systems/PfandModule.js
   - src/systems/RoomDepthAOSystem.js
 
-[part_24.txt] (23.7 KB):
+[part_24.txt] (55.7 KB):
   - src/systems/RoomLifestyleSystem.js
   - src/systems/SaveSystem.js
+  - src/systems/ScooterRideSystem.js
 
 [part_25.txt] (48.0 KB):
   - src/systems/ServerPatch3DMode.js
@@ -220,13 +224,13 @@ src/world/WeatherModule.js
   - src/systems/SimulatorCleanHUD.js
   - src/systems/SimulatorCompassHUD.js
 
-[part_27.txt] (59.0 KB):
+[part_27.txt] (58.6 KB):
   - src/systems/SimulatorEffectsSystem.js
   - src/systems/SmartThermalOptimizer.js
   - src/systems/TimeSystem.js
   - src/systems/VehicleDriveSystem.js
 
-[part_28.txt] (40.3 KB):
+[part_28.txt] (38.9 KB):
   - src/systems/VisualUpgradePipeline.js
   - src/systems/WorldStationsSystem.js
   - src/ui/AutoSave.js

@@ -1565,7 +1565,10 @@ function createDefaultState() {
       version: 2,
       saveSlot: 1,
       lastSaved: null,
-      updatedAt: null
+      updatedAt: null,
+      ownsScooter: false,
+      deliveriesCompleted: 0,
+      deliveryStreak: 0
     },
     settings: {
       language: 'de',
@@ -1640,7 +1643,13 @@ class GameState {
     const baseEconomy = createDefaultEconomyState();
 
     this.state = {
-      meta: { ...base.meta, ...(data.meta || {}) },
+      meta: {
+        ...base.meta,
+        ...(data.meta || {}),
+        ownsScooter: Boolean(data.meta?.ownsScooter ?? data.player?.ownsScooter ?? false),
+        deliveriesCompleted: Math.max(0, Number(data.meta?.deliveriesCompleted ?? data.career?.deliveriesCompleted) || 0),
+        deliveryStreak: Math.max(0, Number(data.meta?.deliveryStreak ?? data.career?.deliveryStreak) || 0)
+      },
       settings: { ...base.settings, ...currentSettings },
       time: { ...base.time, ...(data.time || {}) },
       player: {

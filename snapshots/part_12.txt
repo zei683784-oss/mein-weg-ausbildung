@@ -219,6 +219,8 @@ import {
 } from './IHKExamModule.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
 import { mailboxSystem } from './MailboxSystem.js';
+import { ownsPersonalScooter, buyPersonalScooter, SCOOTER_BUY_PRICE } from './ScooterRideSystem.js';
+import { getDeliveryStats } from './DeliveryGigSystem.js';
 
 function injectGtaPhoneStyles() {
   document.getElementById('azubi-gtaphone-styles')?.remove();
@@ -933,6 +935,40 @@ class AudioAndPhoneSystem {
       const needs = gameState.state.player?.needs || {};
       const isFull = (needs.hunger ?? 80) > 88;
       const canOrder = money >= 12 && !isFull;
+      const ownedScooter = ownsPersonalScooter();
+      const canBuyScooter = !ownedScooter && money >= SCOOTER_BUY_PRICE;
+      const dStats = getDeliveryStats();
+      const inStreetScene = Boolean(document.querySelector('.gs-root'));
+      const scooterHtml = `
+        <div style="background:rgba(13,148,136,0.16); border:1px solid ${ownedScooter ? '#22c55e' : 'rgba(45,212,191,0.5)'}; border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div>
+            <div style="font-weight:800; font-size:0.74rem; color:#5eead4;">🛴 سكوتر خاص (E-Scooter)</div>
+            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">${ownedScooter ? 'مملوك — ركوب مجاني بالشارع دائماً!' : 'بدل إيجار €1.00 كل مشوار — امتلكه للأبد!'}</div>
+          </div>
+          <button data-act="buyScooter" ${ownedScooter ? 'disabled' : ''} style="
+            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+            cursor:${ownedScooter ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
+            background:${ownedScooter ? '#14532d' : canBuyScooter ? 'linear-gradient(135deg,#0d9488,#0284c7)' : '#475569'};
+            color:${ownedScooter ? '#86efac' : '#fff'};
+          ">
+            ${ownedScooter ? '✓ مملوك' : `${SCOOTER_BUY_PRICE} €`}
+          </button>
+        </div>
+        <div style="background:rgba(249,115,22,0.14); border:1px solid rgba(251,146,60,0.5); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div>
+            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 عمل توصيل (Liefer-Blitz)</div>
+            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">التوصيلات: ${dStats.completed} · Streak: 🔥×${dStats.streak}</div>
+          </div>
+          <button data-act="toggleDelivery" ${inStreetScene ? '' : 'disabled'} style="
+            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+            cursor:${inStreetScene ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
+            background:${inStreetScene ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
+            color:#fff;
+          ">
+            ${inStreetScene ? 'تشغيل / إيقاف' : 'بالشارع'}
+          </button>
+        </div>
+      `;
       const lieferandoHtml = `
         <div style="background:rgba(234,88,12,0.14); border:1px solid rgba(251,146,60,0.48); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
           <div>
@@ -950,7 +986,7 @@ class AudioAndPhoneSystem {
         </div>
         <div style="font-size:0.66rem; font-weight:800; color:#94a3b8; margin:2px 0 5px;">🛒 متجر التطويرات</div>
       `;
-      bodyHtml = lieferandoHtml + UPGRADES_CATALOG.map((u) => {
+      bodyHtml = scooterHtml + lieferandoHtml + UPGRADES_CATALOG.map((u) => {
         const owned = ausbildungSystem.hasUpgrade(u.id);
         const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
         const canAfford = money >= u.price;
@@ -1093,6 +1129,18 @@ class AudioAndPhoneSystem {
       this.playTone(res.ok ? 'cash' : 'click');
       eventBus.emit('ui:toast', res.msg);
       this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="buyScooter"]')?.addEventListener('click', () => {
+      const res = buyPersonalScooter();
+      this.playTone(res.ok ? 'cash' : 'click');
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="toggleDelivery"]')?.addEventListener('click', () => {
+      eventBus.emit('delivery:toggleShift');
+      this.playTone('click');
+      this.closePhone?.();
     });
 
     this._phoneShell.querySelector('[data-act="lieferando"]')?.addEventListener('click', () => {

@@ -1590,19 +1590,8 @@ export function launchDirectVehicleDrive(vehicle = 'car') {
   const meta = ensureVehicleMeta();
 
   if (vehicle === 'scooter') {
-    if (!meta.ownsScooter) {
-      const p = gameState.state.player;
-      if ((p.money || 0) < 2) {
-        eventBus.emit('ui:toast', '💸 تحتاج 2 € لاستئجار الـ E-Scooter');
-        return false;
-      }
-      p.money = Math.round(((p.money || 0) - 2) * 100) / 100;
-      ausbildungSystem.addTransaction('🛴 إيجار E-Scooter', -2);
-      eventBus.emit('hud:refresh');
-    }
-    if (activeDriveOverlay) activeDriveOverlay.destroy();
-    activeDriveOverlay = new GermanDriveSession({ vehicle: 'scooter', isTestDrive: false });
-    return true;
+    eventBus.emit('ui:toast', '🛴 اركب الـ E-Scooter مباشرةً داخل الشارع الألماني (أمام بناية Nr. 14 أو عند EDEKA)');
+    return false;
   }
 
   const ownsCar = ausbildungSystem.hasUpgrade('first_car');
