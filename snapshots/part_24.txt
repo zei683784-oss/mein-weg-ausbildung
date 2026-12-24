@@ -1228,6 +1228,10 @@ class MailboxSystem {
     return eco.mailbox;
   }
 
+  ensure() {
+    return this._ensureState();
+  }
+
   getAllLetters() {
     const curDay = Number(gameState.state.time?.day) || 1;
     const playerName = gameState.state.player?.name || 'Azubi';
