@@ -936,29 +936,40 @@ export class GermanStreetScene {
     g.position.set(-15.5, 0.14, 6.35);
 
     const doorFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.5, 2.55, 0.22),
-      new THREE.MeshStandardMaterial({ color: '#5c402c', roughness: 0.68, metalness: 0.04 })
+      new THREE.BoxGeometry(1.52, 2.58, 0.22),
+      new THREE.MeshStandardMaterial({ color: '#4a3425', roughness: 0.68, metalness: 0.04 })
     );
-    doorFrame.position.set(0, 1.275, 0);
+    doorFrame.position.set(0, 1.29, 0);
 
     this._homeDoorPivot = new THREE.Group();
     this._homeDoorPivot.position.set(-0.575, 1.25, 0);
+    const homeWoodMat = new THREE.MeshStandardMaterial({ color: '#6f4b32', roughness: 0.56, metalness: 0.04 });
     const homeGlass = new THREE.Mesh(
       new THREE.BoxGeometry(1.15, 2.25, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#8a5d3b', roughness: 0.58, metalness: 0.05 })
+      homeWoodMat
     );
     homeGlass.position.set(0.575, 0, 0);
+    const panelInset = new THREE.Mesh(
+      new THREE.BoxGeometry(0.76, 0.86, 0.04),
+      new THREE.MeshStandardMaterial({ color: '#583b26', roughness: 0.62, metalness: 0.04 })
+    );
+    panelInset.position.set(0.575, -0.45, -0.055);
+    const doorLite = new THREE.Mesh(
+      new THREE.BoxGeometry(0.68, 0.72, 0.035),
+      new THREE.MeshStandardMaterial({ color: '#dce8f0', roughness: 0.22, metalness: 0.15, transparent: true, opacity: 0.72 })
+    );
+    doorLite.position.set(0.575, 0.56, -0.058);
     const homeHandle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.42, 0.06),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.4, roughness: 0.25 })
+      new THREE.BoxGeometry(0.05, 0.44, 0.06),
+      new THREE.MeshStandardMaterial({ color: '#d4b464', metalness: 0.62, roughness: 0.26 })
     );
     homeHandle.position.set(1.02, -0.05, -0.09);
     const homeBar = new THREE.Mesh(
-      new THREE.BoxGeometry(1.0, 0.06, 0.08),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.35, roughness: 0.3 })
+      new THREE.BoxGeometry(1.02, 0.07, 0.08),
+      new THREE.MeshStandardMaterial({ color: '#c4a456', metalness: 0.52, roughness: 0.30 })
     );
-    homeBar.position.set(0.575, -0.88, -0.06);
-    this._homeDoorPivot.add(homeGlass, homeHandle, homeBar);
+    homeBar.position.set(0.575, -0.92, -0.06);
+    this._homeDoorPivot.add(homeGlass, panelInset, doorLite, homeHandle, homeBar);
 
     const nrTex = this._canvasTex(128, 128, (ctx, w, h) => {
       ctx.fillStyle = '#1d4ed8';

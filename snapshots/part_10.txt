@@ -671,7 +671,7 @@ function getBaseUrl() {
   return base.endsWith('/') ? base : `${base}/`;
 }
 
-function loadCachedTexture(file, { srgb = false, repeatX = 1, repeatY = 1, anisotropy = 4 } = {}) {
+export function loadCachedTexture(file, { srgb = false, repeatX = 1, repeatY = 1, anisotropy = 4 } = {}) {
   const key = `${file}|${srgb ? 'srgb' : 'lin'}|${repeatX}x${repeatY}`;
   if (_cache.has(key)) return _cache.get(key);
 

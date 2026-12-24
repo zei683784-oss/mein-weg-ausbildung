@@ -113,7 +113,7 @@ src/world/WeatherModule.js
 [part_4.txt] (65.1 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (98.8 KB):
+[part_5.txt] (99.4 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (54.8 KB):
@@ -237,24 +237,26 @@ src/world/WeatherModule.js
   - src/ui/SettingsScreen.js
   - src/ui/styles.css
 
-[part_30.txt] (57.8 KB):
+[part_30.txt] (42.3 KB):
   - src/world/AtmosphereModule.js
   - src/world/AudioModule.js
   - src/world/GermanArchitecture.js
+
+[part_31.txt] (33.8 KB):
   - src/world/GermanBuildingsV2.js
 
-[part_31.txt] (63.2 KB):
+[part_32.txt] (63.2 KB):
   - src/world/GermanStreetModule.js
 
-[part_32.txt] (53.7 KB):
+[part_33.txt] (53.7 KB):
   - src/world/GermanWorldTextures.js
   - src/world/StairwellModule.js
   - src/world/StreetClutterModule.js
 
-[part_33.txt] (47.9 KB):
+[part_34.txt] (47.9 KB):
   - src/world/StreetLivingTraffic.js
 
-[part_34.txt] (55.5 KB):
+[part_35.txt] (55.5 KB):
   - src/world/StreetPedestrians.js
   - src/world/StreetProps.js
   - src/world/StylizedNPCBuilder.js
