@@ -1,201 +1,1503 @@
 ==========================================
-=== FILE: src/src/core/SceneRegistry.js ===
+=== FILE: src/systems/AudioAndPhone.js ===
 ==========================================
-import { eventBus } from './EventBus.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { settingsSystem } from './SettingsSystem.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
+import { getFridgeMeals, getPfandCount, addPfandBottles } from './LifeEconomyModule.js';
+import {
+  IHK_REQ_MONTH,
+  IHK_REQ_XP,
+  isOfficialIHKUnlocked,
+  openIHKExamModal,
+  openCrisisRescueModal,
+  openIHKCertificateModal,
+  closeIHKModals
+} from './IHKExamModule.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
+import { mailboxSystem } from './MailboxSystem.js';
+import { ownsPersonalScooter, buyPersonalScooter, SCOOTER_BUY_PRICE } from './ScooterRideSystem.js';
+import { getDeliveryStats } from './DeliveryGigSystem.js';
+import { worldMemorySystem, CIRCLE_IDS } from './WorldMemorySystem.js';
+import { socialGraphSystem } from './SocialGraphSystem.js';
+import { lifeCompassSystem, MAX_ACTIVE_ASPIRATIONS } from './LifeCompassSystem.js';
+import { npcLifeLoopSystem } from './NPCLifeLoopSystem.js';
+import { innerLifeSystem } from './InnerLifeSystem.js';
+import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
+import { opportunityWindowSystem } from './OpportunityWindowSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+import { careerPathSystem } from './CareerPathSystem.js';
 
-/* ============================================================================
- * SceneRegistry.js
- * Single Source of Truth for verified 3D coordinates & global UI blocking.
- * Every add-on system reads anchors and modal/menu state from here so nothing
- * drifts, overlaps, or floats over the Main Menu.
- * ============================================================================ */
-
-export const SCENE_ANCHORS = {
-  interior: {
-    // Verified from ApartmentModule.js:
-    // Floor x[-3.45..3.45], z[-3.45..3.65] | Door at (-0.15, 3.55)
-    // Kitchen worktop x[1.74..3.31], z[2.88..3.52], top y=0.90
-    // Desk x[2.37..3.13], z[-1.98..-0.32], top y=0.76
-    mailbox:      { x: -0.97, y: 1.34, z: 2.75, ry: Math.PI / 2 },
-    stovePan:     { x: 3.12,  y: 0.915, z: 3.31, ry: 0 },
-    meinWegBoard: { x: 3.36,  y: 1.54, z: 0.35, ry: -Math.PI / 2 },
-    studioTablet: { x: 2.94,  y: 0.762, z: -0.52, ry: -Math.PI / 2 },
-
-    dhlStart:     { x: 0.22,  y: 0.01, z: 2.86, ry: -0.25 },
-    dhlTarget:    { x: 2.56,  y: 0.762, z: -1.55, ry: -Math.PI / 2 },
-    mugStart:     { x: 2.48,  y: 0.902, z: 3.04, ry: 0 },
-    mugTarget:    { x: 2.52,  y: 0.762, z: -1.05, ry: -0.4 },
-
-    // Tile floor zones for footsteps (Kitchen + Bathroom)
-    isTileFloor: (x, z) => (x >= 0.85 && z >= 0.2) || (x <= -1.05 && z >= 0.7)
-  },
-
-  street: {
-    // Verified from GermanStreetScene.js:
-    // South sidewalk z[2.02..6.40], y=0.14 | Red Radweg z=2.58
-    // Bus 42 lane z=0.62 | North curb parking z=-5.25, y=0.0
-    // Streetlamps at x=[-32,-20,-9,1,17,27,38], head at y=4.56, z=1.33
-    scooter:      { x: -11.2, y: 0.14, z: 4.95, ry: -Math.PI / 2 },
-    car:          { x: -5.5,  y: 0.0,  z: -5.25, ry: Math.PI / 2 },
-    lampXs:       [-32, -20, -9, 1, 17, 27, 38],
-    lampHeadZ:    1.33,
-    lampHeadY:    4.56
-  },
-
-  office: {
-    // Verified from WorkdayInteriorScene.js (TechNova IT):
-    // Room x[-6.5..6.5], z[-7.5..6.0] | Exit door x[-1.6..1.6], z=5.95
-    // Reception (Sabine) x[-4.08..-1.62], z[2.88..3.82]
-    // AZUBI PC x[-5.14..-2.96], z[-1.1..-0.1] | Server room x[-6.5..-1.25], z[-7.5..-3.4]
-    pcBench:      { x: 3.25,  y: 0.0,  z: 4.65, ry: Math.PI },
-    serverRack:   { x: -1.96, y: 0.0,  z: -6.70, ry: 0 },
-    crateStart:   { x: -2.85, y: 0.01, z: 4.45, ry: 0 },
-    crateTarget:  { x: 2.18,  y: 0.01, z: 4.65, ry: Math.PI }
-  },
-
-  shop: {
-    crateStart:   { x: -0.15, y: 0.01, z: -4.6, ry: 0 },
-    crateTarget:  { x: 2.95,  y: 0.01, z: -1.1, ry: 0 }
-  }
-};
-
-const BLOCKING_SELECTORS = [
-  '.pc3d-root',
-  '.sp3d-root',
-  '.kc3d-root',
-  '.mb3d-root',
-  '.vd-drive-root',
-  '.lh-backdrop',
-  '.le-backdrop',
-  '.ihk-backdrop',
-  '.wd-backdrop',
-  '.sfx-sum-bg',
-  '.spb-backdrop',
-  '.pcb-backdrop',
-  '.mw-backdrop',
-  '.mb-backdrop',
-  '.kc-backdrop',
-  '.rd-backdrop',
-  '#azubi-os-overlay',
-  '#cc-studio-root',
-  '.gs-modal.open',
-  '.wi-modal.open'
-].join(', ');
-
-export function ensureGlobalUILayers() {
-  if (document.getElementById('azubi-core-layers')) return;
+function injectGtaPhoneStyles() {
+  document.getElementById('azubi-gtaphone-styles')?.remove();
   const s = document.createElement('style');
-  s.id = 'azubi-core-layers';
+  s.id = 'azubi-gtaphone-styles';
   s.textContent = `
-    /* Keep global toasts above Street (9500), Workday (9550), and EDEKA (9580) */
-    .toast {
-      z-index: 9920 !important;
-      pointer-events: none !important;
+    .gtap-shell {
+      position: fixed;
+      left: 12px;
+      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+      z-index: 82;
+      width: min(312px, 42vw);
+      height: min(510px, calc(100dvh - 112px));
+      display: flex;
+      flex-direction: column;
+      background: linear-gradient(175deg, rgba(11, 18, 32, 0.96) 0%, rgba(17, 28, 51, 0.96) 100%);
+      border: 2.5px solid #334155;
+      border-radius: 26px;
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(56, 189, 248, 0.35);
+      overflow: hidden;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      pointer-events: auto !important;
+      transform: translateY(20px) scale(0.96);
+      opacity: 0;
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
     }
-    /* Never show floating backpack button over Main Menu / Settings / Creation */
-    body.azubi-menu-open #fps-inv-btn,
-    body.azubi-menu-open #fps-inv-panel,
-    body.azubi-menu-open .sch-dock,
-    body.azubi-menu-open .gp-prompt-bar,
-    body.azubi-menu-open .gp-carry-chip,
-    body.azubi-menu-open .ws-prompt-wrap {
-      display: none !important;
-      opacity: 0 !important;
-      visibility: hidden !important;
-      pointer-events: none !important;
+    .gtap-shell.open {
+      transform: translateY(0) scale(1);
+      opacity: 1;
+    }
+    .gtap-shell * { box-sizing: border-box; }
+    .gtap-status {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 12px 4px;
+      background: #060b16;
+      font-size: 0.66rem;
+      font-weight: 800;
+      color: #cbd5e1;
+      direction: ltr;
+    }
+    .gtap-notch {
+      width: 48px;
+      height: 9px;
+      border-radius: 999px;
+      background: #020617;
+      border: 1px solid #1e293b;
+    }
+    .gtap-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      background: rgba(15, 23, 42, 0.92);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .gtap-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 8px 9px 5px;
+    }
+    .gtap-dock {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
+      padding: 5px 5px 6px;
+      background: #060b16;
+      border-top: 1px solid rgba(148, 163, 184, 0.18);
+    }
+    .gtap-tab {
+      position: relative;
+      border: none;
+      border-radius: 9px;
+      padding: 5px 1px;
+      font-size: 0.58rem;
+      font-weight: 800;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 1px;
+      background: transparent;
+      color: #94a3b8;
+      touch-action: manipulation;
+      white-space: nowrap;
+    }
+    .gtap-tab.active {
+      background: rgba(2, 132, 199, 0.28);
+      color: #38bdf8;
+    }
+    .gtap-homebar {
+      width: 82px;
+      height: 3px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.42);
+      margin: 0 auto 5px;
+    }
+
+    /* Compact mobile landscape mode: sits cleanly on far-left without colliding with center alerts */
+    @media (max-height: 520px) {
+      .gtap-shell {
+        left: 8px;
+        bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+        width: min(266px, 34vw);
+        height: calc(100dvh - 118px);
+        border-radius: 20px;
+      }
+      .gtap-status { padding: 4px 10px 3px; font-size: 0.62rem; }
+      .gtap-head { padding: 5px 9px; }
+      .gtap-body { padding: 7px 8px 4px; }
+      .gtap-dock { padding: 4px 5px; }
+      .gtap-tab { padding: 3px 1px; font-size: 0.6rem; }
+      .gtap-homebar { margin: 0 auto 3px; }
     }
   `;
   document.head.appendChild(s);
 }
 
-function isOwnEl(el, ownEls) {
-  if (!el || !ownEls) return false;
-  if (ownEls instanceof Set) return ownEls.has(el);
-  if (Array.isArray(ownEls)) return ownEls.includes(el);
-  return el === ownEls;
-}
-
-/**
- * Reliable unified check: returns true whenever Main Menu, Settings,
- * Character Creation, another 3D scene overlay, or any modal is covering the view.
- */
-export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = null) {
-  ensureGlobalUILayers();
-
-  const hasMenuScreen = Boolean(document.querySelector('#ui-root .screen'));
-  document.body.classList.toggle('azubi-menu-open', hasMenuScreen);
-
-  if (hasMenuScreen) return true;
-
-  if (preset === 'interior') {
-    if (!document.getElementById('hud-interact-btn')) return true;
-    if (document.querySelector('.gs-root, .st-root, .wi-root, .ed-root')) return true;
+class AudioAndPhoneSystem {
+  constructor() {
+    this._ctx = null;
+    this._sfxBus = null;
+    this._ambientGain = null;
+    this._noiseBuffer = null;
+    this._initialized = false;
+    this._unsubs = [];
+    this._unlockHandler = null;
+    this._phoneBtn = null;
+    this._badgeEl = null;
+    this._phoneShell = null;
+    this._activeTab = 'career';
   }
 
-  if (document.querySelector(BLOCKING_SELECTORS)) return true;
+  /* ---------------- volumes ---------------- */
 
-  const vw = window.innerWidth || 360;
-  const vh = window.innerHeight || 640;
-  const roots = [document.body];
-  if (hostParent && hostParent !== document.body) roots.push(hostParent);
+  _norm(v) {
+    if (typeof v !== 'number' || Number.isNaN(v)) return undefined;
+    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
+  }
 
-  for (const r of roots) {
-    if (!r || !r.children) continue;
-    for (const child of r.children) {
-      if (!child || child.nodeType !== 1 || isOwnEl(child, ownEls)) continue;
-      if (child.dataset?.gpOwn === '1' || child.dataset?.schOwn === '1' || child.dataset?.wsOwn === '1') continue;
-      if (child.id === 'ui-root' || child.id === 'fps-inv-btn' || child.id === 'fps-inv-panel') continue;
+  _getVolumes() {
+    const a = gameState.state?.settings || {};
+    const b = settingsSystem?.settings || {};
+    const s = { ...a, ...b };
 
-      const tag = child.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
-      if (
-        child.classList?.contains('sim-compass') ||
-        child.classList?.contains('sfx-layer') ||
-        child.classList?.contains('cf-zoom-veil') ||
-        child.classList?.contains('toast') ||
-        (child.id && child.id.startsWith('azubi-cinematic-vig-'))
-      ) {
-        continue;
-      }
-      if (child.querySelector?.('canvas')) continue;
+    const master = this._norm(s.masterVolume ?? s.master ?? s.volumeMaster ?? s.volume) ?? 0.8;
+    const sfx = this._norm(s.sfxVolume ?? s.sfx ?? s.volumeSfx) ?? 0.8;
+    const music = this._norm(s.musicVolume ?? s.music ?? s.volumeMusic) ?? 0.5;
+    const muted = Boolean(s.muted);
 
-      const cs = window.getComputedStyle(child);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.08) continue;
-      if (cs.pointerEvents === 'none') continue;
+    return {
+      sfx: muted ? 0 : master * sfx,
+      music: muted ? 0 : master * music
+    };
+  }
 
-      const rect = child.getBoundingClientRect();
-      if (rect.width >= vw * 0.42 && rect.height >= vh * 0.42 && (child.textContent || '').trim().length >= 4) {
-        return true;
-      }
+  /* ---------------- audio context ---------------- */
+
+  _ensureContext() {
+    if (this._initialized) return this._ctx;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    try {
+      this._ctx = new AudioCtx();
+    } catch {
+      return null;
+    }
+    const ctx = this._ctx;
+
+    this._sfxBus = ctx.createGain();
+    this._sfxBus.gain.value = 1;
+    this._sfxBus.connect(ctx.destination);
+
+    this._ambientGain = ctx.createGain();
+    this._ambientGain.gain.value = 0;
+    this._ambientGain.connect(ctx.destination);
+
+    const len = Math.floor(ctx.sampleRate * 2);
+    this._noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = this._noiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+
+    this._initialized = true;
+    this._startAmbient();
+    return ctx;
+  }
+
+  _resume() {
+    const ctx = this._ensureContext();
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx;
+  }
+
+  _startAmbient() {
+    const ctx = this._ctx;
+    if (!ctx) return;
+
+    const street = ctx.createBufferSource();
+    street.buffer = this._noiseBuffer;
+    street.loop = true;
+    const streetFilter = ctx.createBiquadFilter();
+    streetFilter.type = 'lowpass';
+    streetFilter.frequency.value = 520;
+    const streetGain = ctx.createGain();
+    streetGain.gain.value = 0.5;
+    street.connect(streetFilter);
+    streetFilter.connect(streetGain);
+    streetGain.connect(this._ambientGain);
+    street.start();
+
+    const hum = ctx.createOscillator();
+    hum.type = 'sawtooth';
+    hum.frequency.value = 120;
+    const humFilter = ctx.createBiquadFilter();
+    humFilter.type = 'lowpass';
+    humFilter.frequency.value = 260;
+    const humGain = ctx.createGain();
+    humGain.gain.value = 0.12;
+    hum.connect(humFilter);
+    humFilter.connect(humGain);
+    humGain.connect(this._ambientGain);
+    hum.start();
+
+    this.syncVolumes();
+  }
+
+  syncVolumes() {
+    if (!this._ctx || !this._ambientGain) return;
+    const { music } = this._getVolumes();
+    this._ambientGain.gain.setTargetAtTime(music * 0.16, this._ctx.currentTime, 0.15);
+  }
+
+  /* ---------------- sound helpers ---------------- */
+
+  _noise(ctx, { when = 0, dur = 0.1, type = 'bandpass', freq = 800, q = 1, gain = 0.3, attack = 0.005, freqEnd = null }) {
+    const t0 = ctx.currentTime + when;
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.setValueAtTime(freq, t0);
+    if (freqEnd) filter.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
+    filter.Q.value = q;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this._sfxBus);
+    src.start(t0, Math.random() * 1.5);
+    src.stop(t0 + dur + 0.05);
+  }
+
+  _tone(ctx, { when = 0, dur = 0.1, freq = 880, freqEnd = null, type = 'sine', gain = 0.2 }) {
+    const t0 = ctx.currentTime + when;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(Math.max(0.0002, gain), t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(g);
+    g.connect(this._sfxBus);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  playTone(type = 'click') {
+    const { sfx } = this._getVolumes();
+    if (sfx <= 0) return;
+    const ctx = this._resume();
+    if (!ctx || !this._noiseBuffer) return;
+
+    const v = Math.min(1, sfx);
+
+    switch (type) {
+      case 'step':
+        this._noise(ctx, { dur: 0.09, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.55 * v, attack: 0.004 });
+        this._noise(ctx, { dur: 0.05, freq: 1400, q: 1.2, gain: 0.12 * v, attack: 0.002 });
+        break;
+      case 'typing':
+        for (let i = 0; i < 14; i++) {
+          this._noise(ctx, {
+            when: i * 0.07 + Math.random() * 0.04,
+            dur: 0.03,
+            freq: 2200 + Math.random() * 900,
+            q: 2,
+            gain: 0.22 * v,
+            attack: 0.002
+          });
+        }
+        break;
+      case 'shower':
+        this._noise(ctx, { dur: 1.4, type: 'bandpass', freq: 2200, q: 0.5, gain: 0.35 * v, attack: 0.15 });
+        break;
+      case 'flush':
+        this._noise(ctx, { dur: 1.8, type: 'lowpass', freq: 1800, freqEnd: 300, q: 0.7, gain: 0.5 * v, attack: 0.2 });
+        break;
+      case 'fridge':
+        this._noise(ctx, { dur: 0.12, type: 'lowpass', freq: 500, q: 0.8, gain: 0.6 * v, attack: 0.003 });
+        this._noise(ctx, { when: 0.1, dur: 0.05, type: 'highpass', freq: 3000, q: 1, gain: 0.15 * v, attack: 0.002 });
+        break;
+      case 'fridgeOpen':
+        // Soft rubber gasket suction release + gentle air sigh
+        this._noise(ctx, { dur: 0.11, type: 'bandpass', freq: 620, freqEnd: 1180, q: 1.4, gain: 0.34 * v, attack: 0.008 });
+        this._tone(ctx, { when: 0.015, dur: 0.09, freq: 165, freqEnd: 240, type: 'sine', gain: 0.09 * v });
+        break;
+      case 'fridgeClose':
+        // Soft muffled pneumatic thud as the rubber seal compresses
+        this._tone(ctx, { when: 0, dur: 0.14, freq: 135, freqEnd: 52, type: 'sine', gain: 0.24 * v });
+        this._noise(ctx, { dur: 0.09, type: 'lowpass', freq: 420, q: 0.9, gain: 0.42 * v, attack: 0.004 });
+        break;
+      case 'door':
+        this._noise(ctx, { dur: 0.18, type: 'lowpass', freq: 700, q: 0.8, gain: 0.7 * v, attack: 0.004 });
+        this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
+        break;
+      case 'cash':
+        this._tone(ctx, { when: 0, dur: 0.09, freq: 784, type: 'triangle', gain: 0.22 * v });
+        this._tone(ctx, { when: 0.08, dur: 0.14, freq: 1046, type: 'triangle', gain: 0.22 * v });
+        break;
+      default:
+        this._tone(ctx, { dur: 0.09, freq: 880, freqEnd: 760, type: 'sine', gain: 0.22 * v });
+        break;
     }
   }
 
-  return false;
-}
+  /* ---------------- mount / unmount ---------------- */
 
-/**
- * Displays a toast guaranteed to be visible on whichever 3D scene is active.
- */
-let _sceneToastTimer = null;
-export function showSceneToast(msg, durationMs = 2900) {
-  ensureGlobalUILayers();
-  const text = String(msg || '');
-  if (!text) return;
+  mount() {
+    this.unmount();
+    ausbildungSystem.ensure();
+    this._mountButton();
 
-  const activeLocal =
-    document.querySelector('.ed-root #ed-toast') ||
-    document.querySelector('.wi-root #wi-toast') ||
-    document.querySelector('.gs-root #gs-toast') ||
-    document.querySelector('.st-root #st-toast');
+    this._unlockHandler = () => this._resume();
+    ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
+      window.addEventListener(ev, this._unlockHandler, { passive: true })
+    );
 
-  if (activeLocal) {
-    activeLocal.textContent = text;
-    activeLocal.classList.add('show');
-    clearTimeout(_sceneToastTimer);
-    _sceneToastTimer = setTimeout(() => activeLocal.classList.remove('show'), durationMs);
-    return;
+    let lastStepAt = 0;
+    this._unsubs.push(
+      eventBus.on('input:move', ({ x, y }) => {
+        if (Math.hypot(x || 0, y || 0) > 0.25) {
+          const now = performance.now();
+          if (now - lastStepAt > 420) {
+            lastStepAt = now;
+            this.playTone('step');
+          }
+        }
+      }),
+      eventBus.on('laptop:open', () => this.playTone('typing')),
+      eventBus.on('interaction:trigger', (t) => {
+        if (!t) return;
+        if (t.id === 'laptop' || t.id === 'fridge') return;
+        const map = { shower: 'shower', sink: 'shower', toilet: 'flush', door: 'door' };
+        this.playTone(map[t.id] || 'click');
+      }),
+      eventBus.on('settings:changed', () => this.syncVolumes()),
+      eventBus.on('phone:badge', () => this._updateBadge()),
+      eventBus.on('hud:refresh', () => {
+        this._updateBadge();
+        if (this._phoneShell) this._renderPhone();
+      })
+    );
+
+    this._updateBadge();
+    this._resume();
   }
 
-  eventBus.emit('ui:toast', text);
+  _mountButton() {
+    const btn = document.createElement('button');
+    btn.id = 'azubi-phone-btn';
+    btn.style.cssText = `
+      position: fixed;
+      top: 72px;
+      left: 14px;
+      z-index: 42;
+      padding: 8px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.55);
+      background: rgba(15, 23, 42, 0.88);
+      color: #f8fafc;
+      font-weight: 700;
+      font-size: 0.78rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      backdrop-filter: blur(8px);
+    `;
+    btn.innerHTML = `
+      <span>📱 الهاتف</span>
+      <span id="azubi-phone-badge" style="
+        display: none; min-width: 18px; height: 18px; padding: 0 5px;
+        border-radius: 999px; background: #ef4444; color: #fff;
+        font-size: 0.68rem; font-weight: 800; align-items: center; justify-content: center;
+      ">0</span>
+    `;
+    btn.addEventListener('click', () => {
+      this.playTone('click');
+      if (this._phoneShell) this.closeModal();
+      else this.openModal();
+    });
+    document.body.appendChild(btn);
+    this._phoneBtn = btn;
+    this._badgeEl = btn.querySelector('#azubi-phone-badge');
+  }
+
+  _updateBadge() {
+    if (!this._badgeEl) return;
+    const career = ausbildungSystem.ensure();
+    const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
+    const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
+    const socialUnread = socialGraphSystem.getUnreadCount();
+    const count = ausbildungSystem.getUnreadCount() + socialUnread + crisisUrgent + ihkReady;
+    if (count > 0) {
+      this._badgeEl.textContent = crisisUrgent ? '!' : String(count);
+      this._badgeEl.style.display = 'inline-flex';
+    } else {
+      this._badgeEl.style.display = 'none';
+    }
+  }
+
+  /* ---------------- GTA V Corner Floating Smartphone ---------------- */
+
+  openModal(tab = null) {
+    if (tab) this._activeTab = tab;
+    if (this._phoneShell) {
+      this._renderPhone();
+      return;
+    }
+
+    injectGtaPhoneStyles();
+    const shell = document.createElement('div');
+    shell.className = 'gtap-shell';
+    shell.id = 'azubi-gta-phone';
+    shell.dir = 'rtl';
+    shell.addEventListener('pointerdown', (e) => e.stopPropagation());
+    shell.addEventListener('pointermove', (e) => e.stopPropagation());
+
+    document.body.appendChild(shell);
+    this._phoneShell = shell;
+    this._renderPhone();
+    requestAnimationFrame(() => shell.classList.add('open'));
+  }
+
+  _renderPhone() {
+    if (!this._phoneShell) return;
+
+    const career = ausbildungSystem.ensure();
+    const sched = ausbildungSystem.getTodaySchedule();
+    const rank = ausbildungSystem.getRankInfo();
+    const bills = ausbildungSystem.getMonthlyBillSummary();
+    const money = Number(gameState.state.player?.money ?? 850);
+    const moneyStr = money.toFixed(2).replace('.00', '');
+    const unreadMsgs = career.messages.filter((m) => !m.answered).length;
+    const reportDone = ausbildungSystem.isBerichtsheftDoneThisWeek();
+    const inCrisis = (career.warnings || 0) >= 3;
+    const ihkUnlocked = isOfficialIHKUnlocked();
+
+    const overdueBillsList = germanEconomySystem.getOverdueBills();
+    const activeBillsList = germanEconomySystem.getActiveBills();
+    const curSchufa = germanEconomySystem.getSchufa();
+    const schufaInfo = germanEconomySystem.getSchufaRating(curSchufa);
+    const neighborRep = germanEconomySystem.getNeighborReputation();
+    const neighborInfo = germanEconomySystem.getNeighborRating(neighborRep);
+
+    const socialUnread = socialGraphSystem.getUnreadCount();
+    const totalUnreadMsgs = unreadMsgs + socialUnread;
+
+    const tabs = [
+      { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
+      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
+      { id: 'shop', icon: '🛒', label: 'المتجر', dot: false },
+      { id: 'compass', icon: '🧭', label: 'بوصلة', dot: false },
+      { id: 'messages', icon: '💬', label: totalUnreadMsgs ? `رسائل ${totalUnreadMsgs}` : 'الرسائل', dot: totalUnreadMsgs > 0 }
+    ];
+
+    let bodyHtml = '';
+
+    if (this._activeTab === 'career') {
+      const trustColor = rank.trust >= 65 ? '#4ade80' : rank.trust >= 40 ? '#fbbf24' : '#f87171';
+      const weekNum = ausbildungSystem.getCurrentWeek();
+      const canFreelanceNow = ausbildungSystem.hasUpgrade('thinkpad') || sched.isWeekend;
+      const doneFreelanceToday = career.lastFreelanceDay === sched.day;
+
+      const crisisHtml = inCrisis
+        ? `
+          <div style="background:rgba(127,29,29,0.5); border:1.5px solid #ef4444; border-radius:10px; padding:8px; margin-bottom:7px;">
+            <div style="font-weight:900; color:#fecaca; font-size:0.76rem; margin-bottom:4px;">🚨 Abmahnung 3/3 — عقدك بخطر!</div>
+            <button data-act="crisisRescue" style="width:100%; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.74rem;">
+              ⚡ دخول جلسة الإنقاذ الآن
+            </button>
+          </div>
+        `
+        : '';
+
+      let ihkHtml = '';
+      if (career.ihkPassed) {
+        ihkHtml = `
+          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.71rem;">
+              <strong style="color:#fde68a;">🏆 خريج IHK (${career.ihkGrade || '1,7'})</strong><br>
+              <span style="color:#bbf7d0;">راتب: ${rank.monthlySalary} €/شهر</span>
+            </div>
+            <button data-act="viewCert" style="padding:5px 8px; border-radius:7px; border:none; cursor:pointer; background:#eab308; color:#1e293b; font-weight:800; font-size:0.7rem;">📜 الشهادة</button>
+          </div>
+        `;
+      } else if (ihkUnlocked) {
+        ihkHtml = `
+          <button data-act="ihkOfficial" style="width:100%; margin-bottom:7px; padding:8px; border-radius:9px; border:none; cursor:pointer; background:linear-gradient(135deg,#facc15,#eab308); color:#1e293b; font-weight:900; font-size:0.75rem;">
+            🏆 بدء امتحان IHK الرسمي (2400 €/شهر)
+          </button>
+        `;
+      } else {
+        const mPct = Math.min(100, Math.round((rank.monthCount / IHK_REQ_MONTH) * 100));
+        const xPct = Math.min(100, Math.round((rank.xp / IHK_REQ_XP) * 100));
+        ihkHtml = `
+          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; margin-bottom:7px;">
+            <div style="display:flex; justify-content:space-between; font-size:0.69rem; margin-bottom:4px;">
+              <strong style="color:#fde68a;">🎓 هدف IHK</strong>
+              <span style="color:#94a3b8;">شهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:6px;">
+              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${mPct}%; height:100%; background:#38bdf8;"></div></div>
+              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${xPct}%; height:100%; background:#4ade80;"></div></div>
+            </div>
+            <button data-act="ihkPractice" style="width:100%; padding:6px; border-radius:7px; border:1px solid rgba(250,204,21,0.4); background:rgba(250,204,21,0.12); color:#fde68a; font-weight:800; font-size:0.7rem; cursor:pointer;">
+              🧪 امتحان IHK التجريبي (+20 XP)
+            </button>
+          </div>
+        `;
+      }
+
+      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
+      const activePathMeta = careerPathSystem.getActivePathMeta();
+      const foundationStage = careerPathSystem.getFoundationStage();
+      const pathActions = careerPathSystem.getAvailableActions();
+      const branchStatuses = careerPathSystem.getBranchStatuses();
+      const isStudio = activePathMeta.id === 'studio';
+      const studioSnap = isStudio ? careerPathSystem.getStudioFinanceSnapshot() : null;
+      const sideFreelancePay = Math.round((ausbildungSystem.hasUpgrade('thinkpad') ? 75 : 48) * ecoHead.freelanceMultiplier);
+
+      const pulsePillHtml = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
+          <div style="font-size:0.65rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
+          <div style="font-size:0.59rem; color:#e2e8f0; white-space:nowrap;">${ecoHead.freelanceDeltaPct > 0 ? `+${ecoHead.freelanceDeltaPct}% عقود` : ecoHead.freelanceDeltaPct < 0 ? `${ecoHead.freelanceDeltaPct}% طلب` : ecoHead.utilitiesDeltaPct > 0 ? `+${ecoHead.utilitiesDeltaPct}% مصاريف` : 'متوازن'}</div>
+        </div>
+      `;
+
+      const studioSnapHtml = studioSnap
+        ? `
+          <div style="background:rgba(192,132,252,0.12); border:1px solid rgba(192,132,252,0.4); border-radius:9px; padding:6px 8px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; font-size:0.66rem;">
+            <span style="color:#e9d5ff; font-weight:800;">🏢 عملاء دائمون: ${studioSnap.retainers}</span>
+            <span style="color:${studioSnap.net >= 0 ? '#4ade80' : '#f87171'}; font-weight:800; direction:ltr;">${studioSnap.net >= 0 ? '+' : ''}${studioSnap.net} €/دورة</span>
+          </div>
+        `
+        : '';
+
+      const actionsHtml = pathActions.map((act) => {
+        const payLabel = act.computedPay > 0
+          ? `+${act.computedPay} €`
+          : act.computedPay < 0
+            ? `${act.computedPay} €`
+            : `+${act.xp} XP`;
+        const canPress = !act.doneToday;
+        return `
+          <button data-path-act="${act.id}" ${canPress ? '' : 'disabled'} style="width:100%; text-align:right; padding:6px 8px; border-radius:8px; border:1px solid ${canPress ? 'rgba(56,189,248,0.3)' : '#334155'}; background:${canPress ? '#0f172a' : '#1e293b'}; color:${canPress ? '#f8fafc' : '#64748b'}; cursor:${canPress ? 'pointer' : 'default'}; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="min-width:0;">
+              <div style="font-size:0.69rem; font-weight:800;">${act.icon} ${act.titleAr}${act.tightNote ? `<span style="color:#fbbf24; font-size:0.57rem;">${act.tightNote}</span>` : ''}</div>
+              <div style="font-size:0.58rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${act.descAr}</div>
+            </div>
+            <span style="font-size:0.64rem; font-weight:900; color:${act.doneToday ? '#64748b' : act.computedPay < 0 ? '#fca5a5' : '#4ade80'}; white-space:nowrap; direction:ltr;">
+              ${act.doneToday ? '✓ تم' : payLabel}
+            </span>
+          </button>
+        `;
+      }).join('');
+
+      const branchesHtml = branchStatuses.map((b) => {
+        const statusBadge = b.active
+          ? `<span style="font-size:0.58rem; background:${b.bg}; color:${b.color}; padding:2px 6px; border-radius:999px; font-weight:800;">✓ نشط</span>`
+          : b.unlocked
+            ? `<button data-select-path="${b.id}" style="padding:3px 8px; border-radius:6px; border:1px solid ${b.border}; background:${b.bg}; color:${b.color}; font-size:0.6rem; font-weight:800; cursor:pointer; white-space:nowrap;">اختيار</button>`
+            : `<span style="font-size:0.58rem; color:#64748b; white-space:nowrap;">🔒 مغلق</span>`;
+
+        return `
+          <div style="background:#0f172a; border:1px solid ${b.active ? b.border : b.unlocked ? 'rgba(148,163,184,0.32)' : '#1e293b'}; border-radius:8px; padding:6px 7px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <div style="font-size:0.68rem; font-weight:800; color:${b.unlocked ? '#f1f5f9' : '#94a3b8'};">${b.icon} ${b.titleAr}</div>
+              ${statusBadge}
+            </div>
+            <div style="font-size:0.58rem; color:${b.unlocked ? '#cbd5e1' : '#64748b'}; margin-top:2px; line-height:1.3;">${b.hintAr}</div>
+          </div>
+        `;
+      }).join('');
+
+      bodyHtml = `
+        ${crisisHtml}
+        ${pulsePillHtml}
+
+        <div style="background:rgba(2,6,23,0.52); border:1px solid ${activePathMeta.border}; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.61rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
+            <span style="font-size:0.57rem; background:${activePathMeta.bg}; color:${activePathMeta.color}; padding:1px 6px; border-radius:999px; font-weight:800;">${activePathMeta.badgeAr}</span>
+          </div>
+          <div style="font-weight:900; font-size:0.78rem; color:${activePathMeta.color}; margin-top:2px;">${activePathMeta.icon} ${activePathMeta.titleAr}</div>
+          <div style="font-size:0.61rem; color:#cbd5e1; margin-top:1px;">${activePathMeta.id === 'ausbildung' ? foundationStage.labelAr : sched.labelAr}</div>
+        </div>
+
+        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.74rem;">
+            <strong>${rank.titleAr}</strong>
+            <span style="color:#4ade80; font-weight:800;">${rank.monthlySalary} €</span>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:0.68rem; color:#cbd5e1; margin-bottom:3px;">
+            <span>ثقة TechNova IT</span><strong style="color:${trustColor};">${rank.trust}%</strong>
+          </div>
+          <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:7px;">
+            <div style="width:${rank.trust}%; height:100%; background:${trustColor};"></div>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px; text-align:center;">
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:#38bdf8; font-weight:800; font-size:0.76rem;">${rank.xp}</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">XP</div>
+            </div>
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.76rem;">${rank.warnings}/3</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">إنذارات</div>
+            </div>
+            <div style="background:#0f172a; border-radius:6px; padding:4px;">
+              <div style="color:#fbbf24; font-weight:800; font-size:0.76rem;">${career.totalShifts}</div>
+              <div style="color:#94a3b8; font-size:0.6rem;">أيام</div>
+            </div>
+          </div>
+        </div>
+
+        ${studioSnapHtml}
+        ${ihkHtml}
+
+        <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:7px;">
+          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.72rem;">
+            ${reportDone ? '✅ تم تسليم Berichtsheft للأسبوع' : '📝 تسليم Berichtsheft (+6 ثقة · +18 XP)'}
+          </button>
+          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.71rem;">
+            ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${sideFreelancePay} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
+          </button>
+        </div>
+
+        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px; margin-bottom:7px;">
+          <div style="font-size:0.68rem; font-weight:900; color:#7dd3fc; margin-bottom:5px;">⚡ مهام وعقود المسار الحالي</div>
+          <div style="display:flex; flex-direction:column; gap:4px;">${actionsHtml}</div>
+        </div>
+
+        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px;">
+          <div style="font-size:0.68rem; font-weight:900; color:#fde68a; margin-bottom:5px;">🧭 مسارات التطور المفتوحة</div>
+          <div style="display:flex; flex-direction:column; gap:5px;">${branchesHtml}</div>
+        </div>
+      `;
+    } else if (this._activeTab === 'budget') {
+      const meals = getFridgeMeals();
+      const pfandCount = getPfandCount();
+      const pfandVal = (pfandCount * 0.25).toFixed(2).replace('.', ',');
+      const activeBills = germanEconomySystem.getActiveBills();
+
+      const billsCardsHtml = activeBills.length > 0
+        ? activeBills
+            .map((b) => {
+              const totalDue = b.amount + (b.lateFee || 0);
+              const isOverdue = b.mahnstufe > 0;
+              const canAfford = money >= totalDue;
+              const statusColor = b.mahnstufe === 3 ? '#ef4444' : b.mahnstufe === 2 ? '#dc2626' : b.mahnstufe === 1 ? '#f59e0b' : '#38bdf8';
+              const statusText = b.mahnstufe === 3
+                ? '⛔ Abmahnung vom Vermieter'
+                : b.mahnstufe === 2
+                  ? `🚨 2. Mahnung (+${b.lateFee.toFixed(2)} €)`
+                  : b.mahnstufe === 1
+                    ? `⚠️ 1. Mahnung (+${b.lateFee.toFixed(2)} €)`
+                    : `استحقاق: يوم ${b.dueDay}`;
+
+              return `
+                <div style="background:#0f172a; border:1px solid ${statusColor}; border-radius:8px; padding:7px 8px; margin-bottom:5px;">
+                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                    <div>
+                      <div style="font-weight:800; font-size:0.73rem; color:#f8fafc;">${b.category === 'rent' ? '🏠' : b.category === 'gez' ? '📺' : '⚡'} ${b.titleAr}</div>
+                      <div style="font-size:0.63rem; color:#94a3b8;" dir="ltr">${b.titleDe}</div>
+                      <div style="font-size:0.64rem; font-weight:800; color:${statusColor}; margin-top:2px;">${statusText}</div>
+                    </div>
+                    <div style="text-align:left; white-space:nowrap;">
+                      <div style="font-weight:900; font-size:0.86rem; color:#f8fafc;">${totalDue.toFixed(2)} €</div>
+                      ${b.lateFee > 0 ? `<div style="font-size:0.59rem; color:#ef4444;">(غرامة +${b.lateFee.toFixed(2)}€)</div>` : ''}
+                    </div>
+                  </div>
+                  <button type="button" data-pay-bill="${b.id}" ${canAfford ? '' : 'disabled'} style="
+                    margin-top:5px; width:100%; border:none; border-radius:6px; padding:6px;
+                    font-size:0.71rem; font-weight:800; cursor:${canAfford ? 'pointer' : 'default'};
+                    background:${canAfford ? 'linear-gradient(135deg, #16a34a, #15803d)' : '#334155'};
+                    color:#ffffff;
+                  ">
+                    ${canAfford ? `💳 SEPA Überweisung (${totalDue.toFixed(2)} € دفع الآن)` : `💸 الرصيد لا يكفي (${totalDue.toFixed(2)} €)`}
+                  </button>
+                </div>
+              `;
+            })
+            .join('')
+        : `<div style="background:rgba(20,83,45,0.2); border:1px solid rgba(74,222,128,0.35); border-radius:8px; padding:8px; text-align:center; font-size:0.72rem; color:#86efac; font-weight:700;">
+            ✅ جميع الفواتير مسددة بالكامل! سجل ائتماني ممتاز لدى SCHUFA.
+          </div>`;
+
+      const txHtml = (career.transactions || [])
+        .map((tx) => {
+          const pos = tx.amount >= 0;
+          return `
+            <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 6px; background:#0f172a; border-radius:6px; font-size:0.69rem; gap:6px;">
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><span style="color:#64748b;">[ي${tx.day}]</span> ${tx.title}</span>
+              <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr; white-space:nowrap;">${pos ? '+' : ''}${tx.amount} €</strong>
+            </div>
+          `;
+        })
+        .join('');
+
+      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
+      const rentSnap = dynamicEconomyPulseSystem.getRentMarketSnapshot();
+      const housingCardHtml = `
+        <div style="background:${rentSnap.alreadyUpgraded ? 'rgba(20,83,45,0.22)' : '#162032'}; border:1px solid ${rentSnap.alreadyUpgraded ? 'rgba(74,222,128,0.45)' : 'rgba(192,132,252,0.4)'}; border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
+            <strong style="font-size:0.71rem; color:${rentSnap.alreadyUpgraded ? '#86efac' : '#e9d5ff'};">${rentSnap.currentIcon} ${rentSnap.alreadyUpgraded ? '2-Zimmer Altbau' : 'ترقية السكن: 2-Zimmer Altbau'}</strong>
+            <span style="font-size:0.61rem; color:#cbd5e1; direction:ltr;">${rentSnap.alreadyUpgraded ? `${rentSnap.currentRent} €/دورة` : `إيجار ${rentSnap.altbauRentIfSignedNow} €`}</span>
+          </div>
+          <div style="font-size:0.6rem; color:#94a3b8; line-height:1.35; margin-bottom:${rentSnap.alreadyUpgraded ? '0' : '5px'};">
+            ${rentSnap.hintAr}${rentSnap.alreadyUpgraded ? '' : ` · تأمين: ${rentSnap.altbauDeposit} € · SCHUFA ≥ ${rentSnap.altbauMinSchufa}`}
+          </div>
+          ${rentSnap.alreadyUpgraded ? '' : `
+            <button type="button" data-act="upgradeHousing" ${rentSnap.canUpgrade ? '' : 'disabled'} style="width:100%; border:none; border-radius:7px; padding:6px; font-size:0.68rem; font-weight:800; cursor:${rentSnap.canUpgrade ? 'pointer' : 'default'}; background:${rentSnap.canUpgrade ? 'linear-gradient(135deg,#9333ea,#6366f1)' : '#334155'}; color:${rentSnap.canUpgrade ? '#ffffff' : '#94a3b8'};">
+              ${rentSnap.canUpgrade ? `🔑 توقيع عقد 2-Zimmer Altbau (-${rentSnap.altbauDeposit} € تأمين)` : '🔒 غير متاح حالياً'}
+            </button>
+          `}
+        </div>
+      `;
+
+      bodyHtml = `
+        <!-- Sparkasse Girokonto Header -->
+        <div style="background:linear-gradient(135deg, rgba(220,38,38,0.18) 0%, rgba(15,23,42,0.95) 100%); border:1px solid rgba(239,68,68,0.45); border-radius:11px; padding:9px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(148,163,184,0.18); padding-bottom:5px; margin-bottom:6px;">
+            <div>
+              <span style="font-size:0.75rem; font-weight:900; color:#f87171;">🏦 Berliner Sparkasse</span>
+              <div style="font-size:0.6rem; color:#cbd5e1;" dir="ltr">IBAN: DE89 1005 0000 1234 5678 00</div>
+            </div>
+            <span style="font-size:0.64rem; background:rgba(2,6,23,0.7); padding:2px 7px; border-radius:6px; color:#94a3b8;">Girokonto</span>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; align-items:flex-end;">
+            <div>
+              <div style="font-size:0.63rem; color:#94a3b8;">الرصيد المتاح</div>
+              <div style="font-size:1.22rem; font-weight:900; color:#4ade80; direction:ltr; text-align:right;">${moneyStr} €</div>
+            </div>
+            <div style="text-align:left;">
+              <div style="font-size:0.61rem; color:#94a3b8;">الراتب القادم</div>
+              <div style="font-size:0.78rem; font-weight:800; color:#fbbf24;">بعد ${bills.daysUntilPayday} يوم (+${bills.salary} €)</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Market Pulse Pill -->
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
+          <div style="font-size:0.64rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
+          <div style="font-size:0.58rem; color:#e2e8f0;">${ecoHead.summaryAr.split('،')[0]}</div>
+        </div>
+
+        ${housingCardHtml}
+
+        <!-- SCHUFA Credit Score Widget -->
+        <div style="background:#162032; border:1px solid rgba(56,189,248,0.3); border-radius:10px; padding:8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <strong style="font-size:0.72rem; color:#e2e8f0;">📊 تقييم SCHUFA الائتماني</strong>
+            <span style="background:${schufaInfo.bg}; color:${schufaInfo.color}; font-weight:900; font-size:0.66rem; padding:2px 7px; border-radius:6px;">
+              ${schufaInfo.badge} (${curSchufa}/100)
+            </span>
+          </div>
+          <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:5px;">
+            <div style="width:${curSchufa}%; height:100%; background:linear-gradient(90deg, #ef4444 0%, #fbbf24 50%, #22c55e 100%);"></div>
+          </div>
+          <div style="display:flex; justify-content:space-between; font-size:0.62rem; color:#94a3b8;">
+            <span>${schufaInfo.descAr}</span>
+          </div>
+          <div style="margin-top:5px; padding-top:4px; border-top:1px solid rgba(148,163,184,0.15); display:flex; justify-content:space-between; font-size:0.63rem;">
+            <span style="color:#cbd5e1;">سمعة الجيران (Ruhezeit):</span>
+            <strong style="color:${neighborInfo.color};">${neighborInfo.badge} (${neighborRep}/100)</strong>
+          </div>
+        </div>
+
+        <!-- Bills & SEPA Überweisung -->
+        <div style="margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <span style="font-size:0.68rem; font-weight:800; color:#cbd5e1;">📋 الفواتير والالتزامات المستحقة (${activeBills.length})</span>
+            ${overdueBillsList.length > 0 ? `<span style="font-size:0.61rem; color:#f87171; font-weight:800;">⚠️ ${overdueBillsList.length} متأخرة</span>` : ''}
+          </div>
+          ${billsCardsHtml}
+        </div>
+
+        <!-- Fridge & Pfand quick stats -->
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
+          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
+            <div style="color:#94a3b8; font-size:0.62rem;">🧊 وجبات الثلاجة</div>
+            <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} وجبات</strong>
+          </div>
+          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
+            <div style="color:#94a3b8; font-size:0.62rem;">♻️ قناني Pfand</div>
+            <strong style="color:#fbbf24;">${pfandCount} 🍾 (${pfandVal}€)</strong>
+          </div>
+        </div>
+
+        <!-- Transaction Ledger -->
+        <div style="font-size:0.68rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 سجل العمليات (Umsätze)</div>
+        <div style="max-height:160px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; border:1px solid #1e293b; border-radius:8px; padding:4px;">
+          ${txHtml || '<div style="color:#64748b; text-align:center; padding:10px; font-size:0.68rem;">لا توجد عمليات بعد</div>'}
+        </div>
+      `;
+    } else if (this._activeTab === 'shop') {
+      const needs = gameState.state.player?.needs || {};
+      const isFull = (needs.hunger ?? 80) > 88;
+      const canOrder = money >= 12 && !isFull;
+      const ownedScooter = ownsPersonalScooter();
+      const canBuyScooter = !ownedScooter && money >= SCOOTER_BUY_PRICE;
+      const dStats = getDeliveryStats();
+      const inStreetScene = Boolean(document.querySelector('.gs-root'));
+      const scooterHtml = `
+        <div style="background:rgba(13,148,136,0.16); border:1px solid ${ownedScooter ? '#22c55e' : 'rgba(45,212,191,0.5)'}; border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div>
+            <div style="font-weight:800; font-size:0.74rem; color:#5eead4;">🛴 سكوتر خاص (E-Scooter)</div>
+            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">${ownedScooter ? 'مملوك — ركوب مجاني بالشارع دائماً!' : 'بدل إيجار €1.00 كل مشوار — امتلكه للأبد!'}</div>
+          </div>
+          <button data-act="buyScooter" ${ownedScooter ? 'disabled' : ''} style="
+            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+            cursor:${ownedScooter ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
+            background:${ownedScooter ? '#14532d' : canBuyScooter ? 'linear-gradient(135deg,#0d9488,#0284c7)' : '#475569'};
+            color:${ownedScooter ? '#86efac' : '#fff'};
+          ">
+            ${ownedScooter ? '✓ مملوك' : `${SCOOTER_BUY_PRICE} €`}
+          </button>
+        </div>
+        <div style="background:rgba(249,115,22,0.14); border:1px solid rgba(251,146,60,0.5); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div>
+            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 عمل توصيل (Liefer-Blitz)</div>
+            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">التوصيلات: ${dStats.completed} · Streak: 🔥×${dStats.streak}</div>
+          </div>
+          <button data-act="toggleDelivery" ${inStreetScene ? '' : 'disabled'} style="
+            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+            cursor:${inStreetScene ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
+            background:${inStreetScene ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
+            color:#fff;
+          ">
+            ${inStreetScene ? 'تشغيل / إيقاف' : 'بالشارع'}
+          </button>
+        </div>
+      `;
+      const lieferandoHtml = `
+        <div style="background:rgba(234,88,12,0.14); border:1px solid rgba(251,146,60,0.48); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <div>
+            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 Lieferando — توصيل طعام</div>
+            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">وجبة ساخنة فورية (+42 شبع · +12 طاقة · +1 Pfand)</div>
+          </div>
+          <button data-act="lieferando" ${canOrder ? '' : 'disabled'} style="
+            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+            cursor:${canOrder ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
+            background:${canOrder ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
+            color:#fff;
+          ">
+            ${isFull ? 'شبعان' : '12 €'}
+          </button>
+        </div>
+        <div style="font-size:0.66rem; font-weight:800; color:#94a3b8; margin:2px 0 5px;">🛒 متجر التطويرات</div>
+      `;
+      bodyHtml = scooterHtml + lieferandoHtml + UPGRADES_CATALOG.map((u) => {
+        const owned = ausbildungSystem.hasUpgrade(u.id);
+        const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
+        const canAfford = money >= u.price;
+        return `
+          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:9px; padding:7px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div>
+              <div style="font-weight:800; font-size:0.74rem;">${u.icon} ${u.nameAr}</div>
+              <div style="font-size:0.65rem; color:#94a3b8; margin-top:2px; line-height:1.3;">${u.descAr}</div>
+            </div>
+            <button data-buy="${u.id}" ${(owned || locked) ? 'disabled' : ''} style="
+              padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
+              cursor:${(owned || locked) ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
+              background:${owned ? '#14532d' : locked ? '#334155' : canAfford ? '#0284c7' : '#475569'};
+              color:${owned ? '#86efac' : '#fff'};
+            ">
+              ${owned ? '✓ مملوك' : locked ? '🔒' : `${u.price}€`}
+            </button>
+          </div>
+        `;
+      }).join('');
+    } else if (this._activeTab === 'compass') {
+      const activeAspIds = new Set(lifeCompassSystem.getActiveIds());
+      const aspirationsHtml = lifeCompassSystem.getCatalog().map((asp) => {
+        const isOn = activeAspIds.has(asp.id);
+        return `
+          <button type="button" data-asp="${asp.id}" style="
+            width:100%; text-align:start; padding:6px 8px; border-radius:8px; cursor:pointer;
+            border:1px solid ${isOn ? '#38bdf8' : '#334155'};
+            background:${isOn ? 'rgba(2,132,199,0.22)' : '#0f172a'};
+            color:#f8fafc; margin-bottom:4px; display:flex; align-items:flex-start; gap:6px;
+          ">
+            <span style="font-size:0.95rem; line-height:1.1;">${asp.icon}</span>
+            <span style="flex:1;">
+              <span style="display:block; font-weight:800; font-size:0.7rem; color:${isOn ? '#7dd3fc' : '#e2e8f0'};">${isOn ? '✓ ' : ''}${asp.titleAr}</span>
+              <span style="display:block; font-size:0.6rem; color:#94a3b8; line-height:1.25;">${asp.hintAr}</span>
+            </span>
+          </button>
+        `;
+      }).join('');
+
+      const circlesHtml = CIRCLE_IDS.map((cid) => {
+        const desc = worldMemorySystem.getCircleDescriptor(cid);
+        return `
+          <div style="background:#0f172a; border:1px solid rgba(148,163,184,0.2); border-radius:8px; padding:6px 7px; display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
+            <div style="min-width:0;">
+              <div style="font-size:0.68rem; font-weight:800; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${desc.icon} ${desc.nameAr}</div>
+              <div style="font-size:0.58rem; color:#64748b;" dir="ltr">${desc.nameDe}</div>
+            </div>
+            <span style="background:${desc.bg}; color:${desc.color}; font-size:0.6rem; font-weight:900; padding:2px 6px; border-radius:999px; white-space:nowrap;">${desc.badge}</span>
+          </div>
+        `;
+      }).join('');
+
+      const doors = lifeCompassSystem.getOpenDoors();
+      const openDoors = doors.filter((d) => d.open);
+      const doorsHtml = openDoors.length > 0
+        ? openDoors.map((d) => `
+            <div style="background:rgba(20,83,45,0.22); border:1px solid rgba(74,222,128,0.38); border-radius:8px; padding:6px 8px; margin-bottom:4px;">
+              <div style="font-weight:800; font-size:0.7rem; color:#86efac;">${d.icon} ${d.titleAr}</div>
+              <div style="font-size:0.6rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">${d.descAr}</div>
+            </div>
+          `).join('')
+        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:8px; font-size:0.64rem; color:#94a3b8; text-align:center;">تابع يومياتك والتزامك في برلين — الأبواب ستُفتح تدريجياً مع أفعالك.</div>`;
+
+      const timeline = lifeCompassSystem.getTimelineHighlights(6);
+      const timelineHtml = timeline.map((mem) => {
+        const dotColor = mem.sentiment === 'positive' ? '#4ade80' : mem.sentiment === 'negative' ? '#f87171' : '#38bdf8';
+        return `
+          <div style="display:flex; gap:6px; align-items:flex-start; padding:4px 5px; border-right:2px solid ${dotColor}; background:rgba(15,23,42,0.75); border-radius:6px 0 0 6px; margin-bottom:4px;">
+            <span style="font-size:0.59rem; font-weight:800; color:#94a3b8; white-space:nowrap;">ي${mem.day}</span>
+            <span style="font-size:0.64rem; color:#e2e8f0; line-height:1.32;">${mem.summaryAr}</span>
+          </div>
+        `;
+      }).join('');
+
+      const mental = innerLifeSystem.getMentalStateDescriptor();
+      const langTier = innerLifeSystem.getLanguageTierLabel();
+      const activeHabits = innerLifeSystem.getActiveHabits();
+      const habitsHtml = activeHabits.length > 0
+        ? activeHabits.map((h) => `
+            <div style="background:rgba(15,23,42,0.85); border:1px solid rgba(251,191,36,0.35); border-radius:8px; padding:6px 8px; margin-bottom:4px; display:flex; gap:6px; align-items:flex-start;">
+              <span style="font-size:0.95rem; line-height:1.1;">${h.icon}</span>
+              <div>
+                <div style="font-size:0.69rem; font-weight:800; color:#fde68a;">${h.titleAr} <span style="font-size:0.58rem; color:#94a3b8; font-weight:600;" dir="ltr">(${h.titleDe})</span></div>
+                <div style="font-size:0.59rem; color:#cbd5e1; margin-top:1px; line-height:1.28;">${h.descAr}</div>
+              </div>
+            </div>
+          `).join('')
+        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:7px; font-size:0.61rem; color:#94a3b8; text-align:center;">عاداتك تتشكّل بصمت مع روتينك اليومي وأسلوب تعاملك.</div>`;
+
+      const calInfo = seasonAndCalendarSystem.getCalendarInfo();
+      const econMod = seasonAndCalendarSystem.getEconomicModifiers();
+      const activeOpps = opportunityWindowSystem.getActiveOpportunities();
+      const festivalBadge = calInfo.activeFestival
+        ? `<div style="font-size:0.57rem; color:#fde68a; margin-top:3px; font-weight:700;">${calInfo.activeFestival.icon} ${calInfo.activeFestival.titleAr}</div>`
+        : '';
+
+      const oppsHtml = activeOpps.length > 0
+        ? activeOpps.map((o) => {
+            const remLabel = opportunityWindowSystem.getRemainingLabelAr(o);
+            const moneyTag = o.moneyDelta > 0
+              ? `<span style="color:#4ade80; font-weight:800;">+${o.moneyDelta} €</span>`
+              : o.moneyDelta < 0
+                ? `<span style="color:#fbbf24; font-weight:800;">${o.moneyDelta} €</span>`
+                : '';
+            return `
+              <div style="background:rgba(15,23,42,0.92); border:1px solid rgba(251,191,36,0.42); border-radius:9px; padding:7px 8px; margin-bottom:5px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; margin-bottom:2px;">
+                  <span style="font-size:0.68rem; font-weight:800; color:#fef08a;">${o.icon} ${o.titleAr}</span>
+                  <span style="font-size:0.55rem; color:#fca5a5; white-space:nowrap; font-weight:700;">${remLabel}</span>
+                </div>
+                <div style="font-size:0.59rem; color:#cbd5e1; line-height:1.3; margin-bottom:5px;">${o.descAr} ${moneyTag}</div>
+                <div style="display:flex; gap:5px;">
+                  <button type="button" data-opp-accept="${o.id}" style="flex:1; padding:4px 6px; border-radius:6px; border:none; background:#16a34a; color:#fff; font-size:0.63rem; font-weight:800; cursor:pointer;">✓ قبول</button>
+                  <button type="button" data-opp-decline="${o.id}" style="padding:4px 8px; border-radius:6px; border:1px solid #475569; background:#1e293b; color:#cbd5e1; font-size:0.61rem; font-weight:700; cursor:pointer;">تجاهل</button>
+                </div>
+              </div>
+            `;
+          }).join('')
+        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:7px; font-size:0.6rem; color:#94a3b8; text-align:center;">لا توجد فرص عابرة اليوم — تفقّد البوصلة مع مرور الأيام.</div>`;
+
+      bodyHtml = `
+        <div style="background:linear-gradient(135deg, rgba(14,165,233,0.18), rgba(15,23,42,0.92)); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:7px 8px; margin-bottom:7px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <div style="font-size:0.75rem; font-weight:900; color:#7dd3fc;">🧭 بوصلة الحياة (Kompass)</div>
+            <div style="font-size:0.6rem; font-weight:800; color:#e0f2fe; background:rgba(2,132,199,0.28); padding:2px 6px; border-radius:999px;">${calInfo.labelAr}</div>
+          </div>
+          <div style="font-size:0.58rem; color:#cbd5e1; margin-top:2px;">يوم ${calInfo.dayInSeason}/${calInfo.daysPerSeason} في ${calInfo.nameDe} • ${econMod.noteAr}</div>
+          ${festivalBadge}
+        </div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#fca5a5; margin-bottom:4px;">⏳ فرص عابرة (${activeOpps.length})</div>
+        <div style="margin-bottom:8px;">${oppsHtml}</div>
+
+        <div style="background:${mental.bg}; border:1px solid ${mental.color}55; border-radius:9px; padding:6px 8px; margin-bottom:6px;">
+          <div style="font-size:0.65rem; font-weight:900; color:${mental.color};">🫧 الحالة الذهنية: ${mental.labelAr}</div>
+          <div style="font-size:0.59rem; color:#e2e8f0; margin-top:2px; line-height:1.3;">${mental.hintAr}</div>
+          <div style="font-size:0.57rem; color:${langTier.color}; margin-top:3px; font-weight:700;">🗣️ إدراك الألمانية (${langTier.code}): ${langTier.labelAr}</div>
+        </div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#fde68a; margin-bottom:4px;">🧩 عاداتك المتشكّلة</div>
+        <div style="margin-bottom:8px;">${habitsHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#fde68a; margin-bottom:4px;">✨ طموحاتي (${activeAspIds.size}/${MAX_ACTIVE_ASPIRATIONS})</div>
+        <div style="margin-bottom:8px;">${aspirationsHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#7dd3fc; margin-bottom:4px;">🎭 مكانتك في الدوائر الأربع</div>
+        <div style="margin-bottom:8px;">${circlesHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#86efac; margin-bottom:4px;">🚪 الأبواب المفتوحة (${openDoors.length})</div>
+        <div style="margin-bottom:8px;">${doorsHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 محطات حياتي</div>
+        <div>${timelineHtml || '<div style="font-size:0.64rem; color:#64748b;">لا توجد محطات مسجلة بعد.</div>'}</div>
+      `;
+    } else {
+      // Unified Messages & Contacts (Kontakte & Chat)
+      const subBar = `
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:7px;">
+          <button type="button" data-msgmode="contacts" style="
+            padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'contacts' ? '#38bdf8' : '#334155'};
+            background:${this._messagesMode === 'contacts' ? 'rgba(2,132,199,0.28)' : '#0f172a'};
+            color:${this._messagesMode === 'contacts' ? '#e0f2fe' : '#94a3b8'}; font-size:0.65rem; font-weight:800; cursor:pointer;
+          ">💬 المحادثات${socialUnread ? ` (${socialUnread})` : ''}</button>
+          <button type="button" data-msgmode="alerts" style="
+            padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'alerts' ? '#38bdf8' : '#334155'};
+            background:${this._messagesMode === 'alerts' ? 'rgba(2,132,199,0.28)' : '#0f172a'};
+            color:${this._messagesMode === 'alerts' ? '#e0f2fe' : '#94a3b8'}; font-size:0.65rem; font-weight:800; cursor:pointer;
+          ">📋 إشعارات الشركة${unreadMsgs ? ` (${unreadMsgs})` : ''}</button>
+        </div>
+      `;
+
+      if (this._messagesMode === 'alerts') {
+        const legacyHtml = career.messages
+          .map(
+            (m) => `
+            <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:9px; padding:7px; margin-bottom:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
+                <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
+              </div>
+              <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.42; white-space:pre-line;">${m.text}</div>
+              ${
+                m.answered
+                  ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
+                  : `<div style="display:flex; flex-direction:column; gap:4px;">
+                      ${(m.choices || [])
+                        .map(
+                          (c, idx) => `
+                        <button data-mid="${m.id}" data-cidx="${idx}" style="
+                          width:100%; text-align:start; padding:5px 7px; border-radius:6px; border:none; cursor:pointer;
+                          background:#0284c7; color:#fff; font-size:0.68rem; font-weight:700; line-height:1.35;
+                        ">${c.label}</button>
+                      `
+                        )
+                        .join('')}
+                    </div>`
+              }
+            </div>
+          `
+          )
+          .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد إشعارات رسمية</div>';
+
+        bodyHtml = subBar + legacyHtml;
+      } else if (this._activeChatActorId) {
+        const meta = socialGraphSystem.getContactMeta(this._activeChatActorId);
+        const st = socialGraphSystem.getContactState(this._activeChatActorId);
+        const rel = socialGraphSystem.getRelationshipLabel(this._activeChatActorId);
+        const thread = socialGraphSystem.getThread(this._activeChatActorId);
+        socialGraphSystem.markThreadRead(this._activeChatActorId);
+
+        const threadHtml = thread.map((msg) => {
+          const isPlayer = msg.from === 'player';
+          const choicesHtml = !isPlayer && !msg.answered && msg.choices?.length
+            ? `<div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
+                ${msg.choices.map((ch, idx) => `
+                  <button type="button" data-sreply="${meta.id}" data-smsg="${msg.id}" data-sidx="${idx}" style="
+                    width:100%; text-align:start; padding:5px 7px; border-radius:7px; border:none; cursor:pointer;
+                    background:#0284c7; color:#fff; font-size:0.66rem; font-weight:700; line-height:1.32;
+                  ">${ch.label}</button>
+                `).join('')}
+              </div>`
+            : '';
+
+          return `
+            <div style="
+              align-self:${isPlayer ? 'flex-start' : 'stretch'};
+              background:${isPlayer ? 'rgba(2,132,199,0.28)' : '#162032'};
+              border:1px solid ${isPlayer ? 'rgba(56,189,248,0.45)' : (!msg.answered && msg.choices?.length ? 'rgba(251,191,36,0.55)' : '#334155')};
+              border-radius:9px; padding:6px 8px; margin-bottom:5px;
+            ">
+              <div style="display:flex; justify-content:space-between; font-size:0.59rem; color:#94a3b8; margin-bottom:2px;">
+                <span>${isPlayer ? 'أنت' : meta.name}</span>
+                <span>ي${msg.day || 1}</span>
+              </div>
+              <div style="font-size:0.69rem; color:#f1f5f9; line-height:1.4;">${isPlayer ? msg.text : innerLifeSystem.applyLanguageFilter(msg.text)}</div>
+              ${choicesHtml}
+            </div>
+          `;
+        }).join('') || `<div style="text-align:center; color:#64748b; font-size:0.68rem; padding:14px;">لا توجد رسائل بعد — سيراسلك ${meta.name} مع تقدّم أحداث حياتك.</div>`;
+
+        const actorMems = worldMemorySystem.getMemoriesForActor(meta.id, 2);
+        const npcLife = npcLifeLoopSystem.getNpcState(meta.id);
+        const npcLifeDesc = npcLifeLoopSystem.getStatusDescriptor(meta.id);
+        const memChipHtml = actorMems.length
+          ? `<div style="background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.2); border-radius:8px; padding:5px 7px; margin-bottom:6px; font-size:0.6rem; color:#cbd5e1;">
+              <strong style="color:#fde68a;">🧠 ما يتذكّره عنك:</strong> ${actorMems[0].summaryAr}
+            </div>`
+          : '';
+
+        bodyHtml = `
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:6px;">
+            <button type="button" id="chat-back-btn" style="background:#1e293b; color:#e2e8f0; border:1px solid #475569; border-radius:7px; padding:3px 8px; font-size:0.64rem; font-weight:800; cursor:pointer;">→ الكل</button>
+            <div style="text-align:end; min-width:0; flex:1;">
+              <div style="font-weight:800; font-size:0.74rem; color:#f8fafc;">${meta.icon} ${meta.name}</div>
+              <div style="font-size:0.59rem; color:${rel.color}; font-weight:700;">${rel.labelAr} · ${npcLifeDesc.ar}</div>
+              ${npcLife?.currentLocation ? `<div style="font-size:0.55rem; color:#64748b;">📍 ${npcLife.currentLocation}</div>` : ''}
+            </div>
+          </div>
+          ${memChipHtml}
+          <div style="display:flex; flex-direction:column;">${threadHtml}</div>
+        `;
+      } else {
+        const castHtml = socialGraphSystem.getCast().map((c) => {
+          const st = socialGraphSystem.getContactState(c.id);
+          const rel = socialGraphSystem.getRelationshipLabel(c.id);
+          const unread = socialGraphSystem.getUnreadCount(c.id);
+          const thread = socialGraphSystem.getThread(c.id);
+          const last = thread[thread.length - 1];
+          const preview = last ? (last.text.length > 42 ? `${last.text.slice(0, 40)}…` : last.text) : c.roleAr;
+
+          return `
+            <button type="button" data-openchat="${c.id}" style="
+              width:100%; text-align:start; background:#162032;
+              border:1px solid ${unread ? 'rgba(56,189,248,0.6)' : '#334155'};
+              border-radius:9px; padding:7px 8px; margin-bottom:5px; cursor:pointer;
+              display:flex; align-items:flex-start; gap:7px; color:#f8fafc;
+            ">
+              <span style="font-size:1.15rem; line-height:1.1;">${c.icon}</span>
+              <span style="flex:1; min-width:0;">
+                <span style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
+                  <strong style="font-size:0.72rem; color:#f8fafc;">${c.name}</strong>
+                  ${unread ? `<span style="background:#ef4444; color:#fff; border-radius:999px; font-size:0.58rem; font-weight:900; padding:1px 5px;">${unread}</span>` : `<span style="font-size:0.58rem; color:#64748b;">${st.mood}</span>`}
+                </span>
+                <span style="display:block; font-size:0.6rem; color:${rel.color}; font-weight:700; margin-top:1px;">${rel.labelAr}</span>
+                <span style="display:block; font-size:0.61rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">${preview}</span>
+              </span>
+            </button>
+          `;
+        }).join('');
+
+        bodyHtml = subBar + castHtml;
+      }
+    }
+
+    this._phoneShell.innerHTML = `
+      <div class="gtap-status">
+        <span>${timeSystem.getFormattedTime()}</span>
+        <span class="gtap-notch"></span>
+        <span>5G DE 🔋92%</span>
+      </div>
+      <div class="gtap-head">
+        <strong style="font-size:0.78rem; color:#38bdf8; white-space:nowrap;">MeinWeg · <span style="color:#4ade80; direction:ltr; display:inline-block;">${moneyStr} €</span></strong>
+        <button id="phone-close" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.45); border-radius:7px; padding:2px 8px; font-weight:800; font-size:0.72rem; cursor:pointer;">✕</button>
+      </div>
+      <div class="gtap-body">${bodyHtml}</div>
+      <div class="gtap-dock">
+        ${tabs
+          .map(
+            (t) => `
+          <button data-tab="${t.id}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}">
+            <span style="font-size:0.92rem;">${t.icon}</span>
+            <span>${t.label}</span>
+            ${t.dot ? '<span style="position:absolute; top:2px; left:5px; width:6px; height:6px; border-radius:50%; background:#ef4444;"></span>' : ''}
+          </button>
+        `
+          )
+          .join('')}
+      </div>
+      <div class="gtap-homebar"></div>
+    `;
+
+    this._phoneShell.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
+
+    this._phoneShell.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._activeTab = btn.dataset.tab;
+        this.playTone('click');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="crisisRescue"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openCrisisRescueModal({
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="ihkOfficial"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKExamModal({
+        mode: 'official',
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="ihkPractice"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKExamModal({
+        mode: 'practice',
+        onClose: () => {
+          this._updateBadge();
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="viewCert"]')?.addEventListener('click', () => {
+      this.playTone('click');
+      this.closeModal();
+      openIHKCertificateModal({ onClose: () => this.openModal('career') });
+    });
+
+    this._phoneShell.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.submitBerichtsheft();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.doFreelanceGig();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-path-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = careerPathSystem.performPathAction(btn.dataset.pathAct);
+        this.playTone(res.ok ? 'cash' : 'click');
+        eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-select-path]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = careerPathSystem.selectPath(btn.dataset.selectPath);
+        this.playTone(res.ok ? 'cash' : 'click');
+        eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="upgradeHousing"]')?.addEventListener('click', () => {
+      const res = dynamicEconomyPulseSystem.upgradeHousingToAltbau();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="buyScooter"]')?.addEventListener('click', () => {
+      const res = buyPersonalScooter();
+      this.playTone(res.ok ? 'cash' : 'click');
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="toggleDelivery"]')?.addEventListener('click', () => {
+      eventBus.emit('delivery:toggleShift');
+      this.playTone('click');
+      this.closePhone?.();
+    });
+
+    this._phoneShell.querySelector('[data-act="lieferando"]')?.addEventListener('click', () => {
+      const p = gameState.state.player;
+      const needs = p?.needs || {};
+      if ((needs.hunger ?? 80) > 88) {
+        eventBus.emit('ui:toast', '😌 لست جائعاً الآن');
+        return;
+      }
+      if ((p.money || 0) < 12) {
+        this.playTone('click');
+        eventBus.emit('ui:toast', '💸 لا يوجد رصيد كافٍ للطلب (12 €)');
+        return;
+      }
+      p.money = Math.round(((p.money || 0) - 12) * 100) / 100;
+      ausbildungSystem.addTransaction('🛵 طلب طعام Lieferando', -12);
+      addPfandBottles(1);
+      if (p.needs) {
+        p.needs.hunger = Math.min(100, (p.needs.hunger ?? 70) + 42);
+        p.needs.energy = Math.min(100, (p.needs.energy ?? 80) + 12);
+        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 10);
+      }
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      if (meta.dailyTasks) {
+        if (timeSystem.getNormalizedDayTime() * 24 < 12) meta.dailyTasks.breakfast = true;
+        else meta.dailyTasks.dinner = true;
+      }
+      this.playTone('cash');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '🛵 وصل طلب Lieferando (-12 € · +42 شبع · +1 قنينة Pfand)');
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-pay-bill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const billId = btn.dataset.payBill;
+        const res = germanEconomySystem.payBill(billId);
+        this.playTone(res.ok ? 'cash' : 'warn');
+        eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.payOverdueBills();
+      this.playTone(res.ok ? 'cash' : 'click');
+      eventBus.emit('ui:toast', res.msg);
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-buy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = ausbildungSystem.buyUpgrade(btn.dataset.buy);
+        this.playTone(res.ok ? 'cash' : 'click');
+        eventBus.emit('ui:toast', res.msg);
+        eventBus.emit('upgrades:changed');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-mid]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ch = ausbildungSystem.answerMessage(btn.dataset.mid, Number(btn.dataset.cidx));
+        if (!ch) return;
+        this.playTone(ch.money ? 'cash' : 'click');
+        if (!ch.resultText) eventBus.emit('ui:toast', '📩 تم إرسال الرد');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-asp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = lifeCompassSystem.toggleAspiration(btn.dataset.asp);
+        this.playTone('click');
+        if (res?.msg) eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-opp-accept]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = opportunityWindowSystem.acceptOpportunity(btn.dataset.oppAccept);
+        this.playTone(res?.ok ? 'cash' : 'warn');
+        if (res?.msg) eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-opp-decline]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = opportunityWindowSystem.declineOpportunity(btn.dataset.oppDecline);
+        this.playTone('click');
+        if (res?.msg) eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-msgmode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._messagesMode = btn.dataset.msgmode;
+        this._activeChatActorId = null;
+        this.playTone('click');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-openchat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._activeChatActorId = btn.dataset.openchat;
+        socialGraphSystem.markThreadRead(this._activeChatActorId);
+        this.playTone('click');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelector('#chat-back-btn')?.addEventListener('click', () => {
+      this._activeChatActorId = null;
+      this.playTone('click');
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-sreply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const actorId = btn.dataset.sreply;
+        const msgId = btn.dataset.smsg;
+        const idx = Number(btn.dataset.sidx);
+        const ch = socialGraphSystem.answerMessage(actorId, msgId, idx);
+        if (!ch) return;
+        this.playTone('click');
+        this._renderPhone();
+      });
+    });
+
+    this._updateBadge();
+  }
+
+  openSparkasseApp() {
+    this.openModal('budget');
+  }
+
+  closeModal() {
+    if (this._phoneShell) {
+      const el = this._phoneShell;
+      this._phoneShell = null;
+      el.classList.remove('open');
+      setTimeout(() => el.remove(), 180);
+    }
+  }
+
+  unmount() {
+    closeIHKModals();
+    this._unsubs.forEach((u) => u && u());
+    this._unsubs = [];
+    if (this._unlockHandler) {
+      ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
+        window.removeEventListener(ev, this._unlockHandler)
+      );
+      this._unlockHandler = null;
+    }
+    this.closeModal();
+    this._phoneBtn?.remove();
+    this._phoneBtn = null;
+    this._badgeEl = null;
+    if (this._ambientGain && this._ctx) {
+      this._ambientGain.gain.setTargetAtTime(0, this._ctx.currentTime, 0.05);
+    }
+  }
 }
+
+export const audioAndPhone = new AudioAndPhoneSystem();
 

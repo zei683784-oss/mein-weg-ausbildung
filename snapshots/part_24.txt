@@ -1,1666 +1,1594 @@
 ==========================================
-=== FILE: src/systems/LifeEconomyModule.js ===
+=== FILE: src/systems/MeinWegJourneySystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
+import { openPCBenchModal, closePCBenchModal } from './PCBenchMiniGame.js';
 
-let activeModalEl = null;
-let sharedAudioCtx = null;
+/* ============================================================================
+ * MeinWegJourneySystem.js
+ * The heart & motivation engine of your German IT Ausbildung simulator:
+ *  1. "رحلتي بألمانيا (Mein Weg)" — 8 authentic German career milestones with
+ *     claimable Euro & XP rewards (Anmeldung -> Probezeit -> Lehrjahre -> IHK)
+ *  2. Authentic German "Gehaltsabrechnung" (DATEV-style Payslip) showing
+ *     Brutto, Lohnsteuer, Renten-/Kranken-/Pflegeversicherung & Netto pay
+ *     across your real progression from 1. Lehrjahr to Fachinformatiker!
+ *  3. One-tap workshop shortcut to launch the hands-on PC Repair Bench.
+ * Zero edits to existing scene files!
+ * ============================================================================ */
 
-function getAudioCtx() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
-    if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
-    return sharedAudioCtx;
-  } catch {
-    return null;
+let activeJourneyEl = null;
+
+const MILESTONES = [
+  {
+    id: 'anmeldung',
+    icon: '🏛️',
+    titleAr: 'Anmeldung وبداية عقد الأوسبيلدونغ',
+    descAr: 'سجّلت سكنك بألمانيا واستلمت شقتك وبطاقة TechNova IT.',
+    rewardEuro: 35,
+    rewardXp: 15,
+    check: () => true
+  },
+  {
+    id: 'first_shift',
+    icon: '🚌',
+    titleAr: 'أول يوم دوام رسمي (الشركة / المدرسة)',
+    descAr: 'ركبت الباص 42 وأنهيت أول يوم دوام فعلي بنجاح.',
+    rewardEuro: 45,
+    rewardXp: 25,
+    check: ({ career }) => (career.totalShifts || 0) >= 1
+  },
+  {
+    id: 'first_pc_repair',
+    icon: '🔧',
+    titleAr: 'أول صيانة هاردوير PC بإيدك',
+    descAr: 'فكّيت كيس كمبيوتر وشخّصت العطل وبدّلت القطعة وشغّلته بنجاح.',
+    rewardEuro: 65,
+    rewardXp: 35,
+    check: ({ meta }) => (Number(meta.pcRepairsDone) || 0) >= 1
+  },
+  {
+    id: 'first_bericht',
+    icon: '📝',
+    titleAr: 'أول Berichtsheft موقّع من المدير',
+    descAr: 'التزمت بدفتر تقارير الأوسبيلدونغ الأسبوعي ووقّعه Herr Schneider.',
+    rewardEuro: 40,
+    rewardXp: 25,
+    check: ({ career }) => (career.lastBerichtsheftWeek || 0) > 0
+  },
+  {
+    id: 'first_upgrade',
+    icon: '⚙️',
+    titleAr: 'أول استثمار بعتادك أو لغتك',
+    descAr: 'اشتريت أول تطوير (إسبريسو، شاشة تانية، ThinkPad، أو كورس B2).',
+    rewardEuro: 55,
+    rewardXp: 30,
+    check: ({ career }) => Array.isArray(career.upgrades) && career.upgrades.length >= 1
+  },
+  {
+    id: 'probezeit_pass',
+    icon: '🛡️',
+    titleAr: 'اجتياز فترة التجربة (Probezeit bestanden!)',
+    descAr: 'أثبتّ نفسك بالشركة ووصلت للشهر 2 أو خبرة 120 XP بثقة عالية.',
+    rewardEuro: 90,
+    rewardXp: 45,
+    check: ({ career }) => (career.monthCount || 1) >= 2 || (career.xp || 0) >= 120
+  },
+  {
+    id: 'year2_promo',
+    icon: '📈',
+    titleAr: 'الترقية للسنة الثانية (2. Lehrjahr)',
+    descAr: 'وصلت للشهر 4 أو خبرة 260 XP وارتفع راتبك الشهري تلقائياً.',
+    rewardEuro: 140,
+    rewardXp: 60,
+    check: ({ career }) => (career.monthCount || 1) >= 4 || (career.xp || 0) >= 260
+  },
+  {
+    id: 'ihk_grad',
+    icon: '🏆',
+    titleAr: 'التخرّج الرسمي — شهادة IHK وعقد Festvertrag',
+    descAr: 'نجحت بامتحان IHK وصرت Fachinformatiker معتمد براتب موظف كامل!',
+    rewardEuro: 300,
+    rewardXp: 120,
+    check: ({ career }) => Boolean(career.ihkPassed)
   }
+];
+
+function getClaimedSet() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (!Array.isArray(meta.claimedMilestones)) meta.claimedMilestones = [];
+  return new Set(meta.claimedMilestones);
 }
 
-function playEcoSfx(type) {
-  const ctx = getAudioCtx();
-  if (!ctx) return;
-  const now = ctx.currentTime;
+export function getUnclaimedMilestoneCount() {
+  const career = ausbildungSystem.ensure();
+  const meta = gameState.state.meta || {};
+  const claimed = getClaimedSet();
+  return MILESTONES.filter((m) => !claimed.has(m.id) && m.check({ career, meta })).length;
+}
 
-  const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, now + delay);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-    g.gain.setValueAtTime(0.0001, now + delay);
-    g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-    osc.connect(g).connect(ctx.destination);
-    osc.start(now + delay);
-    osc.stop(now + delay + dur + 0.02);
+/**
+ * Computes realistic German DATEV-style payslip breakdown (Steuerklasse I, illustrative).
+ */
+function buildGermanPayslip(career, rank) {
+  let stageLabel = '1. Ausbildungsjahr (Azubi)';
+  let brutto = 1080;
+
+  if (career.ihkPassed) {
+    stageLabel = 'Fachinformatiker (Festvertrag · Einstieg)';
+    brutto = 2980;
+  } else if (rank.monthCount >= 7 || rank.xp >= 400) {
+    stageLabel = '3. Ausbildungsjahr (Azubi · IHK-Vorbereitung)';
+    brutto = 1320;
+  } else if (rank.monthCount >= 4 || rank.xp >= 250) {
+    stageLabel = '2. Ausbildungsjahr (Azubi)';
+    brutto = 1190;
+  }
+
+  // Approximate German social security employee shares (illustrative ~20%) + Lohnsteuer (StKl I)
+  const lohnsteuer = brutto > 1350 ? Math.round((brutto - 1250) * 0.145) : 0;
+  const renten = Math.round(brutto * 0.093);
+  const kranken = Math.round(brutto * 0.081);
+  const pflege = Math.round(brutto * 0.023);
+  const arbeitslosen = Math.round(brutto * 0.013);
+  const totalDeduct = lohnsteuer + renten + kranken + pflege + arbeitslosen;
+  const netto = Math.max(0, brutto - totalDeduct);
+
+  return {
+    stageLabel,
+    brutto,
+    lohnsteuer,
+    renten,
+    kranken,
+    pflege,
+    arbeitslosen,
+    totalDeduct,
+    netto
   };
-
-  try {
-    if (type === 'bottle') {
-      tone(1480, 0.07, 0.08, 'triangle', 0, 1120);
-      tone(1980, 0.05, 0.05, 'sine', 0.04, 1650);
-      tone(135, 0.16, 0.045, 'sawtooth', 0.05, 110);
-    } else if (type === 'receipt') {
-      tone(880, 0.09, 0.09, 'triangle', 0);
-      tone(1174, 0.11, 0.09, 'triangle', 0.08);
-      tone(1568, 0.18, 0.1, 'triangle', 0.17);
-    } else if (type === 'beep') {
-      tone(2150, 0.09, 0.09, 'square', 0);
-    } else if (type === 'cook') {
-      tone(523, 0.09, 0.08, 'sine', 0);
-      tone(659, 0.1, 0.08, 'sine', 0.08);
-      tone(784, 0.16, 0.09, 'sine', 0.16);
-    } else if (type === 'coffee') {
-      tone(440, 0.14, 0.06, 'triangle', 0, 620);
-      tone(784, 0.16, 0.08, 'sine', 0.12);
-    } else if (type === 'warn') {
-      tone(240, 0.14, 0.09, 'sawtooth', 0, 180);
-    }
-  } catch {
-    // Ignore Web Audio errors
-  }
 }
 
-function roundEuro(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function fmtEuro(n) {
-  return roundEuro(n).toFixed(2).replace('.', ',');
-}
-
-export function getPfandCount() {
-  const inv = gameState.state.player?.inventory;
-  if (!Array.isArray(inv)) return 0;
-  return inv.reduce((sum, it) => {
-    if (it && (it.id === 'bottle' || it.id === 'pfand_bottle')) {
-      return sum + (Number(it.qty) || 0);
-    }
-    return sum;
-  }, 0);
-}
-
-export function addPfandBottles(delta) {
-  const p = gameState.state.player;
-  if (!p || !delta) return getPfandCount();
-  if (!Array.isArray(p.inventory)) p.inventory = [];
-
-  let entry = p.inventory.find((it) => it && (it.id === 'bottle' || it.id === 'pfand_bottle'));
-  if (!entry && delta > 0) {
-    entry = { id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty: 0 };
-    p.inventory.push(entry);
-  }
-  if (entry) {
-    entry.qty = Math.max(0, (Number(entry.qty) || 0) + delta);
-    if (entry.qty === 0) {
-      p.inventory = p.inventory.filter((it) => it !== entry);
-    }
-  }
-  eventBus.emit('hud:refresh');
-  return getPfandCount();
-}
-
-export function getFridgeMeals() {
-  ausbildungSystem.ensure();
-  return Math.max(0, Math.floor(Number(gameState.state.player?.fridgeMeals) || 0));
-}
-
-export function addFridgeMeals(delta) {
-  ausbildungSystem.ensure();
-  const p = gameState.state.player;
-  p.fridgeMeals = Math.max(0, Math.floor((Number(p.fridgeMeals) || 0) + delta));
-  eventBus.emit('hud:refresh');
-  return p.fridgeMeals;
-}
-
-function injectEcoStyles() {
-  if (document.getElementById('azubi-life-eco-styles')) return;
+function injectMeinWegStyles() {
+  if (document.getElementById('azubi-meinweg-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-life-eco-styles';
+  s.id = 'azubi-meinweg-styles';
   s.textContent = `
-    .le-backdrop {
-      position: fixed; inset: 0; z-index: 9700;
-      background: rgba(2, 6, 23, 0.52);
-      display: flex; align-items: flex-end; justify-content: center;
-      padding: 14px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    .mw-dock {
+      position: fixed;
+      z-index: 44;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .mw-pill {
+      position: relative;
+      height: 36px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      background: rgba(15, 23, 42, 0.8);
+      backdrop-filter: blur(8px);
       color: #f8fafc;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.74rem;
+      font-weight: 800;
+      display: inline-flex; align-items: center; gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      white-space: nowrap;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
     }
-    .le-backdrop * { box-sizing: border-box; }
-    .le-card {
-      width: min(460px, 95vw);
-      max-height: 78dvh; overflow-y: auto;
-      background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(22, 34, 58, 0.96) 100%);
-      border: 1px solid rgba(56, 189, 248, 0.42);
-      border-radius: 20px; padding: 14px 16px;
-      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72);
-    }
-    .le-head {
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      margin-bottom: 10px; padding-bottom: 8px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    }
-    .le-title { margin: 0; font-size: 0.98rem; font-weight: 800; }
-    .le-close {
-      background: rgba(239, 68, 68, 0.22); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.45);
-      border-radius: 9px; padding: 4px 10px;
-      font-weight: 800; font-size: 0.82rem;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .le-stats {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
-      margin-bottom: 10px;
-    }
-    .le-stat {
-      background: rgba(2, 6, 23, 0.56);
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      border-radius: 10px; padding: 7px 6px; text-align: center;
-    }
-    .le-stat-v { font-size: 0.9rem; font-weight: 900; color: #38bdf8; }
-    .le-stat-l { font-size: 0.66rem; color: #94a3b8; margin-top: 2px; }
-    .le-list { display: flex; flex-direction: column; gap: 7px; }
-    .le-item {
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid rgba(148, 163, 184, 0.26);
-      border-radius: 12px; padding: 9px 11px;
-      display: flex; justify-content: space-between; align-items: center; gap: 9px;
-    }
-    .le-item.highlight {
+    .mw-pill.bench {
       border-color: rgba(74, 222, 128, 0.55);
-      background: rgba(20, 83, 45, 0.22);
+      color: #dcfce7;
     }
-    .le-item-t { font-weight: 800; font-size: 0.83rem; color: #f8fafc; }
-    .le-item-d { font-size: 0.72rem; color: #94a3b8; margin-top: 2px; line-height: 1.35; }
-    .le-btn {
-      border: none; border-radius: 10px; padding: 8px 12px;
-      font-weight: 800; font-size: 0.78rem;
-      cursor: pointer; white-space: nowrap;
-      touch-action: manipulation; pointer-events: auto !important;
-    }
-    .le-btn:disabled { opacity: 0.48; cursor: default; }
-    .le-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
-    .le-btn-yel { background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b; }
-    .le-btn-sec {
-      background: rgba(30, 41, 59, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      color: #e2e8f0;
-    }
-    .le-note {
-      margin-top: 8px; font-size: 0.75rem; text-align: center;
-      color: #7dd3fc; min-height: 16px; font-weight: 700;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function closeLifeEconomyModals() {
-  if (activeModalEl) {
-    activeModalEl.remove();
-    activeModalEl = null;
-  }
-}
-
-function createModalHost(onBackdropClose) {
-  closeLifeEconomyModals();
-  injectEcoStyles();
-
-  const backdrop = document.createElement('div');
-  backdrop.className = 'le-backdrop';
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop && typeof onBackdropClose === 'function') {
-      onBackdropClose();
-    }
-  });
-
-  const card = document.createElement('div');
-  card.className = 'le-card';
-  card.dir = 'rtl';
-  backdrop.appendChild(card);
-  document.body.appendChild(backdrop);
-  activeModalEl = backdrop;
-  return { backdrop, card };
-}
-
-
-const SHOP_TX_LABELS = {
-  bakery: '🥨 Bäckerei Müller (فطور)',
-  spaeti: '🥤 Späti (مشروب + Pfand)',
-  apotheke: '💊 Apotheke (فيتامينات)',
-  doener: '🥙 Döner Kebab',
-  cafe: '☕ Café am Markt'
-};
-
-export function enhanceStreetScene(street, deps = {}) {
-  if (!street || street._ecoEnhanced) return street;
-  street._ecoEnhanced = true;
-
-  const { EdekaShopScene = null, HeldItemRig = null, applyVisualUpgrade = null } = deps;
-
-  let activeShop = null;
-  let activeShopVisual = null;
-  let pfandBusy = false;
-  let heldClearTimer = null;
-
-  const streetVisual =
-    applyVisualUpgrade && street._scene
-      ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
-      : null;
-
-  const streetDot = street.root?.querySelector('.gs-crosshair') || null;
-  const crosshairHud = createCrosshairHUD({
-    parent: street.root || document.body,
-    existingDot: streetDot,
-    zIndex: 48
-  });
-
-  const heldRig = HeldItemRig && street._camera ? new HeldItemRig(street._camera) : null;
-  let rigRaf = null;
-  let rigLast = performance.now();
-  let rigBob = 0;
-
-  if (heldRig) {
-    const tickRig = (now) => {
-      if (!street._active) return;
-      rigRaf = requestAnimationFrame(tickRig);
-      const dt = Math.min((now - rigLast) / 1000, 0.05);
-      rigLast = now;
-      const j = street._joyVec || { x: 0, y: 0 };
-      const moving = street.phase === 'street' && Math.hypot(j.x, j.y) > 0.12;
-      if (moving) rigBob += dt * 9.0;
-      else rigBob = 0;
-      heldRig.update(dt, { moving, bobTime: rigBob });
-    };
-    rigRaf = requestAnimationFrame(tickRig);
-  }
-
-  const holdTemporaryItem = (type, action = 'drink', clearAfterMs = 6500) => {
-    if (!heldRig) return;
-    clearTimeout(heldClearTimer);
-    heldRig.setItem(type);
-    if (action) heldRig.playAction(action, 0.72);
-    if (clearAfterMs > 0) {
-      heldClearTimer = setTimeout(() => {
-        if (heldRig.getItem() === type) heldRig.clear();
-      }, clearAfterMs);
-    }
-  };
-
-  const runStreet3DPfand = () => {
-    if (pfandBusy) return;
-    const count = getPfandCount();
-    if (count <= 0) {
-      playEcoSfx('warn');
-      street._toast?.('🍾 لا توجد قناني فارغة — اشترِ مشروباً من Späti أو EDEKA أولاً!');
-      return;
+    .mw-pill-badge {
+      position: absolute; top: -5px; right: -5px;
+      min-width: 17px; height: 17px; padding: 0 4px;
+      border-radius: 999px; background: #ef4444; color: #fff;
+      font-size: 0.64rem; font-weight: 900;
+      display: none; align-items: center; justify-content: center;
     }
 
-    pfandBusy = true;
-    clearTimeout(heldClearTimer);
-    const prevHeld = heldRig?.getItem();
-    heldRig?.setItem('pfand');
-
-    const pulses = Math.min(count, 4);
-    for (let i = 0; i < pulses; i++) {
-      setTimeout(() => {
-        if (!street._active) return;
-        heldRig?.playAction('deposit', 0.34);
-        playEcoSfx('bottle');
-      }, i * 290);
+    body.azubi-clean-hud .mw-dock {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
     }
 
-    setTimeout(() => {
-      if (!street._active) return;
-      const cash = roundEuro(count * 0.25);
-      addPfandBottles(-count);
-      const p = gameState.state.player;
-      p.money = roundEuro((p.money || 0) + cash);
-      ausbildungSystem.addTransaction(`♻️ Pfandbon الشارع (${count}×0,25 €)`, cash);
-
-      const c = ausbildungSystem.ensure();
-      const xpGain = Math.min(10, count * 2);
-      c.xp += xpGain;
-      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
-
-      playEcoSfx('receipt');
-      if (prevHeld === 'edeka_bag') heldRig?.setItem('edeka_bag');
-      else heldRig?.clear();
-      pfandBusy = false;
-
-      street._updateHudStats?.();
-      eventBus.emit('hud:refresh');
-      street._toast?.(`♻️ أرجعت ${count} قناني واستلمت +${fmtEuro(cash)} € (+${xpGain} XP)!`);
-    }, pulses * 290 + 180);
-  };
-
-  // Prevent 60fps DOM thrashing on #gs-interact-btn (fixes dropped mobile taps!)
-  const gsBtn = street.root?.querySelector('#gs-interact-btn');
-  if (gsBtn) {
-    gsBtn.style.touchAction = 'manipulation';
-    gsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  }
-
-  let lastStreetBtnKey = '';
-  let suppressRawBtnUpdate = false;
-  const origSetBtn = street._setInteractButton.bind(street);
-
-  const applyStreetBtn = (found) => {
-    street._currentInteract = found || null;
-    const key = found ? `${found.id}|${found.style || ''}|${found.label || ''}` : '';
-    if (key === lastStreetBtnKey) return;
-    lastStreetBtnKey = key;
-    origSetBtn(found);
-  };
-
-  street._setInteractButton = function (found) {
-    if (suppressRawBtnUpdate) {
-      this._currentInteract = found || null;
-      return;
-    }
-    applyStreetBtn(found);
-  };
-
-  const origCheck = street._checkInteractables.bind(street);
-  const origTrigger = street._triggerInteract.bind(street);
-  const origDestroy = street.destroy.bind(street);
-
-  street._checkInteractables = function () {
-    suppressRawBtnUpdate = true;
-    origCheck();
-    suppressRawBtnUpdate = false;
-
-    crosshairHud.setTarget('');
-
-    let target = this._currentInteract;
-
-    const inActiveStreet =
-      this.phase === 'street' &&
-      !pfandBusy &&
-      !this._homeDoorOpening &&
-      !this._enteringDest &&
-      this._busState !== 'arrivedDest' &&
-      !this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-
-    if (inActiveStreet) {
-      const distPfand = Math.hypot(this._playerPos.x - -1.0, this._playerPos.z - 5.5);
-      const aimedAtPfand =
-        distPfand < 2.8 &&
-        this._camera &&
-        isAimedAtPoint(this._camera, {
-          x: -1.0,
-          y: 1.15,
-          z: 5.5,
-          maxDist: 3.1,
-          hitRadius: 1.15,
-          minDot: 0.72
-        });
-
-      if (aimedAtPfand) {
-        const cnt = getPfandCount();
-        const label = cnt > 0
-          ? this._tr(
-              `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
-            )
-          : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)');
-
-        target = {
-          id: 'pfandautomat',
-          style: cnt > 0 ? 'success' : undefined,
-          label
-        };
-      } else if (target?.id === 'edeka') {
-        const isSun = germanEconomySystem.isSunday();
-        const lbl = isSun
-          ? this._tr(
-              '🚫 EDEKA مغلق يوم الأحد (قانون Sonntagsruhe)',
-              '🚫 EDEKA sonntags geschlossen (Sonntagsruhe)',
-              '🚫 EDEKA closed on Sunday (Sonntagsruhe)'
-            )
-          : this._tr(
-              `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-              `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-              `🚪 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
-            );
-        target = { ...target, style: isSun ? 'danger' : 'success', label: lbl };
-      }
-    }
-
-    applyStreetBtn(target);
-  };
-
-  street._triggerInteract = function (target) {
-    if (!target || pfandBusy || this._homeDoorOpening || this._enteringDest) return;
-
-    if (target.id === 'pfandautomat') {
-      runStreet3DPfand();
-      return;
-    }
-
-    if (target.id === 'edeka') {
-      if (germanEconomySystem.isSunday()) {
-        playEcoSfx('warn');
-        street._toast?.(
-          this._tr(
-            '🚫 Sonntagsruhe — EDEKA مغلق يوم الأحد! يمكنك الشراء من Späti أو Döner.',
-            '🚫 Sonntagsruhe — EDEKA ist sonntags geschlossen! Du kannst beim Späti oder Döner einkaufen.',
-            '🚫 Sonntagsruhe — EDEKA is closed on Sundays! You can shop at Späti or Döner.'
-          )
-        );
-        return;
-      }
-
-      if (EdekaShopScene) {
-        this.phase = 'modal';
-      this._joyVec = { x: 0, y: 0 };
-      this._setHandsVisible?.(false);
-      applyStreetBtn(null);
-      crosshairHud.setTarget('');
-      crosshairHud.setVisible(false);
-
-      activeShop = new EdekaShopScene({
-        onExit: ({ bought = false } = {}) => {
-          activeShopVisual?.dispose?.();
-          activeShopVisual = null;
-          activeShop = null;
-          if (!this._active) return;
-          this.phase = 'street';
-          crosshairHud.setVisible(true);
-          this._setHandsVisible?.(true);
-          this._updateHudStats?.();
-          if (bought) {
-            holdTemporaryItem('edeka_bag', 'raise', 0);
-            this._toast?.('🛍️ معك كيس EDEKA — ارجع لشقتك لتطبخ من الثلاجة!');
-          }
-        }
-      });
-
-      // Prevent 60fps DOM thrashing on EDEKA's interact button as well
-      const origShopSetBtn = activeShop._setInteractBtn?.bind(activeShop);
-      if (origShopSetBtn) {
-        const edBtn = activeShop.root?.querySelector('#ed-interact-btn');
-        if (edBtn) {
-          edBtn.style.touchAction = 'manipulation';
-          edBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-        }
-        let lastShopBtnKey = '';
-        activeShop._setInteractBtn = function (found) {
-          this._currentInteract = found || null;
-          const key = found ? `${found.id}|${found.cls || ''}|${found.label || ''}` : '';
-          if (key === lastShopBtnKey) return;
-          lastShopBtnKey = key;
-          origShopSetBtn(found);
-        };
-      }
-
-      if (applyVisualUpgrade && activeShop._scene) {
-        activeShopVisual = applyVisualUpgrade(activeShop._scene, activeShop._renderer || null, { preset: 'shop' });
-      }
-      return;
-    }
-  }
-
-    const beforeMoney = roundEuro(gameState.state.player?.money || 0);
-    origTrigger(target);
-    const afterMoney = roundEuro(gameState.state.player?.money || 0);
-    const diff = roundEuro(afterMoney - beforeMoney);
-
-    if (diff !== 0 && SHOP_TX_LABELS[target.id]) {
-      ausbildungSystem.addTransaction(SHOP_TX_LABELS[target.id], diff);
-      eventBus.emit('hud:refresh');
-
-      if (target.id === 'bakery' || target.id === 'cafe') {
-        holdTemporaryItem('coffee', 'drink', 7000);
-      } else if (target.id === 'doener') {
-        holdTemporaryItem('doener', 'drink', 7000);
-      } else if (target.id === 'spaeti') {
-        holdTemporaryItem('pfand', 'drink', 5500);
-      }
-    }
-  };
-
-  street.destroy = function () {
-    clearTimeout(heldClearTimer);
-    if (rigRaf) {
-      cancelAnimationFrame(rigRaf);
-      rigRaf = null;
-    }
-    if (activeShopVisual) {
-      activeShopVisual.dispose();
-      activeShopVisual = null;
-    }
-    if (activeShop) {
-      activeShop.destroy();
-      activeShop = null;
-    }
-    crosshairHud.destroy();
-    heldRig?.dispose();
-    streetVisual?.dispose();
-    closeLifeEconomyModals();
-    origDestroy();
-  };
-
-  return street;
-}
-
-==========================================
-=== FILE: src/systems/LivingWorldEnhancer.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
-import {
-  getSharedContactShadowTexture,
-  safeDisposeGeo,
-  safeDisposeMat,
-  safeDisposeTex
-} from '../core/GraphicsCache.js';
-
-/* ============================================================================
- * LivingWorldEnhancer.js
- * Brings every 3D scene to life with ZERO edits to existing scene files:
- *  - EDEKA ('shop'): Roaming German shoppers carrying yellow baskets,
- *    pausing to inspect shelves, animated walking limbs & moving shadows
- *  - TechNova / Berufsschule ('office'): Roaming colleague carrying a tablet
- *    along the collision-free central walkway + delicate light dust motes
- *  - Apartment ('interior'): Warm sunlit drifting dust motes in the room
- *  - Street ('street'): Circling animated sky birds + slow drifting clouds
- * ============================================================================ */
-
-function makeGlowMoteTex() {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const g = c.getContext('2d');
-  const r = g.createRadialGradient(16, 16, 1, 16, 16, 15);
-  r.addColorStop(0, 'rgba(255, 252, 235, 0.95)');
-  r.addColorStop(0.5, 'rgba(255, 248, 220, 0.42)');
-  r.addColorStop(1, 'rgba(255, 248, 220, 0.0)');
-  g.fillStyle = r;
-  g.fillRect(0, 0, 32, 32);
-  return new THREE.CanvasTexture(c);
-}
-
-function createRoamingNPC(
-  { jacketCol, pantsCol, hairCol, skinCol = '#ebc3a1', prop = 'basket' },
-  pool
-) {
-  const rig = buildStylizedNPC({
-    shirtCol: jacketCol,
-    pantsCol,
-    hairCol,
-    skinCol,
-    hasTablet: prop === 'tablet',
-    hasLaptopBag: prop === 'tablet',
-    hairStyle: prop === 'tablet' ? 1 : 2,
-    includeShadow: true
-  });
-
-  if (prop === 'basket') {
-    const mYel = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.48 });
-    const mBlue = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.5 });
-    const mVeg = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.72 });
-    const gTub = new RoundedBoxGeometry(0.22, 0.18, 0.32, 2, 0.02);
-    const gHandle = new THREE.BoxGeometry(0.24, 0.025, 0.03);
-    const gItem = new THREE.BoxGeometry(0.12, 0.14, 0.14);
-    pool.mats.push(mYel, mBlue, mVeg);
-    pool.geos.push(gTub, gHandle, gItem);
-    const basket = new THREE.Group();
-    basket.position.set(0, -0.56, 0.06);
-    const tub = new THREE.Mesh(gTub, mYel);
-    const handle = new THREE.Mesh(gHandle, mBlue);
-    handle.position.y = 0.11;
-    const item = new THREE.Mesh(gItem, mVeg);
-    item.position.set(0, 0.05, -0.04);
-    basket.add(tub, handle, item);
-    rig.armR.add(basket);
-  }
-
-  return {
-    root: rig.group,
-    body: rig.torso,
-    legL: rig.legL,
-    legR: rig.legR,
-    armL: rig.armL,
-    armR: rig.armR,
-    headPivot: rig.headPivot,
-    baseTorsoY: rig.baseY,
-    hasProp: prop
-  };
-}
-
-/* ---------------- Floating Sunbeam / Ambient Dust Motes ---------------- */
-
-function createAmbientMotes(scene, bounds, count, colorHex, opacity, pool) {
-  const positions = new Float32Array(count * 3);
-  const phases = new Float32Array(count);
-
-  for (let i = 0; i < count; i++) {
-    positions[i * 3 + 0] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
-    positions[i * 3 + 1] = bounds.minY + Math.random() * (bounds.maxY - bounds.minY);
-    positions[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
-    phases[i] = Math.random() * Math.PI * 2;
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  pool.geos.push(geo);
-
-  const tex = makeGlowMoteTex();
-  pool.texs.push(tex);
-  const mat = new THREE.PointsMaterial({
-    map: tex,
-    color: colorHex,
-    size: 0.055,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending
-  });
-  pool.mats.push(mat);
-
-  const points = new THREE.Points(geo, mat);
-  points.frustumCulled = false;
-  scene.add(points);
-
-  return {
-    points,
-    update(dt, t) {
-      const attr = geo.attributes.position;
-      const arr = attr.array;
-      for (let i = 0; i < count; i++) {
-        const idx = i * 3;
-        const ph = phases[i];
-        arr[idx + 0] += Math.sin(t * 0.45 + ph) * 0.045 * dt;
-        arr[idx + 1] += Math.cos(t * 0.38 + ph * 1.3) * 0.03 * dt;
-        arr[idx + 2] += Math.sin(t * 0.32 + ph * 0.7) * 0.045 * dt;
-      }
-      attr.needsUpdate = true;
-    }
-  };
-}
-
-/* ---------------- Street Sky Birds & Drifting Clouds ---------------- */
-
-function createStreetSkyLife(scene, pool) {
-  const group = new THREE.Group();
-  scene.add(group);
-
-  // 1. Soft low-poly drifting German daytime clouds
-  const cloudMat = new THREE.MeshBasicMaterial({
-    color: '#ffffff',
-    transparent: true,
-    opacity: 0.58,
-    depthWrite: false
-  });
-  pool.mats.push(cloudMat);
-  const puffGeo = new THREE.SphereGeometry(1, 10, 8);
-  pool.geos.push(puffGeo);
-
-  const clouds = [];
-  for (let i = 0; i < 6; i++) {
-    const cg = new THREE.Group();
-    const cx = -34 + i * 13.5;
-    const cy = 23 + (i % 3) * 2.8;
-    const cz = -22 + (i % 2) * 32;
-    cg.position.set(cx, cy, cz);
-
-    const offsets = [
-      [-1.8, 0, 0, 2.2, 0.9, 1.5],
-      [0, 0.4, 0.2, 2.9, 1.25, 1.9],
-      [2.0, -0.05, -0.1, 2.1, 0.85, 1.4]
-    ];
-    for (const [ox, oy, oz, sx, sy, sz] of offsets) {
-      const m = new THREE.Mesh(puffGeo, cloudMat);
-      m.position.set(ox, oy, oz);
-      m.scale.set(sx, sy, sz);
-      cg.add(m);
-    }
-    group.add(cg);
-    clouds.push({ mesh: cg, speed: 0.45 + (i % 3) * 0.16 });
-  }
-
-  // 2. Circling animated birds high above Lindenstraße
-  const birdMat = new THREE.MeshBasicMaterial({ color: '#1e293b', side: THREE.DoubleSide });
-  pool.mats.push(birdMat);
-  const wingGeo = new THREE.PlaneGeometry(0.42, 0.14);
-  wingGeo.translate(0.21, 0, 0);
-  pool.geos.push(wingGeo);
-
-  const birds = [];
-  for (let i = 0; i < 5; i++) {
-    const bg = new THREE.Group();
-    const wR = new THREE.Mesh(wingGeo, birdMat);
-    wR.rotation.x = -Math.PI / 2;
-    const wL = new THREE.Mesh(wingGeo, birdMat);
-    wL.rotation.x = -Math.PI / 2;
-    wL.scale.x = -1;
-    bg.add(wL, wR);
-    group.add(bg);
-
-    birds.push({
-      mesh: bg,
-      wL,
-      wR,
-      angle: i * 1.25,
-      radius: 13 + (i % 3) * 4.5,
-      height: 14.5 + (i % 3) * 1.8,
-      speed: 0.26 + (i % 2) * 0.08,
-      flapPhase: i * 1.4
-    });
-  }
-
-  return {
-    group,
-    update(dt, t) {
-      for (const c of clouds) {
-        c.mesh.position.x += c.speed * dt;
-        if (c.mesh.position.x > 42) c.mesh.position.x = -42;
-      }
-      for (const b of birds) {
-        b.angle += b.speed * dt;
-        const nx = Math.cos(b.angle) * b.radius;
-        const nz = Math.sin(b.angle) * b.radius * 0.72 + 2;
-        const heading = Math.atan2(-Math.sin(b.angle) * b.radius, Math.cos(b.angle) * b.radius * 0.72);
-        b.mesh.position.set(nx, b.height + Math.sin(t * 1.3 + b.flapPhase) * 0.35, nz);
-        b.mesh.rotation.y = heading;
-
-        const flap = Math.sin(t * 7.5 + b.flapPhase) * 0.58;
-        b.wR.rotation.z = flap;
-        b.wL.rotation.z = -flap;
-      }
-    }
-  };
-}
-
-/* ---------------- Main Entrypoint ---------------- */
-
-export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  let disposed = false;
-  let rafId = null;
-  let lastNow = performance.now();
-  let elapsed = 0;
-
-  const pool = {
-    geos: [],
-    mats: [],
-    texs: [],
-    shadowTex: getSharedContactShadowTexture()
-  };
-
-  const rootGroup = new THREE.Group();
-  rootGroup.name = `azubi-living-world-${preset}`;
-  scene.add(rootGroup);
-
-  const walkers = [];
-  let motes = null;
-  let skyLife = null;
-
-  const addWalker = (appearance, waypoints, speed = 1.05) => {
-    const npc = createRoamingNPC(appearance, pool);
-    const start = waypoints[0];
-    npc.root.position.set(start.x, 0, start.z);
-    rootGroup.add(npc.root);
-    walkers.push({
-      npc,
-      waypoints,
-      wpIdx: 1 % waypoints.length,
-      speed,
-      waitTimer: Math.random() * 1.8,
-      stride: Math.random() * Math.PI * 2,
-      curYaw: 0
-    });
-  };
-
-  if (preset === 'shop') {
-    // 2 Collision-free German EDEKA Shoppers patrolling aisles & inspecting shelves!
-    addWalker(
-      { jacketCol: '#0f766e', pantsCol: '#1e293b', hairCol: '#5c3a21', prop: 'basket' },
-      [
-        { x: -0.1, z: 1.5, pause: 1.2, lookYaw: -1.5 },
-        { x: -0.1, z: -3.7, pause: 3.4, lookYaw: 0.0 },    // inspects Backshop
-        { x: -4.15, z: -3.7, pause: 2.2, lookYaw: -1.57 },
-        { x: -4.15, z: -1.5, pause: 3.6, lookYaw: -1.57 }, // inspects Chilled Wall
-        { x: -4.15, z: 1.45, pause: 2.6, lookYaw: 1.4 }    // inspects Produce
-      ],
-      1.02
-    );
-
-    addWalker(
-      { jacketCol: '#9a3412', pantsCol: '#334155', hairCol: '#1f2937', prop: 'basket' },
-      [
-        { x: 4.05, z: -3.85, pause: 2.4, lookYaw: 1.57 },
-        { x: 4.05, z: -2.2, pause: 3.8, lookYaw: 1.57 },   // inspects Kaffee & Schoko
-        { x: 4.05, z: -0.15, pause: 2.8, lookYaw: -1.57 }, // inspects Drinks Aisle
-        { x: 0.35, z: 0.95, pause: 2.2, lookYaw: -1.57 },
-        { x: 0.35, z: -3.85, pause: 3.2, lookYaw: 0.0 }    // inspects Backshop
-      ],
-      0.96
-    );
-  } else if (preset === 'office') {
-    // Collision-free central aisle colleague (works cleanly in BOTH TechNova IT & Berufsschule!)
-    addWalker(
-      { jacketCol: '#334155', pantsCol: '#0f172a', hairCol: '#451a03', prop: 'tablet' },
-      [
-        { x: 0.25, z: 2.85, pause: 3.2, lookYaw: Math.PI },
-        { x: 0.25, z: -0.4, pause: 2.8, lookYaw: 1.57 },
-        { x: 0.25, z: -2.45, pause: 3.6, lookYaw: 0.0 },
-        { x: -0.75, z: -2.45, pause: 2.4, lookYaw: -1.57 },
-        { x: -0.75, z: 1.55, pause: 3.0, lookYaw: 1.57 }
-      ],
-      0.95
-    );
-  } else if (preset === 'interior') {
-    // Floating additive dust dots intentionally disabled for clean mobile indoor lighting
-  } else if (preset === 'street') {
-    skyLife = createStreetSkyLife(rootGroup, pool);
-  }
-
-  const updateWalkers = (dt, t) => {
-    for (let i = 0; i < walkers.length; i++) {
-      const w = walkers[i];
-      const n = w.npc;
-
-      if (w.waitTimer > 0) {
-        w.waitTimer -= dt;
-        const prevWp = w.waypoints[(w.wpIdx - 1 + w.waypoints.length) % w.waypoints.length];
-        if (typeof prevWp.lookYaw === 'number') {
-          const dAng = Math.atan2(Math.sin(prevWp.lookYaw - w.curYaw), Math.cos(prevWp.lookYaw - w.curYaw));
-          w.curYaw += dAng * Math.min(1, dt * 3.5);
-          n.root.rotation.y = w.curYaw;
-        }
-        // Smooth return to standing pose + gentle curious head look
-        const relax = Math.min(1, dt * 7);
-        n.legL.rotation.x *= 1 - relax;
-        n.legR.rotation.x *= 1 - relax;
-        n.armL.rotation.x *= 1 - relax;
-        n.armR.rotation.x += ((n.hasProp === 'tablet' ? -0.55 : 0) - n.armR.rotation.x) * relax;
-        n.body.position.y = n.baseTorsoY + Math.sin(t * 1.9 + i) * 0.008;
-        n.headPivot.rotation.y = Math.sin(t * 1.1 + i * 2.0) * 0.28;
-        continue;
-      }
-
-      const target = w.waypoints[w.wpIdx];
-      const dx = target.x - n.root.position.x;
-      const dz = target.z - n.root.position.z;
-      const dist = Math.hypot(dx, dz);
-
-      if (dist < 0.14) {
-        w.waitTimer = target.pause || 2.5;
-        w.wpIdx = (w.wpIdx + 1) % w.waypoints.length;
-        continue;
-      }
-
-      const step = Math.min(dist, w.speed * dt);
-      n.root.position.x += (dx / dist) * step;
-      n.root.position.z += (dz / dist) * step;
-
-      const targetYaw = Math.atan2(dx, dz);
-      const dAng = Math.atan2(Math.sin(targetYaw - w.curYaw), Math.cos(targetYaw - w.curYaw));
-      w.curYaw += dAng * Math.min(1, dt * 6.5);
-      n.root.rotation.y = w.curYaw;
-
-      // Walking limb swing & stride bounce
-      w.stride += dt * w.speed * 5.6;
-      const swing = Math.sin(w.stride);
-      const bob = Math.abs(Math.cos(w.stride)) * 0.024;
-      n.legL.rotation.x = swing * 0.44;
-      n.legR.rotation.x = -swing * 0.44;
-      n.armL.rotation.x = -swing * 0.34;
-      n.armR.rotation.x = n.hasProp === 'tablet' ? -0.55 + swing * 0.06 : swing * 0.22;
-      n.body.position.y = n.baseTorsoY + bob;
-      n.headPivot.rotation.y *= Math.max(0, 1 - dt * 5);
-    }
-  };
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-    if (document.hidden || (preset === 'street' && document.querySelector('.ed-root'))) {
-      lastNow = now;
-      return;
-    }
-    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
-    lastNow = now;
-    elapsed += dt;
-
-    if (walkers.length) updateWalkers(dt, elapsed);
-    if (motes) motes.update(dt, elapsed);
-    if (skyLife) skyLife.update(dt, elapsed);
-  };
-
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      rootGroup.parent?.remove(rootGroup);
-      pool.geos.forEach((g) => safeDisposeGeo(g));
-      pool.mats.forEach((m) => safeDisposeMat(m));
-      pool.texs.forEach((t) => safeDisposeTex(t));
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/MailboxSystem.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import { innerLifeSystem } from './InnerLifeSystem.js';
-
-/* ============================================================================
- * MailboxSystem.js
- * Interactive German Briefkasten (Building Nr. 14 at -16.8, 5.4):
- *  - Official bills: Warmmiete, Stadtwerke Strom/WLAN, ARD ZDF GEZ
- *  - Mahnung late notices: 1. Mahnung, 2. Mahnung, Vermieter Abmahnung
- *  - Sparkasse monthly account statements
- *  - Living world flavor letters: Herr Becker welcome note, EDEKA weekend flyer
- *  - Crisp Arabic RTL Letter Viewer modal with authentic DIN-5008 letterhead
- *  - Direct actions: Pay via SEPA Überweisung, Save to Bills, Archive
- * ============================================================================ */
-
-let activeLetterModal = null;
-let mailboxAudioCtx = null;
-
-function getMailAudioCtx() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!mailboxAudioCtx) mailboxAudioCtx = new Ctx();
-    if (mailboxAudioCtx.state === 'suspended') mailboxAudioCtx.resume();
-    return mailboxAudioCtx;
-  } catch {
-    return null;
-  }
-}
-
-function playPaperSfx(type) {
-  const ctx = getMailAudioCtx();
-  if (!ctx) return;
-  const now = ctx.currentTime;
-
-  try {
-    if (type === 'tear') {
-      const len = Math.floor(ctx.sampleRate * 0.24);
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-      }
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const flt = ctx.createBiquadFilter();
-      flt.type = 'bandpass';
-      flt.frequency.setValueAtTime(2100, now);
-      flt.frequency.exponentialRampToValueAtTime(3600, now + 0.22);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.09, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-      src.connect(flt).connect(g).connect(ctx.destination);
-      src.start(now);
-    } else if (type === 'stamp') {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(540, now);
-      o.frequency.exponentialRampToValueAtTime(120, now + 0.16);
-      g.gain.setValueAtTime(0.12, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      o.connect(g).connect(ctx.destination);
-      o.start(now);
-      o.stop(now + 0.2);
-    }
-  } catch {
-    // Ignore audio errors
-  }
-}
-
-function injectMailboxStyles() {
-  if (document.getElementById('azubi-mailbox-system-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-mailbox-system-styles';
-  s.textContent = `
-    @keyframes mb-pulse-glow {
-      0%, 100% { box-shadow: 0 0 10px rgba(251, 191, 36, 0.45), 0 0 20px rgba(251, 191, 36, 0.25); }
-      50% { box-shadow: 0 0 22px rgba(251, 191, 36, 0.85), 0 0 36px rgba(251, 191, 36, 0.5); }
-    }
-    .mb-indicator-pulse {
-      animation: mb-pulse-glow 1.8s infinite ease-in-out;
-      border-color: #fbbf24 !important;
-    }
-
-    .mb-modal-backdrop {
-      position: fixed; inset: 0; z-index: 9750;
-      background: rgba(2, 6, 23, 0.86);
+    .mw-backdrop {
+      position: fixed; inset: 0; z-index: 9700;
+      background: rgba(2, 6, 23, 0.85);
       backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
       display: flex; align-items: center; justify-content: center;
-      padding: 12px;
+      padding: 10px;
       pointer-events: auto !important;
       user-select: none; -webkit-user-select: none;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc;
     }
-    .mb-modal-backdrop * { box-sizing: border-box; }
-
-    .mb-shell {
-      width: min(580px, 96vw);
-      max-height: 92dvh;
+    .mw-backdrop * { box-sizing: border-box; }
+    .mw-shell {
+      width: min(640px, 97vw);
+      max-height: 91dvh;
       display: flex; flex-direction: column;
-      background: linear-gradient(155deg, #0b1324 0%, #15223c 100%);
-      border: 1.5px solid rgba(251, 191, 36, 0.55);
-      border-radius: 20px;
+      background: linear-gradient(155deg, #0b1220 0%, #14223d 100%);
+      border: 1.5px solid rgba(56, 189, 248, 0.45);
+      border-radius: 18px;
       overflow: hidden;
-      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.85);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.8);
     }
-    .mb-topbar {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: 11px 16px;
+    .mw-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 9px 14px;
       background: #060b16;
       border-bottom: 1px solid rgba(148, 163, 184, 0.22);
     }
-    .mb-content-list {
-      padding: 12px 14px;
-      overflow-y: auto;
-      flex: 1;
-      display: flex; flex-direction: column; gap: 10px;
+    .mw-tabs {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px;
+      padding: 8px 12px;
+      background: rgba(15, 23, 42, 0.72);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .mw-tab {
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: #162032; color: #cbd5e1;
+      border-radius: 9px; padding: 7px 6px;
+      font-size: 0.78rem; font-weight: 800; cursor: pointer;
+    }
+    .mw-tab.active {
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      border-color: #38bdf8; color: #fff;
+    }
+    .mw-body { padding: 11px 13px 14px; overflow-y: auto; flex: 1; }
+    .mw-ms {
+      display: flex; justify-content: space-between; align-items: center; gap: 9px;
+      padding: 9px 11px; border-radius: 12px; margin-bottom: 7px;
+      background: rgba(15, 23, 42, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .mw-ms.ready {
+      border-color: #4ade80;
+      background: rgba(20, 83, 45, 0.28);
+    }
+    .mw-ms.claimed { opacity: 0.65; border-color: rgba(74, 222, 128, 0.3); }
+    .mw-claim-btn {
+      border: none; border-radius: 9px; padding: 7px 11px;
+      font-weight: 900; font-size: 0.74rem; white-space: nowrap;
+      cursor: pointer; touch-action: manipulation;
+      background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22;
     }
 
-    /* Deutsche Post Envelope */
-    .mb-env-card {
-      background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+    /* Authentic German Paper Payslip Card */
+    .mw-slip {
+      background: linear-gradient(180deg, #fffdf9 0%, #f1f5f9 100%);
       color: #0f172a;
       border: 2px solid #cbd5e1;
-      border-radius: 14px;
-      padding: 12px 14px;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
-      transition: transform 0.15s ease, border-color 0.15s ease;
-    }
-    .mb-env-card.unread {
-      border-color: #f59e0b;
-      box-shadow: 0 6px 20px rgba(245, 158, 11, 0.25);
-    }
-    .mb-env-card.archived {
-      opacity: 0.65;
-      background: #1e293b;
-      color: #94a3b8;
-      border-color: #334155;
-    }
-
-    .mb-postage-stamp {
-      display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
-      padding: 3px 7px;
-      border: 1.5px dashed rgba(255, 255, 255, 0.88);
-      border-radius: 5px;
-      color: #ffffff;
-      font-size: 0.58rem;
-      font-weight: 900;
-      line-height: 1.15;
-      direction: ltr;
-      text-align: center;
-    }
-
-    /* Official DIN-5008 German Paper Letter */
-    .mb-din-letter {
-      background: #fffefb;
-      color: #0f172a;
-      border: 2px solid #94a3b8;
       border-radius: 12px;
-      padding: 16px;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.22);
-    }
-    .mb-din-head {
-      border-bottom: 2px solid #1e3a8a;
-      padding-bottom: 8px;
-      margin-bottom: 10px;
-      display: flex; justify-content: space-between; align-items: flex-start;
-      direction: ltr;
-    }
-    .mb-din-sender {
+      padding: 13px 14px;
       font-size: 0.76rem;
-      font-weight: 900;
-      color: #1e3a8a;
-    }
-    .mb-din-subsender {
-      font-size: 0.68rem;
-      color: #475569;
-    }
-    .mb-din-recipient {
-      background: #f1f5f9;
-      padding: 6px 9px;
-      border-radius: 6px;
-      font-size: 0.68rem;
-      color: #334155;
       margin-bottom: 10px;
-      direction: ltr;
     }
-    .mb-bill-badge {
-      display: inline-flex; align-items: center; gap: 5px;
-      padding: 4px 10px;
-      border-radius: 8px;
-      font-size: 0.74rem;
-      font-weight: 800;
+    .mw-slip-row {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 0; border-bottom: 1px dashed #cbd5e1;
     }
-    .mb-action-row {
-      display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap;
-    }
-    .mb-act-btn {
-      flex: 1; min-width: 120px;
-      padding: 9px 12px;
-      border-radius: 9px;
-      border: none;
-      font-weight: 800;
-      font-size: 0.77rem;
-      cursor: pointer;
-      touch-action: manipulation;
-      text-align: center;
-      transition: opacity 0.15s ease;
-    }
-    .mb-act-btn:disabled { opacity: 0.5; cursor: default; }
-    .mb-act-sepa {
-      background: linear-gradient(135deg, #16a34a, #15803d);
-      color: #ffffff;
-    }
-    .mb-act-save {
-      background: linear-gradient(135deg, #0284c7, #0369a1);
-      color: #ffffff;
-    }
-    .mb-act-archive {
-      background: #334155;
-      color: #cbd5e1;
+    .mw-slip-row.total {
+      border-bottom: none; border-top: 2px solid #0f172a;
+      margin-top: 6px; padding-top: 7px;
+      font-size: 0.92rem; font-weight: 900; color: #15803d;
     }
   `;
   document.head.appendChild(s);
 }
 
-class MailboxSystem {
-  constructor() {
-    this._bound = false;
-    this._bindEvents();
-  }
-
-  _bindEvents() {
-    if (this._bound) return;
-    this._bound = true;
-
-    eventBus.on('time:newDay', ({ day }) => {
-      this._onNewDay(day);
-    });
-  }
-
-  _onNewDay(day) {
-    const unread = this.getUnreadCount();
-    if (unread > 0) {
-      eventBus.emit(
-        'ui:toast',
-        `📬 بريد جديد في صندوق Lindenstraße 14: لديك ${unread} رسالة/فاتورة بانتظارك!`
-      );
-    }
-  }
-
-  _ensureState() {
-    germanEconomySystem.ensure();
-    const eco = gameState.state.economy;
-    if (!Array.isArray(eco.mailbox)) eco.mailbox = [];
-    return eco.mailbox;
-  }
-
-  ensure() {
-    return this._ensureState();
-  }
-
-  getAllLetters() {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const playerName = gameState.state.player?.name || 'Azubi';
-    const letters = [];
-
-    // 1. Welcome Letter from Herr Becker (Always present from Day 1)
-    letters.push({
-      id: 'letter_welcome_becker',
-      category: 'flavor',
-      senderDe: 'Hausgemeinschaft Lindenstraße 14 · Herr Becker',
-      subjectDe: 'Willkommen im Haus & Hausordnung (Ruhezeit)',
-      subjectAr: 'رسالة ترحيب من الجيران وقواعد السكن (Ruhezeit)',
-      stampColor: '#1d4ed8',
-      icon: '🏠',
-      unlockDay: 1,
-      bodyAr: `أهلاً بك في البناية رقم 14 بشارع Lindenstraße! بصفتي ممثل سكان البناية، يسعدنا وجودك معنا في الـ WG.
-يرجى الانتباه لنقطتين أساسيتين في الحياة الألمانية:
-1. ساعات الهدوء (Ruhezeit): من الساعة 22:00 ليلاً حتى 07:00 صباحاً يُمنع إحداث أي ضجة أو تشغيل أجهزة عالية الصوت حتى نحافظ على راحة الجميع.
-2. فرز النفايات (Mülltrennung): نرجو الالتزام بفرز البلاستيك (Gelber Sack) والورق وبقية النفايات بدقة.
-نتمنى لك تدريباً مهنياً موفقاً ومسيرة ممتازة!`,
-      isBill: false
-    });
-
-    // 2. Letters for Active & Historical Bills
-    const bills = germanEconomySystem.getBills();
-    bills.forEach((bill) => {
-      const isPaid = bill.status === 'paid';
-      const isOverdue = bill.mahnstufe > 0;
-      const totalDue = bill.amount + (bill.lateFee || 0);
-
-      // Main Bill Letter
-      let stampColor = '#0f766e';
-      if (bill.category === 'rent') stampColor = '#1e3a8a';
-      else if (bill.category === 'gez') stampColor = '#dc2626';
-
-      letters.push({
-        id: `letter_${bill.id}`,
-        billId: bill.id,
-        category: 'bill',
-        senderDe: bill.senderDe,
-        subjectDe: bill.titleDe,
-        subjectAr: bill.titleAr,
-        stampColor,
-        icon: bill.category === 'rent' ? '🏠' : bill.category === 'gez' ? '📺' : '⚡',
-        unlockDay: bill.issuedDay,
-        amount: bill.amount,
-        lateFee: bill.lateFee,
-        totalDue,
-        dueDay: bill.dueDay,
-        isBill: true,
-        billStatus: bill.status,
-        bodyAr: this._getBillExplanation(bill)
-      });
-
-      // Escalation Mahnung Letters
-      if (bill.mahnstufe >= 1) {
-        letters.push({
-          id: `letter_mahnung1_${bill.id}`,
-          billId: bill.id,
-          category: 'mahnung',
-          senderDe: bill.senderDe + ' — Mahnwesen',
-          subjectDe: `1. Mahnung: Zahlungserinnerung für ${bill.titleDe}`,
-          subjectAr: `إنذار تأخير (1. Mahnung) مع غرامة 5,00 €`,
-          stampColor: '#ea580c',
-          icon: '⚠️',
-          unlockDay: bill.dueDay + 1,
-          amount: bill.amount,
-          lateFee: bill.lateFee,
-          totalDue,
-          dueDay: bill.dueDay,
-          isBill: true,
-          billStatus: bill.status,
-          bodyAr: `تنبيه سداد رسمي: فاتورة ${bill.titleAr} تجاوزت موعد الاستحقاق (يوم ${bill.dueDay}).
-أُضيفت غرامة تأخير قدرها 5,00 € وتأثر تقييم SCHUFA الخاص بك سلباً (-5 نقاط).
-يرجى المبادرة بالسداد الفوري عبر SEPA لتجنب التحويل إلى 2. Mahnung والرسوم الإضافية.`
-        });
-      }
-
-      if (bill.mahnstufe >= 2) {
-        letters.push({
-          id: `letter_mahnung2_${bill.id}`,
-          billId: bill.id,
-          category: 'mahnung',
-          senderDe: bill.senderDe + ' — Rechtsabteilung',
-          subjectDe: `2. Mahnung: Letzte Zahlungsaufforderung`,
-          subjectAr: `إنذار أخير شديد اللهجة (2. Mahnung) مع غرامة 15,00 €`,
-          stampColor: '#dc2626',
-          icon: '🚨',
-          unlockDay: bill.dueDay + 3,
-          amount: bill.amount,
-          lateFee: bill.lateFee,
-          totalDue,
-          dueDay: bill.dueDay,
-          isBill: true,
-          billStatus: bill.status,
-          bodyAr: `تحذير نهائي صارم: لم يتم استلام مستحقات ${bill.titleAr}!
-تمت مضاعفة الغرامة إلى 15,00 € وتسجيل قيد سلبي شديد لدى وكالة الائتمان SCHUFA (-8 نقاط).
-في حال عدم السداد الفوري، سيتم تحويل الملف إلى مكتب تحصيل الديون (Inkasso) مع تحميلك كامل المصاريف القانونية.`
-        });
-      }
-
-      if (bill.mahnstufe >= 3 && bill.category === 'rent') {
-        letters.push({
-          id: `letter_abmahnung_${bill.id}`,
-          billId: bill.id,
-          category: 'abmahnung',
-          senderDe: 'Hausverwaltung Lindenstraße 14 — Vermieter',
-          subjectDe: `Abmahnung wegen Mietrückstands (Fristlose Kündigung droht)`,
-          subjectAr: `إنذار رسمي خطير من المؤجر (Abmahnung vom Vermieter)`,
-          stampColor: '#7f1d1d',
-          icon: '⛔',
-          unlockDay: bill.dueDay + 5,
-          amount: bill.amount,
-          lateFee: bill.lateFee,
-          totalDue,
-          dueDay: bill.dueDay,
-          isBill: true,
-          billStatus: bill.status,
-          bodyAr: `إنذار رسمي نهائي (Abmahnung): لم يتم تسديد إيجار الشقة (Warmmiete)!
-بموجب القانون الإيجاري الألماني (BGB § 543)، يحق للمؤجر فسخ عقد الإيجار فوراً (Fristlose Kündigung) والإخلاء في حال استمرار التخلف عن دفع الإيجار.
-تم فرض عقوبة SCHUFA قاسية (-15 نقطة) وانهيار سمعة السكن. سدّد الإيجار فوراً من تطبيق Sparkasse!`
-        });
-      }
-    });
-
-    // 3. EDEKA Weekend Offers Flyer
-    if (curDay >= 3) {
-      letters.push({
-        id: 'letter_edeka_flyer',
-        category: 'flavor',
-        senderDe: 'EDEKA Markt Lindenstraße',
-        subjectDe: 'Wochenangebote & Frische-Gutschein (-2,00 €)',
-        subjectAr: 'عروض EDEKA الأسبوعية وقسيمة خصم 2,00 €',
-        stampColor: '#eab308',
-        icon: '🛒',
-        unlockDay: 3,
-        bodyAr: `عروض التوفير الأسبوعية لدى سوبرماركت EDEKA!
-استمتع بخصومات على الخضار والفواكه ومستلزمات الطبخ لشقتك.
-تذكير مهم: سوبرماركت EDEKA مغلق يوم الأحد تطبيقاً لقانون إغلاق المحلات (Sonntagsruhe)، لذا احرص على التسوق قبل مساء السبت!`,
-        isBill: false,
-        couponValue: 2.00
-      });
-    }
-
-    // 4. Sparkasse Welcome & Girokonto Overview
-    letters.push({
-      id: 'letter_sparkasse_welcome',
-      category: 'flavor',
-      senderDe: 'Berliner Sparkasse — Filiale Alexanderplatz',
-      subjectDe: 'Ihr Girokonto & SCHUFA-Bonitätsauskunft',
-      subjectAr: 'كشف الحساب البنكي الأولي ومعلومات تصنيف SCHUFA',
-      stampColor: '#dc2626',
-      icon: '🏦',
-      unlockDay: 1,
-      bodyAr: `أهلاً بك لدى Berliner Sparkasse!
-تم تفعيل حسابك الجاري (Girokonto) بنجاح برقم آيبان ألماني DE89 1005 0000 1234 5678 00.
-نصائح بنكية:
-- سداد الفواتير والإيجار في مواعيدها يحافظ على تصنيف SCHUFA مرتفعاً ويمنحك تسهيلات مستقبلية.
-- يمكنك استخدام خاصية التحويل الفوري SEPA Überweisung من تطبيق هاتفك لتسديد أي التزام بضغطة واحدة.`,
-      isBill: false
-    });
-
-    // Filter by unlockDay
-    return letters.filter((l) => curDay >= (l.unlockDay || 1));
-  }
-
-  _getBillExplanation(bill) {
-    if (bill.category === 'rent') {
-      return `فاتورة إيجار الشقة الشهري (Warmmiete) متضمنة تكاليف التدفئة والخدمات العامة للبناية.
-يجب تحويل الإيجار إلى المؤجر في الأيام الأولى من كل شهر لتجنب إنذارات التأخير (Mahnungen) وحماية عقد السكن.`;
-    }
-    if (bill.category === 'strom') {
-      return `فاتورة الكهرباء والإنترنت السريع المنزلي (DSL / Glasfaser).
-الاستهلاك الاقتصادي يمنحك رصيداً مسترجعاً (Guthaben) في نهاية العام، بينما التأخر يترتب عليه غرامات وقطع للخدمة.`;
-    }
-    if (bill.category === 'gez') {
-      return `رسوم البث العام الإذاعي والتلفزيوني الإلزامية في ألمانيا (ARD, ZDF, Deutschlandradio).
-الرسم 18,36 € شهرياً لكل شقة ككل، وبما أنك تسكن في سكن مشترك (WG) يمكنك مشاركة الحساب أو دفعه لحماية سجلك الضريبي.`;
-    }
-    return `فاتورة دورية مستحقة للسداد عبر التحويل البنكي SEPA.`;
-  }
-
-  getUnreadCount() {
-    const list = this._ensureState();
-    const readSet = new Set(list);
-    const available = this.getAllLetters();
-    return available.filter((l) => !readSet.has(l.id)).length;
-  }
-
-  markAsRead(letterId) {
-    const list = this._ensureState();
-    if (!list.includes(letterId)) {
-      list.push(letterId);
-    }
-    eventBus.emit('mailbox:changed');
-    eventBus.emit('hud:refresh');
-  }
-
-  closeModal() {
-    if (activeLetterModal) {
-      activeLetterModal.remove();
-      activeLetterModal = null;
-    }
-  }
-
-  openLetterViewerModal() {
-    this.closeModal();
-    injectMailboxStyles();
-
-    const backdrop = document.createElement('div');
-    backdrop.className = 'mb-modal-backdrop';
-    backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-    backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) this.closeModal();
-    });
-
-    const shell = document.createElement('div');
-    shell.className = 'mb-shell';
-    shell.dir = 'rtl';
-    backdrop.appendChild(shell);
-    document.body.appendChild(backdrop);
-    activeLetterModal = backdrop;
-
-    let selectedLetterId = null;
-
-    const render = () => {
-      const readList = this._ensureState();
-      const readSet = new Set(readList);
-      const allLetters = this.getAllLetters();
-      const playerName = gameState.state.player?.name || 'Azubi';
-      const pMoney = Number(gameState.state.player?.money || 0);
-
-      if (selectedLetterId) {
-        const letter = allLetters.find((l) => l.id === selectedLetterId);
-        if (!letter) {
-          selectedLetterId = null;
-          render();
-          return;
-        }
-
-        const isRead = readSet.has(letter.id);
-        const relatedBill = letter.billId
-          ? germanEconomySystem.getBills().find((b) => b.id === letter.billId)
-          : null;
-        const isPaid = relatedBill ? relatedBill.status === 'paid' : false;
-        const totalAmount = relatedBill ? relatedBill.amount + (relatedBill.lateFee || 0) : letter.amount;
-
-        shell.innerHTML = `
-          <div class="mb-topbar">
-            <div>
-              <strong style="color:#fde047; font-size:0.92rem;">✉️ ${letter.subjectAr}</strong>
-              <div style="font-size:0.67rem; color:#94a3b8;" dir="ltr">${letter.senderDe}</div>
-            </div>
-            <button type="button" id="mb-back-btn" style="background:#1e293b; color:#e2e8f0; border:1px solid #475569; border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">← العودة للصندوق</button>
-          </div>
-          <div class="mb-content-list">
-            <div class="mb-din-letter">
-              <div class="mb-din-head">
-                <div>
-                  <div class="mb-din-sender">${letter.senderDe}</div>
-                  <div class="mb-din-subsender">${letter.subjectDe}</div>
-                </div>
-                <span class="mb-postage-stamp" style="background:${letter.stampColor};">
-                  DEUTSCHE POST<br>0,85 €
-                </span>
-              </div>
-
-              <div class="mb-din-recipient">
-                <strong>Empfänger:</strong> ${playerName} · Lindenstraße 14 · 10115 Berlin (WG 2. OG)
-              </div>
-
-              <div style="font-size:0.86rem; font-weight:900; margin-bottom:6px; color:#1e293b;">
-                ${letter.icon} ${innerLifeSystem.applyLanguageFilter(letter.subjectAr)}
-              </div>
-
-              <div style="font-size:0.77rem; color:#334155; line-height:1.6; white-space:pre-line; margin-bottom:12px;">
-                ${innerLifeSystem.applyLanguageFilter(letter.bodyAr)}
-              </div>
-
-              ${
-                letter.isBill
-                  ? `
-                <div style="background:#f8fafc; border:1.5px solid ${isPaid ? '#22c55e' : letter.lateFee > 0 ? '#ef4444' : '#38bdf8'}; border-radius:10px; padding:10px; margin-bottom:12px;">
-                  <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <div>
-                      <div style="font-size:0.68rem; color:#64748b;">المبلغ الإجمالي المستحق:</div>
-                      <div style="font-size:1.15rem; font-weight:900; color:${isPaid ? '#16a34a' : '#0f172a'};">${totalAmount.toFixed(2)} €</div>
-                      ${letter.lateFee > 0 ? `<div style="font-size:0.66rem; color:#ef4444; font-weight:800;">(يتضمن ${letter.lateFee.toFixed(2)} € غرامة تأخير Mahngebühr)</div>` : ''}
-                    </div>
-                    <div style="text-align:left;">
-                      <div style="font-size:0.68rem; color:#64748b;">تاريخ الاستحقاق:</div>
-                      <div style="font-size:0.85rem; font-weight:800; color:#1e293b;">يوم ${letter.dueDay}</div>
-                      <span class="mb-bill-badge" style="background:${isPaid ? '#dcfce7; color:#15803d;' : '#fee2e2; color:#b91c1c;'} margin-top:3px;">
-                        ${isPaid ? '✓ مسددة بالكامل' : letter.lateFee > 0 ? '⚠️ متأخرة (Mahnung)' : 'بانتظار السداد'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              `
-                  : ''
-              }
-
-              <div class="mb-action-row">
-                ${
-                  letter.isBill && !isPaid
-                    ? `
-                  <button type="button" class="mb-act-btn mb-act-sepa" id="mb-pay-now-btn">
-                    💳 دفع الآن عبر SEPA (${totalAmount.toFixed(2)} €)
-                  </button>
-                  <button type="button" class="mb-act-btn mb-act-save" id="mb-save-bill-btn">
-                    📥 حفظ في فواتير Sparkasse
-                  </button>
-                `
-                    : ''
-                }
-                <button type="button" class="mb-act-btn mb-act-archive" id="mb-archive-btn">
-                  ${isRead ? '✓ مؤرشفة' : '📁 أرشفة وقراءة'}
-                </button>
-              </div>
-            </div>
-          </div>
-        `;
-
-        shell.querySelector('#mb-back-btn')?.addEventListener('click', () => {
-          selectedLetterId = null;
-          render();
-        });
-
-        shell.querySelector('#mb-pay-now-btn')?.addEventListener('click', () => {
-          if (!letter.billId) return;
-          const res = germanEconomySystem.payBill(letter.billId);
-          eventBus.emit('ui:toast', res.msg);
-          if (res.ok) {
-            playPaperSfx('stamp');
-            this.markAsRead(letter.id);
-            render();
-          }
-        });
-
-        shell.querySelector('#mb-save-bill-btn')?.addEventListener('click', () => {
-          this.markAsRead(letter.id);
-          playPaperSfx('stamp');
-          eventBus.emit('ui:toast', '📥 تم حفظ الفاتورة في تطبيق Sparkasse!');
-          selectedLetterId = null;
-          render();
-        });
-
-        shell.querySelector('#mb-archive-btn')?.addEventListener('click', () => {
-          this.markAsRead(letter.id);
-          playPaperSfx('stamp');
-          eventBus.emit('ui:toast', '📁 تم أرشفة الرسالة بنجاح.');
-          selectedLetterId = null;
-          render();
-        });
-
-        return;
-      }
-
-      // Mailbox Letters List
-      const lettersHtml = allLetters
-        .slice()
-        .reverse()
-        .map((l) => {
-          const isRead = readSet.has(l.id);
-          const relatedBill = l.billId
-            ? germanEconomySystem.getBills().find((b) => b.id === l.billId)
-            : null;
-          const isPaid = relatedBill ? relatedBill.status === 'paid' : false;
-
-          return `
-            <div class="mb-env-card ${!isRead ? 'unread' : 'archived'}" data-open-letter="${l.id}" style="cursor:pointer;">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-                <div style="flex:1;">
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <span style="font-size:1.1rem;">${l.icon}</span>
-                    <strong style="font-size:0.84rem; color:${!isRead ? '#0f172a' : '#cbd5e1'};">${l.subjectAr}</strong>
-                    ${!isRead ? '<span style="background:#ef4444; color:#fff; font-size:0.6rem; font-weight:900; padding:1px 6px; border-radius:999px;">جديد</span>' : ''}
-                  </div>
-                  <div style="font-size:0.68rem; color:#64748b; margin-top:3px;" dir="ltr">${l.senderDe}</div>
-                  ${
-                    l.isBill
-                      ? `<div style="font-size:0.73rem; font-weight:800; color:${isPaid ? '#16a34a' : '#dc2626'}; margin-top:4px;">
-                          ${isPaid ? '✓ مسددة' : `المطلوب: ${(l.totalDue || l.amount).toFixed(2)} € (استحقاق: يوم ${l.dueDay})`}
-                        </div>`
-                      : ''
-                  }
-                </div>
-                <span class="mb-postage-stamp" style="background:${l.stampColor};">
-                  DEUTSCHE POST<br>0,85 €
-                </span>
-              </div>
-              <div style="margin-top:8px; display:flex; justify-content:flex-end;">
-                <button type="button" style="border:none; background:transparent; color:#0284c7; font-weight:800; font-size:0.75rem; cursor:pointer;">
-                  ✉️ فتح الظرف وقراءة المستند ←
-                </button>
-              </div>
-            </div>
-          `;
-        })
-        .join('');
-
-      shell.innerHTML = `
-        <div class="mb-topbar">
-          <div>
-            <strong style="font-size:0.92rem; color:#fde047;">📬 صندوق بريد البناية 14 (Briefkasten)</strong>
-            <div style="font-size:0.68rem; color:#94a3b8;">Lindenstraße 14 · ${timeSystem.getFormattedDate()}</div>
-          </div>
-          <button type="button" id="mb-close-btn" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕ إغلاق</button>
-        </div>
-        <div class="mb-content-list">
-          ${lettersHtml || '<div style="text-align:center; color:#94a3b8; padding:32px;">صندوق البريد فارغ حالياً — لا توجد رسائل جديدة اليوم!</div>'}
-        </div>
-      `;
-
-      shell.querySelector('#mb-close-btn')?.addEventListener('click', () => this.closeModal());
-
-      shell.querySelectorAll('[data-open-letter]').forEach((el) => {
-        el.addEventListener('click', () => {
-          selectedLetterId = el.dataset.openLetter;
-          playPaperSfx('tear');
-          render();
-        });
-      });
-    };
-
-    render();
+export function closeMeinWegModal() {
+  if (activeJourneyEl) {
+    activeJourneyEl.remove();
+    activeJourneyEl = null;
   }
 }
 
-export const mailboxSystem = new MailboxSystem();
+export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () => {} } = {}) {
+  closeMeinWegModal();
+  injectMeinWegStyles();
+  ausbildungSystem.ensure();
+
+  let tab = initialTab;
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'mw-backdrop';
+  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeMeinWegModal();
+  });
+
+  const shell = document.createElement('div');
+  shell.className = 'mw-shell';
+  shell.dir = 'rtl';
+  backdrop.appendChild(shell);
+  document.body.appendChild(backdrop);
+  activeJourneyEl = backdrop;
+
+  const render = () => {
+    const career = ausbildungSystem.ensure();
+    const meta = gameState.state.meta || {};
+    const rank = ausbildungSystem.getRankInfo();
+    const claimed = getClaimedSet();
+    const doneCount = MILESTONES.filter((m) => m.check({ career, meta })).length;
+    const pct = Math.round((doneCount / MILESTONES.length) * 100);
+
+    let contentHtml = '';
+    if (tab === 'journey') {
+      const listHtml = MILESTONES.map((m) => {
+        const unlocked = m.check({ career, meta });
+        const isClaimed = claimed.has(m.id);
+        const cls = isClaimed ? 'claimed' : unlocked ? 'ready' : '';
+        return `
+          <div class="mw-ms ${cls}">
+            <div style="display:flex; align-items:center; gap:9px;">
+              <span style="font-size:1.25rem;">${m.icon}</span>
+              <div>
+                <div style="font-size:0.81rem; font-weight:800; color:#f8fafc;">${m.titleAr}</div>
+                <div style="font-size:0.7rem; color:#94a3b8; margin-top:2px;">${m.descAr}</div>
+              </div>
+            </div>
+            ${
+              isClaimed
+                ? `<span style="color:#4ade80; font-size:0.72rem; font-weight:800; white-space:nowrap;">✓ مُنجَز</span>`
+                : unlocked
+                  ? `<button type="button" class="mw-claim-btn" data-claim="${m.id}">استلام +${m.rewardEuro}€</button>`
+                  : `<span style="color:#64748b; font-size:0.7rem; font-weight:700; white-space:nowrap;">🔒 +${m.rewardEuro}€</span>`
+            }
+          </div>
+        `;
+      }).join('');
+
+      contentHtml = `
+        <div style="background:rgba(2,6,23,0.55); border:1px solid rgba(56,189,248,0.35); border-radius:12px; padding:10px 12px; margin-bottom:9px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.78rem;">
+            <strong style="color:#38bdf8;">🇩🇪 تقدّمك في رحلة الأوسبيلدونغ (${doneCount}/${MILESTONES.length})</strong>
+            <strong style="color:#4ade80;">${pct}%</strong>
+          </div>
+          <div style="height:8px; background:#0f172a; border-radius:999px; overflow:hidden;">
+            <div style="width:${pct}%; height:100%; background:linear-gradient(90deg, #38bdf8, #4ade80);"></div>
+          </div>
+        </div>
+        ${listHtml}
+      `;
+    } else {
+      const slip = buildGermanPayslip(career, rank);
+      const pName = gameState.state.player?.name || 'Azubi IT';
+      const ladder = [
+        { lbl: '1. Lehrjahr', val: '1.080 €', active: slip.brutto === 1080 },
+        { lbl: '2. Lehrjahr', val: '1.190 €', active: slip.brutto === 1190 },
+        { lbl: '3. Lehrjahr', val: '1.320 €', active: slip.brutto === 1320 },
+        { lbl: 'Fachinformatiker (IHK)', val: '2.980 €', active: slip.brutto >= 2900 }
+      ];
+
+      contentHtml = `
+        <div class="mw-slip" dir="ltr">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #1e3a8a; padding-bottom:6px; margin-bottom:7px;">
+            <div>
+              <div style="font-weight:900; color:#1e3a8a; font-size:0.86rem;">ENTGELTABRECHNUNG (GEHALTSZETTEL)</div>
+              <div style="font-size:0.68rem; color:#475569;">Arbeitgeber: TechNova IT GmbH · Steuerklasse I · Krankenkasse: TK</div>
+            </div>
+            <div style="text-align:right; font-size:0.68rem; color:#334155;">
+              <strong>${pName}</strong><br>${timeSystem.getFormattedDate()}
+            </div>
+          </div>
+
+          <div class="mw-slip-row">
+            <span><strong>${slip.stageLabel}</strong> (Gesamt-Brutto)</span>
+            <strong>${slip.brutto.toLocaleString('de-DE')},00 €</strong>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Lohnsteuer (ضريبة الدخل — فئة 1)</span>
+            <span>-${slip.lohnsteuer},00 €</span>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Rentenversicherung (التقاعد ~9,3%)</span>
+            <span>-${slip.renten},00 €</span>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Krankenversicherung TK (التأمين الصحي ~8,1%)</span>
+            <span>-${slip.kranken},00 €</span>
+          </div>
+          <div class="mw-slip-row" style="color:#991b1b;">
+            <span>Pflege- & Arbeitslosenversicherung (~3,6%)</span>
+            <span>-${slip.pflege + slip.arbeitslosen},00 €</span>
+          </div>
+          <div class="mw-slip-row total">
+            <span>Auszahlungsbetrag (صافي الراتب Netto)</span>
+            <span>${slip.netto.toLocaleString('de-DE')},00 €</span>
+          </div>
+        </div>
+
+        <div style="font-size:0.74rem; font-weight:800; color:#cbd5e1; margin-bottom:6px;">
+          🚀 مسار تطوّر راتبك الإجمالي (Brutto) بألمانيا (تقدير تعليمي):
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center;">
+          ${ladder
+            .map(
+              (l) => `
+            <div style="
+              background:${l.active ? 'rgba(2,132,199,0.34)' : '#162032'};
+              border:1px solid ${l.active ? '#38bdf8' : '#334155'};
+              border-radius:9px; padding:7px 4px;
+            ">
+              <div style="font-size:0.78rem; font-weight:900; color:${l.active ? '#4ade80' : '#f8fafc'}; direction:ltr;">${l.val}</div>
+              <div style="font-size:0.62rem; color:#94a3b8; margin-top:2px;">${l.lbl}</div>
+            </div>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+    }
+
+    shell.innerHTML = `
+      <div class="mw-head">
+        <strong style="font-size:0.9rem; color:#38bdf8;">🇩🇪 رحلتي بالأوسبيلدونغ (Mein Weg)</strong>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button type="button" id="mw-open-bench" style="
+            background:rgba(22,163,74,0.28); color:#86efac;
+            border:1px solid rgba(74,222,128,0.55); border-radius:8px;
+            padding:4px 9px; font-size:0.74rem; font-weight:800; cursor:pointer;
+          ">🔧 طاولة صيانة PC</button>
+          <button type="button" id="mw-close" style="
+            background:rgba(239,68,68,0.24); color:#fecaca;
+            border:1px solid rgba(239,68,68,0.48); border-radius:8px;
+            padding:4px 10px; font-weight:800; cursor:pointer;
+          ">✕</button>
+        </div>
+      </div>
+
+      <div class="mw-tabs">
+        <button type="button" class="mw-tab ${tab === 'journey' ? 'active' : ''}" data-mwtab="journey">🗺️ محطات الرحلة (${doneCount}/${MILESTONES.length})</button>
+        <button type="button" class="mw-tab ${tab === 'payslip' ? 'active' : ''}" data-mwtab="payslip">🧾 كشف الراتب الألماني (Gehalt)</button>
+      </div>
+
+      <div class="mw-body">${contentHtml}</div>
+    `;
+
+    shell.querySelector('#mw-close')?.addEventListener('click', closeMeinWegModal);
+    shell.querySelector('#mw-open-bench')?.addEventListener('click', () => {
+      closeMeinWegModal();
+      openPCBenchModal({
+        onComplete: () => onBadgeChange()
+      });
+    });
+
+    shell.querySelectorAll('[data-mwtab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        tab = btn.dataset.mwtab;
+        render();
+      });
+    });
+
+    shell.querySelectorAll('[data-claim]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ms = MILESTONES.find((x) => x.id === btn.dataset.claim);
+        if (!ms) return;
+        const c = ausbildungSystem.ensure();
+        const m = (gameState.state.meta = gameState.state.meta || {});
+        if (!Array.isArray(m.claimedMilestones)) m.claimedMilestones = [];
+        if (m.claimedMilestones.includes(ms.id)) return;
+
+        m.claimedMilestones.push(ms.id);
+        const p = gameState.state.player;
+        p.money = Math.round(((p.money || 0) + ms.rewardEuro) * 100) / 100;
+        c.xp += ms.rewardXp;
+        m.ausbildungXp = c.xp;
+        ausbildungSystem.addTransaction(`🏅 إنجاز Mein Weg: ${ms.titleAr}`, ms.rewardEuro);
+
+        eventBus.emit('hud:refresh');
+        eventBus.emit('phone:badge');
+        eventBus.emit('ui:toast', `🏅 مكافأة إنجاز: +${ms.rewardEuro} € · +${ms.rewardXp} XP!`);
+        onBadgeChange();
+        render();
+      });
+    });
+  };
+
+  render();
+}
+
+/* ---------------- Compact Scene HUD Mount (Apartment & TechNova Office) ---------------- */
+
+export function attachMeinWegHUD(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || (preset !== 'interior' && preset !== 'office')) {
+    return { dispose() {} };
+  }
+
+  injectMeinWegStyles();
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+
+  const dock = document.createElement('div');
+  dock.className = 'mw-dock';
+  dock.dir = 'rtl';
+
+  if (preset === 'interior') {
+    // Sits cleanly next to CameraFeel's 🔍/👁️ dock on top-left
+    dock.style.left = '98px';
+    dock.style.top = '116px';
+  } else {
+    // Sits cleanly beside CameraFeel's bottom-left buttons in TechNova / School
+    dock.style.left = '230px';
+    dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
+  }
+
+  const journeyBtn = document.createElement('button');
+  journeyBtn.type = 'button';
+  journeyBtn.className = 'mw-pill';
+  journeyBtn.innerHTML = '<span>🇩🇪 رحلتي</span><span class="mw-pill-badge" id="mw-badge">0</span>';
+
+  const benchBtn = document.createElement('button');
+  benchBtn.type = 'button';
+  benchBtn.className = 'mw-pill bench';
+  benchBtn.textContent = '🔧 صيانة PC';
+
+  dock.append(journeyBtn, benchBtn);
+  hostParent.appendChild(dock);
+
+  const badgeEl = journeyBtn.querySelector('#mw-badge');
+  const syncBadge = () => {
+    if (!badgeEl) return;
+    const n = getUnclaimedMilestoneCount();
+    if (n > 0) {
+      badgeEl.textContent = String(n);
+      badgeEl.style.display = 'inline-flex';
+    } else {
+      badgeEl.style.display = 'none';
+    }
+  };
+
+  const stopProp = (e) => e.stopPropagation();
+  journeyBtn.addEventListener('pointerdown', stopProp);
+  benchBtn.addEventListener('pointerdown', stopProp);
+
+  journeyBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMeinWegModal({ onBadgeChange: syncBadge });
+  });
+
+  benchBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openPCBenchModal({ onComplete: syncBadge });
+  });
+
+  const unsub = eventBus.on('hud:refresh', syncBadge);
+  syncBadge();
+
+  return {
+    dispose() {
+      unsub?.();
+      closeMeinWegModal();
+      closePCBenchModal();
+      dock.remove();
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/MuellTrennungModule.js ===
+==========================================
+import { eventBus } from '../core/EventBus.js';
+import { gameState } from '../core/GameState.js';
+
+const BINS = {
+  restmuell:  { id: 'restmuell',  nameDe: 'Restmüll',    nameAr: 'بقايا',      color: '#1f2937', icon: '⚫' },
+  gelbersack: { id: 'gelbersack', nameDe: 'Gelber Sack', nameAr: 'أكياس صفراء', color: '#eab308', icon: '🟡' },
+  papier:     { id: 'papier',     nameDe: 'Altpapier',   nameAr: 'ورق',        color: '#1e40af', icon: '🔵' },
+  biomuell:   { id: 'biomuell',   nameDe: 'Biomüll',     nameAr: 'عضوي',       color: '#16a34a', icon: '🟢' }
+};
+
+const ITEMS = [
+  { id: 'zeitung',    emoji: '📰', nameDe: 'Zeitung',        nameAr: 'جريدة',        bin: 'papier' },
+  { id: 'banane',     emoji: '🍌', nameDe: 'Bananenschale',  nameAr: 'قشر موز',      bin: 'biomuell' },
+  { id: 'joghurt',    emoji: '🥛', nameDe: 'Joghurtbecher',  nameAr: 'كوب لبن',      bin: 'gelbersack' },
+  { id: 'taschentuch',emoji: '🤧', nameDe: 'Taschentuch',    nameAr: 'منديل',        bin: 'restmuell' },
+  { id: 'karton',     emoji: '📦', nameDe: 'Karton',         nameAr: 'كرتون',        bin: 'papier' },
+  { id: 'dose',       emoji: '🥫', nameDe: 'Konservendose',  nameAr: 'علبة معدن',    bin: 'gelbersack' },
+  { id: 'apfel',      emoji: '🍎', nameDe: 'Apfelkern',      nameAr: 'قشر تفاح',     bin: 'biomuell' },
+  { id: 'zigarette',  emoji: '🚬', nameDe: 'Zigarettenkippe',nameAr: 'عقب سيجارة',   bin: 'restmuell' },
+  { id: 'flasche',    emoji: '🍾', nameDe: 'Plastikflasche', nameAr: 'قنينة بلاستيك',bin: 'gelbersack' },
+  { id: 'brief',      emoji: '✉️', nameDe: 'Briefumschlag',  nameAr: 'ظرف',          bin: 'papier' },
+  { id: 'teebeutel',  emoji: '🍵', nameDe: 'Teebeutel',      nameAr: 'كيس شاي',      bin: 'biomuell' },
+  { id: 'alufolie',   emoji: '🥡', nameDe: 'Alufolie',       nameAr: 'رقائق ألمنيوم',bin: 'gelbersack' },
+  { id: 'milchtuete', emoji: '🥛', nameDe: 'Milchtüte',      nameAr: 'علبة حليب',    bin: 'gelbersack' },
+  { id: 'pizza',      emoji: '🍕', nameDe: 'Pizzakarton',    nameAr: 'علبة بيتزا',   bin: 'papier' },
+  { id: 'windel',     emoji: '🧷', nameDe: 'Windel',         nameAr: 'حفاضة',        bin: 'restmuell' },
+  { id: 'kern',       emoji: '🍑', nameDe: 'Pfirsichkern',   nameAr: 'نواة دراق',    bin: 'biomuell' }
+];
+
+class MuellTrennungModule {
+  constructor() {
+    this._initialized = false;
+    this._boundTrigger = null;
+    this._isOpen = false;
+    this._overlayEl = null;
+    this._items = [];
+    this._selectedIdx = null;
+    this._sortedCount = 0;
+    this._wrongCount = 0;
+    this._pendingXp = 0;
+    this._feedbackTimer = null;
+  }
+
+  init() {
+    if (this._initialized) return;
+    this._initialized = true;
+
+    this._boundTrigger = eventBus.on('interaction:trigger', (target) => {
+      if (!target || target.id !== 'trash') return;
+      setTimeout(() => this.open(), 80);
+    });
+
+    eventBus.on('ui:navigate', () => this.close());
+  }
+
+  _isDoneToday() {
+    const day = gameState.state.time?.day || 1;
+    const meta = gameState.state.meta || {};
+    return meta.muellTrennungDay === day;
+  }
+
+  _markDoneToday() {
+    const day = gameState.state.time?.day || 1;
+    gameState.state.meta = gameState.state.meta || {};
+    gameState.state.meta.muellTrennungDay = day;
+  }
+
+  _addXp(amount) {
+    gameState.state.meta = gameState.state.meta || {};
+    gameState.state.meta.ausbildungXp = (gameState.state.meta.ausbildungXp || 0) + amount;
+  }
+
+  _pickRandomItems(count) {
+    const shuffled = [...ITEMS].sort(() => Math.random() - 0.5);
+    return shuffled.slice(0, count);
+  }
+
+  open() {
+    if (this._isOpen) return;
+    if (this._isDoneToday()) {
+      eventBus.emit('ui:toast', '🗑️ فرزت النفايات اليوم بالفعل (Mülltrennung ✓)');
+      return;
+    }
+
+    this._isOpen = true;
+    this._items = this._pickRandomItems(5);
+    this._selectedIdx = null;
+    this._sortedCount = 0;
+    this._wrongCount = 0;
+    this._pendingXp = 0;
+
+    eventBus.emit('input:move', { x: 0, y: 0 });
+
+    this._injectStyles();
+    this._renderOverlay();
+  }
+
+  close() {
+    if (!this._isOpen) return;
+    this._isOpen = false;
+    this._overlayEl?.remove();
+    this._overlayEl = null;
+    this._items = [];
+    this._selectedIdx = null;
+    this._pendingXp = 0;
+    this._sortedCount = 0;
+    this._wrongCount = 0;
+    eventBus.emit('hud:refresh');
+  }
+
+  _injectStyles() {
+    if (document.getElementById('mt-styles')) return;
+    const s = document.createElement('style');
+    s.id = 'mt-styles';
+    s.textContent = `
+      .mt-overlay {
+        position: fixed; inset: 0; z-index: 9800;
+        background: radial-gradient(circle at 50% 30%, rgba(15, 23, 42, 0.94), rgba(2, 6, 23, 0.98));
+        backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+        display: flex; align-items: center; justify-content: center;
+        padding: 14px; pointer-events: auto !important;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        color: #f8fafc; user-select: none; -webkit-user-select: none;
+      }
+      .mt-overlay * { box-sizing: border-box; }
+      .mt-card {
+        width: min(520px, 96vw); max-height: 92vh; overflow-y: auto;
+        background: linear-gradient(160deg, #0f172a, #1e293b);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        border-radius: 20px; padding: 16px 16px 18px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+        direction: rtl;
+      }
+      .mt-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+      .mt-title { margin: 0; font-size: 1.1rem; font-weight: 800; color: #f8fafc; }
+      .mt-counter {
+        font-size: 0.72rem; font-weight: 800; padding: 3px 9px; border-radius: 999px;
+        background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.4);
+        color: #7dd3fc; white-space: nowrap;
+      }
+      .mt-close {
+        background: none; border: 1px solid rgba(148, 163, 184, 0.4);
+        color: #cbd5e1; width: 28px; height: 28px; border-radius: 8px;
+        font-size: 0.9rem; cursor: pointer; padding: 0;
+        display: flex; align-items: center; justify-content: center;
+        pointer-events: auto !important;
+      }
+      .mt-close:hover { background: rgba(148, 163, 184, 0.2); }
+      .mt-subtitle { font-size: 0.74rem; color: #94a3b8; margin-bottom: 12px; line-height: 1.4; }
+      .mt-items {
+        display: flex; flex-wrap: wrap; gap: 6px; justify-content: center;
+        margin-bottom: 14px; padding: 10px 8px;
+        background: rgba(2, 6, 23, 0.4); border-radius: 12px;
+        border: 1px solid rgba(148, 163, 184, 0.15); min-height: 74px;
+      }
+      .mt-item {
+        display: flex; flex-direction: column; align-items: center; gap: 3px;
+        padding: 7px 8px; min-width: 66px;
+        background: rgba(30, 41, 59, 0.85);
+        border: 1.5px solid rgba(148, 163, 184, 0.3);
+        border-radius: 10px; color: #f8fafc; cursor: pointer;
+        font-family: inherit;
+        transition: transform 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+        pointer-events: auto !important;
+      }
+      .mt-item:hover:not(:disabled) { border-color: #38bdf8; transform: translateY(-1px); }
+      .mt-item.selected {
+        background: rgba(56, 189, 248, 0.25); border-color: #38bdf8;
+        box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+        transform: translateY(-1px);
+      }
+      .mt-item.sorted {
+        opacity: 0.25; cursor: default; pointer-events: none !important;
+        border-color: rgba(34, 197, 94, 0.3);
+      }
+      .mt-emoji { font-size: 1.5rem; line-height: 1; }
+      .mt-name { font-size: 0.64rem; font-weight: 700; color: #cbd5e1; white-space: nowrap; }
+      .mt-bins { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 12px; }
+      .mt-bin {
+        display: flex; flex-direction: column; align-items: center; gap: 3px;
+        padding: 9px 3px; background: rgba(30, 41, 59, 0.72);
+        border: 2px solid var(--bin-color); border-radius: 10px;
+        color: #f8fafc; cursor: pointer; font-family: inherit;
+        transition: transform 0.14s ease, background 0.14s ease;
+        pointer-events: auto !important;
+      }
+      .mt-bin:hover { background: rgba(56, 189, 248, 0.14); transform: translateY(-2px); }
+      .mt-bin:active { transform: translateY(0) scale(0.95); }
+      .mt-bin-icon { font-size: 1.15rem; line-height: 1; }
+      .mt-bin-name {
+        font-size: 0.6rem; font-weight: 800; color: #cbd5e1;
+        text-align: center; line-height: 1.15;
+      }
+      .mt-feedback {
+        text-align: center; font-size: 0.82rem; font-weight: 800;
+        padding: 8px 12px; border-radius: 10px; opacity: 0;
+        transition: opacity 0.2s ease; min-height: 36px;
+        display: flex; align-items: center; justify-content: center;
+      }
+      .mt-feedback.show { opacity: 1; }
+      .mt-feedback-ok   { background: rgba(22,163,74,0.25); color:#4ade80; border:1px solid rgba(34,197,94,0.5); }
+      .mt-feedback-bad  { background: rgba(220,38,38,0.25); color:#fca5a5; border:1px solid rgba(239,68,68,0.5); }
+      .mt-feedback-warn { background: rgba(234,179,8,0.25); color:#fde047; border:1px solid rgba(250,204,21,0.5); }
+      .mt-feedback-done { background: rgba(56,189,248,0.28); color:#7dd3fc; border:1px solid rgba(56,189,248,0.6); }
+    `;
+    document.head.appendChild(s);
+  }
+
+  _renderOverlay() {
+    const overlay = document.createElement('div');
+    overlay.className = 'mt-overlay';
+    overlay.innerHTML = `
+      <div class="mt-card">
+        <div class="mt-header">
+          <h3 class="mt-title">🗑️ Mülltrennung</h3>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="mt-counter" id="mt-counter">0 / ${this._items.length}</span>
+            <button class="mt-close" id="mt-close" type="button">✕</button>
+          </div>
+        </div>
+        <div class="mt-subtitle">اختر شيئاً ثم اضغط على الحاوية الصحيحة (Ordne den Müll richtig zu)</div>
+
+        <div class="mt-items" id="mt-items">
+          ${this._items.map((it, idx) => `
+            <button class="mt-item" data-idx="${idx}" type="button">
+              <span class="mt-emoji">${it.emoji}</span>
+              <span class="mt-name">${it.nameAr}</span>
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="mt-bins" id="mt-bins">
+          ${Object.values(BINS).map((bin) => `
+            <button class="mt-bin" data-bin="${bin.id}" type="button" style="--bin-color:${bin.color};">
+              <div class="mt-bin-icon">${bin.icon}</div>
+              <div class="mt-bin-name">${bin.nameDe}</div>
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="mt-feedback" id="mt-feedback"></div>
+      </div>
+    `;
+
+    overlay.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    document.body.appendChild(overlay);
+    this._overlayEl = overlay;
+
+    overlay.querySelector('#mt-close').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
+    });
+
+    overlay.querySelectorAll('.mt-item').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._selectItem(parseInt(btn.dataset.idx, 10));
+      });
+    });
+
+    overlay.querySelectorAll('.mt-bin').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._handleBinClick(btn.dataset.bin);
+      });
+    });
+  }
+
+  _selectItem(idx) {
+    if (idx < 0 || idx >= this._items.length) return;
+    if (!this._items[idx]) return;
+    this._selectedIdx = idx;
+
+    this._overlayEl.querySelectorAll('.mt-item').forEach((el, i) => {
+      el.classList.toggle('selected', i === idx);
+    });
+  }
+
+  _handleBinClick(binId) {
+    if (this._selectedIdx === null) {
+      this._showFeedback('اختر عنصراً أولاً!', 'warn');
+      return;
+    }
+
+    const idx = this._selectedIdx;
+    const item = this._items[idx];
+    if (!item) return;
+
+    const bin = BINS[binId];
+    const correct = item.bin === binId;
+
+    if (correct) {
+      this._sortedCount++;
+      this._pendingXp += 5;
+      this._showFeedback(`✓ Richtig! ${item.nameAr} → ${bin.nameDe}`, 'ok');
+
+      const itemEl = this._overlayEl.querySelector(`.mt-item[data-idx="${idx}"]`);
+      if (itemEl) {
+        itemEl.classList.add('sorted');
+        itemEl.classList.remove('selected');
+        itemEl.disabled = true;
+      }
+      this._items[idx] = null;
+      this._selectedIdx = null;
+      this._updateCounter();
+
+      if (this._sortedCount >= this._items.length) {
+        setTimeout(() => this._finishGame(), 400);
+      }
+    } else {
+      this._wrongCount++;
+      const needs = gameState.state.player?.needs;
+      if (needs) needs.stress = Math.min(100, (needs.stress ?? 15) + 3);
+
+      const correctBin = BINS[item.bin];
+      this._showFeedback(`✗ Falsch! ${item.nameAr} gehört in: ${correctBin.nameDe}`, 'bad');
+    }
+  }
+
+  _showFeedback(msg, type) {
+    const el = this._overlayEl?.querySelector('#mt-feedback');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = `mt-feedback mt-feedback-${type} show`;
+    clearTimeout(this._feedbackTimer);
+    this._feedbackTimer = setTimeout(() => {
+      el.classList.remove('show');
+    }, 2200);
+  }
+
+  _updateCounter() {
+    const el = this._overlayEl?.querySelector('#mt-counter');
+    if (el) el.textContent = `${this._sortedCount} / ${this._items.length}`;
+  }
+
+  _finishGame() {
+    if (!this._overlayEl) return;
+
+    const bonusXp = 15;
+    const totalXp = this._pendingXp + bonusXp;
+    this._addXp(totalXp);
+
+    const needs = gameState.state.player?.needs;
+    if (needs) {
+      needs.mood = Math.min(100, (needs.mood ?? 80) + 15);
+      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 10);
+    }
+
+    this._markDoneToday();
+
+    const perfect = this._wrongCount === 0;
+    const perfectTxt = perfect ? 'Perfekt! 🌟' : `${this._wrongCount} Fehler`;
+    this._showFeedback(`🎉 Fertig! +${totalXp} XP · ${perfectTxt}`, 'done');
+
+    setTimeout(() => this.close(), 2400);
+  }
+}
+
+export const muellTrennung = new MuellTrennungModule();
+
+==========================================
+=== FILE: src/systems/NPCLifeLoopSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { worldMemorySystem } from './WorldMemorySystem.js';
+import { socialGraphSystem, SOCIAL_CAST } from './SocialGraphSystem.js';
+import { timeSystem } from './TimeSystem.js';
+
+/* ============================================================================
+ * NPCLifeLoopSystem.js
+ * Phase 2A: Autonomous Off-Screen NPC Life-Loop & Unmarked Life Crises
+ *  - Advances all 7 cast members independently on time:newDay and hour ticks.
+ *  - Generates lightweight NPC-to-NPC ripples (gossip & neighbor sightings).
+ *  - Triggers 4 grounded, unmarked crises discovered through real world clues
+ *    (shorter shop hours, tired phone replies, subtle street toasts).
+ *  - Resolving OR ignoring a crisis after several days leaves real, lasting
+ *    outcomes in WorldMemorySystem & SocialGraphSystem.
+ *  - Zero per-frame allocations; strictly event-driven.
+ * ============================================================================ */
+
+const LIFE_STATUSES = ['thriving', 'busy', 'stressed', 'financial_pressure', 'resting'];
+
+const LIFE_STATUS_LABELS = {
+  thriving: { ar: 'مرتاح ونشيط', de: 'Gut drauf' },
+  busy: { ar: 'مشغول هالأيام', de: 'Beschäftigt' },
+  stressed: { ar: 'مضغوط ومرهق', de: 'Gestresst' },
+  financial_pressure: { ar: 'تحت ضغط مالي', de: 'Unter Druck' },
+  resting: { ar: 'في استراحة', de: 'Am Ausruhen' }
+};
+
+const NPC_SCHEDULES = {
+  herr_schneider: (dow, hour) => {
+    if (dow === 0 || dow === 6) return 'في المنزل (Wochenende)';
+    if (hour >= 8 && hour < 17) return 'TechNova IT · Büro';
+    return 'في طريقه للبيت';
+  },
+  frau_weber: (dow, hour) => {
+    if (dow === 0 || dow === 6) return 'في نزهة بوسط Berlin';
+    if (hour >= 9 && hour < 18) return 'TechNova IT · Empfang';
+    return 'المنزل';
+  },
+  herr_becker: (dow, hour) => {
+    if (hour >= 10 && hour < 12 && dow !== 0) return 'Lindenstraße · أمام البناية';
+    if (hour >= 15 && hour < 17) return 'Lindenstraße 14 · 1. OG';
+    return 'شقته في Haus Nr. 14';
+  },
+  frau_mueller: (dow, hour) => {
+    if (dow === 0) return hour >= 7 && hour < 12 ? 'Bäckerei Müller' : 'في شقتها بالطابق الثالث';
+    if (hour >= 6 && hour < 15) return 'Bäckerei Müller';
+    return 'الطابق الثالث · Haus Nr. 14';
+  },
+  doener_meister: (_dow, hour) => {
+    if (hour >= 11 && hour < 22) return 'Döner & Imbiss · Lindenstraße';
+    return 'استراحة بعد الدوام';
+  },
+  lukas: (dow, hour) => {
+    if (dow === 0 || dow === 6) return hour >= 13 && hour < 19 ? 'مقهى قريب من المحطة' : 'المنزل';
+    if (hour >= 8 && hour < 16) return 'TechNova IT / Berufsschule';
+    if (hour >= 17 && hour < 20) return 'في استراحة / يدرس لامتحانه';
+    return 'المنزل';
+  },
+  anna: (dow, hour) => {
+    if (hour >= 10 && hour < 15 && dow !== 0) return 'مرسم التصميم';
+    if (hour >= 15 && hour < 19) return 'مقهى الزاوية · Lindenstraße';
+    return 'المنزل';
+  }
+};
+
+export const UNMARKED_CRISES = {
+  frau_mueller: {
+    id: 'crisis_bakery_oven',
+    actorId: 'frau_mueller',
+    titleAr: 'عطل الفرن وارتفاع فواتير الطاقة في المخبز',
+    titleDe: 'Ofenschaden & Energiekosten (Bäckerei Müller)',
+    minDay: 3,
+    expireDays: 5,
+    clueToastAr: '👀 لاحظت لافتة صغيرة عند Bäckerei Müller: "Heute früher zu — Ofen defekt"… يبدو أن Frau Müller تمر بأسبوع صعب.',
+    clueToastDe: 'Kleines Schild an der Bäckerei: "Heute früher zu — Ofen defekt".',
+    messageText: 'مرحباً يا جار... عذراً إن وجدت المخبز يغلق باكراً هاليومين. (Wegen der Stromnachzahlung und dem defekten Backofen) الأمور ثقيلة شوي هذا الأسبوع.',
+    choices: [
+      {
+        id: 'help_loan',
+        label: 'أساعدك بمبلغ بسيط لتصليح الفرن (-45 €)',
+        costMoney: 45,
+        axes: { trust: 14, closeness: 12, respect: 10, familiarity: 6 },
+        circleDelta: 9,
+        mood: 'ممتنة جداً',
+        outcome: 'helped',
+        perkTag: 'bakery_stammgast',
+        replyText: '🥹 لن أنسى وقفتك أبداً! من اليوم أنت Stammgast حقيقي عندي — خصم دائم على كل بريتزل وفطور.',
+        summaryAr: 'ساندت Frau Müller في أزمة الفرن وفواتير الطاقة فصرت زبوناً دائماً (Stammgast) بخصم خاص.',
+        summaryDe: 'Frau Müller in der Ofen-Krise geholfen — ab jetzt Stammgast-Rabatt.'
+      },
+      {
+        id: 'help_word',
+        label: 'أعملك دعاية بين زملاء TechNova والحي',
+        costMoney: 0,
+        axes: { trust: 8, closeness: 7, respect: 8, familiarity: 5 },
+        circleDelta: 5,
+        mood: 'متفائلة وممتنة',
+        outcome: 'helped_soft',
+        perkTag: 'bakery_stammgast',
+        replyText: '🙏 فكرة ذهبية! مجرد وقوفك جنبي بيعطيني أمل كبير.',
+        summaryAr: 'دعمت مخبز Frau Müller بنشر اسمه بين أهل الحي وزملاء العمل.',
+        summaryDe: 'Für Bäckerei Müller im Freundeskreis geworben.'
+      },
+      {
+        id: 'ignore_now',
+        label: 'إن شاء الله بتنحل، مضغوط شوي هالأيام',
+        costMoney: 0,
+        axes: { closeness: -2, trust: -1 },
+        circleDelta: 0,
+        mood: 'متعبة لكن صابرة',
+        outcome: 'deferred',
+        replyText: 'ولا يهمك يا ابني، كل واحد عنده همومه. الله ييسرها.'
+      }
+    ],
+    ignoredOutcome: {
+      summaryAr: 'تكيّفت Frau Müller مع أزمة المخبز وحدها وأغلقت لبعض المساءات لتوفير الطاقة.',
+      summaryDe: 'Frau Müller hat die Bäckerei-Krise allein überstanden und die Öffnungszeiten angepasst.',
+      axes: { closeness: -3, trust: -2 },
+      mood: 'متحفظة ومتعبة'
+    }
+  },
+  doener_meister: {
+    id: 'crisis_doener_pos',
+    actorId: 'doener_meister',
+    titleAr: 'عطل جهاز الدفع والشبكة وقت الذروة',
+    titleDe: 'Kartenterminal & WLAN-Störung',
+    minDay: 5,
+    expireDays: 4,
+    clueToastAr: '👀 من باب Döner & Imbiss تسمع Usta Mehmet منزعجاً: جهاز البطاقات (EC-Terminal) متوقف وقت الزحمة!',
+    clueToastDe: 'Bei Usta Mehmet streikt das Kartenterminal in der Stoßzeit.',
+    messageText: 'يا بطل، أنت شاطر بالـ IT صح؟ جهاز الدفع بالبطاقات (EC-Terminal) عم يكتب "Keine Verbindung zum Server" والزبائن طابور! إذا فيك تمر تلقي نظرة؟',
+    choices: [
+      {
+        id: 'fix_it',
+        label: 'أفحص الراوتر وإعدادات DNS وأصلّح العطل (+سمعة سوق)',
+        costMoney: 0,
+        minXp: 0,
+        axes: { trust: 14, respect: 15, familiarity: 8, closeness: 10 },
+        circleDelta: 12,
+        mood: 'فخور وممتن',
+        outcome: 'helped',
+        perkTag: 'doener_vip',
+        xpGain: 18,
+        replyText: '🔥 يا وحش الـ IT! رجع يشتغل بثانية! المرة الجاية الدونر على حسابي — أنت أخي الصغير!',
+        summaryAr: 'أصلحت عطل شبكة الدفع في محل Usta Mehmet وقت الذروة فكسبت ثقة كبيرة في سوق الحي.',
+        summaryDe: 'Kartenterminal bei Usta Mehmet repariert — großer Respekt im Kiez.'
+      },
+      {
+        id: 'quick_tip',
+        label: 'أبعتلك خطوات إعادة ضبط الجهاز عالسريع',
+        costMoney: 0,
+        axes: { trust: 7, respect: 8, familiarity: 4, closeness: 4 },
+        circleDelta: 5,
+        mood: 'مرتاح',
+        outcome: 'helped_soft',
+        xpGain: 8,
+        replyText: '👍 اشتغل بعد ما جرّبت خطوتك! شكراً كتير يا معلم.',
+        summaryAr: 'ساعدت Usta Mehmet عن بُعد في استعادة جهاز الدفع بالمحل.',
+        summaryDe: 'Usta Mehmet telefonisch bei der Terminal-Störung geholfen.'
+      }
+    ],
+    ignoredOutcome: {
+      summaryAr: 'دفع Usta Mehmet مبلغاً لفني خارجي لإصلاح جهاز الدفع بعد يومين من الخسائر.',
+      summaryDe: 'Usta Mehmet musste einen teuren Techniker für das Terminal rufen.',
+      axes: { respect: -2, closeness: -3 },
+      mood: 'عملي ومنشغل'
+    }
+  },
+  lukas: {
+    id: 'crisis_lukas_burnout',
+    actorId: 'lukas',
+    titleAr: 'إرهاق صامت وضغط امتحان وإيجار عند Lukas',
+    titleDe: 'Überlastung & Prüfungsdruck (Lukas)',
+    minDay: 6,
+    expireDays: 5,
+    clueToastAr: '👀 ردود Lukas اليوم مقتضبة جداً — يبدو أنه يمر بأسبوع مرهق بين الامتحان وتكاليف السكن.',
+    clueToastDe: 'Lukas wirkt heute ungewöhnlich still und erschöpft.',
+    messageText: 'هلا... آسف على قلة الرد. هالأسبوع مضغوط كتير بين الـ Zwischenprüfung والإيجار. حاسس مخي وقف.',
+    choices: [
+      {
+        id: 'coffee_break',
+        label: 'تعال نشرب قهوة هادية سوا — ما تحاول تشيل كل شي لحالك',
+        costMoney: 5,
+        axes: { closeness: 16, trust: 12, familiarity: 8, respect: 5 },
+        circleDelta: 10,
+        mood: 'مرتاح وممتن',
+        outcome: 'helped',
+        debtRelief: 14,
+        stressRelief: 12,
+        replyText: '😮‍💨 فعلاً كنت بحاجة لحدا يفهمني... شكراً إنك سألت. بعد القهوة حاسس نفسي رجعت أتنفس.',
+        summaryAr: 'ساندت Lukas وقت إرهاقه الصامت واستمعت له فصارت صداقتكما أعمق بكثير.',
+        summaryDe: 'Lukas in seiner Burnout-Phase beigestanden — echte Freundschaft.'
+      },
+      {
+        id: 'study_together',
+        label: 'خلّينا نراجع أسئلة الامتحان سوا الليلة',
+        costMoney: 0,
+        axes: { trust: 10, respect: 12, closeness: 10, familiarity: 6 },
+        circleDelta: 7,
+        mood: 'متحمّس أخيراً',
+        outcome: 'helped_soft',
+        xpGain: 15,
+        replyText: '🙌 يا ريت! المراجعة سوا بتخفّف التوتر نصين.',
+        summaryAr: 'راجعت مع Lukas لتحضير الامتحان وخفّفت عنه ضغط الأسبوع.',
+        summaryDe: 'Gemeinsam mit Lukas für die Prüfung gelernt.'
+      }
+    ],
+    ignoredOutcome: {
+      summaryAr: 'انسحب Lukas قليلاً لعدة أيام وحاول تجاوز ضغطه بمفرده.',
+      summaryDe: 'Lukas hat sich einige Tage zurückgezogen und den Druck allein verarbeitet.',
+      axes: { closeness: -6, trust: -3 },
+      mood: 'هادئ ومنعزل قليلاً'
+    }
+  },
+  herr_becker: {
+    id: 'crisis_becker_sick',
+    actorId: 'herr_becker',
+    titleAr: 'أسبوع مرض ووحدة لـ Herr Becker في Haus Nr. 14',
+    titleDe: 'Krankheitswoche (Herr Becker)',
+    minDay: 8,
+    expireDays: 5,
+    clueToastAr: '👀 شقة Herr Becker بالطابق الأول هادئة تماماً منذ يومين، ولم تره أمام باب Haus Nr. 14 كعادته.',
+    clueToastDe: 'In der Wohnung von Herr Becker ist es seit zwei Tagen ungewöhnlich still.',
+    messageText: 'Guten Tag... أعتذر، صوتي متعب هذا الأسبوع. نزلة برد ثقيلة ولم أستطع النزول لشراء الأغراض.',
+    choices: [
+      {
+        id: 'bring_groceries',
+        label: 'أجيبلك شوربة وخبز ومستلزمات من EDEKA (-12 €)',
+        costMoney: 12,
+        axes: { trust: 16, respect: 16, closeness: 18, familiarity: 10 },
+        circleDelta: 12,
+        mood: 'متأثر وممتن جداً',
+        outcome: 'helped',
+        perkTag: 'becker_ally',
+        replyText: '🥹 لم أكن أتوقع هذا اللطف من جار جديد. منذ اليوم لديك حليف وفيّ في Haus Nr. 14.',
+        summaryAr: 'اطمأننت على Herr Becker وأحضرت له أغراضه وقت مرضه فتحوّل من جار صارم إلى حليف مخلص.',
+        summaryDe: 'Herr Becker während seiner Krankheit versorgt — aus Strenge wurde echte Treue.'
+      },
+      {
+        id: 'check_in',
+        label: 'أتمنى لك الشفاء العاجل، خبرني لو احتجت أي شيء',
+        costMoney: 0,
+        axes: { trust: 7, respect: 8, closeness: 7, familiarity: 4 },
+        circleDelta: 4,
+        mood: 'دافئ ومرتاح',
+        outcome: 'helped_soft',
+        replyText: '🙏 شكراً لك على سؤالك، هذا يعني الكثير.',
+        summaryAr: 'تفقّدت حال Herr Becker برسالة لطيفة أثناء أسبوع مرضه.',
+        summaryDe: 'Herr Becker gute Besserung gewünscht.'
+      }
+    ],
+    ignoredOutcome: {
+      summaryAr: 'تعافى Herr Becker ببطء بمفرده وبقيت العلاقة معه رسمية جداً.',
+      summaryDe: 'Herr Becker hat die Krankheitswoche allein überstanden.',
+      axes: { closeness: -4, trust: -2 },
+      mood: 'رسمي وحذر'
+    }
+  }
+};
+
+export const CRISIS_KEYS = Object.keys(UNMARKED_CRISES);
+
+export function createDefaultNPCLifeLoop() {
+  const npcStates = {};
+  for (const c of SOCIAL_CAST) {
+    npcStates[c.id] = {
+      lifeStatus: 'busy',
+      currentLocation: 'Lindenstraße',
+      goalProgress: 12,
+      lastTickDay: 0,
+      lastHourBucket: -1
+    };
+  }
+  return {
+    npcStates,
+    activeCrises: {},
+    resolvedCrises: {},
+    lastRippleDay: 0,
+    lastClueToastDay: 0,
+    perks: {
+      bakeryStammgast: false,
+      doenerVip: false,
+      beckerAlly: false
+    }
+  };
+}
+
+class NPCLifeLoopSystem {
+  constructor() {
+    this._bound = false;
+    this.init();
+  }
+
+  init() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('state:loaded', () => this.ensure());
+    eventBus.on('state:reset', () => this.ensure());
+    eventBus.on('time:newDay', ({ day }) => this.onNewDay(day));
+    eventBus.on('time:tick', ({ day, hour }) => this.onTimeTick(day, hour));
+  }
+
+  ensure() {
+    const st = gameState.state;
+    const base = createDefaultNPCLifeLoop();
+    if (!st.npcLifeLoop || typeof st.npcLifeLoop !== 'object') {
+      st.npcLifeLoop = base;
+    }
+
+    const loop = st.npcLifeLoop;
+    if (!loop.npcStates || typeof loop.npcStates !== 'object') loop.npcStates = {};
+    if (!loop.activeCrises || typeof loop.activeCrises !== 'object') loop.activeCrises = {};
+    if (!loop.resolvedCrises || typeof loop.resolvedCrises !== 'object') loop.resolvedCrises = {};
+    if (!loop.perks || typeof loop.perks !== 'object') loop.perks = { ...base.perks };
+    if (!Number.isFinite(Number(loop.lastRippleDay))) loop.lastRippleDay = 0;
+    if (!Number.isFinite(Number(loop.lastClueToastDay))) loop.lastClueToastDay = 0;
+
+    for (const c of SOCIAL_CAST) {
+      if (!loop.npcStates[c.id] || typeof loop.npcStates[c.id] !== 'object') {
+        loop.npcStates[c.id] = { ...base.npcStates[c.id] };
+      } else {
+        const ns = loop.npcStates[c.id];
+        if (!LIFE_STATUS_LABELS[ns.lifeStatus]) ns.lifeStatus = 'busy';
+        ns.currentLocation = ns.currentLocation || 'Lindenstraße';
+        ns.goalProgress = Number.isFinite(Number(ns.goalProgress))
+          ? Math.max(0, Math.min(100, Number(ns.goalProgress)))
+          : 12;
+      }
+    }
+
+    return loop;
+  }
+
+  getNpcState(actorId) {
+    const loop = this.ensure();
+    return loop.npcStates[actorId] || null;
+  }
+
+  getStatusDescriptor(actorId) {
+    const ns = this.getNpcState(actorId);
+    const key = ns?.lifeStatus || 'busy';
+    return LIFE_STATUS_LABELS[key] || LIFE_STATUS_LABELS.busy;
+  }
+
+  getActiveCrisis(actorId) {
+    const loop = this.ensure();
+    return loop.activeCrises[actorId] || null;
+  }
+
+  getActiveCrisesList() {
+    const loop = this.ensure();
+    return Object.values(loop.activeCrises || {});
+  }
+
+  hasPerk(perkName) {
+    const loop = this.ensure();
+    return Boolean(loop.perks?.[perkName]);
+  }
+
+  isBakeryEarlyClosed() {
+    const crisis = this.getActiveCrisis('frau_mueller');
+    if (!crisis) return false;
+    const hour = Number(gameState.state.time?.hour ?? 10);
+    return hour >= 13;
+  }
+
+  getBakeryPrice(basePrice = 4) {
+    if (this.hasPerk('bakeryStammgast')) return Math.max(2, basePrice - 1);
+    return basePrice;
+  }
+
+  getDoenerPrice(basePrice = 6) {
+    if (this.hasPerk('doenerVip')) return Math.max(4, basePrice - 1);
+    return basePrice;
+  }
+
+  onTimeTick(day, hour) {
+    const loop = this.ensure();
+    const curHour = Number.isFinite(Number(hour)) ? Number(hour) : Number(gameState.state.time?.hour ?? 8);
+    // Only recompute on 2-hour buckets for ultra-lightweight mobile performance
+    const bucket = Math.floor(curHour / 2);
+    const dow = timeSystem.getDayOfWeek(day);
+
+    for (const c of SOCIAL_CAST) {
+      const ns = loop.npcStates[c.id];
+      if (!ns || ns.lastHourBucket === bucket) continue;
+      ns.lastHourBucket = bucket;
+      const schedFn = NPC_SCHEDULES[c.id];
+      ns.currentLocation = schedFn ? schedFn(dow, curHour) : 'Lindenstraße';
+    }
+  }
+
+  onNewDay(dayOverride = null) {
+    const loop = this.ensure();
+    const curDay = Number.isFinite(Number(dayOverride))
+      ? Number(dayOverride)
+      : (Number(gameState.state.time?.day) || 1);
+    const dow = timeSystem.getDayOfWeek(curDay);
+    const curHour = Number(gameState.state.time?.hour ?? 8);
+
+    // 1. Advance each NPC's independent daily state
+    for (const c of SOCIAL_CAST) {
+      const ns = loop.npcStates[c.id];
+      if (ns.lastTickDay === curDay) continue;
+      ns.lastTickDay = curDay;
+
+      const activeCrisis = loop.activeCrises[c.id];
+      if (activeCrisis) {
+        ns.lifeStatus = c.id === 'frau_mueller' ? 'financial_pressure' : 'stressed';
+      } else {
+        // Gentle deterministic shift so NPCs feel alive off-screen
+        const seed = (curDay * 17 + c.id.length * 13) % LIFE_STATUSES.length;
+        const nextStatus = LIFE_STATUSES[seed];
+        ns.lifeStatus = dow === 0 && seed % 2 === 0 ? 'resting' : nextStatus;
+        ns.goalProgress = Math.min(100, ns.goalProgress + (ns.lifeStatus === 'thriving' ? 6 : 3));
+      }
+
+      const schedFn = NPC_SCHEDULES[c.id];
+      ns.currentLocation = schedFn ? schedFn(dow, curHour) : 'Lindenstraße';
+    }
+
+    // 2. Expire ignored crises organically (NPC adapts on their own)
+    for (const actorId of Object.keys(loop.activeCrises)) {
+      const crisis = loop.activeCrises[actorId];
+      const def = UNMARKED_CRISES[actorId];
+      if (!crisis || !def) continue;
+      if (curDay - crisis.startedDay >= def.expireDays) {
+        this._expireCrisis(actorId, curDay);
+      }
+    }
+
+    // 3. Maybe trigger one new unmarked crisis (at most 1 active at a time for grounded pacing)
+    if (Object.keys(loop.activeCrises).length === 0) {
+      for (const actorId of CRISIS_KEYS) {
+        const def = UNMARKED_CRISES[actorId];
+        if (loop.resolvedCrises[actorId]) continue;
+        if (curDay >= def.minDay) {
+          this.triggerCrisis(actorId, curDay);
+          break;
+        }
+      }
+    }
+
+    // 4. Lightweight NPC-to-NPC ripples every 2 days
+    if (curDay >= 2 && curDay - loop.lastRippleDay >= 2) {
+      loop.lastRippleDay = curDay;
+      this._emitNpcRipple(curDay);
+    }
+
+    eventBus.emit('npcLifeLoop:updated', { day: curDay });
+  }
+
+  triggerCrisis(actorId, dayOverride = null) {
+    const loop = this.ensure();
+    const def = UNMARKED_CRISES[actorId];
+    if (!def || loop.activeCrises[actorId] || loop.resolvedCrises[actorId]) return null;
+
+    const curDay = Number.isFinite(Number(dayOverride))
+      ? Number(dayOverride)
+      : (Number(gameState.state.time?.day) || 1);
+
+    const crisisState = {
+      id: def.id,
+      actorId,
+      startedDay: curDay,
+      clueSeen: false,
+      messageSent: true
+    };
+    loop.activeCrises[actorId] = crisisState;
+
+    const ns = loop.npcStates[actorId];
+    if (ns) {
+      ns.lifeStatus = actorId === 'frau_mueller' ? 'financial_pressure' : 'stressed';
+    }
+
+    // Push organic phone clue (no yellow quest markers!)
+    const msg = socialGraphSystem.pushMessage(actorId, {
+      text: def.messageText,
+      mood: actorId === 'lukas' ? 'مرهق وهادئ' : 'مضغوط',
+      choices: def.choices.map((ch) => ({
+        label: ch.label,
+        crisisActorId: actorId,
+        crisisChoiceId: ch.id,
+        axes: ch.axes,
+        circleDelta: ch.circleDelta,
+        nextMood: ch.mood,
+        replyText: ch.replyText
+      }))
+    });
+    if (msg) {
+      crisisState.messageId = msg.id;
+    }
+
+    // Hook listener for when the player answers this crisis message via Phone Chat
+    eventBus.emit('npcCrisis:started', { actorId, crisis: crisisState, def });
+    return crisisState;
+  }
+
+  resolveCrisisChoice(actorId, choiceId) {
+    const loop = this.ensure();
+    const def = UNMARKED_CRISES[actorId];
+    const crisis = loop.activeCrises[actorId];
+    if (!def || !crisis) return { ok: false, reason: 'no_active_crisis' };
+
+    const choice = def.choices.find((c) => c.id === choiceId);
+    if (!choice) return { ok: false, reason: 'invalid_choice' };
+
+    if (choice.outcome === 'deferred') {
+      return { ok: true, deferred: true, outcome: 'deferred' };
+    }
+
+    // Deduct cost gently if specified
+    if (choice.costMoney && Number(gameState.state.player?.money) < choice.costMoney) {
+      eventBus.emit('ui:toast', `💸 رصيدك لا يكفي لهذا الخيار (${choice.costMoney} €)`);
+      return { ok: false, reason: 'insufficient_funds' };
+    }
+    if (choice.costMoney) {
+      gameState.state.player.money = Math.round((Number(gameState.state.player.money) - choice.costMoney) * 100) / 100;
+    }
+    if (choice.xpGain) {
+      gameState.state.career.xp = (Number(gameState.state.career.xp) || 0) + choice.xpGain;
+    }
+    if (choice.debtRelief) {
+      eventBus.emit('innerLife:calmBreak', { relief: choice.debtRelief, reason: `crisis_${actorId}` });
+    }
+    if (choice.stressRelief && gameState.state.player?.needs) {
+      gameState.state.player.needs.stress = Math.max(0, (Number(gameState.state.player.needs.stress) || 0) - choice.stressRelief);
+    }
+
+    // Apply lasting perks
+    if (choice.perkTag === 'bakery_stammgast') loop.perks.bakeryStammgast = true;
+    if (choice.perkTag === 'doener_vip') loop.perks.doenerVip = true;
+    if (choice.perkTag === 'becker_ally') loop.perks.beckerAlly = true;
+
+    const curDay = Number(gameState.state.time?.day) || 1;
+    delete loop.activeCrises[actorId];
+    loop.resolvedCrises[actorId] = {
+      outcome: choice.outcome,
+      choiceId: choice.id,
+      day: curDay
+    };
+
+    const ns = loop.npcStates[actorId];
+    if (ns) ns.lifeStatus = 'thriving';
+
+    worldMemorySystem.recordMemory({
+      actorId,
+      circle: socialGraphSystem.getContactMeta(actorId)?.circle || 'neighborhood',
+      type: `crisis_${choice.outcome}`,
+      day: curDay,
+      location: ns?.currentLocation || 'Lindenstraße',
+      sentiment: 'positive',
+      weight: 8,
+      summaryAr: choice.summaryAr || def.titleAr,
+      summaryDe: choice.summaryDe || def.titleDe,
+      tags: ['crisis', choice.outcome, actorId, ...(choice.perkTag ? [choice.perkTag] : [])],
+      dedupeKey: `crisis_res_${actorId}`
+    });
+
+    eventBus.emit('npcCrisis:resolved', { actorId, outcome: choice.outcome, choice });
+    return { ok: true, outcome: choice.outcome, choice };
+  }
+
+  _expireCrisis(actorId, curDay) {
+    const loop = this.ensure();
+    const def = UNMARKED_CRISES[actorId];
+    if (!def || !loop.activeCrises[actorId]) return;
+
+    delete loop.activeCrises[actorId];
+    loop.resolvedCrises[actorId] = {
+      outcome: 'ignored_adapted',
+      day: curDay
+    };
+
+    const ns = loop.npcStates[actorId];
+    if (ns) ns.lifeStatus = 'busy';
+
+    socialGraphSystem.adjustAxes(actorId, def.ignoredOutcome.axes, def.ignoredOutcome.mood);
+    worldMemorySystem.recordMemory({
+      actorId,
+      circle: socialGraphSystem.getContactMeta(actorId)?.circle || 'neighborhood',
+      type: 'crisis_adapted_alone',
+      day: curDay,
+      location: ns?.currentLocation || 'Lindenstraße',
+      sentiment: 'neutral',
+      weight: 5,
+      summaryAr: def.ignoredOutcome.summaryAr,
+      summaryDe: def.ignoredOutcome.summaryDe,
+      tags: ['crisis', 'adapted_alone', actorId],
+      dedupeKey: `crisis_exp_${actorId}`
+    });
+
+    eventBus.emit('npcCrisis:expired', { actorId });
+  }
+
+  maybeShowStreetClue() {
+    const loop = this.ensure();
+    const curDay = Number(gameState.state.time?.day) || 1;
+    if (loop.lastClueToastDay === curDay) return null;
+
+    for (const actorId of Object.keys(loop.activeCrises)) {
+      const st = loop.activeCrises[actorId];
+      const def = UNMARKED_CRISES[actorId];
+      if (!st || !def || st.clueSeen) continue;
+      st.clueSeen = true;
+      loop.lastClueToastDay = curDay;
+      eventBus.emit('ui:toast', def.clueToastAr);
+      return def;
+    }
+    return null;
+  }
+
+  _emitNpcRipple(curDay) {
+    const ripples = [
+      {
+        actorId: 'lukas',
+        text: 'صحيح، Frau Weber ذكرت بالمكتب إن Herr Schneider كان راضٍ عن تنظيم الـ Tickets هالأسبوع.',
+        mood: 'متابع للأخبار'
+      },
+      {
+        actorId: 'anna',
+        text: 'شفت Herr Becker واقف قدام Bäckerei Müller الصبح عم يحكي معها عن ارتفاع أسعار الكهرباء بالحي.',
+        mood: 'هادئة وملاحظة'
+      },
+      {
+        actorId: 'doener_meister',
+        text: 'اليوم الصبح مرّت Frau Müller وخدت علبة شاي — الجيران بهالشارع بيعرفوا بعض أكثر مما تتوقع!',
+        mood: 'مضياف'
+      }
+    ];
+    const pick = ripples[curDay % ripples.length];
+    if (socialGraphSystem.getUnreadCount(pick.actorId) === 0) {
+      socialGraphSystem.pushMessage(pick.actorId, {
+        text: pick.text,
+        mood: pick.mood,
+        silent: true
+      });
+    }
+  }
+}
+
+export const npcLifeLoopSystem = new NPCLifeLoopSystem();
+
+// React seamlessly when player replies to a crisis message inside SocialGraphSystem chat
+eventBus.on('social:replied', ({ actorId, choice }) => {
+  if (choice?.crisisActorId && choice?.crisisChoiceId) {
+    npcLifeLoopSystem.resolveCrisisChoice(choice.crisisActorId, choice.crisisChoiceId);
+  }
+});
 

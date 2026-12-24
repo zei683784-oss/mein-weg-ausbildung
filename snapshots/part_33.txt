@@ -1,1664 +1,1687 @@
 ==========================================
-=== FILE: src/systems/SimulatorEffectsSystem.js ===
+=== FILE: src/systems/VehicleDriveSystem.js ===
 ==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 
 /* ============================================================================
- * SimulatorEffectsSystem.js
- * Tactile Simulator Feedback & Progression Polish (Zero edits to scenes):
- *  1. Floating Delta Popups (+75 €, -13 €, +35 XP, +5% ثقة) whenever player
- *     stats change across ANY system in the game!
- *  2. Cinematic Promotion / Rank-Up Banner when reaching a new Ausbildung rank
- *  3. German End-of-Day Report ("Tagesbericht") on new day or on-demand tap
+ * VehicleDriveSystem.js
+ * Full 3D First-Person Cockpit Driving Simulator for Germany!
+ * Supports direct 3D diegetic mounting from parked vehicles (NO 2D garage modal):
+ *  - Mode 1: E-Scooter (25 km/h electric ride — rent 2 € or own 180 €)
+ *  - Mode 2: German Luxury Sedan (130 km/h cockpit with rotating steering
+ *    wheel, live km/h digital cluster, headlights & horn — owned via first_car
+ *    OR instant Fahrschule Probefahrt test drive!)
+ *  - Real German road loop: 50 km/h Stadtzone -> Blitzer speed camera -> 120 km/h Autobahn
  * ============================================================================ */
 
-let activeSummaryEl = null;
+let activeDriveOverlay = null;
 
-function injectFxStyles() {
-  if (document.getElementById('azubi-simfx-styles')) return;
+function ensureVehicleMeta() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (typeof meta.ownsScooter !== 'boolean') meta.ownsScooter = false;
+  if (typeof meta.driveTripsDone !== 'number') meta.driveTripsDone = 0;
+  return meta;
+}
+
+export function ownsPersonalScooter() {
+  return Boolean(ensureVehicleMeta().ownsScooter);
+}
+
+export function buyPersonalScooter() {
+  const meta = ensureVehicleMeta();
+  if (meta.ownsScooter) {
+    eventBus.emit('ui:toast', '🛴 أنت تمتلك الـ E-Scooter بالفعل!');
+    return true;
+  }
+  const p = gameState.state.player;
+  if ((p.money || 0) < 180) {
+    eventBus.emit('ui:toast', '💸 تحتاج 180 € لشراء E-Scooter شخصي');
+    return false;
+  }
+  p.money = Math.round(((p.money || 0) - 180) * 100) / 100;
+  meta.ownsScooter = true;
+  ausbildungSystem.addTransaction('🛴 شراء E-Scooter شخصي', -180);
+  eventBus.emit('hud:refresh');
+  eventBus.emit('ui:toast', '🎉 مبروك! صار عندك E-Scooter شخصي تركبه مجاناً!');
+  return true;
+}
+
+function injectDriveStyles() {
+  if (document.getElementById('azubi-drive-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-simfx-styles';
+  s.id = 'azubi-drive-styles';
   s.textContent = `
-    .sfx-layer {
-      position: fixed; inset: 0; z-index: 9850;
-      pointer-events: none; overflow: hidden;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    }
-    .sfx-float {
-      position: absolute;
-      left: 50%;
-      top: 44%;
-      transform: translate(-50%, 0);
-      font-size: 1.05rem;
-      font-weight: 900;
-      padding: 4px 12px;
-      border-radius: 999px;
-      background: rgba(2, 6, 23, 0.78);
-      border: 1px solid currentColor;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
-      white-space: nowrap;
-      animation: sfxFloatUp 1.35s cubic-bezier(0.2, 0.85, 0.25, 1) forwards;
-    }
-    @keyframes sfxFloatUp {
-      0%   { opacity: 0; transform: translate(-50%, 14px) scale(0.84); }
-      18%  { opacity: 1; transform: translate(-50%, -6px) scale(1.06); }
-      78%  { opacity: 1; transform: translate(-50%, -44px) scale(1); }
-      100% { opacity: 0; transform: translate(-50%, -68px) scale(0.95); }
-    }
-
-    .sfx-promo {
+    .vd-street-btn {
       position: fixed;
-      top: 22%; left: 50%; transform: translateX(-50%);
-      z-index: 9860;
-      background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 58, 138, 0.96));
-      border: 2px solid #facc15;
-      border-radius: 18px;
-      padding: 14px 24px;
-      text-align: center;
-      color: #f8fafc;
-      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.78), 0 0 28px rgba(250, 204, 21, 0.45);
-      pointer-events: none;
-      animation: sfxPromoIn 0.35s ease;
-    }
-    @keyframes sfxPromoIn {
-      from { opacity: 0; transform: translate(-50%, -14px) scale(0.9); }
-      to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
-    }
-
-    .sfx-day-btn {
-      position: fixed;
-      left: 116px;
-      top: 198px;
+      left: 232px;
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
       z-index: 44;
-      height: 34px;
-      padding: 0 11px;
+      height: 36px;
+      padding: 0 12px;
       border-radius: 11px;
-      border: 1px solid rgba(74, 222, 128, 0.52);
+      border: 1px solid rgba(250, 204, 21, 0.58);
       background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(8px);
-      color: #dcfce7;
+      color: #fef08a;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.73rem;
+      font-size: 0.74rem;
       font-weight: 800;
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: 6px;
       cursor: pointer;
       pointer-events: auto !important;
       touch-action: manipulation;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-      white-space: nowrap;
-    }
-    body.azubi-clean-hud .sfx-day-btn {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
     }
 
-    .sfx-sum-bg {
-      position: fixed; inset: 0; z-index: 9745;
-      background: rgba(2, 6, 23, 0.82);
-      backdrop-filter: blur(8px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 12px;
+    .vd-btn {
+      border: none; border-radius: 10px; padding: 8px 12px;
+      font-weight: 800; font-size: 0.78rem; cursor: pointer;
+      touch-action: manipulation;
+    }
+    .vd-btn-sec { background: #1e293b; border: 1px solid #475569; color: #e2e8f0; }
+
+    /* Full 3D Driving Overlay */
+    .vd-drive-root {
+      position: fixed; inset: 0; z-index: 9760;
+      background: #020617; overflow: hidden;
       pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      touch-action: none;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc;
     }
-    .sfx-sum-card {
-      width: min(440px, 95vw);
-      background: linear-gradient(155deg, #0b1220 0%, #17253f 100%);
-      border: 1.5px solid rgba(74, 222, 128, 0.5);
-      border-radius: 18px;
-      padding: 15px 16px;
-      box-shadow: 0 26px 64px rgba(0, 0, 0, 0.82);
+    .vd-drive-root * { box-sizing: border-box; }
+    .vd-canvas { position: absolute; inset: 0; z-index: 1; }
+    .vd-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
+
+    .vd-flash {
+      position: absolute; inset: 0; z-index: 9;
+      background: rgba(239, 68, 68, 0.65);
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.14s ease;
     }
-    .sfx-kpi-grid {
-      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
-      margin: 10px 0 12px;
+    .vd-flash.on { opacity: 1; }
+
+    .vd-hud-top {
+      position: absolute;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: 12px; right: 12px; z-index: 6;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      pointer-events: none;
     }
-    .sfx-kpi {
-      background: rgba(2, 6, 23, 0.55);
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      border-radius: 11px; padding: 9px; text-align: center;
+    .vd-pill {
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.36);
+      padding: 6px 12px; border-radius: 12px;
+      font-size: 0.76rem; font-weight: 800;
+      display: inline-flex; align-items: center; gap: 8px;
+      pointer-events: auto;
     }
+    .vd-sign-limit {
+      width: 34px; height: 34px; border-radius: 50%;
+      background: #ffffff; color: #0f172a;
+      border: 4px solid #dc2626;
+      font-size: 0.76rem; font-weight: 900;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .vd-sign-limit.autobahn {
+      border-color: #64748b; background: #e2e8f0; color: #0f172a;
+      font-size: 0.68rem;
+    }
+
+    .vd-speedo {
+      position: absolute;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      left: 50%; transform: translateX(-50%);
+      z-index: 6;
+      background: rgba(6, 11, 22, 0.88);
+      border: 1.5px solid rgba(56, 189, 248, 0.5);
+      border-radius: 16px; padding: 7px 16px;
+      text-align: center; min-width: 152px;
+      pointer-events: none;
+    }
+    .vd-spd-num {
+      font-size: 1.5rem; font-weight: 900; line-height: 1;
+      font-variant-numeric: tabular-nums; color: #38bdf8;
+    }
+    .vd-spd-sub { font-size: 0.64rem; color: #94a3b8; font-weight: 800; margin-top: 2px; }
+
+    .vd-steer-pad {
+      position: absolute;
+      left: 16px;
+      bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+      z-index: 7; display: flex; gap: 10px;
+    }
+    .vd-pedal-pad {
+      position: absolute;
+      right: 16px;
+      bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+      z-index: 7; display: flex; gap: 10px; align-items: flex-end;
+    }
+    .vd-ctrl {
+      width: 66px; height: 66px; border-radius: 18px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      background: rgba(15, 23, 42, 0.76);
+      color: #f8fafc; font-size: 1.35rem; font-weight: 900;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; touch-action: none;
+    }
+    .vd-ctrl.pressed { transform: scale(0.93); background: rgba(2, 132, 199, 0.88); border-color: #7dd3fc; }
+    .vd-ctrl.gas {
+      height: 82px; width: 64px;
+      background: rgba(22, 163, 74, 0.68); border-color: rgba(74, 222, 128, 0.72);
+      font-size: 0.84rem; flex-direction: column;
+    }
+    .vd-ctrl.brake {
+      height: 62px; width: 60px;
+      background: rgba(220, 38, 38, 0.62); border-color: rgba(248, 113, 113, 0.72);
+      font-size: 0.8rem; flex-direction: column;
+    }
+    .vd-toast {
+      position: absolute;
+      top: calc(56px + env(safe-area-inset-top, 0px));
+      left: 50%; transform: translateX(-50%);
+      z-index: 10;
+      background: rgba(15, 23, 42, 0.94);
+      border: 1px solid rgba(56, 189, 248, 0.6);
+      padding: 7px 15px; border-radius: 999px;
+      font-size: 0.79rem; font-weight: 800;
+      opacity: 0; transition: opacity 0.2s ease;
+      pointer-events: none; white-space: nowrap;
+    }
+    .vd-toast.show { opacity: 1; }
   `;
   document.head.appendChild(s);
 }
-
-export function closeDaySummaryModal() {
-  if (activeSummaryEl) {
-    activeSummaryEl.remove();
-    activeSummaryEl = null;
-  }
-}
-
-export function openDaySummaryModal({ titleAr = '📊 ملخص يومك في ألمانيا (Tagesbericht)' } = {}) {
-  closeDaySummaryModal();
-  injectFxStyles();
-
-  const career = ausbildungSystem.ensure();
-  const rank = ausbildungSystem.getRankInfo();
-  const today = Number(gameState.state.time?.day) || 1;
-  const txs = (career.transactions || []).filter((t) => t.day === today);
-  const earned = Math.round(txs.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0) * 100) / 100;
-  const spent = Math.round(Math.abs(txs.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0)) * 100) / 100;
-  const net = Math.round((earned - spent) * 100) / 100;
-  const money = Number(gameState.state.player?.money || 0).toFixed(2).replace('.00', '');
-  const meta = gameState.state.meta || {};
-
-  const bg = document.createElement('div');
-  bg.className = 'sfx-sum-bg';
-  bg.addEventListener('pointerdown', (e) => e.stopPropagation());
-  bg.addEventListener('click', (e) => {
-    if (e.target === bg) closeDaySummaryModal();
-  });
-
-  const card = document.createElement('div');
-  card.className = 'sfx-sum-card';
-  card.dir = 'rtl';
-  card.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
-      <div>
-        <strong style="font-size:0.92rem; color:#4ade80;">${titleAr}</strong>
-        <div style="font-size:0.69rem; color:#94a3b8;">${timeSystem.getFormattedDate()} · ${rank.titleAr}</div>
-      </div>
-      <button type="button" id="sfx-sum-x" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
-    </div>
-
-    <div class="sfx-kpi-grid">
-      <div class="sfx-kpi">
-        <div style="font-size:1.05rem; font-weight:900; color:#4ade80; direction:ltr;">+${earned} €</div>
-        <div style="font-size:0.67rem; color:#94a3b8;">أرباح اليوم</div>
-      </div>
-      <div class="sfx-kpi">
-        <div style="font-size:1.05rem; font-weight:900; color:#f87171; direction:ltr;">-${spent} €</div>
-        <div style="font-size:0.67rem; color:#94a3b8;">مصاريف اليوم</div>
-      </div>
-      <div class="sfx-kpi">
-        <div style="font-size:1.05rem; font-weight:900; color:#38bdf8;">${rank.xp} XP</div>
-        <div style="font-size:0.67rem; color:#94a3b8;">الخبرة (ثقة: ${rank.trust}%)</div>
-      </div>
-      <div class="sfx-kpi">
-        <div style="font-size:1.05rem; font-weight:900; color:#fde047; direction:ltr;">${money} €</div>
-        <div style="font-size:0.67rem; color:#94a3b8;">الرصيد الحالي (صافي اليوم: ${net >= 0 ? '+' : ''}${net}€)</div>
-      </div>
-    </div>
-
-    <div style="background:rgba(15,23,42,0.8); border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.73rem; color:#cbd5e1; margin-bottom:11px; line-height:1.5;">
-      🔧 صيانات PC منجزة: <strong>${Number(meta.pcRepairsDone) || 0}</strong> ·
-      🌐 عقود شبكات: <strong>${Number(meta.netContractsDone) || 0}</strong> ·
-      🚗 مشاوير قيادة: <strong>${Number(meta.driveTripsDone) || 0}</strong>
-    </div>
-
-    <button type="button" id="sfx-sum-ok" style="width:100%; border:none; border-radius:11px; padding:10px; font-weight:900; font-size:0.82rem; cursor:pointer; background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">
-      🚀 متابعة رحلة الأوسبيلدونغ
-    </button>
-  `;
-
-  card.querySelector('#sfx-sum-x')?.addEventListener('click', closeDaySummaryModal);
-  card.querySelector('#sfx-sum-ok')?.addEventListener('click', closeDaySummaryModal);
-
-  bg.appendChild(card);
-  document.body.appendChild(bg);
-  activeSummaryEl = bg;
-}
-
-export function attachSimulatorEffects(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-  injectFxStyles();
-
-  const layer = document.createElement('div');
-  layer.className = 'sfx-layer';
-  document.body.appendChild(layer);
-
-  let prevMoney = Number(gameState.state.player?.money ?? 0);
-  let prevXp = Number(gameState.state.career?.xp ?? 0);
-  let prevTrust = Number(gameState.state.career?.trust ?? 50);
-  let prevRankTitle = ausbildungSystem.getRankInfo().titleAr;
-
-  const spawnFloat = (text, color, offsetY = 0) => {
-    const el = document.createElement('div');
-    el.className = 'sfx-float';
-    el.style.color = color;
-    el.style.top = `calc(44% + ${offsetY}px)`;
-    el.textContent = text;
-    layer.appendChild(el);
-    setTimeout(() => el.remove(), 1400);
-  };
-
-  const showPromoBanner = (newTitle) => {
-    const b = document.createElement('div');
-    b.className = 'sfx-promo';
-    b.dir = 'rtl';
-    b.innerHTML = `
-      <div style="font-size:0.76rem; color:#fde047; font-weight:800;">🎉 ترقية جديدة في مسارك المهني!</div>
-      <div style="font-size:1.1rem; font-weight:900; margin-top:4px;">${newTitle}</div>
-    `;
-    document.body.appendChild(b);
-    setTimeout(() => b.remove(), 3400);
-  };
-
-  const onRefresh = () => {
-    const curMoney = Number(gameState.state.player?.money ?? prevMoney);
-    const curXp = Number(gameState.state.career?.xp ?? prevXp);
-    const curTrust = Number(gameState.state.career?.trust ?? prevTrust);
-
-    const dMoney = Math.round((curMoney - prevMoney) * 100) / 100;
-    const dXp = Math.round(curXp - prevXp);
-    const dTrust = Math.round(curTrust - prevTrust);
-
-    let stack = 0;
-    if (Math.abs(dMoney) >= 0.2) {
-      spawnFloat(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, dMoney > 0 ? '#4ade80' : '#f87171', stack);
-      stack += 32;
-    }
-    if (dXp > 0) {
-      spawnFloat(`+${dXp} XP`, '#38bdf8', stack);
-      stack += 32;
-    }
-    if (dTrust !== 0) {
-      spawnFloat(dTrust > 0 ? `+${dTrust}% ثقة` : `${dTrust}% ثقة`, dTrust > 0 ? '#fbbf24' : '#f87171', stack);
-    }
-
-    prevMoney = curMoney;
-    prevXp = curXp;
-    prevTrust = curTrust;
-
-    const curTitle = ausbildungSystem.getRankInfo().titleAr;
-    if (curTitle && curTitle !== prevRankTitle) {
-      prevRankTitle = curTitle;
-      showPromoBanner(curTitle);
-    }
-  };
-
-  const unsubHud = eventBus.on('hud:refresh', onRefresh);
-  const unsubNewDay = eventBus.on('time:newDay', () => {
-    if (preset === 'interior') {
-      setTimeout(() => openDaySummaryModal({ titleAr: '☀️ صباح يوم جديد — ملخص تقدّمك' }), 1400);
-    }
-  });
-
-  let dayBtn = null;
-  if (preset === 'interior') {
-    const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-    dayBtn = document.createElement('button');
-    dayBtn.type = 'button';
-    dayBtn.className = 'sfx-day-btn';
-    dayBtn.dir = 'rtl';
-    dayBtn.textContent = '📊 ملخص اليوم';
-    dayBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-    dayBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openDaySummaryModal();
-    });
-    hostParent.appendChild(dayBtn);
-  }
-
-  return {
-    dispose() {
-      unsubHud?.();
-      unsubNewDay?.();
-      closeDaySummaryModal();
-      dayBtn?.remove();
-      layer.remove();
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/SmartThermalOptimizer.js ===
-==========================================
-import * as THREE from 'three';
-import { eventBus } from '../core/EventBus.js';
 
 /* ============================================================================
- * SmartThermalOptimizer.js
- * Zero-risk mobile thermal reducer (keeps full FPS, resolution & PostFX intact):
- *  1. Disables expensive WebView GPU backdrop-filter blur readbacks over WebGL
- *  2. Throttles redundant 120Hz shadow-map passes safely via Three.js native
- *     shadowMap.autoUpdate/needsUpdate (ZERO monkey-patching of renderer.render!)
- *  3. Freezes background shadow redraws automatically while full-screen benches,
- *     modals, or the 3D driving overlay are open (and when app is backgrounded)
- *  4. Trims invisible shadow casters (tiny <22cm props, transparent glass/beams)
- *     and caps excessive texture anisotropy for Mali/Dimensity mobile GPUs
- *  5. Restores every modified flag cleanly on dispose()
+ * 3D First-Person Cockpit Driving Session
  * ============================================================================ */
 
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
+class GermanDriveSession {
+  constructor({ vehicle = 'car', isTestDrive = false, onFinish = () => {} } = {}) {
+    this.vehicle = vehicle;
+    this.isTestDrive = isTestDrive;
+    this.onFinish = onFinish;
 
-const FULLSCREEN_MODAL_SELECTORS = [
-  '.pcb-backdrop',
-  '.spb-backdrop',
-  '.mw-backdrop',
-  '.mb-backdrop',
-  '.kc-backdrop',
-  '.rd-backdrop',
-  '.vd-drive-root',
-  '.vd-modal-bg',
-  '.sfx-sum-bg'
-];
+    this._active = true;
+    this._ended = false;
+    this._geos = [];
+    this._mats = [];
+    this._texs = [];
 
-function injectNoBlurStyle() {
-  if (document.getElementById('azubi-thermal-noblur')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-thermal-noblur';
-  s.textContent = `
-    /* Removes costly Android WebView GPU blur readbacks over live 3D canvas
-       without changing button positions, visibility, or layout. */
-    *, *::before, *::after {
-      backdrop-filter: none !important;
-      -webkit-backdrop-filter: none !important;
+    this._isCar = vehicle === 'car';
+    this._maxKmh = this._isCar ? 132 : 28;
+    this._routeLen = this._isCar ? 1150 : 420;
+
+    this._x = 1.9;
+    this._z = 0;
+    this._speed = 0;
+    this._steer = 0;
+    this._distDone = 0;
+    this._fines = 0;
+    this._collisions = 0;
+    this._blitzerTriggered = false;
+    this._hitCooldown = 0;
+
+    this._in = { left: false, right: false, gas: false, brake: false };
+
+    this._audioCtx = null;
+    this._engOsc = null;
+    this._engGain = null;
+
+    this._clock = new THREE.Clock();
+    this._rafId = null;
+
+    this._mount();
+  }
+
+  _g(geo) { this._geos.push(geo); return geo; }
+  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
+  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
+
+  _canvasTex(w, h, draw, repX = 1, repY = 1) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    if (repX > 1 || repY > 1) {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(repX, repY);
     }
-  `;
-  document.head.appendChild(s);
-}
-
-function isKnownModalCoveringScene() {
-  for (let i = 0; i < FULLSCREEN_MODAL_SELECTORS.length; i++) {
-    if (document.querySelector(FULLSCREEN_MODAL_SELECTORS[i])) return true;
+    this._texs.push(t);
+    return t;
   }
-  return false;
-}
 
-export function attachSmartThermalOptimizer(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
+  _initAudio() {
+    if (this._audioCtx) {
+      if (this._audioCtx.state === 'suspended') this._audioCtx.resume().catch(() => {});
+      return;
+    }
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      this._audioCtx = ctx;
 
-  injectNoBlurStyle();
+      const osc = ctx.createOscillator();
+      osc.type = this._isCar ? 'sawtooth' : 'sine';
+      osc.frequency.value = this._isCar ? 54 : 180;
 
-  let disposed = false;
-  const savedShadowCasters = [];
-  const savedTexAniso = [];
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = this._isCar ? 260 : 620;
 
-  /* ---- 1. Safe Micro-Mesh Shadow Culling & Texture Anisotropy Cap ---- */
+      const g = ctx.createGain();
+      g.gain.value = 0.0001;
 
-  const optimizeSceneOnce = () => {
-    if (disposed) return;
-    const seenTex = new Set();
+      osc.connect(filt).connect(g).connect(ctx.destination);
+      osc.start();
+      this._engOsc = osc;
+      this._engGain = g;
+    } catch {
+      // Ignore audio errors
+    }
+  }
 
-    scene.traverse((obj) => {
-      if (!obj || !obj.isMesh || !obj.geometry) return;
+  _sfx(type) {
+    try {
+      this._initAudio();
+      const ctx = this._audioCtx;
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const tone = (freq, dur, vol = 0.09, wave = 'triangle', delay = 0) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = wave;
+        o.frequency.setValueAtTime(freq, now + delay);
+        g.gain.setValueAtTime(0.0001, now + delay);
+        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+        o.connect(g).connect(ctx.destination);
+        o.start(now + delay);
+        o.stop(now + delay + dur + 0.02);
+      };
 
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-
-      // Cap high anisotropy on mobile GPUs (huge thermal relief, virtually identical visuals)
-      for (let i = 0; i < mats.length; i++) {
-        const m = mats[i];
-        if (!m) continue;
-        const texSlots = [m.map, m.normalMap, m.roughnessMap, m.bumpMap];
-        for (let t = 0; t < texSlots.length; t++) {
-          const tex = texSlots[t];
-          if (!tex || seenTex.has(tex)) continue;
-          seenTex.add(tex);
-          const cap = t === 0 ? 2 : 1; // Keep crisp 2x on color maps, 1x on normal/roughness
-          if (typeof tex.anisotropy === 'number' && tex.anisotropy > cap) {
-            savedTexAniso.push({ tex, prev: tex.anisotropy });
-            tex.anisotropy = cap;
-            tex.needsUpdate = true;
-          }
+      if (type === 'horn') {
+        if (this._isCar) {
+          tone(392, 0.24, 0.1, 'sawtooth', 0);
+          tone(494, 0.24, 0.09, 'sawtooth', 0);
+        } else {
+          tone(1760, 0.14, 0.09, 'sine', 0);
+          tone(2217, 0.14, 0.07, 'sine', 0.06);
         }
+      } else if (type === 'blitzer') {
+        tone(1280, 0.08, 0.11, 'square', 0);
+        tone(880, 0.16, 0.1, 'sawtooth', 0.09);
+      } else if (type === 'bump') {
+        tone(110, 0.18, 0.14, 'sawtooth', 0);
+      } else if (type === 'win') {
+        tone(523, 0.12, 0.09, 'triangle', 0);
+        tone(659, 0.12, 0.09, 'triangle', 0.1);
+        tone(784, 0.14, 0.09, 'triangle', 0.2);
+        tone(1046, 0.26, 0.1, 'triangle', 0.32);
       }
+    } catch {
+      // Ignore audio errors
+    }
+  }
 
-      // Trim shadow casting ONLY on meshes whose shadow is invisible or invalid
-      if (!obj.castShadow) return;
-      const firstMat = mats[0];
-      const isNonShadowMat = Boolean(
-        firstMat &&
-          (firstMat.isMeshBasicMaterial ||
-            firstMat.isShaderMaterial ||
-            (firstMat.transparent && (firstMat.opacity ?? 1) < 0.75))
-      );
+  _toast(msg) {
+    const el = this.root?.querySelector('#vd-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+  }
 
-      let isTinyProp = false;
-      if (!isNonShadowMat) {
-        try {
-          obj.updateWorldMatrix(true, false);
-          _box.setFromObject(obj);
-          _box.getSize(_size);
-          const maxDim = Math.max(_size.x, _size.y, _size.z);
-          if (Number.isFinite(maxDim) && maxDim > 0 && maxDim < 0.22) {
-            isTinyProp = true;
-          }
-        } catch {
-          // Ignore exotic geometries
-        }
+  _mount() {
+    injectDriveStyles();
+    this.root = document.createElement('div');
+    this.root.className = 'vd-drive-root';
+    this.root.innerHTML = `
+      <div class="vd-canvas" id="vd-canvas"></div>
+      <div class="vd-flash" id="vd-flash"></div>
+
+      <div class="vd-hud-top" dir="rtl">
+        <div class="vd-pill">
+          <span>${this._isCar ? (this.isTestDrive ? '🚗 قيادة تجريبية' : '🚗 سيارتك الخاصة') : '🛴 E-Scooter'}</span>
+          <span>·</span>
+          <span id="vd-dist" style="color:#4ade80;">0 / ${this._routeLen} m</span>
+          <span class="vd-sign-limit" id="vd-limit">50</span>
+        </div>
+        <div style="display:flex; gap:6px; pointer-events:auto;">
+          <button type="button" class="vd-btn vd-btn-sec" id="vd-horn">${this._isCar ? '📯 زامور' : '🔔 جرس'}</button>
+          <button type="button" class="vd-btn" id="vd-exit" style="background:rgba(239,68,68,0.8); color:#fff;">✕ خروج</button>
+        </div>
+      </div>
+
+      <div class="vd-toast" id="vd-toast"></div>
+
+      <div class="vd-speedo" dir="ltr">
+        <div class="vd-spd-num" id="vd-spd">0</div>
+        <div class="vd-spd-sub" id="vd-gear">${this._isCar ? 'km/h · DRIVE [D]' : 'km/h · ECO MODE'}</div>
+      </div>
+
+      <div class="vd-steer-pad" dir="ltr">
+        <button type="button" class="vd-ctrl" id="vd-left">◀</button>
+        <button type="button" class="vd-ctrl" id="vd-right">▶</button>
+      </div>
+
+      <div class="vd-pedal-pad" dir="ltr">
+        <button type="button" class="vd-ctrl brake" id="vd-brake"><span>🛑</span><span>فرامل</span></button>
+        <button type="button" class="vd-ctrl gas" id="vd-gas"><span>⚡</span><span>بنزين</span></button>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+
+    this._init3D();
+    this._bindControls();
+    this._toast(
+      this._isCar
+        ? '🚗 منطقة مدينة (50 km/h) — انتبه من كاميرا الرادار Blitzer قبل الأوتوبان!'
+        : '🛴 انطلق بـ E-Scooter بمسارك وتجنّب السيارات!'
+    );
+
+    this._clock.start();
+    this._loop();
+  }
+
+  _init3D() {
+    const wrap = this.root.querySelector('#vd-canvas');
+    const w = Math.max(window.innerWidth, 320);
+    const h = Math.max(window.innerHeight, 240);
+
+    this._scene = new THREE.Scene();
+    this._scene.background = new THREE.Color('#7db4e8');
+    this._scene.fog = new THREE.Fog('#9cc2e6', 28, 128);
+
+    this._camera = new THREE.PerspectiveCamera(66, w / h, 0.06, 150);
+    this._scene.add(this._camera);
+
+    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this._renderer.setSize(w, h);
+    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMappingExposure = 1.04;
+    wrap.appendChild(this._renderer.domElement);
+
+    const amb = new THREE.AmbientLight('#e2e8f0', 0.55);
+    const hemi = new THREE.HemisphereLight('#dbeafe', '#475569', 0.65);
+    const sun = new THREE.DirectionalLight('#fff6dc', 1.15);
+    sun.position.set(16, 26, 12);
+    this._scene.add(amb, hemi, sun);
+
+    this._buildRoadWorld();
+    this._buildCockpit();
+    this._buildTrafficAndBlitzer();
+  }
+
+  _buildRoadWorld() {
+    const roadTex = this._canvasTex(256, 512, (g, w, h) => {
+      g.fillStyle = '#2d343e';
+      g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 600; i++) {
+        g.fillStyle = i % 2 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.08)';
+        g.fillRect((i * 53) % w, (i * 97) % h, 2, 4);
       }
-
-      if (isNonShadowMat || isTinyProp) {
-        savedShadowCasters.push({ obj, prev: true });
-        obj.castShadow = false;
+      g.fillStyle = '#f8fafc';
+      g.fillRect(10, 0, 8, h);
+      g.fillRect(w - 18, 0, 8, h);
+      g.fillStyle = '#e2e8f0';
+      for (let y = 16; y < h; y += 96) {
+        g.fillRect(w / 2 - 4, y, 8, 52);
       }
+    }, 1, 80);
+
+    const roadLenTotal = this._routeLen + 160;
+    const road = new THREE.Mesh(
+      this._g(new THREE.PlaneGeometry(8.6, roadLenTotal)),
+      this._m({ map: roadTex, roughness: 0.72, metalness: 0.06 })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(0, 0, -roadLenTotal / 2 + 25);
+    this._scene.add(road);
+
+    const grassMat = this._m({ color: '#3b6e3f', roughness: 0.92 });
+    const walkMat = this._m({ color: '#94a3b8', roughness: 0.86 });
+    [-1, 1].forEach((side) => {
+      const walk = new THREE.Mesh(this._g(new THREE.BoxGeometry(2.6, 0.14, roadLenTotal)), walkMat);
+      walk.position.set(side * 5.6, 0.07, -roadLenTotal / 2 + 25);
+      const grass = new THREE.Mesh(this._g(new THREE.PlaneGeometry(60, roadLenTotal)), grassMat);
+      grass.rotation.x = -Math.PI / 2;
+      grass.position.set(side * 36.5, -0.02, -roadLenTotal / 2 + 25);
+      this._scene.add(walk, grass);
     });
-  };
 
-  // Run once immediately and once after delayed add-ons settle
-  optimizeSceneOnce();
-  const settleTimer = setTimeout(optimizeSceneOnce, 450);
+    const mTrunk = this._m({ color: '#5c4033', roughness: 0.9 });
+    const mLeaf = this._m({ color: '#266335', roughness: 0.85 });
+    const mPole = this._m({ color: '#475569', roughness: 0.4, metalness: 0.65 });
+    const mLamp = this._m({ color: '#fef08a', emissive: '#fde047', emissiveIntensity: 1.5 });
+    const bCols = ['#d6cab8', '#c8d3df', '#dfd0b8', '#cbd5e1', '#d2b8a3'];
+    const bMats = bCols.map((c, idx) => {
+      const tex = this._canvasTex(256, 256, (g, w, h) => {
+        g.fillStyle = c;
+        g.fillRect(0, 0, w, h);
+        g.fillStyle = 'rgba(0,0,0,0.08)';
+        for (let r = 1; r < 4; r++) g.fillRect(0, r * 64 - 2, w, 3);
+        g.fillStyle = 'rgba(30,41,59,0.22)';
+        g.fillRect(0, h - 14, w, 14);
+        for (let r = 0; r < 4; r++) {
+          for (let col = 0; col < 4; col++) {
+            const wx = col * 64 + 18;
+            const wy = r * 64 + 14;
+            g.fillStyle = 'rgba(0,0,0,0.14)';
+            g.fillRect(wx - 3, wy - 5, 34, 3);
+            g.fillStyle = '#e2e8f0';
+            g.fillRect(wx - 2, wy - 2, 32, 38);
+            const lit = (col + r * 3 + idx) % 7 === 0;
+            g.fillStyle = lit ? '#e7c873' : '#334a62';
+            g.fillRect(wx, wy, 28, 34);
+            if (!lit) {
+              g.fillStyle = 'rgba(186,230,253,0.2)';
+              g.fillRect(wx + 2, wy + 2, 10, 14);
+            }
+            g.fillStyle = '#e2e8f0';
+            g.fillRect(wx + 13, wy, 2, 34);
+            g.fillRect(wx, wy + 12, 28, 2);
+            g.fillStyle = '#64748b';
+            g.fillRect(wx - 4, wy + 36, 36, 4);
+          }
+        }
+      });
+      return this._m({ map: tex, roughness: 0.85 });
+    });
+    const mRoof = this._m({ color: '#9a3412', roughness: 0.82 });
 
-  /* ---- 2. Safe Native Shadow Map Refresh Throttling (No Render Hook!) ---- */
+    const cityEnd = Math.floor(this._routeLen * 0.45);
+    for (let z = -14; z > -this._routeLen - 40; z -= 18) {
+      const inCity = -z < cityEnd;
+      [-1, 1].forEach((side) => {
+        const px = side * 4.85;
+        const pole = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.06, 0.08, 4.8, 6)), mPole);
+        pole.position.set(px, 2.4, z);
+        const lamp = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.45, 0.12, 0.22)), mLamp);
+        lamp.position.set(px - side * 0.4, 4.75, z);
+        this._scene.add(pole, lamp);
 
-  const hasShadows = Boolean(renderer && renderer.shadowMap && renderer.shadowMap.enabled);
-  const origAutoUpdate = hasShadows ? renderer.shadowMap.autoUpdate : true;
-  let shadowTimer = null;
+        if (inCity) {
+          const bh = 7 + ((Math.abs(z) % 3) * 2.5);
+          const bld = new THREE.Mesh(this._g(new THREE.BoxGeometry(7.2, bh, 12.5)), bMats[Math.abs(z) % bMats.length]);
+          bld.position.set(side * 11.2, bh / 2, z);
+          const roof = new THREE.Mesh(this._g(new THREE.BoxGeometry(7.6, 0.9, 12.9)), mRoof);
+          roof.position.set(side * 11.2, bh + 0.45, z);
+          this._scene.add(bld, roof);
+        } else {
+          const tx = side * (8.5 + (Math.abs(z) % 5));
+          const trunk = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.22, 0.28, 3.2, 6)), mTrunk);
+          trunk.position.set(tx, 1.6, z);
+          const crown = new THREE.Mesh(this._g(new THREE.SphereGeometry(2.1, 8, 7)), mLeaf);
+          crown.position.set(tx, 4.4, z);
+          this._scene.add(trunk, crown);
+        }
+      });
+    }
 
-  const requestShadowRefresh = () => {
-    if (disposed || !hasShadows || document.hidden) return;
-    if (isKnownModalCoveringScene()) return;
-    renderer.shadowMap.needsUpdate = true;
-  };
+    const makeOverheadSign = (zPos, title, sub, bg = '#1d4ed8') => {
+      const tex = this._canvasTex(512, 128, (g, w, h) => {
+        g.fillStyle = bg;
+        g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 8;
+        g.strokeRect(5, 5, w - 10, h - 10);
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 40px sans-serif';
+        g.textAlign = 'center';
+        g.fillText(title, w / 2, 56);
+        g.fillStyle = '#fef08a';
+        g.font = 'bold 24px sans-serif';
+        g.fillText(sub, w / 2, 98);
+      });
+      [-4.9, 4.9].forEach((gx) => {
+        const p = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.22, 5.6, 0.22)), mPole);
+        p.position.set(gx, 2.8, zPos);
+        this._scene.add(p);
+      });
+      const beam = new THREE.Mesh(this._g(new THREE.BoxGeometry(10.2, 0.22, 0.22)), mPole);
+      beam.position.set(0, 5.4, zPos);
+      const board = new THREE.Mesh(this._g(new THREE.PlaneGeometry(6.2, 1.5)), this._bm({ map: tex }));
+      board.position.set(0, 4.65, zPos + 0.14);
+      this._scene.add(beam, board);
+    };
 
-  if (hasShadows) {
-    renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.needsUpdate = true;
-
-    // Refresh shadow map smoothly without recalculating it 120 times/sec:
-    // Apartment ~6.5Hz, EDEKA/Office ~12Hz, Street ~15Hz (87-94% fewer shadow passes!)
-    const intervalMs =
-      preset === 'interior' ? 150 :
-      preset === 'street' ? 65 :
-      85;
-
-    shadowTimer = setInterval(requestShadowRefresh, intervalMs);
+    if (this._isCar) {
+      makeOverheadSign(-cityEnd, 'AUTOBAHN A100 · 120 km/h', 'TechNova IT / Zentrum →', '#1d4ed8');
+    }
+    makeOverheadSign(-this._routeLen, '🏁 ZIEL ERREICHT · ANKUNFT', 'TechNova IT & Lindenstraße', '#15803d');
   }
 
-  // Trigger instant shadow refresh whenever player interacts, equips decor, or returns to app
-  const unsubHud = eventBus.on('hud:refresh', requestShadowRefresh);
-  const unsubReticle = eventBus.on('reticle:mode', requestShadowRefresh);
-  const onVisChange = () => {
-    if (!document.hidden) requestShadowRefresh();
-  };
-  document.addEventListener('visibilitychange', onVisChange);
+  _buildCockpit() {
+    this._cockpit = new THREE.Group();
+    this._camera.add(this._cockpit);
+
+    if (this._isCar) {
+      const mLeather = this._m({ color: '#111827', roughness: 0.55 });
+      const mTrim = this._m({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 });
+      const mAmbient = this._m({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.8 });
+      const mHood = this._m({ color: '#1e293b', roughness: 0.22, metalness: 0.72 });
+
+      const hood = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.55, 0.08, 1.3, 2, 0.03)), mHood);
+      hood.position.set(0.18, -0.58, -1.62);
+      const crest = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.038, 0.006, 6, 14)), mTrim);
+      crest.position.set(0.18, -0.5, -2.18);
+      this._cockpit.add(hood, crest);
+
+      const dash = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.75, 0.26, 0.45, 2, 0.04)), mLeather);
+      dash.position.set(0.22, -0.5, -0.68);
+      const ledStrip = new THREE.Mesh(this._g(new THREE.BoxGeometry(1.68, 0.012, 0.014)), mAmbient);
+      ledStrip.position.set(0.22, -0.37, -0.46);
+      const pillarL = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.08, 0.95, 0.08)), mLeather);
+      pillarL.position.set(-0.62, 0.05, -0.56);
+      pillarL.rotation.set(0.28, 0, -0.14);
+      const pillarR = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.08, 0.95, 0.08)), mLeather);
+      pillarR.position.set(0.95, 0.05, -0.56);
+      pillarR.rotation.set(0.28, 0, 0.14);
+      this._cockpit.add(dash, ledStrip, pillarL, pillarR);
+
+      const wheel = new THREE.Group();
+      wheel.position.set(0, -0.31, -0.45);
+      wheel.rotation.x = -0.25;
+      const rim = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.165, 0.02, 10, 28)), mLeather);
+      const hub = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.052, 0.052, 0.03, 16)), mLeather);
+      hub.rotation.x = Math.PI / 2;
+      const starRing = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.026, 0.004, 6, 16)), mTrim);
+      starRing.position.z = 0.017;
+      const spokeH = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.31, 0.024, 0.018)), mTrim);
+      const spokeV = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.026, 0.15, 0.018)), mTrim);
+      spokeV.position.y = -0.08;
+      wheel.add(rim, hub, starRing, spokeH, spokeV);
+      this._cockpit.add(wheel);
+      this._wheelRig = wheel;
+    } else {
+      const mBar = this._m({ color: '#0f172a', roughness: 0.4, metalness: 0.5 });
+      const mTeal = this._m({ color: '#0d9488', roughness: 0.35, metalness: 0.4 });
+      const mDisp = this._m({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.4 });
+
+      const rig = new THREE.Group();
+      rig.position.set(0, -0.25, -0.54);
+      const stem = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.022, 0.024, 0.45, 10)), mTeal);
+      stem.position.y = -0.2;
+      const bar = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.016, 0.016, 0.56, 10)), mBar);
+      bar.rotation.z = Math.PI / 2;
+      const disp = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.08, 0.028, 0.045)), mDisp);
+      disp.position.set(0, 0.022, 0);
+      rig.add(stem, bar, disp);
+      this._cockpit.add(rig);
+      this._wheelRig = rig;
+    }
+  }
+
+  _buildTrafficAndBlitzer() {
+    this._traffic = [];
+    const carCols = ['#dc2626', '#2563eb', '#e2e8f0', '#0f172a', '#d97706', '#15803d'];
+    const mGlass = this._m({ color: '#1e293b', roughness: 0.15, metalness: 0.5 });
+    const mTail = this._m({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.8 });
+    const mHead = this._m({ color: '#fef9c3', emissive: '#fef08a', emissiveIntensity: 1.8 });
+    const mWheel = this._m({ color: '#111827', roughness: 0.85 });
+
+    const count = this._isCar ? 10 : 5;
+    for (let i = 0; i < count; i++) {
+      const g = new THREE.Group();
+      const bodyMat = this._m({ color: carCols[i % carCols.length], roughness: 0.32, metalness: 0.55 });
+      const base = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.85, 0.68, 4.15, 2, 0.08)), bodyMat);
+      base.position.y = 0.54;
+      const cabin = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.58, 0.54, 2.05, 2, 0.08)), mGlass);
+      cabin.position.set(0, 1.08, 0.1);
+      g.add(base, cabin);
+
+      [-0.72, 0.72].forEach((lx) => {
+        const tl = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.32, 0.12, 0.06)), mTail);
+        tl.position.set(lx, 0.62, 2.08);
+        const hl = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.32, 0.12, 0.06)), mHead);
+        hl.position.set(lx, 0.58, -2.08);
+        g.add(tl, hl);
+      });
+      [[-0.9, 1.25], [0.9, 1.25], [-0.9, -1.25], [0.9, -1.25]].forEach(([wx, wz]) => {
+        const w = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10)), mWheel);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(wx, 0.32, wz);
+        g.add(w);
+      });
+
+      const oncoming = i % 2 === 1;
+      const laneX = oncoming ? -1.9 : 1.9;
+      if (oncoming) g.rotation.y = Math.PI;
+      const startZ = -48 - i * (this._isCar ? 78 : 55);
+      g.position.set(laneX, 0, startZ);
+      this._scene.add(g);
+
+      this._traffic.push({
+        mesh: g,
+        oncoming,
+        speed: oncoming ? (this._isCar ? 15 : 8) : (this._isCar ? 12.5 : 5.5)
+      });
+    }
+
+    this._blitzerZ = -Math.floor(this._routeLen * 0.34);
+    const bPole = new THREE.Mesh(
+      this._g(new THREE.CylinderGeometry(0.18, 0.2, 2.6, 12)),
+      this._m({ color: '#475569', roughness: 0.45, metalness: 0.6 })
+    );
+    bPole.position.set(4.55, 1.3, this._blitzerZ);
+    const lens = new THREE.Mesh(
+      this._g(new THREE.CircleGeometry(0.12, 14)),
+      this._m({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.4 })
+    );
+    lens.position.set(4.34, 2.05, this._blitzerZ + 0.18);
+    lens.rotation.y = -0.4;
+    this._scene.add(bPole, lens);
+  }
+
+  _bindControls() {
+    const bindHold = (id, key) => {
+      const btn = this.root.querySelector(id);
+      if (!btn) return;
+      const down = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._initAudio();
+        this._in[key] = true;
+        btn.classList.add('pressed');
+      };
+      const up = () => {
+        this._in[key] = false;
+        btn.classList.remove('pressed');
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointerleave', up);
+      btn.addEventListener('pointercancel', up);
+    };
+
+    bindHold('#vd-left', 'left');
+    bindHold('#vd-right', 'right');
+    bindHold('#vd-gas', 'gas');
+    bindHold('#vd-brake', 'brake');
+
+    this.root.querySelector('#vd-horn')?.addEventListener('click', () => this._sfx('horn'));
+    this.root.querySelector('#vd-exit')?.addEventListener('click', () => this._endDrive(false));
+
+    const onKey = (e, down) => {
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') this._in.left = down;
+      if (e.code === 'KeyD' || e.code === 'ArrowRight') this._in.right = down;
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') this._in.gas = down;
+      if (e.code === 'KeyS' || e.code === 'ArrowDown' || e.code === 'Space') this._in.brake = down;
+      if (down && e.code === 'KeyH') this._sfx('horn');
+    };
+    const kd = (e) => onKey(e, true);
+    const ku = (e) => onKey(e, false);
+    const onResize = () => {
+      if (!this._renderer || !this._camera) return;
+      this._camera.aspect = window.innerWidth / window.innerHeight;
+      this._camera.updateProjectionMatrix();
+      this._renderer.setSize(window.innerWidth, window.innerHeight);
+    };
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    window.addEventListener('resize', onResize);
+
+    this._unbind = () => {
+      window.removeEventListener('keydown', kd);
+      window.removeEventListener('keyup', ku);
+      window.removeEventListener('resize', onResize);
+    };
+  }
+
+  _endDrive(completed) {
+    if (this._ended) return;
+    this._ended = true;
+
+    const p = gameState.state.player;
+    const c = ausbildungSystem.ensure();
+
+    if (completed) {
+      this._sfx('win');
+      const bonusCash = this.isTestDrive ? 0 : this._isCar ? 38 : 18;
+      const xpGain = this._isCar ? 26 : 14;
+      const meta = ensureVehicleMeta();
+      meta.driveTripsDone += 1;
+
+      if (bonusCash > 0) {
+        p.money = Math.round(((p.money || 0) + bonusCash) * 100) / 100;
+        ausbildungSystem.addTransaction(
+          this._isCar ? '🚗 توصيلة سريعة بسيارتك (Express)' : '🛴 مشوار E-Scooter سريع',
+          bonusCash
+        );
+      }
+      c.xp += xpGain;
+      gameState.state.meta.ausbildungXp = c.xp;
+      if (p.needs) {
+        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 12);
+        p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 10);
+      }
+      timeSystem.advanceMinutes(15);
+      eventBus.emit('hud:refresh');
+      eventBus.emit(
+        'ui:toast',
+        bonusCash > 0
+          ? `🏁 وصلت بنجاح! +${bonusCash} € · +${xpGain} XP · +12 مزاج`
+          : `🏁 أنهيت القيادة التجريبية بنجاح! (+${xpGain} XP · +12 مزاج)`
+      );
+    }
+
+    setTimeout(() => {
+      const cb = this.onFinish;
+      this.destroy();
+      cb({ completed });
+    }, completed ? 750 : 60);
+  }
+
+  _loop() {
+    if (!this._active) return;
+    this._rafId = requestAnimationFrame(() => this._loop());
+    const dt = Math.min(this._clock.getDelta(), 0.05);
+
+    const maxMs = this._maxKmh / 3.6;
+    const accel = this._isCar ? 10.5 : 4.2;
+    const brakeDecel = this._isCar ? 18.0 : 9.0;
+
+    if (this._in.gas) this._speed = Math.min(maxMs, this._speed + accel * dt);
+    else if (this._in.brake) this._speed = Math.max(0, this._speed - brakeDecel * dt);
+    else this._speed = Math.max(0, this._speed - 3.6 * dt);
+
+    const steerInput = (this._in.left ? -1 : 0) + (this._in.right ? 1 : 0);
+    this._steer += (steerInput - this._steer) * Math.min(1, dt * 8.5);
+
+    if (this._speed > 0.3) {
+      const steerRate = (this._isCar ? 4.8 : 3.4) * Math.min(1, this._speed / 6);
+      this._x = THREE.MathUtils.clamp(this._x + this._steer * steerRate * dt, -3.4, 3.4);
+    }
+
+    this._z -= this._speed * dt;
+    this._distDone = Math.min(this._routeLen, Math.max(0, -this._z));
+
+    const kmh = Math.round(this._speed * 3.6);
+    const inAutobahn = this._isCar && this._distDone >= this._routeLen * 0.45;
+
+    if (this._isCar && !this._blitzerTriggered && this._z <= this._blitzerZ) {
+      this._blitzerTriggered = true;
+      if (kmh > 58) {
+        this._fines += 25;
+        this._sfx('blitzer');
+        const fl = this.root.querySelector('#vd-flash');
+        fl?.classList.add('on');
+        setTimeout(() => fl?.classList.remove('on'), 220);
+
+        const p = gameState.state.player;
+        if ((p.money || 0) >= 25) {
+          p.money = Math.round(((p.money || 0) - 25) * 100) / 100;
+          ausbildungSystem.addTransaction('📸 مخالفة سرعة Blitzer (ألمانيا)', -25);
+          eventBus.emit('hud:refresh');
+        }
+        this._toast(`📸 فلاش Blitzer! سرعتك ${kmh} km/h بمنطقة 50 (-25 € مخالفة)!`);
+      } else {
+        this._toast('✅ مررت أمام الرادار Blitzer بسرعة نظامية — سائق ألماني محترف!');
+      }
+    }
+
+    if (this._hitCooldown > 0) this._hitCooldown -= dt;
+    for (const tr of this._traffic) {
+      tr.mesh.position.z += (tr.oncoming ? tr.speed : -tr.speed) * dt;
+      if (tr.mesh.position.z > this._z + 25) {
+        tr.mesh.position.z = this._z - (120 + Math.random() * 80);
+      }
+      const dz = Math.abs(tr.mesh.position.z - this._z);
+      const dx = Math.abs(tr.mesh.position.x - this._x);
+      if (dz < 3.1 && dx < 1.38 && this._hitCooldown <= 0) {
+        this._hitCooldown = 1.4;
+        this._collisions++;
+        this._speed *= 0.32;
+        this._sfx('bump');
+        this._toast('💥 انتبه! احتكاك بسيارة — خفّف السرعة والتزم مسارك');
+      }
+    }
+
+    const eyeY = this._isCar ? 1.24 : 1.56;
+    const roadVib = Math.sin(this._z * 2.2) * 0.008 * Math.min(1, this._speed / 18);
+    this._camera.position.set(this._x, eyeY + roadVib, this._z);
+    this._camera.rotation.set(0, -this._steer * 0.045, -this._steer * 0.032);
+    this._camera.fov = 66 + Math.min(14, (kmh / 130) * 14);
+    this._camera.updateProjectionMatrix();
+
+    if (this._wheelRig) {
+      if (this._isCar) this._wheelRig.rotation.z = -this._steer * 0.85;
+      else this._wheelRig.rotation.y = -this._steer * 0.25;
+    }
+
+    if (this._audioCtx && this._engOsc && this._engGain) {
+      const baseHz = this._isCar ? 52 + kmh * 1.45 : 165 + kmh * 6.5;
+      this._engOsc.frequency.setTargetAtTime(baseHz, this._audioCtx.currentTime, 0.06);
+      const vol = this._speed > 0.2 ? (this._isCar ? 0.055 : 0.03) : 0.014;
+      this._engGain.gain.setTargetAtTime(vol, this._audioCtx.currentTime, 0.08);
+    }
+
+    const spdEl = this.root.querySelector('#vd-spd');
+    const distEl = this.root.querySelector('#vd-dist');
+    const limEl = this.root.querySelector('#vd-limit');
+    if (spdEl) {
+      spdEl.textContent = String(kmh);
+      spdEl.style.color = !inAutobahn && kmh > 55 ? '#f87171' : '#38bdf8';
+    }
+    if (distEl) distEl.textContent = `${Math.round(this._distDone)} / ${this._routeLen} m`;
+    if (limEl) {
+      limEl.textContent = inAutobahn ? '120' : this._isCar ? '50' : '25';
+      limEl.classList.toggle('autobahn', inAutobahn);
+    }
+
+    if (this._distDone >= this._routeLen) {
+      this._endDrive(true);
+    }
+
+    this._renderer.render(this._scene, this._camera);
+  }
+
+  destroy() {
+    this._active = false;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    this._unbind?.();
+    if (this._engOsc) {
+      try { this._engOsc.stop(); } catch { /* ignore */ }
+    }
+    if (this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
+    this._geos.forEach((g) => g.dispose());
+    this._mats.forEach((m) => m.dispose());
+    this._texs.forEach((t) => t.dispose());
+    if (this._renderer) {
+      this._renderer.dispose();
+      this._renderer.forceContextLoss();
+      this._renderer = null;
+    }
+    this.root?.remove();
+    activeDriveOverlay = null;
+  }
+}
+
+/* ---------------- Direct 3D Mount API (Zero 2D Garage Modal!) ---------------- */
+
+export function launchDirectVehicleDrive(vehicle = 'car') {
+  injectDriveStyles();
+  const meta = ensureVehicleMeta();
+
+  if (vehicle === 'scooter') {
+    eventBus.emit('ui:toast', '🛴 اركب الـ E-Scooter مباشرةً داخل الشارع الألماني (أمام بناية Nr. 14 أو عند EDEKA)');
+    return false;
+  }
+
+  const ownsCar = ausbildungSystem.hasUpgrade('first_car');
+  if (activeDriveOverlay) activeDriveOverlay.destroy();
+  activeDriveOverlay = new GermanDriveSession({ vehicle: 'car', isTestDrive: !ownsCar });
+  return true;
+}
+
+export function attachVehicleDrive(scene, renderer = null, { preset = 'street' } = {}) {
+  if (!scene || preset !== 'street') return { dispose() {} };
+  injectDriveStyles();
+  ensureVehicleMeta();
 
   return {
-    requestShadowRefresh,
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      clearTimeout(settleTimer);
-      if (shadowTimer) {
-        clearInterval(shadowTimer);
-        shadowTimer = null;
+      if (activeDriveOverlay) {
+        activeDriveOverlay.destroy();
+        activeDriveOverlay = null;
       }
-      unsubHud?.();
-      unsubReticle?.();
-      document.removeEventListener('visibilitychange', onVisChange);
-
-      if (hasShadows && renderer && renderer.shadowMap) {
-        renderer.shadowMap.autoUpdate = origAutoUpdate;
-        renderer.shadowMap.needsUpdate = true;
-      }
-
-      for (let i = 0; i < savedShadowCasters.length; i++) {
-        const s = savedShadowCasters[i];
-        if (s.obj) s.obj.castShadow = s.prev;
-      }
-      savedShadowCasters.length = 0;
-
-      for (let i = 0; i < savedTexAniso.length; i++) {
-        const t = savedTexAniso[i];
-        if (t.tex) {
-          t.tex.anisotropy = t.prev;
-          t.tex.needsUpdate = true;
-        }
-      }
-      savedTexAniso.length = 0;
     }
   };
 }
 
 ==========================================
-=== FILE: src/systems/SocialGraphSystem.js ===
+=== FILE: src/systems/VisualUpgradePipeline.js ===
+==========================================
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { attachCinematicPostFX } from './CinematicPostFX.js';
+import { attachRoomDepthAndDetails } from './RoomDepthAOSystem.js';
+import { attachGermanPBRMaterials } from './GermanPBRMaterials.js';
+import { attachGermanArchitectureKit } from './GermanArchitectureKit.js';
+import { attachGermanWeather } from './GermanWeatherSystem.js';
+import { attachSimulatorCameraFeel } from './SimulatorCameraFeel.js';
+import { attachSimulatorCompass } from './SimulatorCompassHUD.js';
+import { attachLivingWorld } from './LivingWorldEnhancer.js';
+import { attachRoomLifestyle } from './RoomLifestyleSystem.js';
+import { attachVehicleDrive } from './VehicleDriveSystem.js';
+import { attachGermanSoundscape } from './GermanSoundscapeSystem.js';
+import { attachGermanNightAtmosphere } from './GermanNightAtmosphere.js';
+import { attachSimulatorEffects } from './SimulatorEffectsSystem.js';
+import { attachWorldStations } from './WorldStationsSystem.js';
+import { attachSimulatorCleanHUD } from './SimulatorCleanHUD.js';
+import { attachGrabAndPlace3D } from './GrabAndPlace3DSystem.js';
+import { attachImmersionRealism } from './ImmersionRealismSystem.js';
+import { attachSmartThermalOptimizer } from './SmartThermalOptimizer.js';
+
+/* ============================================================================
+ * VisualUpgradePipeline.js
+ * Authentic German 3D Simulator Hub — ZERO edits to legacy scene files:
+ *  - Procedural German PBR Materials (Color + Sobel Normal + Roughness Maps)
+ *  - Authentic German Architecture Kit (Gründerzeit cornices, geranium boxes,
+ *    Litfaßsäule, Deutsche Post, Haltestelle H, Rayleigh Sky, Altbau Stuck/Radiator)
+ *  - PBR Environment Maps + Contact Shadows + Corner AO + EDEKA Packaging
+ *  - PostFX (Bloom + ACES + Vignette) + Auto Weather + Auto Dusk/Night Street
+ *  - Procedural Soundscapes + Camera Feel + Clean Compass + Living World
+ *  - Diegetic 3D Stations + 3D Grab/Place + Minimalist Radial HUD
+ *  - Phase 1 Realism: Static Hand Hiding, Surface Footsteps & Street Anti-Clipping
+ *  - Smart Thermal Optimizer (No-Blur WebView + Shadow Throttling)
+ * ============================================================================ */
+
+const gltfLoader = new GLTFLoader();
+const missingModels = new Set();
+const glbCache = new Map();
+
+export const SUPPORTED_GLB_SLOTS = [
+  'espresso.glb',
+  'laptop.glb',
+  'monitor.glb',
+  'plant.glb',
+  'chair.glb',
+  'car.glb'
+];
+
+function getModelsBaseUrl() {
+  const base =
+    typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL
+      ? import.meta.env.BASE_URL
+      : './';
+  const normalized = base.endsWith('/') ? base : `${base}/`;
+  return `${normalized}models/`;
+}
+
+function safeAttach(fn) {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
+}
+
+import {
+  getSharedContactShadowGeo,
+  getSharedContactShadowMaterial,
+  getSharedPMREMEnv
+} from '../core/GraphicsCache.js';
+
+/* ---------------- Soft Grounding Contact Shadow Helper ---------------- */
+
+export function createContactShadowHelper(parent) {
+  const geo = getSharedContactShadowGeo();
+  const meshes = [];
+
+  return {
+    add(x, z, w, d, opacity = 0.55, y = 0.008) {
+      const mat = getSharedContactShadowMaterial(opacity);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(x, y, z);
+      mesh.scale.set(w, d, 1);
+      mesh.renderOrder = 1;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      parent.add(mesh);
+      meshes.push(mesh);
+      return mesh;
+    },
+    dispose() {
+      meshes.forEach((m) => m.parent?.remove(m));
+      meshes.length = 0;
+    }
+  };
+}
+
+/* ---------------- Procedural Micro-Grain Bump Texture (Cached) ---------------- */
+
+let _cachedMicroBump = null;
+
+function createMicroBumpTexture() {
+  if (_cachedMicroBump) return _cachedMicroBump;
+  const size = 128;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  const img = g.createImageData(size, size);
+  const d = img.data;
+
+  let seed = 1337;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < d.length; i += 4) {
+    const v = Math.floor(112 + rand() * 32);
+    d[i] = v;
+    d[i + 1] = v;
+    d[i + 2] = v;
+    d[i + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(4, 4);
+  tex.userData = { _sharedCache: true };
+  _cachedMicroBump = tex;
+  return tex;
+}
+
+/* ---------------- Balanced Equirectangular Fallback (No Renderer) ---------------- */
+
+const _equirectCache = new Map();
+
+function createEquirectangularEnvTex(preset) {
+  const key = preset === 'street' ? 'street' : 'room';
+  const existing = _equirectCache.get(key);
+  if (existing) return existing;
+
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d');
+
+  const grad = g.createLinearGradient(0, 0, 0, 128);
+  if (key === 'street') {
+    grad.addColorStop(0.0, '#4f94db');
+    grad.addColorStop(0.46, '#cfe6fb');
+    grad.addColorStop(0.55, '#64748b');
+    grad.addColorStop(1.0, '#334155');
+  } else {
+    grad.addColorStop(0.0, '#cbd5e1');
+    grad.addColorStop(0.38, '#94a3b8');
+    grad.addColorStop(0.58, '#64748b');
+    grad.addColorStop(1.0, '#334155');
+  }
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 128);
+
+  g.fillStyle = 'rgba(255, 255, 255, 0.78)';
+  g.fillRect(25, 11, 65, 13);
+  g.fillRect(160, 11, 65, 13);
+  g.fillStyle = 'rgba(255, 248, 230, 0.8)';
+  g.fillRect(48, 43, 49, 30);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.mapping = THREE.EquirectangularReflectionMapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { _sharedCache: true };
+  _equirectCache.set(key, tex);
+  return tex;
+}
+
+/* ---------------- Balanced Scene PBR Material Enhancer ---------------- */
+
+export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.62) {
+  if (!scene) return;
+  const visited = new Set();
+
+  scene.traverse((obj) => {
+    if (!obj || !obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+    for (const m of mats) {
+      if (!m || visited.has(m)) continue;
+      visited.add(m);
+      if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) continue;
+      if (m.userData && m.userData._pbrUpgraded) continue;
+
+      m.userData = m.userData || {};
+      m.userData._pbrUpgraded = true;
+
+      // Never wash out matte interior walls or the open fridge liner!
+      if (m.userData._isFridgeLiner) {
+        m.envMapIntensity = 0.08;
+        m.needsUpdate = true;
+        continue;
+      }
+
+      const metal = Number(m.metalness) || 0;
+      const rough = Number.isFinite(m.roughness) ? m.roughness : 0.72;
+      const isGlass = Boolean(m.transparent && (m.opacity ?? 1) < 0.78);
+      const isEmissiveBright = (Number(m.emissiveIntensity) || 0) > 0.75;
+
+      if (isGlass) {
+        m.envMapIntensity = Math.min(0.75, 1.05 * envIntensity);
+        m.roughness = Math.min(rough, 0.14);
+      } else if (metal >= 0.45) {
+        m.envMapIntensity = Math.min(0.68, 0.95 * envIntensity);
+      } else if (metal >= 0.28 && rough <= 0.35) {
+        // Car paint clearcoat-like specular response
+        m.envMapIntensity = Math.min(0.65, 0.9 * envIntensity);
+      } else if (rough <= 0.38) {
+        // Ceramic tiles, kitchen counters, lacquered surfaces
+        m.envMapIntensity = Math.min(0.38, 0.55 * envIntensity);
+      } else if (rough >= 0.85) {
+        // Plaster walls, fabric, asphalt, stone — keep very subtle so walls never wash out
+        m.envMapIntensity = 0.06;
+      } else {
+        m.envMapIntensity = 0.18 * envIntensity;
+      }
+
+      if (microBumpTex && !m.bumpMap && !m.normalMap && !isGlass && !isEmissiveBright && rough >= 0.38) {
+        m.bumpMap = microBumpTex;
+        m.bumpScale = metal >= 0.4 ? 0.004 : 0.009;
+      }
+
+      m.needsUpdate = true;
+    }
+  });
+}
+
+/* ---------------- Main Scene Visual Upgrade Entrypoint ---------------- */
+
+export function applyVisualUpgrade(
+  scene,
+  renderer = null,
+  { preset = 'interior', envIntensity = null, enhanceMaterials = true } = {}
+) {
+  if (!scene) return { envMap: null, dispose() {} };
+
+  const intensity =
+    typeof envIntensity === 'number'
+      ? envIntensity
+      : preset === 'street'
+        ? 0.58
+        : preset === 'shop'
+          ? 0.42
+          : 0.34;
+
+  let envTex = null;
+  const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
+
+  try {
+    if (renderer) {
+      const pmremEntry = getSharedPMREMEnv(renderer, preset);
+      envTex = pmremEntry ? pmremEntry.texture : null;
+
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure =
+        preset === 'street' ? 1.00 : preset === 'shop' ? 0.94 : 0.92;
+    } else {
+      envTex = createEquirectangularEnvTex(preset);
+    }
+
+    if (envTex) {
+      scene.environment = envTex;
+      if ('environmentIntensity' in scene) {
+        scene.environmentIntensity =
+          preset === 'street' ? 0.58 : preset === 'shop' ? 0.34 : 0.28;
+      }
+    }
+    if (enhanceMaterials) {
+      enhanceSceneMaterials(scene, microBumpTex, intensity);
+    }
+  } catch {
+    // Graceful fallback if WebGL context does not support PMREM
+  }
+
+  // 1. Authentic German PBR Materials & Architectural Detailing
+  const germanPbr = safeAttach(() => attachGermanPBRMaterials(scene, { preset }));
+  const germanArch = safeAttach(() => attachGermanArchitectureKit(scene, { preset }));
+
+  // 2. Core atmosphere & 3D systems
+  const roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
+  const roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
+  const livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
+  const postFX = safeAttach(() => attachCinematicPostFX(scene, renderer, { preset }));
+  const camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset }));
+  const compass = safeAttach(() => attachSimulatorCompass(scene, renderer, { preset }));
+  const soundscape = safeAttach(() => attachGermanSoundscape(scene, renderer, { preset }));
+  const simFx = safeAttach(() => attachSimulatorEffects(scene, renderer, { preset }));
+
+  let weather = null;
+  let nightAtmo = null;
+  let vehicleDrive = null;
+  if (preset === 'street') {
+    weather = safeAttach(() => attachGermanWeather(scene, renderer, { postFX }));
+    nightAtmo = safeAttach(() => attachGermanNightAtmosphere(scene, renderer, { preset, weather }));
+    vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
+  }
+
+  // 3. Diegetic 3D Stations, Physical Grab/Carry/Place, Minimalist HUD & Phase 1 Realism
+  const worldStations = safeAttach(() => attachWorldStations(scene, renderer, { preset }));
+  const cleanHud = safeAttach(() => attachSimulatorCleanHUD(scene, renderer, { preset }));
+  const grabPlace = safeAttach(() => attachGrabAndPlace3D(scene, renderer, { preset }));
+  const immersion = safeAttach(() => attachImmersionRealism(scene, renderer, { preset, weather }));
+
+  // 4. Runs LAST: mobile thermal optimizer
+  const thermalOpt = safeAttach(() => attachSmartThermalOptimizer(scene, renderer, { preset }));
+
+  const disposables = [
+    thermalOpt, immersion, grabPlace, cleanHud, worldStations, vehicleDrive,
+    nightAtmo, weather, simFx, soundscape, compass, camFeel, postFX,
+    livingWorld, roomLifestyle, roomDepth, germanArch, germanPbr
+  ];
+
+  return {
+    envMap: envTex,
+    weather,
+    nightAtmo,
+    roomLifestyle,
+    refreshMaterials() {
+      if (enhanceMaterials) enhanceSceneMaterials(scene, microBumpTex, intensity);
+      roomLifestyle?.sync3D?.();
+      thermalOpt?.requestShadowRefresh?.();
+    },
+    dispose() {
+      disposables.forEach((d) => {
+        try { d?.dispose?.(); } catch { /* ignore */ }
+      });
+      if (scene.environment === envTex) scene.environment = null;
+    }
+  };
+}
+
+/* ---------------- Drop-In GLB 3D Asset Loader ---------------- */
+
+function normalizeAndFitModel(root, { targetHeight = null, targetWidth = null, envIntensity = 1.0 } = {}) {
+  const box = new THREE.Box3().setFromObject(root);
+  const size = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+
+  let scale = 1;
+  if (targetHeight && size.y > 0.0001) scale = targetHeight / size.y;
+  else if (targetWidth && size.x > 0.0001) scale = targetWidth / size.x;
+
+  root.scale.multiplyScalar(scale);
+  box.setFromObject(root);
+  box.getCenter(center);
+
+  root.position.x -= center.x;
+  root.position.z -= center.z;
+  root.position.y -= box.min.y;
+
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.castShadow = true;
+    obj.receiveShadow = true;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((m) => {
+      if (m && (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial)) {
+        m.envMapIntensity = envIntensity;
+        m.needsUpdate = true;
+      }
+    });
+  });
+
+  return root;
+}
+
+export async function tryLoadGLBModel(
+  modelName,
+  {
+    parent = null,
+    fallbackGroup = null,
+    targetHeight = null,
+    targetWidth = null,
+    position = [0, 0, 0],
+    rotationY = 0,
+    envIntensity = 1.0
+  } = {}
+) {
+  const clean = String(modelName || '').replace(/\.glb$/i, '').trim();
+  if (!clean || missingModels.has(clean)) return null;
+
+  const url = `${getModelsBaseUrl()}${clean}.glb`;
+
+  try {
+    let baseScene = glbCache.get(clean);
+    if (!baseScene) {
+      const resp = await fetch(url);
+      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
+      if (!resp.ok || ct.includes('text/html')) {
+        missingModels.add(clean);
+        return null;
+      }
+      const buffer = await resp.arrayBuffer();
+      const gltf = await new Promise((resolve, reject) => {
+        gltfLoader.parse(buffer, '', resolve, reject);
+      });
+      baseScene = gltf.scene;
+      glbCache.set(clean, baseScene);
+    }
+
+    const wrapper = new THREE.Group();
+    const instance = baseScene.clone(true);
+    normalizeAndFitModel(instance, { targetHeight, targetWidth, envIntensity });
+    wrapper.add(instance);
+    wrapper.position.set(position[0], position[1], position[2]);
+    wrapper.rotation.y = rotationY;
+
+    if (parent) parent.add(wrapper);
+    if (fallbackGroup) fallbackGroup.visible = false;
+    return wrapper;
+  } catch {
+    missingModels.add(clean);
+    return null;
+  }
+}
+
+==========================================
+=== FILE: src/systems/WorldMemorySystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { worldMemorySystem } from './WorldMemorySystem.js';
 
 /* ============================================================================
- * SocialGraphSystem.js
- * Multi-Dimensional Social Graph & Memory-Aware Reactive Messaging
- *  - Reuses the existing repository cast (Herr Schneider, Frau Weber,
- *    Herr Becker, Frau Müller, Usta Mehmet/Döner, Lukas, Anna).
- *  - 4 hidden axes (0–100): familiarity, trust, respect, closeness.
- *  - Strictly event-driven; zero per-frame allocations.
+ * WorldMemorySystem.js
+ * Episodic Memory Engine & Contextual Reputation Circles (4 Masks)
+ *  - Hidden numeric scores (0–100) internally, qualitative labels externally.
+ *  - Zero per-frame allocations; strictly event-driven.
  * ============================================================================ */
 
-export const SOCIAL_CAST = [
-  {
-    id: 'herr_schneider',
-    name: 'Herr Schneider',
-    nameAr: 'Herr Schneider (المدرّب)',
-    roleAr: 'مشرف الـ Ausbildung · TechNova IT',
-    roleDe: 'Ausbilder · TechNova IT',
+export const REPUTATION_CIRCLES = {
+  work: {
+    id: 'work',
     icon: '🏢',
-    circle: 'work',
-    defaultGoal: 'التأكد من التزامك بالدوام والـ Berichtsheft وتأهيلك لامتحان IHK',
-    defaultMood: 'جاد ومتابع',
-    baseAxes: { familiarity: 42, trust: 62, respect: 68, closeness: 24 }
+    nameAr: 'دائرة الشركة والـ Ausbildung',
+    nameDe: 'Ausbildung & Betrieb'
   },
-  {
-    id: 'frau_weber',
-    name: 'Frau Weber',
-    nameAr: 'Frau Weber (زميلة المكتب)',
-    roleAr: 'موظفة · TechNova IT',
-    roleDe: 'Kollegin · TechNova IT',
-    icon: '💼',
-    circle: 'work',
-    defaultGoal: 'الحفاظ على سير عمل الشبكة والمكتب بدون أعطال',
-    defaultMood: 'عمليّة وهادئة',
-    baseAxes: { familiarity: 34, trust: 52, respect: 58, closeness: 28 }
-  },
-  {
-    id: 'herr_becker',
-    name: 'Herr Becker',
-    nameAr: 'Herr Becker (جار البناية)',
-    roleAr: 'ممثل سكان Lindenstraße 14',
-    roleDe: 'Nachbar · Hausgemeinschaft Nr. 14',
+  neighborhood: {
+    id: 'neighborhood',
     icon: '🏠',
-    circle: 'neighborhood',
-    defaultGoal: 'حفظ الهدوء (Ruhezeit) والالتزام بقواعد السكن وفرز النفايات',
-    defaultMood: 'منظّم وحذر',
-    baseAxes: { familiarity: 38, trust: 54, respect: 56, closeness: 26 }
+    nameAr: 'دائرة البناية والحي',
+    nameDe: 'Haus & Nachbarschaft'
   },
-  {
-    id: 'frau_mueller',
-    name: 'Frau Müller',
-    nameAr: 'Frau Müller (صاحبة المخبز)',
-    roleAr: 'Bäckerei Müller · جارة الطابق الثالث',
-    roleDe: 'Bäckerei Müller · 3. OG',
-    icon: '🥨',
-    circle: 'neighborhood',
-    defaultGoal: 'خدمة أهل الحي بخبز طازج وبناء جيرة طيبة',
-    defaultMood: 'ودودة ونشيطة',
-    baseAxes: { familiarity: 30, trust: 52, respect: 54, closeness: 34 }
+  market: {
+    id: 'market',
+    icon: '🛵',
+    nameAr: 'دائرة السوق والعمل الجانبي',
+    nameDe: 'Markt & Nebenjobs'
   },
-  {
-    id: 'doener_meister',
-    name: 'Usta Mehmet',
-    nameAr: 'Usta Mehmet (محل الدونر)',
-    roleAr: 'صاحب Döner & Imbiss · Lindenstraße',
-    roleDe: 'Döner & Imbiss · Lindenstraße',
-    icon: '🥙',
-    circle: 'market',
-    defaultGoal: 'تقديم أسرع خدمة وكسب زبائن أوفياء من أهل الحي والموصّلين',
-    defaultMood: 'مرح ومضياف',
-    baseAxes: { familiarity: 28, trust: 50, respect: 52, closeness: 38 }
-  },
-  {
-    id: 'lukas',
-    name: 'Lukas',
-    nameAr: 'Lukas (زميلك Azubi)',
-    roleAr: 'زميل التدريب وصديق في Berlin',
-    roleDe: 'Azubi-Kollege & Freund',
-    icon: '💻',
-    circle: 'social',
-    defaultGoal: 'موازنة الدراسة والدوام والبحث عن رفقة لطيفة بعد الشغل',
-    defaultMood: 'متحمّس ومرتاح',
-    baseAxes: { familiarity: 50, trust: 56, respect: 52, closeness: 54 }
-  },
-  {
-    id: 'anna',
-    name: 'Anna',
-    nameAr: 'Anna (جارة الشارع)',
-    roleAr: 'جارة من الحي وتدرس التصميم',
-    roleDe: 'Nachbarin · Lindenstraße',
-    icon: '☕',
-    circle: 'social',
-    defaultGoal: 'التعرّف على وجوه لطيفة في الحي وتجربة مقاهي جديدة',
-    defaultMood: 'هادئة ومبتسمة',
-    baseAxes: { familiarity: 26, trust: 48, respect: 50, closeness: 36 }
+  social: {
+    id: 'social',
+    icon: '🤝',
+    nameAr: 'الدائرة الاجتماعية والشخصية',
+    nameDe: 'Freunde & Soziales'
   }
-];
+};
 
-const CAST_BY_ID = Object.fromEntries(SOCIAL_CAST.map((c) => [c.id, c]));
-const MAX_THREAD_LEN = 24;
+export const CIRCLE_IDS = Object.keys(REPUTATION_CIRCLES);
+const MAX_MEMORIES = 80;
+
+export function createDefaultWorldMemory() {
+  return {
+    memories: [],
+    circles: {
+      work: 52,
+      neighborhood: 56,
+      market: 46,
+      social: 48
+    },
+    lastObservedDeliveries: 0,
+    seq: 1
+  };
+}
 
 function clamp(v, min = 0, max = 100) {
   return Math.max(min, Math.min(max, v));
 }
 
-export function createDefaultSocialGraph() {
-  const contacts = {};
-  const threads = {};
-
-  for (const c of SOCIAL_CAST) {
-    contacts[c.id] = {
-      familiarity: c.baseAxes.familiarity,
-      trust: c.baseAxes.trust,
-      respect: c.baseAxes.respect,
-      closeness: c.baseAxes.closeness,
-      currentGoal: c.defaultGoal,
-      mood: c.defaultMood,
-      lastContactDay: 0
-    };
-    threads[c.id] = [];
-  }
-
-  // Seed 2 grounded starting threads so Contacts & Chat immediately feels alive
-  threads.herr_becker.push({
-    id: 'msg_becker_welcome',
-    from: 'npc',
-    day: 1,
-    read: false,
-    answered: false,
-    text: 'أهلاً بك في Lindenstraße 14! (Willkommen im Haus!) إن التزمت بساعات الهدوء بعد 22:00 وفرز النفايات، سنكون جيراناً رائعين.',
-    choices: [
-      {
-        label: 'شكراً Herr Becker، رح ألتزم بالقواعد تماماً',
-        axes: { familiarity: 6, trust: 8, respect: 8, closeness: 4 },
-        circleDelta: 4,
-        memory: {
-          type: 'promise_house_rules',
-          sentiment: 'positive',
-          weight: 3,
-          summaryAr: 'طمأنت Herr Becker بأنك ستحترم قواعد البناية وهدوء الليل.',
-          summaryDe: 'Herr Becker versichert, die Hausordnung zu achten.',
-          tags: ['house_rules', 'polite']
-        },
-        replyText: '👍 هذا ما أتوقعه! إذا احتجت شيئاً بالبناية أنا بالطابق الأول.'
-      },
-      {
-        label: 'حاضر، بس خبرني لو صار أي صوت بالغلط',
-        axes: { familiarity: 8, trust: 4, respect: 3, closeness: 6 },
-        circleDelta: 2,
-        memory: {
-          type: 'friendly_boundary',
-          sentiment: 'neutral',
-          weight: 2,
-          summaryAr: 'اتفقت مع Herr Becker على التواصل بودّ إن حصل أي إزعاج غير مقصود.',
-          summaryDe: 'Mit Herr Becker auf offene Nachbarschaftskommunikation geeinigt.',
-          tags: ['communication']
-        },
-        replyText: '😊 اتفقنا! التواصل المباشر دائماً أفضل من الشكاوى.'
-      }
-    ]
-  });
-
-  threads.lukas.push({
-    id: 'msg_lukas_intro',
-    from: 'npc',
-    day: 1,
-    read: false,
-    answered: false,
-    text: 'هلا! أنا Lukas، زميلك بالـ Ausbildung في TechNova IT. أول أسبوع بألمانيا دايماً بيلخبط — إذا بدك مساعدة بالنظام أو قهوة بعد الدوام احكيلي!',
-    choices: [
-      {
-        label: 'يا ريت! خلينا نشرب قهوة قريباً',
-        axes: { familiarity: 10, trust: 6, respect: 4, closeness: 10 },
-        circleDelta: 5,
-        memory: {
-          type: 'friendship_spark',
-          sentiment: 'positive',
-          weight: 4,
-          summaryAr: 'بدأت صداقة دافئة مع Lukas واتفقتم على لقاء قريب بعد الدوام.',
-          summaryDe: 'Guter Start in die Freundschaft mit Lukas.',
-          tags: ['friendship', 'coffee']
-        },
-        replyText: '🔥 تمام! بنشوف حالنا بشارع Lindenstraße بعد الشغل.'
-      },
-      {
-        label: 'شكراً، أهم شي أفهم شغل المكتب أول شي',
-        axes: { familiarity: 5, trust: 6, respect: 8, closeness: 2 },
-        circleDelta: 2,
-        memory: {
-          type: 'professional_focus',
-          sentiment: 'neutral',
-          weight: 2,
-          summaryAr: 'فضّلت التركيز على التأقلم المهني مع Lukas في البداية.',
-          summaryDe: 'Mit Lukas zuerst auf den Ausbildungsstart fokussiert.',
-          tags: ['work_focus']
-        },
-        replyText: '👍 مفهوم تماماً، إذا علقت بأي تذكرة ابعتلي.'
-      }
-    ]
-  });
-
-  return {
-    contacts,
-    threads,
-    seq: 10,
-    lastLukasCheckDay: 1,
-    lastAnnaCheckDay: 0
-  };
+function normalizeCircleId(circle) {
+  return REPUTATION_CIRCLES[circle] ? circle : 'social';
 }
 
-class SocialGraphSystem {
-  constructor() {
-    this._bound = false;
-    this.init();
-  }
-
-  init() {
-    if (this._bound) return;
-    this._bound = true;
-
-    eventBus.on('state:loaded', () => this.ensure());
-    eventBus.on('state:reset', () => this.ensure());
-
-    // Real existing & lightweight hooked gameplay events
-    eventBus.on('economy:ruhezeitNoise', (payload) => this._onRuhezeitNoise(payload));
-    eventBus.on('economy:billPaid', (payload) => this._onBillPaid(payload));
-    eventBus.on('economy:mahnung', (payload) => this._onMahnung(payload));
-    eventBus.on('career:shiftCompleted', (payload) => this._onShiftCompleted(payload));
-    eventBus.on('career:shiftSkipped', (payload) => this._onShiftSkipped(payload));
-    eventBus.on('career:berichtsheftSubmitted', (payload) => this._onBerichtsheft(payload));
-    eventBus.on('career:freelanceCompleted', (payload) => this._onFreelance(payload));
-    eventBus.on('world:trashSorted', () => this._onTrashSorted());
-    eventBus.on('world:doenerBought', () => this._onDoenerBought());
-    eventBus.on('world:bakeryBought', () => this._onBakeryBought());
-
-    eventBus.on('time:newDay', ({ day }) => {
-      this._syncDeliveriesFromMeta();
-      this._maybeSendLivingPulse(day);
-    });
-
-    eventBus.on('hud:refresh', () => {
-      this._syncDeliveriesFromMeta();
-    });
-  }
-
+class WorldMemorySystem {
   ensure() {
     const st = gameState.state;
-    const base = createDefaultSocialGraph();
-
-    if (!st.socialGraph || typeof st.socialGraph !== 'object') {
-      st.socialGraph = base;
+    const base = createDefaultWorldMemory();
+    if (!st.worldMemory || typeof st.worldMemory !== 'object') {
+      st.worldMemory = base;
     }
 
-    const sg = st.socialGraph;
-    if (!sg.contacts || typeof sg.contacts !== 'object') sg.contacts = {};
-    if (!sg.threads || typeof sg.threads !== 'object') sg.threads = {};
-    if (!Number.isFinite(Number(sg.seq)) || sg.seq < 1) sg.seq = 10;
-    if (!Number.isFinite(Number(sg.lastLukasCheckDay))) sg.lastLukasCheckDay = 1;
-    if (!Number.isFinite(Number(sg.lastAnnaCheckDay))) sg.lastAnnaCheckDay = 0;
-
-    for (const c of SOCIAL_CAST) {
-      const existing = sg.contacts[c.id];
-      if (!existing || typeof existing !== 'object') {
-        sg.contacts[c.id] = { ...base.contacts[c.id] };
-      } else {
-        existing.familiarity = Number.isFinite(Number(existing.familiarity))
-          ? clamp(Number(existing.familiarity))
-          : c.baseAxes.familiarity;
-        existing.trust = Number.isFinite(Number(existing.trust))
-          ? clamp(Number(existing.trust))
-          : c.baseAxes.trust;
-        existing.respect = Number.isFinite(Number(existing.respect))
-          ? clamp(Number(existing.respect))
-          : c.baseAxes.respect;
-        existing.closeness = Number.isFinite(Number(existing.closeness))
-          ? clamp(Number(existing.closeness))
-          : c.baseAxes.closeness;
-        existing.currentGoal = existing.currentGoal || c.defaultGoal;
-        existing.mood = existing.mood || c.defaultMood;
-        existing.lastContactDay = Number(existing.lastContactDay) || 0;
-      }
-
-      if (!Array.isArray(sg.threads[c.id])) {
-        sg.threads[c.id] = base.threads[c.id] ? [...base.threads[c.id]] : [];
-      }
+    const wm = st.worldMemory;
+    if (!Array.isArray(wm.memories)) wm.memories = [];
+    if (!wm.circles || typeof wm.circles !== 'object') {
+      wm.circles = { ...base.circles };
+    }
+    for (const id of CIRCLE_IDS) {
+      const val = Number(wm.circles[id]);
+      wm.circles[id] = Number.isFinite(val) ? clamp(val) : base.circles[id];
+    }
+    if (!Number.isFinite(Number(wm.lastObservedDeliveries))) {
+      wm.lastObservedDeliveries = Math.max(0, Number(st.meta?.deliveriesCompleted) || 0);
+    }
+    if (!Number.isFinite(Number(wm.seq)) || wm.seq < 1) {
+      wm.seq = wm.memories.length + 1;
     }
 
-    return sg;
+    // Seed one grounding arrival memory on fresh saves so timeline isn't completely blank
+    if (wm.memories.length === 0) {
+      wm.memories.push({
+        id: 'mem_arrival_d1',
+        actorId: 'herr_becker',
+        circle: 'neighborhood',
+        type: 'arrival',
+        day: Number(st.time?.day) || 1,
+        location: 'Lindenstraße 14',
+        sentiment: 'positive',
+        weight: 4,
+        summaryAr: 'بداية حياتك الجديدة في البناية رقم 14 بشارع Lindenstraße واستلام رسالة الترحيب من الجيران.',
+        summaryDe: 'Einzug in die Lindenstraße 14 und Willkommensgruß von Herr Becker.',
+        tags: ['arrival', 'welcome', 'lindenstrasse_14'],
+        recalledCount: 0,
+        dedupeKey: 'arrival_d1'
+      });
+    }
+
+    return wm;
   }
 
-  getCast() {
-    return SOCIAL_CAST;
-  }
+  recordMemory({
+    actorId = 'world',
+    circle = 'social',
+    type = 'event',
+    day = null,
+    location = 'Berlin',
+    sentiment = 'neutral',
+    weight = 2,
+    summaryAr = '',
+    summaryDe = '',
+    tags = [],
+    dedupeKey = null
+  } = {}) {
+    const wm = this.ensure();
+    const curDay = Number.isFinite(Number(day)) ? Number(day) : (Number(gameState.state.time?.day) || 1);
+    const normCircle = normalizeCircleId(circle);
+    const cleanTags = Array.isArray(tags)
+      ? tags.map((t) => String(t || '').trim()).filter(Boolean)
+      : [];
 
-  getContactMeta(actorId) {
-    return CAST_BY_ID[actorId] || null;
-  }
-
-  getContactState(actorId) {
-    const sg = this.ensure();
-    return sg.contacts[actorId] || null;
-  }
-
-  getThread(actorId) {
-    const sg = this.ensure();
-    return sg.threads[actorId] || [];
-  }
-
-  getUnreadCount(actorId = null) {
-    const sg = this.ensure();
-    if (actorId) {
-      const list = sg.threads[actorId] || [];
-      return list.filter((m) => m.from === 'npc' && (!m.read || (m.choices?.length && !m.answered))).length;
-    }
-    let total = 0;
-    for (const c of SOCIAL_CAST) {
-      const list = sg.threads[c.id] || [];
-      total += list.filter((m) => m.from === 'npc' && (!m.read || (m.choices?.length && !m.answered))).length;
-    }
-    return total;
-  }
-
-  markThreadRead(actorId) {
-    const sg = this.ensure();
-    const list = sg.threads[actorId];
-    if (!list) return;
-    let changed = false;
-    for (const m of list) {
-      if (m.from === 'npc' && !m.read) {
-        m.read = true;
-        changed = true;
-      }
-    }
-    if (changed) {
-      eventBus.emit('phone:badge');
-    }
-  }
-
-  adjustAxes(actorId, deltas = {}, mood = null) {
-    const sg = this.ensure();
-    const st = sg.contacts[actorId];
-    if (!st) return null;
-
-    if (deltas.familiarity) st.familiarity = clamp(st.familiarity + deltas.familiarity);
-    if (deltas.trust) st.trust = clamp(st.trust + deltas.trust);
-    if (deltas.respect) st.respect = clamp(st.respect + deltas.respect);
-    if (deltas.closeness) st.closeness = clamp(st.closeness + deltas.closeness);
-    if (mood) st.mood = mood;
-    st.lastContactDay = Number(gameState.state.time?.day) || 1;
-    return st;
-  }
-
-  getRelationshipLabel(actorId) {
-    const st = this.getContactState(actorId);
-    if (!st) return { labelAr: 'شخص عابر', labelDe: 'Unbekannt', color: '#94a3b8' };
-
-    const { familiarity: f, trust: t, respect: r, closeness: cl } = st;
-    if (t < 36 || r < 34) {
-      return { labelAr: 'علاقة متوترة وحذرة', labelDe: 'Angespannt', color: '#f87171' };
-    }
-    if (cl >= 70 && t >= 66) {
-      return { labelAr: 'صديق قريب وموثوق جداً', labelDe: 'Enge Vertrauensperson', color: '#fbbf24' };
-    }
-    if (r >= 72 && t >= 68 && cl < 45) {
-      return { labelAr: 'ثقة مهنية عالية بمسافة شخصية', labelDe: 'Professioneller Respekt', color: '#4ade80' };
-    }
-    if (t >= 68 && f >= 58) {
-      return { labelAr: 'علاقة دافئة وموثوقة', labelDe: 'Vertrauenswürdig', color: '#4ade80' };
-    }
-    if (f >= 52) {
-      return { labelAr: 'وجه مألوف ومعرفة طيبة', labelDe: 'Guter Bekannter', color: '#38bdf8' };
-    }
-    return { labelAr: 'معرفة أولية في بدايتها', labelDe: 'Lockerer Kontakt', color: '#94a3b8' };
-  }
-
-  getContextualGreeting(actorId) {
-    const meta = this.getContactMeta(actorId);
-    const st = this.getContactState(actorId);
-    if (!meta || !st) return '';
-
-    const memories = worldMemorySystem.getMemoriesForActor(actorId, 1);
-    const topMem = memories[0] || null;
-    if (topMem) {
-      worldMemorySystem.markRecalled(topMem.id);
-      if (topMem.sentiment === 'negative') {
-        return `${meta.name}: ما زلت أتذكر (${topMem.summaryAr}) — أتمنى أن تكون الأمور أهدأ الآن.`;
-      }
-      if (topMem.sentiment === 'positive') {
-        return `${meta.name}: أهلاً! أتذكر موقفك الطيب (${topMem.summaryAr}).`;
-      }
+    if (dedupeKey) {
+      const existing = wm.memories.find((m) => m.dedupeKey === dedupeKey);
+      if (existing) return existing;
     }
 
-    if (st.trust >= 70) {
-      return `${meta.name}: أهلاً بك دائماً! يسعدني التعامل مع شخص مثلك يُعتمد عليه.`;
-    }
-    if (st.familiarity >= 50) {
-      return `${meta.name}: مرحباً مجدداً! كيف تسير أمورك هذا الأسبوع؟`;
-    }
-    return `${meta.name}: Hallo! أهلاً بك.`;
-  }
-
-  pushMessage(actorId, { text, choices = [], memoryId = null, mood = null, silent = false } = {}) {
-    const sg = this.ensure();
-    const meta = this.getContactMeta(actorId);
-    if (!meta || !text) return null;
-
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const thread = sg.threads[actorId] || (sg.threads[actorId] = []);
-    const msg = {
-      id: `smsg_${sg.seq++}_${curDay}`,
-      from: 'npc',
-      text: String(text),
+    const card = {
+      id: `mem_${wm.seq++}_${curDay}`,
+      actorId: String(actorId || 'world'),
+      circle: normCircle,
+      type: String(type || 'event'),
       day: curDay,
-      memoryId,
-      read: false,
-      answered: false,
-      choices: Array.isArray(choices) ? choices : [],
-      chosenLabel: null
+      location: String(location || 'Berlin'),
+      sentiment: sentiment === 'positive' || sentiment === 'negative' ? sentiment : 'neutral',
+      weight: clamp(Number(weight) || 2, 1, 10),
+      summaryAr: String(summaryAr || '').trim(),
+      summaryDe: String(summaryDe || '').trim(),
+      tags: cleanTags,
+      recalledCount: 0,
+      ...(dedupeKey ? { dedupeKey: String(dedupeKey) } : {})
     };
 
-    thread.push(msg);
-    if (thread.length > MAX_THREAD_LEN) {
-      thread.splice(0, thread.length - MAX_THREAD_LEN);
+    wm.memories.unshift(card);
+
+    if (wm.memories.length > MAX_MEMORIES) {
+      // Keep the most salient & recent memories while pruning low-weight old ones
+      const cur = curDay;
+      wm.memories.sort((a, b) => this._salience(b, cur) - this._salience(a, cur));
+      wm.memories.length = MAX_MEMORIES;
     }
 
-    if (sg.contacts[actorId]) {
-      sg.contacts[actorId].lastContactDay = curDay;
-      if (mood) sg.contacts[actorId].mood = mood;
-    }
-
-    if (!silent) {
-      const preview = text.length > 52 ? `${text.slice(0, 50)}…` : text;
-      eventBus.emit('ui:toast', `📩 رسالة من ${meta.name}: ${preview}`);
-    }
-    eventBus.emit('social:messageReceived', { actorId, msg });
-    eventBus.emit('phone:badge');
-    return msg;
+    eventBus.emit('memory:recorded', card);
+    return card;
   }
 
-  answerMessage(actorId, msgId, choiceIndex) {
-    const sg = this.ensure();
-    const meta = this.getContactMeta(actorId);
-    const thread = sg.threads[actorId];
-    if (!meta || !thread) return null;
+  _salience(mem, currentDay) {
+    const age = Math.max(0, currentDay - (Number(mem.day) || 1));
+    const recencyBoost = Math.max(0, 6 - age * 0.45);
+    const weightScore = (Number(mem.weight) || 1) * 1.4;
+    const noveltyPenalty = Math.min(3, (Number(mem.recalledCount) || 0) * 0.65);
+    return weightScore + recencyBoost - noveltyPenalty;
+  }
 
-    const msg = thread.find((m) => m.id === msgId);
-    if (!msg || msg.answered) return null;
-
-    const choice = msg.choices?.[choiceIndex];
-    if (!choice) return null;
-
-    msg.answered = true;
-    msg.read = true;
-    msg.chosenLabel = choice.label;
-
+  getMemoriesForActor(actorId, limit = 8) {
+    const wm = this.ensure();
     const curDay = Number(gameState.state.time?.day) || 1;
-    thread.push({
-      id: `smsg_${sg.seq++}_${curDay}`,
-      from: 'player',
-      text: choice.label,
-      day: curDay,
-      read: true,
-      answered: true,
-      choices: []
-    });
-
-    if (choice.axes) {
-      this.adjustAxes(actorId, choice.axes, choice.nextMood || null);
-    }
-    if (choice.circleDelta) {
-      worldMemorySystem.shiftCircle(meta.circle, choice.circleDelta, `reply:${actorId}`);
-    }
-
-    let memId = null;
-    if (choice.memory) {
-      const mem = worldMemorySystem.recordMemory({
-        actorId,
-        circle: meta.circle,
-        type: choice.memory.type || 'conversation',
-        day: curDay,
-        location: 'Phone Chat',
-        sentiment: choice.memory.sentiment || 'neutral',
-        weight: choice.memory.weight || 3,
-        summaryAr: choice.memory.summaryAr || '',
-        summaryDe: choice.memory.summaryDe || '',
-        tags: choice.memory.tags || ['chat_reply']
-      });
-      memId = mem?.id || null;
-    }
-
-    if (choice.replyText) {
-      thread.push({
-        id: `smsg_${sg.seq++}_${curDay}`,
-        from: 'npc',
-        text: choice.replyText,
-        day: curDay,
-        memoryId: memId,
-        read: true,
-        answered: true,
-        choices: []
-      });
-    }
-
-    if (thread.length > MAX_THREAD_LEN) {
-      thread.splice(0, thread.length - MAX_THREAD_LEN);
-    }
-
-    eventBus.emit('social:replied', { actorId, msgId, choice });
-    eventBus.emit('phone:badge');
-    eventBus.emit('hud:refresh');
-    return choice;
+    const key = String(actorId || '');
+    return wm.memories
+      .filter((m) => m.actorId === key)
+      .slice()
+      .sort((a, b) => this._salience(b, curDay) - this._salience(a, curDay))
+      .slice(0, Math.max(1, limit));
   }
 
-  /* ---------------- Event-Driven Memory & Reactive Message Hooks ---------------- */
+  getRecentMemories(limit = 10) {
+    const wm = this.ensure();
+    return wm.memories
+      .slice()
+      .sort((a, b) => (b.day || 0) - (a.day || 0))
+      .slice(0, Math.max(1, limit));
+  }
 
-  _onRuhezeitNoise({ source = 'general', day } = {}) {
-    const curDay = day || Number(gameState.state.time?.day) || 1;
-    const mem = worldMemorySystem.recordMemory({
-      actorId: 'herr_becker',
-      circle: 'neighborhood',
-      type: 'ruhezeit_complaint',
-      day: curDay,
-      location: 'Lindenstraße 14',
-      sentiment: 'negative',
-      weight: 6,
-      summaryAr: 'طرق Herr Becker على الجدار بسبب الضجة أثناء ساعات الهدوء (Ruhezeit).',
-      summaryDe: 'Lärmbeschwerde von Herr Becker während der Ruhezeit.',
-      tags: ['ruhezeit', 'noise', 'complaint', source],
-      dedupeKey: `ruhezeit_d${curDay}`
-    });
+  getHighlightMemories(limit = 8) {
+    const wm = this.ensure();
+    return wm.memories
+      .filter((m) => (m.weight || 0) >= 3)
+      .slice()
+      .sort((a, b) => (b.day || 0) - (a.day || 0) || (b.weight || 0) - (a.weight || 0))
+      .slice(0, Math.max(1, limit));
+  }
 
-    this.adjustAxes('herr_becker', { familiarity: 3, trust: -8, respect: -9, closeness: -6 }, 'متضايق');
-    worldMemorySystem.shiftCircle('neighborhood', -6, 'ruhezeit_noise');
-
-    this.pushMessage('herr_becker', {
-      text: 'مساء الخير... هذا ليس لطيفاً. الآن وقت Ruhezeit بعد العاشرة ليلاً والضجة تصلني من شقتك.',
-      memoryId: mem.id,
-      mood: 'متضايق',
-      choices: [
-        {
-          label: 'أعتذر بصدق، سأخفّض الصوت فوراً',
-          axes: { trust: 6, respect: 7, closeness: 3 },
-          circleDelta: 3,
-          nextMood: 'أهدأ',
-          memory: {
-            type: 'ruhezeit_apology',
-            sentiment: 'positive',
-            weight: 3,
-            summaryAr: 'اعتذرت لـ Herr Becker باحترام بعد ضجة الليل ووعدته بالهدوء.',
-            summaryDe: 'Bei Herr Becker für den nächtlichen Lärm entschuldigt.',
-            tags: ['apology', 'ruhezeit']
-          },
-          replyText: 'شكراً لتفهمك. ليلة هادئة!'
-        },
-        {
-          label: 'لم أنتبه للوقت، سأستخدم سماعات',
-          axes: { familiarity: 4, trust: 3, respect: 3, closeness: 1 },
-          circleDelta: 1,
-          nextMood: 'حذر',
-          replyText: 'فكرة جيدة. القواعد هنا تريح الجميع.'
-        },
-        {
-          label: 'كنت فقط أتحرّك في شقتي، أعتقد الصوت بسيط',
-          axes: { trust: -6, respect: -7, closeness: -6 },
-          circleDelta: -4,
-          nextMood: 'منزعج',
-          memory: {
-            type: 'ruhezeit_argument',
-            sentiment: 'negative',
-            weight: 5,
-            summaryAr: 'دافعت عن نفسك ببرود أمام Herr Becker بخصوص صوت الليل.',
-            summaryDe: 'Abweisend auf die Lärmbeschwerde reagiert.',
-            tags: ['conflict', 'ruhezeit']
-          },
-          replyText: 'آمل ألا تتكرر، وإلا سأضطر لإبلاغ إدارة البناية.'
-        }
-      ]
+  hasMemoryTag(tag, actorId = null) {
+    const wm = this.ensure();
+    const targetTag = String(tag || '');
+    if (!targetTag) return false;
+    return wm.memories.some((m) => {
+      if (actorId && m.actorId !== actorId) return false;
+      return Array.isArray(m.tags) && m.tags.includes(targetTag);
     });
   }
 
-  _onBillPaid({ bill, schufaGain } = {}) {
-    if (!bill) return;
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const onTime = (bill.mahnstufe || 0) === 0;
-    const isRent = bill.category === 'rent';
-
-    const mem = worldMemorySystem.recordMemory({
-      actorId: isRent ? 'herr_becker' : 'world',
-      circle: isRent ? 'neighborhood' : 'market',
-      type: onTime ? 'bill_paid_on_time' : 'bill_paid_late',
-      day: curDay,
-      location: 'Sparkasse SEPA',
-      sentiment: onTime ? 'positive' : 'neutral',
-      weight: isRent ? 6 : 3,
-      summaryAr: onTime
-        ? `سدّدت ${bill.titleAr} في موعدها وعززت سمعتك المالية لدى SCHUFA.`
-        : `سدّدت ${bill.titleAr} بعد إنذار تأخير (Mahnung).`,
-      summaryDe: onTime
-        ? `${bill.titleDe} pünktlich per SEPA bezahlt.`
-        : `${bill.titleDe} nach Mahnung beglichen.`,
-      tags: onTime ? ['sepa', 'on_time', bill.category] : ['sepa', 'late_settled', bill.category],
-      dedupeKey: `bill_paid_${bill.id}`
-    });
-
-    worldMemorySystem.shiftCircle(isRent ? 'neighborhood' : 'market', onTime ? 4 : 1, 'bill_paid');
-
-    if (isRent) {
-      this.adjustAxes('herr_becker', onTime ? { trust: 5, respect: 6 } : { trust: 1, respect: 1 }, onTime ? 'مرتاح' : 'حذر');
-      if (onTime) {
-        this.pushMessage('herr_becker', {
-          text: 'سمعت من إدارة البناية أن إيجارك وصل بموعده تماماً بدون أي تأخير. أناس ملتزمون مثلك يريحون الجميع!',
-          memoryId: mem.id,
-          mood: 'مرتاح',
-          choices: [
-            {
-              label: 'الالتزام بالمواعيد أولوية عندي',
-              axes: { trust: 4, respect: 5, familiarity: 3 },
-              circleDelta: 2,
-              replyText: 'رائع! هكذا تُبنى الثقة الحقيقية هنا.'
-            },
-            {
-              label: 'شكراً، بصراحة تعوّدت على نظام SEPA',
-              axes: { familiarity: 6, closeness: 4, trust: 2 },
-              circleDelta: 1,
-              replyText: '😊 بعد فترة يصير كل شيء أسهل وأوضح.'
-            }
-          ]
-        });
-      }
-    }
+  markRecalled(id) {
+    const wm = this.ensure();
+    const mem = wm.memories.find((m) => m.id === id);
+    if (!mem) return false;
+    mem.recalledCount = (Number(mem.recalledCount) || 0) + 1;
+    return true;
   }
 
-  _onMahnung({ bill, level } = {}) {
-    if (!bill) return;
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const mem = worldMemorySystem.recordMemory({
-      actorId: bill.category === 'rent' ? 'herr_becker' : 'world',
-      circle: 'neighborhood',
-      type: `mahnung_${level || 1}`,
-      day: curDay,
-      location: 'Briefkasten Nr. 14',
-      sentiment: 'negative',
-      weight: level >= 3 ? 8 : 5,
-      summaryAr: `وصل إنذار تأخير (Mahnung ${level || 1}) بخصوص ${bill.titleAr}.`,
-      summaryDe: `Mahnung (${level || 1}) für ${bill.titleDe} erhalten.`,
-      tags: ['mahnung', 'debt', bill.category],
-      dedupeKey: `mahnung_${level}_${bill.id}`
-    });
+  getCircleScore(circle) {
+    const wm = this.ensure();
+    const id = normalizeCircleId(circle);
+    return clamp(Math.round(Number(wm.circles[id]) || 50));
+  }
 
-    if (bill.category === 'rent') {
-      this.adjustAxes('herr_becker', { trust: -6, respect: -5 }, 'قلق');
-      this.pushMessage('herr_becker', {
-        text: 'يا جار، رأيت ظرفاً رسمياً من إدارة البناية لك بالصندوق... أتمنى أن تحلّ موضوع الإيجار قريباً قبل أن تتعقّد الأمور.',
-        memoryId: mem.id,
-        mood: 'قلق',
-        choices: [
-          {
-            label: 'شكراً على التنبيه، رح أسدّده من Sparkasse',
-            axes: { trust: 3, respect: 3, closeness: 2 },
-            circleDelta: 1,
-            replyText: 'جيد جداً، لا تؤجّل هذه الظروف أبداً.'
-          }
-        ]
+  shiftCircle(circle, delta, reason = '') {
+    const wm = this.ensure();
+    const id = normalizeCircleId(circle);
+    const prev = this.getCircleScore(id);
+    const next = clamp(prev + Math.round(Number(delta) || 0));
+    wm.circles[id] = next;
+    if (next !== prev) {
+      eventBus.emit('reputation:circleChanged', {
+        circle: id,
+        prev,
+        next,
+        delta: next - prev,
+        reason
       });
     }
+    return next;
   }
 
-  _onShiftCompleted({ destination, score, earnedMoney } = {}) {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const isWork = destination === 'work';
-    const good = (score || 0) >= 2;
+  getCircleDescriptor(circle) {
+    const id = normalizeCircleId(circle);
+    const meta = REPUTATION_CIRCLES[id];
+    const score = this.getCircleScore(id);
 
-    const mem = worldMemorySystem.recordMemory({
-      actorId: 'herr_schneider',
-      circle: 'work',
-      type: isWork ? (good ? 'work_shift_strong' : 'work_shift_rough') : 'school_day',
-      day: curDay,
-      location: isWork ? 'TechNova IT' : 'Berufsschule',
-      sentiment: good ? 'positive' : 'negative',
-      weight: good ? 5 : 4,
-      summaryAr: isWork
-        ? (good ? `قدّمت دواماً متميزاً في TechNova IT (+${earnedMoney || 0} €).` : 'مررت بيوم عمل صعب في TechNova IT وتراجع التركيز.')
-        : 'حضرت حصة الـ Berufsschule وتقدّمت في مسار التدريب.',
-      summaryDe: isWork
-        ? (good ? 'Starke Leistung im Betrieb TechNova IT.' : 'Schwieriger Arbeitstag bei TechNova IT.')
-        : 'Berufsschule besucht.',
-      tags: isWork ? (good ? ['work', 'reliable'] : ['work', 'mistake']) : ['school', 'learning'],
-      dedupeKey: `shift_${destination}_d${curDay}`
-    });
+    let tier = 'newcomer';
+    let labelAr = 'غريب جديد';
+    let labelDe = 'Neu im Umfeld';
+    let color = '#94a3b8';
+    let bg = 'rgba(148, 163, 184, 0.16)';
+    let dot = '⚪';
 
-    this.adjustAxes(
-      'herr_schneider',
-      good ? { familiarity: 4, trust: 5, respect: 6 } : { familiarity: 2, trust: -4, respect: -5 },
-      good ? 'راضٍ' : 'متحفّظ'
-    );
-    worldMemorySystem.shiftCircle('work', good ? 5 : -3, 'shift_completed');
-
-    if (isWork && good) {
-      this.adjustAxes('frau_weber', { familiarity: 4, trust: 4, respect: 4 }, 'ممتنة');
-      if ((Number(gameState.state.career?.totalShifts) || 0) % 2 === 1) {
-        this.pushMessage('frau_weber', {
-          text: 'لاحظت كيف رتّبت أمور المكتب اليوم بهدوء وتركيز. وجود متدرب يُعتمد عليه يفرّق معنا فعلاً!',
-          memoryId: mem.id,
-          mood: 'ممتنة',
-          choices: [
-            {
-              label: 'شكراً Frau Weber، هذا يسعدني',
-              axes: { familiarity: 5, trust: 4, respect: 5, closeness: 3 },
-              circleDelta: 2,
-              replyText: 'بكل صراحة تستحقها. واصل بنفس الأسلوب!'
-            },
-            {
-              label: 'إذا احتجتِ أي مساعدة بالشبكة أنا جاهز',
-              axes: { trust: 6, respect: 6, familiarity: 3 },
-              circleDelta: 3,
-              replyText: 'ممتاز، سأضع اسمك ببالي عند المهمة القادمة.'
-            }
-          ]
-        });
-      }
-    }
-  }
-
-  _onShiftSkipped({ day, dayNameAr } = {}) {
-    const curDay = day || Number(gameState.state.time?.day) || 1;
-    worldMemorySystem.recordMemory({
-      actorId: 'herr_schneider',
-      circle: 'work',
-      type: 'shift_skipped',
-      day: curDay,
-      location: 'TechNova IT',
-      sentiment: 'negative',
-      weight: 7,
-      summaryAr: `تغيّبت عن دوام ${dayNameAr || 'اليوم'} بدون مبرّر رسمي.`,
-      summaryDe: 'Unentschuldigtes Fehlen im Betrieb.',
-      tags: ['absence', 'warning'],
-      dedupeKey: `skip_d${curDay}`
-    });
-    this.adjustAxes('herr_schneider', { trust: -9, respect: -8, closeness: -4 }, 'منزعج');
-    worldMemorySystem.shiftCircle('work', -7, 'shift_skipped');
-  }
-
-  _onBerichtsheft({ week } = {}) {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const mem = worldMemorySystem.recordMemory({
-      actorId: 'herr_schneider',
-      circle: 'work',
-      type: 'berichtsheft_done',
-      day: curDay,
-      location: 'TechNova IT',
-      sentiment: 'positive',
-      weight: 4,
-      summaryAr: `سلّمت تقرير Berichtsheft للأسبوع ${week || ''} بانتظام.`,
-      summaryDe: `Berichtsheft für Woche ${week || ''} fristgerecht abgegeben.`,
-      tags: ['berichtsheft', 'organized'],
-      dedupeKey: `berichtsheft_w${week || curDay}`
-    });
-    this.adjustAxes('herr_schneider', { trust: 5, respect: 6, familiarity: 2 }, 'راضٍ');
-    worldMemorySystem.shiftCircle('work', 4, 'berichtsheft');
-    this.pushMessage('herr_schneider', {
-      text: 'وصلني الـ Berichtsheft مرتباً وواضحاً. الالتزام بهذه التفاصيل هو ما يميّز المتدرب الناجح.',
-      memoryId: mem.id,
-      mood: 'راضٍ',
-      choices: [
-        {
-          label: 'شكراً، سأحافظ على نفس الدقة',
-          axes: { trust: 3, respect: 4 },
-          circleDelta: 2,
-          replyText: 'ممتاز، استمر!'
-        }
-      ]
-    });
-  }
-
-  _onFreelance({ pay } = {}) {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    worldMemorySystem.recordMemory({
-      actorId: 'lukas',
-      circle: 'market',
-      type: 'freelance_gig',
-      day: curDay,
-      location: 'Berlin / Remote',
-      sentiment: 'positive',
-      weight: 4,
-      summaryAr: `أنجزت مهمة تقنية جانبية (Freelance) وربحت +${pay || 0} €.`,
-      summaryDe: `Kleinen IT-Nebenjob erfolgreich abgeschlossen (+${pay || 0} €).`,
-      tags: ['freelance', 'side_income', 'tech'],
-      dedupeKey: `freelance_d${curDay}`
-    });
-    worldMemorySystem.shiftCircle('market', 5, 'freelance');
-  }
-
-  _onTrashSorted() {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    worldMemorySystem.recordMemory({
-      actorId: 'herr_becker',
-      circle: 'neighborhood',
-      type: 'muelltrennung',
-      day: curDay,
-      location: 'Lindenstraße 14',
-      sentiment: 'positive',
-      weight: 3,
-      summaryAr: 'التزمت بفرز النفايات (Mülltrennung) في البناية.',
-      summaryDe: 'Mülltrennung sauber erledigt.',
-      tags: ['muelltrennung', 'responsible'],
-      dedupeKey: `trash_d${curDay}`
-    });
-    this.adjustAxes('herr_becker', { trust: 3, respect: 4, familiarity: 2 }, 'راضٍ');
-    worldMemorySystem.shiftCircle('neighborhood', 3, 'muelltrennung');
-  }
-
-  _onDoenerBought() {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const isFirst = !worldMemorySystem.hasMemoryTag('doener_regular', 'doener_meister');
-    const mem = worldMemorySystem.recordMemory({
-      actorId: 'doener_meister',
-      circle: 'market',
-      type: 'doener_visit',
-      day: curDay,
-      location: 'Döner & Imbiss · Lindenstraße',
-      sentiment: 'positive',
-      weight: isFirst ? 3 : 2,
-      summaryAr: isFirst ? 'تعرّفت على Usta Mehmet وجربت أطيب دونر بالحي.' : 'زيارة معتادة لمحل الدونر عند Usta Mehmet.',
-      summaryDe: 'Bei Usta Mehmet einen Döner geholt.',
-      tags: ['doener_regular', 'food'],
-      dedupeKey: `doener_d${curDay}`
-    });
-    this.adjustAxes('doener_meister', { familiarity: 7, closeness: 5, trust: 2 }, 'مرح ومضياف');
-    worldMemorySystem.shiftCircle('market', 2, 'doener_visit');
-
-    if (isFirst) {
-      this.pushMessage('doener_meister', {
-        text: 'أهلاً بك يا بطل في المحل! المرة الجاية قلّي "بلا بصل" أو "زيادة صوص"، صرت من زبائن الحارة!',
-        memoryId: mem.id,
-        mood: 'مرح ومضياف',
-        choices: [
-          {
-            label: 'الدونر خرافي! رح أرجع أكيد',
-            axes: { familiarity: 6, closeness: 6, respect: 3 },
-            circleDelta: 2,
-            replyText: '😄 أهلاً وسهلاً فيك بأي وقت!'
-          }
-        ]
-      });
-    }
-  }
-
-  _onBakeryBought() {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const isFirst = !worldMemorySystem.hasMemoryTag('bakery_visit', 'frau_mueller');
-    worldMemorySystem.recordMemory({
-      actorId: 'frau_mueller',
-      circle: 'neighborhood',
-      type: 'bakery_visit',
-      day: curDay,
-      location: 'Bäckerei Müller',
-      sentiment: 'positive',
-      weight: isFirst ? 3 : 2,
-      summaryAr: 'اشتريت خبزاً طازجاً من مخبز Frau Müller بالحي.',
-      summaryDe: 'Frische Brötchen bei Bäckerei Müller gekauft.',
-      tags: ['bakery_visit', 'neighborhood'],
-      dedupeKey: `bakery_d${curDay}`
-    });
-    this.adjustAxes('frau_mueller', { familiarity: 6, closeness: 4, trust: 2 }, 'ودودة');
-    worldMemorySystem.shiftCircle('neighborhood', 2, 'bakery_visit');
-  }
-
-  _syncDeliveriesFromMeta() {
-    const wm = worldMemorySystem.ensure();
-    const curCount = Math.max(0, Number(gameState.state.meta?.deliveriesCompleted) || 0);
-    if (curCount <= wm.lastObservedDeliveries) return;
-
-    const delta = curCount - wm.lastObservedDeliveries;
-    wm.lastObservedDeliveries = curCount;
-    const curDay = Number(gameState.state.time?.day) || 1;
-
-    const mem = worldMemorySystem.recordMemory({
-      actorId: 'doener_meister',
-      circle: 'market',
-      type: 'delivery_completed',
-      day: curDay,
-      location: 'Lindenstraße · Liefer-Blitz',
-      sentiment: 'positive',
-      weight: curCount >= 3 ? 5 : 4,
-      summaryAr: `أنجزت توصيل Liefer-Blitz بنجاح (الإجمالي: ${curCount}).`,
-      summaryDe: `Liefer-Blitz Bestellung abgeschlossen (${curCount} gesamt).`,
-      tags: ['delivery', 'side_income', 'market'],
-      dedupeKey: `delivery_total_${curCount}`
-    });
-
-    this.adjustAxes('doener_meister', { familiarity: 4 * Math.min(3, delta), trust: 4, respect: 4 }, 'مُعجب بنشاطك');
-    worldMemorySystem.shiftCircle('market', Math.min(10, 4 * delta), 'delivery_completed');
-
-    if (curCount === 1 || curCount === 3 || curCount === 5) {
-      this.pushMessage('doener_meister', {
-        text: curCount === 1
-          ? 'شفتك عم توصّل طلبات بسرعة! شغّل حالك صح، أهل الشارع بيقدّروا الناس النشيطة.'
-          : `ما شاء الله، وصلت لـ ${curCount} توصيلات! الكل صار يعرفك بشارع Lindenstraße.`,
-        memoryId: mem.id,
-        mood: 'مُعجب بنشاطك',
-        choices: [
-          {
-            label: 'أكيد، عم ابنِي دخل جانبي ثابت',
-            axes: { respect: 5, trust: 4, familiarity: 3 },
-            circleDelta: 3,
-            replyText: 'بالتوفيق! إذا زاد الشغل بخبّرك.'
-          },
-          {
-            label: 'يعطيك العافية يا معلم، الشارع صار لعبتي',
-            axes: { closeness: 6, familiarity: 5 },
-            circleDelta: 2,
-            replyText: '😂 يا عيني عليك، دير بالك بالسواقة بس!'
-          }
-        ]
-      });
-    }
-  }
-
-  _maybeSendLivingPulse(day) {
-    const sg = this.ensure();
-    const curDay = Number(day) || Number(gameState.state.time?.day) || 1;
-
-    // Anna reaches out organically around Day 2+ once the player starts settling in
-    if (curDay >= 2 && sg.lastAnnaCheckDay === 0 && this.getUnreadCount('anna') === 0) {
-      sg.lastAnnaCheckDay = curDay;
-      this.pushMessage('anna', {
-        text: 'مرحباً! أعتقد أننا نسكن بنفس الشارع. كنت أجلس قرب المقهى أمس ورأيتك — كيف تشعر بأولى أيامك في Berlin؟',
-        mood: 'فضولية وودودة',
-        choices: [
-          {
-            label: 'حلوة بس لسا عم أتأقلم مع القوانين والأوراق',
-            axes: { familiarity: 8, trust: 5, closeness: 8 },
-            circleDelta: 4,
-            memory: {
-              type: 'anna_first_chat',
-              sentiment: 'positive',
-              weight: 4,
-              summaryAr: 'فتحت حديثاً صادقاً مع Anna عن بدايتك وتحديات التأقلم في برلين.',
-              summaryDe: 'Ehrliches erstes Gespräch mit Anna über den Start in Berlin.',
-              tags: ['anna', 'friendship', 'honest']
-            },
-            replyText: 'أعرف هذا الشعور تماماً! الأوراق بالبداية متعبة بس المدينة جميلة.'
-          },
-          {
-            label: 'الحمد لله ماشي تمام، شو أحلى مقهى بالحي؟',
-            axes: { familiarity: 7, respect: 3, closeness: 6 },
-            circleDelta: 3,
-            memory: {
-              type: 'anna_cafe_tip',
-              sentiment: 'positive',
-              weight: 3,
-              summaryAr: 'سألت Anna عن أجمل مقهى في شارع Lindenstraße.',
-              summaryDe: 'Anna nach einem guten Café in der Nähe gefragt.',
-              tags: ['anna', 'cafe']
-            },
-            replyText: 'المقهى الزاوي عند المحطة قهوته طيبة جداً — لازم تجرّبه!'
-          }
-        ]
-      });
-      return;
+    if (score >= 85) {
+      tier = 'pillar';
+      labelAr = 'ركيزة أساسية';
+      labelDe = 'Feste Stütze';
+      color = '#fbbf24';
+      bg = 'rgba(251, 191, 36, 0.18)';
+      dot = '🌟';
+    } else if (score >= 70) {
+      tier = 'trusted';
+      labelAr = 'موثوق';
+      labelDe = 'Vertrauenswürdig';
+      color = '#4ade80';
+      bg = 'rgba(74, 222, 128, 0.16)';
+      dot = '🟢';
+    } else if (score >= 50) {
+      tier = 'familiar';
+      labelAr = 'معروف';
+      labelDe = 'Bekanntes Gesicht';
+      color = '#38bdf8';
+      bg = 'rgba(56, 189, 248, 0.16)';
+      dot = '🔵';
+    } else if (score < 32) {
+      tier = 'strained';
+      labelAr = 'سمعة متوترة';
+      labelDe = 'Angespannt';
+      color = '#f87171';
+      bg = 'rgba(248, 113, 113, 0.16)';
+      dot = '🔴';
     }
 
-    // Lukas checks in every 3 days referencing real memory if available
-    if (curDay - (sg.lastLukasCheckDay || 1) >= 3 && this.getUnreadCount('lukas') === 0) {
-      sg.lastLukasCheckDay = curDay;
-      const recentWork = worldMemorySystem.getMemoriesForActor('herr_schneider', 1)[0];
-      const text = recentWork
-        ? `كيفك اليوم؟ سمعت عن (${recentWork.summaryAr}) — بدك نلتقي ونروق شوي بعد الدوام؟`
-        : 'كيفك؟ صار كم يوم ما حكينا، شو أخبار الـ Ausbildung والحياة في Berlin؟';
-
-      this.pushMessage('lukas', {
-        text,
-        memoryId: recentWork?.id || null,
-        choices: [
-          {
-            label: 'أكيد، فضفضة مع صديق بتريح البال',
-            axes: { familiarity: 6, trust: 5, closeness: 8 },
-            circleDelta: 3,
-            replyText: 'هذا الحكي الصح! خلّينا دائماً على تواصل.'
-          },
-          {
-            label: 'مضغوط هالأسبوع شوي، خلّيها للعطلة',
-            axes: { familiarity: 2, trust: 3, respect: 4 },
-            circleDelta: 1,
-            replyText: 'ولا يهمك، العطلة أحلى وأهدأ.'
-          }
-        ]
-      });
-    }
-  }
-}
-
-export const socialGraphSystem = new SocialGraphSystem();
-
-==========================================
-=== FILE: src/systems/TimeSystem.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-
-const BEAT_MS = 100;
-
-class TimeSystem {
-  constructor() {
-    this._timer = null;
-    this._tickMs = 1000;
-    this._acc = 0;
-    this._last = performance.now();
-    this.start();
-  }
-
-  start() {
-    if (this._timer) return;
-    this._last = performance.now();
-    this._timer = setInterval(() => this._beat(), BEAT_MS);
-  }
-
-  stop() {
-    if (this._timer) {
-      clearInterval(this._timer);
-      this._timer = null;
-    }
-  }
-
-  // الوقت بيمشي أثناء أي مشهد لعب: الشقة، الدرج، الشارع، الباص، أو الشركة/المدرسة
-  _gameplayActive() {
-    return Boolean(
-      document.getElementById('hud-interact-btn') ||
-      document.querySelector('.gs-root') ||
-      document.querySelector('.st-root') ||
-      document.querySelector('.wi-root')
-    );
-  }
-
-  _beat() {
-    const now = performance.now();
-    const dt = Math.min((now - this._last) / 1000, 1);
-    this._last = now;
-
-    if (!this._gameplayActive()) return;
-    if (gameState.state.meta?.paused) return;
-
-    const speed = Number(gameState.state.meta?.timeSpeed) || 1;
-    this._acc += dt * speed;
-    const mins = Math.floor(this._acc);
-    if (mins >= 1) {
-      this._acc -= mins;
-      this.advanceMinutes(mins);
-    }
-  }
-
-  _normalize(t) {
-    if (!t) return null;
-    const hasHour = Number.isFinite(Number(t.hour)) && t.hour !== null && t.hour !== undefined;
-    const hasMin = Number.isFinite(Number(t.minute)) && t.minute !== null && t.minute !== undefined;
-    if (!hasHour || !hasMin) {
-      const total = Number.isFinite(Number(t.minutes)) ? Number(t.minutes) : 480;
-      const w = ((Math.floor(total) % 1440) + 1440) % 1440;
-      t.hour = Math.floor(w / 60);
-      t.minute = w % 60;
-    }
-    return t;
-  }
-
-  advanceMinutes(mins) {
-    const t = this._normalize(gameState.state.time);
-    if (!t) return;
-
-    const add = Number.isFinite(mins) ? Math.floor(mins) : 0;
-    const total = (Number(t.hour) || 0) * 60 + (Number(t.minute) || 0) + add;
-
-    const prevDay = Number(t.day) || 1;
-    const dayRoll = Math.floor(total / 1440);
-    const wrapped = ((total % 1440) + 1440) % 1440;
-
-    t.day = prevDay + dayRoll;
-    t.hour = Math.floor(wrapped / 60);
-    t.minute = wrapped % 60;
-    t.minutes = wrapped;
-
-    eventBus.emit('time:tick', { day: t.day, hour: t.hour, minute: t.minute });
-    if (dayRoll > 0) {
-      eventBus.emit('time:newDay', { prevDay, day: t.day, dayRoll });
-    }
-  }
-
-  advanceHours(hours) {
-    const h = Number(hours);
-    if (!Number.isFinite(h) || h <= 0) return;
-    this.advanceMinutes(Math.round(h * 60));
-  }
-
-  getNormalizedDayTime() {
-    this.start();
-    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
-    const h = Number(t.hour) || 0;
-    const m = Number(t.minute) || 0;
-    return ((((h * 60 + m) % 1440) + 1440) % 1440) / 1440;
-  }
-
-  getFormattedTime() {
-    this.start();
-    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
-    const hh = String(Math.max(0, Math.min(23, Math.floor(Number(t.hour) || 0)))).padStart(2, '0');
-    const mm = String(Math.max(0, Math.min(59, Math.floor(Number(t.minute) || 0)))).padStart(2, '0');
-    return `${hh}:${mm}`;
-  }
-
-  _currentDate(dayOverride = null) {
-    const t = gameState.state.time || {};
-    const y = Number(t.year) || 2026;
-    const mo = Number(t.month) || 9;
-    const d = Number.isFinite(dayOverride) ? dayOverride : (Number(t.day) || 1);
-    return new Date(Date.UTC(y, mo - 1, d));
-  }
-
-  getFormattedDate(dayOverride = null) {
-    const cur = this._currentDate(dayOverride);
-    const dd = String(cur.getUTCDate()).padStart(2, '0');
-    const mo = String(cur.getUTCMonth() + 1).padStart(2, '0');
-    const yyyy = cur.getUTCFullYear();
-    return `${dd}.${mo}.${yyyy}`;
-  }
-
-  // 0 = الأحد ... 6 = السبت
-  getDayOfWeek(dayOverride = null) {
-    return this._currentDate(dayOverride).getUTCDay();
-  }
-
-  getWeekdayInfo(dayOverride = null) {
-    const dow = this.getDayOfWeek(dayOverride);
-    const AR_NAMES = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-    const DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
-    const DE_FULL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
     return {
-      index: dow,
-      nameAr: AR_NAMES[dow] || 'اليوم',
-      nameDeShort: DE_SHORT[dow] || 'So',
-      nameDeFull: DE_FULL[dow] || 'Sonntag',
-      isSunday: dow === 0,
-      isSaturday: dow === 6,
-      isWeekend: dow === 0 || dow === 6
+      circle: id,
+      icon: meta.icon,
+      nameAr: meta.nameAr,
+      nameDe: meta.nameDe,
+      tier,
+      dot,
+      labelAr,
+      labelDe,
+      badge: `${dot} ${labelAr}`,
+      color,
+      bg
     };
   }
 }
 
-export const timeSystem = new TimeSystem();
+export const worldMemorySystem = new WorldMemorySystem();
 

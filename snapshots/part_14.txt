@@ -1,1503 +1,1730 @@
 ==========================================
-=== FILE: src/systems/AudioAndPhone.js ===
+=== FILE: src/systems/AusbildungSystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { settingsSystem } from './SettingsSystem.js';
 import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
-import { getFridgeMeals, getPfandCount, addPfandBottles } from './LifeEconomyModule.js';
-import {
-  IHK_REQ_MONTH,
-  IHK_REQ_XP,
-  isOfficialIHKUnlocked,
-  openIHKExamModal,
-  openCrisisRescueModal,
-  openIHKCertificateModal,
-  closeIHKModals
-} from './IHKExamModule.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import { mailboxSystem } from './MailboxSystem.js';
-import { ownsPersonalScooter, buyPersonalScooter, SCOOTER_BUY_PRICE } from './ScooterRideSystem.js';
-import { getDeliveryStats } from './DeliveryGigSystem.js';
-import { worldMemorySystem, CIRCLE_IDS } from './WorldMemorySystem.js';
-import { socialGraphSystem } from './SocialGraphSystem.js';
-import { lifeCompassSystem, MAX_ACTIVE_ASPIRATIONS } from './LifeCompassSystem.js';
-import { npcLifeLoopSystem } from './NPCLifeLoopSystem.js';
-import { innerLifeSystem } from './InnerLifeSystem.js';
-import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
-import { opportunityWindowSystem } from './OpportunityWindowSystem.js';
+import { eventBus } from '../core/EventBus.js';
+import { dailyEventsSystem } from './DailyEventsSystem.js';
 import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
-import { careerPathSystem } from './CareerPathSystem.js';
 
-function injectGtaPhoneStyles() {
-  document.getElementById('azubi-gtaphone-styles')?.remove();
-  const s = document.createElement('style');
-  s.id = 'azubi-gtaphone-styles';
-  s.textContent = `
-    .gtap-shell {
-      position: fixed;
-      left: 12px;
-      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-      z-index: 82;
-      width: min(312px, 42vw);
-      height: min(510px, calc(100dvh - 112px));
-      display: flex;
-      flex-direction: column;
-      background: linear-gradient(175deg, rgba(11, 18, 32, 0.96) 0%, rgba(17, 28, 51, 0.96) 100%);
-      border: 2.5px solid #334155;
-      border-radius: 26px;
-      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(56, 189, 248, 0.35);
-      overflow: hidden;
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      pointer-events: auto !important;
-      transform: translateY(20px) scale(0.96);
-      opacity: 0;
-      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
-    }
-    .gtap-shell.open {
-      transform: translateY(0) scale(1);
-      opacity: 1;
-    }
-    .gtap-shell * { box-sizing: border-box; }
-    .gtap-status {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 6px 12px 4px;
-      background: #060b16;
-      font-size: 0.66rem;
-      font-weight: 800;
-      color: #cbd5e1;
-      direction: ltr;
-    }
-    .gtap-notch {
-      width: 48px;
-      height: 9px;
-      border-radius: 999px;
-      background: #020617;
-      border: 1px solid #1e293b;
-    }
-    .gtap-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 10px;
-      background: rgba(15, 23, 42, 0.92);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-    }
-    .gtap-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 8px 9px 5px;
-    }
-    .gtap-dock {
-      display: grid;
-      grid-template-columns: repeat(5, 1fr);
-      gap: 2px;
-      padding: 5px 5px 6px;
-      background: #060b16;
-      border-top: 1px solid rgba(148, 163, 184, 0.18);
-    }
-    .gtap-tab {
-      position: relative;
-      border: none;
-      border-radius: 9px;
-      padding: 5px 1px;
-      font-size: 0.58rem;
-      font-weight: 800;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 1px;
-      background: transparent;
-      color: #94a3b8;
-      touch-action: manipulation;
-      white-space: nowrap;
-    }
-    .gtap-tab.active {
-      background: rgba(2, 132, 199, 0.28);
-      color: #38bdf8;
-    }
-    .gtap-homebar {
-      width: 82px;
-      height: 3px;
-      border-radius: 999px;
-      background: rgba(148, 163, 184, 0.42);
-      margin: 0 auto 5px;
-    }
+export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
 
-    /* Compact mobile landscape mode: sits cleanly on far-left without colliding with center alerts */
-    @media (max-height: 520px) {
-      .gtap-shell {
-        left: 8px;
-        bottom: calc(6px + env(safe-area-inset-bottom, 0px));
-        width: min(266px, 34vw);
-        height: calc(100dvh - 118px);
-        border-radius: 20px;
+export const UPGRADES_CATALOG = [
+  {
+    id: 'espresso',
+    icon: '☕',
+    nameAr: 'ماكينة إسبريسو للشقة',
+    nameDe: 'Espresso-Maschine',
+    descAr: 'تقلّل تعب الدوام بنسبة 25% وتزيد نشاطك اليومي',
+    price: 140
+  },
+  {
+    id: 'dual_monitor',
+    icon: '🖥️',
+    nameAr: 'شاشة ثانية للبرمجة',
+    nameDe: 'Zweiter Monitor (27")',
+    descAr: '+20% خبرة IT-XP إضافية في كل يوم عمل أو مدرسة',
+    price: 190
+  },
+  {
+    id: 'deutsch_b2',
+    icon: '📘',
+    nameAr: 'دورة ألماني B2 (Goethe)',
+    nameDe: 'Deutschkurs B2 Zertifikat',
+    descAr: '+12 ثقة الشركة فوراً + زيادة دائمة 10% على الراتب الشهري',
+    price: 240
+  },
+  {
+    id: 'thinkpad',
+    icon: '💻',
+    nameAr: 'لابتوب ThinkPad احترافي',
+    nameDe: 'Pro Developer Laptop',
+    descAr: '+35% خبرة IT-XP + يفتح مشاريع Freelance جانبية من الهاتف',
+    price: 460
+  },
+  {
+    id: 'driver_license',
+    icon: '🪪',
+    nameAr: 'شهادة السواقة الألمانية (Führerschein)',
+    nameDe: 'Deutscher Führerschein (Klasse B)',
+    descAr: 'إنجاز حياة كبير (+25 مزاج) ويفتح هدف شراء السيارة',
+    price: 1450
+  },
+  {
+    id: 'first_car',
+    icon: '🚗',
+    nameAr: 'أول سيارة خاصة بألمانيا',
+    nameDe: 'Erstes eigenes Auto',
+    descAr: 'هدف الحلم — راحة وحرية تنقل كاملة',
+    price: 3800,
+    requires: 'driver_license'
+  }
+];
+
+const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+const WEEKDAYS_DE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+
+export function createDefaultCareer() {
+  return {
+    monthCount: 1,
+    trust: 65,             // 0..100 Firma-Vertrauen
+    warnings: 0,           // Abmahnungen (max 3)
+    xp: 0,
+    totalShifts: 0,
+    overdueBills: 0,
+    berichtsheftWeek: 0,
+    lastFreelanceDay: 0,
+    upgrades: [],
+    seenEvents: [],
+    transactions: [
+      { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
+    ],
+    messages: [
+      {
+        id: 'init_chef',
+        from: '🏢 Herr Schneider (TechNova IT)',
+        text: 'أهلاً بك في فترة التجربة (Probezeit)! دوام الشركة: ثلاثاء، خميس، جمعة — والمدرسة: إثنين وأربعاء. لا تنسَ تسليم Berichtsheft كل جمعة.',
+        day: 1,
+        answered: false,
+        choices: [
+          {
+            label: 'حاضر Herr Schneider، رح ألتزم بالكامل (+5 ثقة)',
+            trust: 5,
+            mood: 4,
+            money: 0,
+            resultText: '👍 Herr Schneider: "Sehr gut! بالتوفيق بأول أسبوع."'
+          },
+          {
+            label: 'تمام، رح حاول ألحّق (+2 ثقة)',
+            trust: 2,
+            mood: 0,
+            money: 0,
+            resultText: '📩 تم تأكيد استلام جدول الدوام.'
+          }
+        ]
+      },
+      {
+        id: 'init_mama',
+        from: '❤️ Mama',
+        text: 'الله يوفّقك بأول أسبوع أوسبيلدونغ يا ابني! انتبه لأكلك وصحّتك ووفّر شوية من الراتب.',
+        day: 1,
+        answered: false,
+        choices: [
+          {
+            label: 'لا تقلقي يا أمي، عم أطبخ وأوفّر (+8 مزاج)',
+            trust: 0,
+            mood: 8,
+            money: 0,
+            resultText: '❤️ الله يرضى عليك يا ابني ويفتحها بوشك!'
+          },
+          {
+            label: 'بعتلك هدية بسيطة (-15 €، +14 مزاج)',
+            trust: 0,
+            mood: 14,
+            money: -15,
+            resultText: '❤️ وصلت الهدية وفرحت أمك كتير!'
+          }
+        ]
+      },
+      {
+        id: 'init_lukas',
+        from: '💻 Lukas (Azubi-Kollege)',
+        text: 'عندي مشروع صغير بـ C++، إذا بتساعدني شوي فيه بشاركك المكافأة!',
+        day: 1,
+        answered: false,
+        choices: [
+          {
+            label: 'يلا! مساعدة سريعة (+25 €، +15 XP)',
+            trust: 2,
+            mood: 4,
+            money: 25,
+            xp: 15,
+            resultText: '💻 خلّصتوا التمرين سوا ونزلتلك حصّتك (+25 € · +15 XP)!'
+          },
+          {
+            label: 'مشغول هلق، المرة الجاية',
+            trust: 0,
+            mood: 0,
+            money: 0,
+            resultText: '👍 Lukas: "Kein Problem، المرة الجاية!"'
+          }
+        ]
       }
-      .gtap-status { padding: 4px 10px 3px; font-size: 0.62rem; }
-      .gtap-head { padding: 5px 9px; }
-      .gtap-body { padding: 7px 8px 4px; }
-      .gtap-dock { padding: 4px 5px; }
-      .gtap-tab { padding: 3px 1px; font-size: 0.6rem; }
-      .gtap-homebar { margin: 0 auto 3px; }
-    }
-  `;
-  document.head.appendChild(s);
+    ]
+  };
 }
 
-class AudioAndPhoneSystem {
+class AusbildungSystem {
   constructor() {
-    this._ctx = null;
-    this._sfxBus = null;
-    this._ambientGain = null;
-    this._noiseBuffer = null;
-    this._initialized = false;
-    this._unsubs = [];
-    this._unlockHandler = null;
-    this._phoneBtn = null;
-    this._badgeEl = null;
-    this._phoneShell = null;
-    this._activeTab = 'career';
+    this._bound = false;
+    this._bindEvents();
   }
 
-  /* ---------------- volumes ---------------- */
+  _bindEvents() {
+    if (this._bound) return;
+    this._bound = true;
 
-  _norm(v) {
-    if (typeof v !== 'number' || Number.isNaN(v)) return undefined;
-    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
+    eventBus.on('time:newDay', ({ prevDay, day, dayRoll }) => {
+      this._handleDayRollover(prevDay, day, dayRoll);
+    });
+
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+      eventBus.emit('phone:badge');
+    });
+
+    eventBus.on('state:reset', () => {
+      this.ensure();
+      eventBus.emit('phone:badge');
+    });
   }
 
-  _getVolumes() {
-    const a = gameState.state?.settings || {};
-    const b = settingsSystem?.settings || {};
-    const s = { ...a, ...b };
+  ensure() {
+    const st = gameState.state;
+    const def = createDefaultCareer();
+    if (!st.career || typeof st.career !== 'object') {
+      st.career = def;
+    } else {
+      st.career = {
+        ...def,
+        ...st.career,
+        upgrades: Array.isArray(st.career.upgrades) ? st.career.upgrades : [],
+        seenEvents: Array.isArray(st.career.seenEvents) ? st.career.seenEvents : [],
+        transactions: Array.isArray(st.career.transactions) ? st.career.transactions : def.transactions,
+        messages: Array.isArray(st.career.messages) && st.career.messages.length ? st.career.messages : def.messages
+      };
+    }
 
-    const master = this._norm(s.masterVolume ?? s.master ?? s.volumeMaster ?? s.volume) ?? 0.8;
-    const sfx = this._norm(s.sfxVolume ?? s.sfx ?? s.volumeSfx) ?? 0.8;
-    const music = this._norm(s.musicVolume ?? s.music ?? s.volumeMusic) ?? 0.5;
-    const muted = Boolean(s.muted);
+    // Ensure fridgeMeals starts with a couple of starter meals for Step 2 integration
+    if (st.player && !Number.isFinite(Number(st.player.fridgeMeals))) {
+      st.player.fridgeMeals = 2;
+    }
+
+    const legacyXp = Number(st.meta?.ausbildungXp) || 0;
+    if (legacyXp > st.career.xp) {
+      st.career.xp = legacyXp;
+    } else if (st.meta) {
+      st.meta.ausbildungXp = st.career.xp;
+    }
+    return st.career;
+  }
+
+  getCurrentWeek(dayOverride = null) {
+    const day = Number.isFinite(dayOverride) ? dayOverride : (Number(gameState.state.time?.day) || 1);
+    return Math.floor((day - 1) / CYCLE_DAYS) + 1;
+  }
+
+  getTodaySchedule(dayOverride = null) {
+    const day = Number.isFinite(dayOverride) ? dayOverride : (Number(gameState.state.time?.day) || 1);
+    const weekday = timeSystem.getDayOfWeek(day); // 0 Sun .. 6 Sat
+    const dayNameAr = WEEKDAYS_AR[weekday] || 'اليوم';
+    const dayNameDe = WEEKDAYS_DE[weekday] || 'Heute';
+
+    let type = 'work';
+    let labelAr = '🏢 دوام شركة TechNova IT';
+    let labelDe = '🏢 Betrieb (TechNova IT)';
+
+    if (weekday === 0 || weekday === 6) {
+      type = 'weekend';
+      labelAr = '🌿 عطلة نهاية الأسبوع (Wochenende)';
+      labelDe = '🌿 Wochenende (Frei)';
+    } else if (weekday === 1 || weekday === 3) {
+      type = 'school';
+      labelAr = '🏫 مدرسة مهنية (Berufsschule IT)';
+      labelDe = '🏫 Berufsschule IT';
+    } else if (weekday === 5) {
+      type = 'work';
+      labelAr = '🏢 دوام شركة + موعد Berichtsheft';
+      labelDe = '🏢 Betrieb + Berichtsheft-Abgabe';
+    }
 
     return {
-      sfx: muted ? 0 : master * sfx,
-      music: muted ? 0 : master * music
+      day,
+      weekday,
+      dayNameAr,
+      dayNameDe,
+      type,
+      isFriday: weekday === 5,
+      isWeekend: type === 'weekend',
+      labelAr,
+      labelDe
     };
   }
 
-  /* ---------------- audio context ---------------- */
+  hasUpgrade(id) {
+    const c = this.ensure();
+    return c.upgrades.includes(id);
+  }
 
-  _ensureContext() {
-    if (this._initialized) return this._ctx;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
+  getRankInfo() {
+    const c = this.ensure();
+    const m = c.monthCount;
+    const b2Bonus = this.hasUpgrade('deutsch_b2') ? 1.1 : 1.0;
 
-    try {
-      this._ctx = new AudioCtx();
-    } catch {
+    let stageKey = 'probezeit';
+    let titleAr = 'فترة التجربة (Probezeit)';
+    let titleDe = 'Probezeit';
+    let baseSalary = 920;
+    let nextMonthTarget = 3;
+
+    if (m >= 10 && c.xp >= 600) {
+      stageKey = 'ihk';
+      titleAr = 'خريج IHK معتمد (Fachinformatiker)';
+      titleDe = 'IHK-Abschluss (Ausgelernt)';
+      baseSalary = 2400;
+      nextMonthTarget = null;
+    } else if (m >= 7) {
+      stageKey = 'year3';
+      titleAr = 'السنة الثالثة (3. Lehrjahr)';
+      titleDe = '3. Lehrjahr';
+      baseSalary = 1180;
+      nextMonthTarget = 10;
+    } else if (m >= 4) {
+      stageKey = 'year2';
+      titleAr = 'السنة الثانية (2. Lehrjahr)';
+      titleDe = '2. Lehrjahr';
+      baseSalary = 1040;
+      nextMonthTarget = 7;
+    } else if (m >= 2) {
+      stageKey = 'year1';
+      titleAr = 'السنة الأولى (1. Lehrjahr)';
+      titleDe = '1. Lehrjahr';
+      baseSalary = 950;
+      nextMonthTarget = 4;
+    }
+
+    const monthlySalary = Math.round(baseSalary * b2Bonus);
+    return {
+      stageKey,
+      titleAr,
+      titleDe,
+      monthCount: m,
+      monthlySalary,
+      nextMonthTarget,
+      trust: c.trust,
+      warnings: c.warnings,
+      xp: c.xp
+    };
+  }
+
+  getMonthlyBillSummary() {
+    const c = this.ensure();
+    const rank = this.getRankInfo();
+    const day = Number(gameState.state.time?.day) || 1;
+    const dayInCycle = ((day - 1) % CYCLE_DAYS) + 1;
+    const daysUntilPayday = CYCLE_DAYS - dayInCycle + 1;
+
+    const rent = dynamicEconomyPulseSystem.getCurrentCycleRent();
+    const ticket = 49;
+    const utilities = Math.round(55 * dynamicEconomyPulseSystem.getPriceMultiplier('utilities'));
+    const totalBills = rent + ticket + utilities;
+    const net = rank.monthlySalary - totalBills;
+
+    return {
+      salary: rank.monthlySalary,
+      rent,
+      ticket,
+      utilities,
+      totalBills,
+      net,
+      daysUntilPayday,
+      overdueBills: Math.round((c.overdueBills || 0) * 100) / 100
+    };
+  }
+
+  addTransaction(title, amount) {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    c.transactions.unshift({
+      day,
+      title,
+      amount: Math.round(amount * 100) / 100
+    });
+    if (c.transactions.length > 16) c.transactions.length = 16;
+  }
+
+  pushMessage(msg) {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    c.messages.unshift({
+      id: `m_${Date.now()}_${Math.floor(Math.random() * 999)}`,
+      day,
+      answered: false,
+      ...msg
+    });
+    if (c.messages.length > 20) c.messages.length = 20;
+    eventBus.emit('phone:badge');
+  }
+
+  getUnreadCount() {
+    const c = this.ensure();
+    const unreadMsgs = c.messages.filter((m) => !m.answered).length;
+    const week = this.getCurrentWeek();
+    const reportDue = c.berichtsheftWeek < week ? 1 : 0;
+    const overdue = (c.overdueBills || 0) > 0 ? 1 : 0;
+    return unreadMsgs + reportDue + overdue;
+  }
+
+  isBerichtsheftDoneThisWeek() {
+    const c = this.ensure();
+    return c.berichtsheftWeek >= this.getCurrentWeek();
+  }
+
+  submitBerichtsheft() {
+    const c = this.ensure();
+    const week = this.getCurrentWeek();
+    if (c.berichtsheftWeek >= week) {
+      return { ok: false, msg: '✅ سلّمت دفتر التقارير (Berichtsheft) لهذا الأسبوع بالفعل!' };
+    }
+
+    const needs = gameState.state.player?.needs;
+    if (needs && (needs.energy ?? 80) < 15) {
+      return { ok: false, msg: '😴 طاقتك منخفضة جداً للكتابة — ارتح أو اشرب قهوة أولاً.' };
+    }
+
+    c.berichtsheftWeek = week;
+    c.trust = Math.min(100, c.trust + 6);
+    c.xp += 18;
+    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+
+    if (needs) {
+      needs.energy = Math.max(5, (needs.energy ?? 80) - 10);
+      needs.focus = Math.max(10, (needs.focus ?? 70) - 6);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 5);
+    }
+
+    eventBus.emit('career:berichtsheftSubmitted', { week });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: '📝 تم تسليم Berichtsheft للأسبوع! (+6 ثقة الشركة · +18 XP)' };
+  }
+
+  doFreelanceGig() {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    const sched = this.getTodaySchedule();
+
+    if (!this.hasUpgrade('thinkpad') && !sched.isWeekend) {
+      return { ok: false, msg: '💻 مشاريع الـ Freelance متاحة بعطلة نهاية الأسبوع أو بعد شراء ThinkPad.' };
+    }
+    if (c.lastFreelanceDay === day) {
+      return { ok: false, msg: '⏳ أنجزت مشروعاً جانبياً اليوم بالفعل — جرب غداً!' };
+    }
+
+    const needs = gameState.state.player?.needs;
+    if (needs && ((needs.energy ?? 80) < 28 || (needs.focus ?? 70) < 22)) {
+      return { ok: false, msg: '😴 تحتاج طاقة وتركيز أعلى لإنجاز مشروع برمجي.' };
+    }
+
+    const basePay = this.hasUpgrade('thinkpad') ? 75 : 48;
+    const pay = Math.round(basePay * dynamicEconomyPulseSystem.getFreelanceRateMultiplier());
+    const xp = this.hasUpgrade('thinkpad') ? 28 : 16;
+
+    c.lastFreelanceDay = day;
+    c.xp += xp;
+    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + pay) * 100) / 100;
+    this.addTransaction('💻 مشروع برمجي جانبي (Freelance)', pay);
+
+    if (needs) {
+      needs.energy = Math.max(5, (needs.energy ?? 80) - 22);
+      needs.focus = Math.max(10, (needs.focus ?? 70) - 16);
+      needs.stress = Math.min(100, (needs.stress ?? 15) + 8);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
+    }
+    timeSystem.advanceMinutes(90);
+
+    eventBus.emit('career:freelanceCompleted', { pay, xp });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `💻 أنجزت المهمة الجانبية! (+${pay} € · +${xp} XP)` };
+  }
+
+  buyUpgrade(id) {
+    const c = this.ensure();
+    const item = UPGRADES_CATALOG.find((u) => u.id === id);
+    if (!item) return { ok: false, msg: 'العنصر غير موجود' };
+    if (c.upgrades.includes(id)) return { ok: false, msg: 'تم الشراء بالفعل' };
+    if (item.requires && !c.upgrades.includes(item.requires)) {
+      return { ok: false, msg: '🔒 تحتاج شراء شهادة السواقة أولاً!' };
+    }
+
+    const p = gameState.state.player;
+    if ((p.money || 0) < item.price) {
+      return { ok: false, msg: `💸 رصيدك لا يكفي (تحتاج ${item.price} €)` };
+    }
+
+    p.money = Math.round((p.money - item.price) * 100) / 100;
+    c.upgrades.push(id);
+    this.addTransaction(`${item.icon} ${item.nameAr}`, -item.price);
+
+    if (id === 'deutsch_b2') {
+      c.trust = Math.min(100, c.trust + 12);
+    }
+    if (id === 'driver_license' && p.needs) {
+      p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 25);
+    }
+    if (id === 'first_car' && p.needs) {
+      p.needs.mood = 100;
+      p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 30);
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `🎉 مبروك! اشتريت ${item.nameAr}` };
+  }
+
+  payOverdueBills() {
+    const c = this.ensure();
+    const due = Math.round((c.overdueBills || 0) * 100) / 100;
+    if (due <= 0) return { ok: false, msg: 'لا توجد فواتير متأخرة' };
+    const p = gameState.state.player;
+    if ((p.money || 0) < due) {
+      return { ok: false, msg: `💸 تحتاج ${due} € لتسديد المتأخرات` };
+    }
+    p.money = Math.round((p.money - due) * 100) / 100;
+    c.overdueBills = 0;
+    this.addTransaction('🏠 تسديد إيجار وفواتير متأخرة', -due);
+    if (p.needs) p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 15);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `✅ تم تسديد المتأخرات (-${due} €)` };
+  }
+
+  _addPfandBottles(qty) {
+    const p = gameState.state.player;
+    if (!p || !qty) return;
+    if (!Array.isArray(p.inventory)) p.inventory = [];
+    const existing = p.inventory.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
+    if (existing) {
+      existing.qty += qty;
+    } else {
+      p.inventory.push({ id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty });
+    }
+  }
+
+  answerMessage(msgId, choiceIdx) {
+    const c = this.ensure();
+    const msg = c.messages.find((m) => m.id === msgId);
+    const ch = msg?.choices?.[choiceIdx];
+    if (!msg || !ch || msg.answered) return null;
+
+    const p = gameState.state.player;
+    const curMoney = Number(p.money) || 0;
+
+    // Protect player from selecting an unaffordable optional expense
+    if (ch.money && ch.money < 0 && !ch.allowDebt && curMoney < Math.abs(ch.money)) {
+      eventBus.emit('ui:toast', `💸 رصيدك لا يكفي لهذا الخيار (تحتاج ${Math.abs(ch.money)} €)`);
       return null;
     }
-    const ctx = this._ctx;
 
-    this._sfxBus = ctx.createGain();
-    this._sfxBus.gain.value = 1;
-    this._sfxBus.connect(ctx.destination);
+    msg.answered = true;
 
-    this._ambientGain = ctx.createGain();
-    this._ambientGain.gain.value = 0;
-    this._ambientGain.connect(ctx.destination);
+    if (ch.money) {
+      p.money = Math.round((curMoney + ch.money) * 100) / 100;
+      this.addTransaction(msg.from, ch.money);
+    }
+    if (ch.addOverdue) {
+      c.overdueBills = Math.round(((c.overdueBills || 0) + ch.addOverdue) * 100) / 100;
+    }
+    if (ch.trust) {
+      c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
+    }
+    if (ch.xp) {
+      c.xp += ch.xp;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    }
+    if (ch.addPfand) {
+      this._addPfandBottles(ch.addPfand);
+    }
+    if (ch.addMeals) {
+      p.fridgeMeals = (Number(p.fridgeMeals) || 0) + ch.addMeals;
+    }
+    if (ch.excuseToday) {
+      const today = Number(gameState.state.time?.day) || 1;
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      meta.workedDay = today;
+      meta.excusedDay = today;
+    }
 
-    const len = Math.floor(ctx.sampleRate * 2);
-    this._noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = this._noiseBuffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    if (p.needs) {
+      const clamp = (val, delta) => Math.max(0, Math.min(100, (val ?? 70) + delta));
+      if (ch.mood) p.needs.mood = clamp(p.needs.mood, ch.mood);
+      if (ch.energy) p.needs.energy = clamp(p.needs.energy, ch.energy);
+      if (ch.hunger) p.needs.hunger = clamp(p.needs.hunger, ch.hunger);
+      if (ch.stress) p.needs.stress = clamp(p.needs.stress, ch.stress);
+      if (ch.focus) p.needs.focus = clamp(p.needs.focus, ch.focus);
+      if (ch.hygiene) p.needs.hygiene = clamp(p.needs.hygiene, ch.hygiene);
+    }
 
-    this._initialized = true;
-    this._startAmbient();
-    return ctx;
+    if (ch.advanceMins) {
+      timeSystem.advanceMinutes(ch.advanceMins);
+    }
+
+    if (ch.resultText) {
+      msg.outcome = ch.resultText;
+      setTimeout(() => eventBus.emit('ui:toast', ch.resultText), 60);
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return ch;
   }
 
-  _resume() {
-    const ctx = this._ensureContext();
-    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-    return ctx;
+  recordShiftResult({ destination, score, baseMoney, baseXp }) {
+    const c = this.ensure();
+    const day = Number(gameState.state.time?.day) || 1;
+    const isWork = destination === 'work';
+
+    let xpMult = 1.0;
+    if (this.hasUpgrade('dual_monitor')) xpMult += 0.2;
+    if (this.hasUpgrade('thinkpad')) xpMult += 0.35;
+
+    const earnedXp = Math.round(baseXp * xpMult);
+    const earnedMoney = Math.round(baseMoney);
+    const trustDelta = score === 3 ? 6 : score === 2 ? 3 : -4;
+
+    c.xp += earnedXp;
+    c.trust = Math.max(0, Math.min(100, c.trust + trustDelta));
+    c.totalShifts += 1;
+
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    meta.ausbildungXp = c.xp;
+    meta.workedDay = day;
+
+    const p = gameState.state.player;
+    p.money = Math.round(((p.money || 0) + earnedMoney) * 100) / 100;
+
+    const label = isWork ? '🏢 بدل دوام TechNova IT' : '🏫 مكافأة حصة Berufsschule';
+    this.addTransaction(label, earnedMoney);
+
+    const fatigueFactor = this.hasUpgrade('espresso') ? 0.75 : 1.0;
+    const needs = p.needs;
+    if (needs) {
+      const stressDelta = score === 3 ? 6 : 15;
+      needs.energy = Math.max(8, (needs.energy ?? 80) - Math.round(32 * fatigueFactor));
+      needs.hunger = Math.max(10, (needs.hunger ?? 75) - 24);
+      needs.stress = Math.min(100, (needs.stress ?? 15) + Math.round(stressDelta * fatigueFactor));
+      needs.focus = Math.max(15, (needs.focus ?? 70) - Math.round(18 * fatigueFactor));
+      needs.mood = Math.min(100, Math.max(20, (needs.mood ?? 75) + (score >= 2 ? 8 : -5)));
+    }
+
+    eventBus.emit('career:shiftCompleted', { destination, score, earnedMoney, earnedXp, trustDelta });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { earnedMoney, earnedXp, trustDelta, xpMult };
   }
 
-  _startAmbient() {
-    const ctx = this._ctx;
-    if (!ctx) return;
+  _handleDayRollover(prevDay, newDay, dayRoll) {
+    const c = this.ensure();
+    const p = gameState.state.player;
+    const meta = (gameState.state.meta = gameState.state.meta || {});
 
-    const street = ctx.createBufferSource();
-    street.buffer = this._noiseBuffer;
-    street.loop = true;
-    const streetFilter = ctx.createBiquadFilter();
-    streetFilter.type = 'lowpass';
-    streetFilter.frequency.value = 520;
-    const streetGain = ctx.createGain();
-    streetGain.gain.value = 0.5;
-    street.connect(streetFilter);
-    streetFilter.connect(streetGain);
-    streetGain.connect(this._ambientGain);
-    street.start();
+    const steps = Math.max(1, Math.min(7, Number(dayRoll) || 1));
+    for (let i = 0; i < steps; i++) {
+      const finishedDay = prevDay + i;
+      const sched = this.getTodaySchedule(finishedDay);
 
-    const hum = ctx.createOscillator();
-    hum.type = 'sawtooth';
-    hum.frequency.value = 120;
-    const humFilter = ctx.createBiquadFilter();
-    humFilter.type = 'lowpass';
-    humFilter.frequency.value = 260;
-    const humGain = ctx.createGain();
-    humGain.gain.value = 0.12;
-    hum.connect(humFilter);
-    humFilter.connect(humGain);
-    humGain.connect(this._ambientGain);
-    hum.start();
+      // 1. Check skipped mandatory workday/school
+      if (!sched.isWeekend && meta.workedDay !== finishedDay) {
+        c.trust = Math.max(0, c.trust - 7);
+        eventBus.emit('career:shiftSkipped', { day: finishedDay, dayNameAr: sched.dayNameAr });
+        this.pushMessage({
+          from: '🏢 Herr Schneider (TechNova IT)',
+          text: `غياب غير مبرّر يوم ${sched.dayNameAr}! الالتزام بالدوام ضروري لتجاوز فترة التجربة.`,
+          choices: [
+            {
+              label: 'أعتذر، لن يتكرر (+2 ثقة)',
+              trust: 2,
+              mood: -4,
+              money: 0,
+              resultText: '📩 Herr Schneider قبل اعتذارك — انتبه للأيام الجاية!'
+            },
+            {
+              label: 'كنت مريضاً ونسيت أبعث الـ AU',
+              trust: 0,
+              mood: -2,
+              money: 0,
+              resultText: '📌 تذكير: المرة الجاية ابعت إجازة مرضية من الهاتف قبل الدوام.'
+            }
+          ]
+        });
+        if (c.trust <= 30 && c.warnings < 3) {
+          c.warnings += 1;
+          eventBus.emit('ui:toast', `⚠️ تلقّيت إنذاراً رسمياً (Abmahnung ${c.warnings}/3)!`);
+        }
+      }
 
-    this.syncVolumes();
-  }
+      // 2. Check Friday Berichtsheft deadline
+      const finishedWeek = this.getCurrentWeek(finishedDay);
+      if (sched.isFriday && c.berichtsheftWeek < finishedWeek) {
+        c.trust = Math.max(0, c.trust - 9);
+        this.pushMessage({
+          from: '📝 Herr Schneider (Berichtsheft)',
+          text: 'انتهى يوم الجمعة ولم يصلني تقرير الـ Berichtsheft الأسبوعي! افتح الهاتف وسلّمه بانتظام.',
+          choices: [
+            {
+              label: 'سألتزم به الأسبوع القادم (-4 مزاج)',
+              trust: 1,
+              mood: -4,
+              money: 0,
+              resultText: '📝 سجّلت تذكير لنفسك لتسليم التقرير مبكراً.'
+            }
+          ]
+        });
+      }
 
-  syncVolumes() {
-    if (!this._ctx || !this._ambientGain) return;
-    const { music } = this._getVolumes();
-    this._ambientGain.gain.setTargetAtTime(music * 0.16, this._ctx.currentTime, 0.15);
-  }
+      // 3. Monthly Payday & Bills every CYCLE_DAYS
+      if (finishedDay % CYCLE_DAYS === 0) {
+        const bills = this.getMonthlyBillSummary();
+        p.money = Math.round(((p.money || 0) + bills.salary) * 100) / 100;
+        this.addTransaction(`💶 راتب الشهر ${c.monthCount} (Ausbildungsvergütung)`, bills.salary);
 
-  /* ---------------- sound helpers ---------------- */
-
-  _noise(ctx, { when = 0, dur = 0.1, type = 'bandpass', freq = 800, q = 1, gain = 0.3, attack = 0.005, freqEnd = null }) {
-    const t0 = ctx.currentTime + when;
-    const src = ctx.createBufferSource();
-    src.buffer = this._noiseBuffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = type;
-    filter.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) filter.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    filter.Q.value = q;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this._sfxBus);
-    src.start(t0, Math.random() * 1.5);
-    src.stop(t0 + dur + 0.05);
-  }
-
-  _tone(ctx, { when = 0, dur = 0.1, freq = 880, freqEnd = null, type = 'sine', gain = 0.2 }) {
-    const t0 = ctx.currentTime + when;
-    const osc = ctx.createOscillator();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(Math.max(0.0002, gain), t0);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(g);
-    g.connect(this._sfxBus);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
-  }
-
-  playTone(type = 'click') {
-    const { sfx } = this._getVolumes();
-    if (sfx <= 0) return;
-    const ctx = this._resume();
-    if (!ctx || !this._noiseBuffer) return;
-
-    const v = Math.min(1, sfx);
-
-    switch (type) {
-      case 'step':
-        this._noise(ctx, { dur: 0.09, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.55 * v, attack: 0.004 });
-        this._noise(ctx, { dur: 0.05, freq: 1400, q: 1.2, gain: 0.12 * v, attack: 0.002 });
-        break;
-      case 'typing':
-        for (let i = 0; i < 14; i++) {
-          this._noise(ctx, {
-            when: i * 0.07 + Math.random() * 0.04,
-            dur: 0.03,
-            freq: 2200 + Math.random() * 900,
-            q: 2,
-            gain: 0.22 * v,
-            attack: 0.002
+        if (p.money >= bills.totalBills) {
+          p.money = Math.round((p.money - bills.totalBills) * 100) / 100;
+          this.addTransaction('🏠 فواتير الشهر (إيجار + تذكرة + إنترنت)', -bills.totalBills);
+          this.pushMessage({
+            from: '💶 TechNova & Vermieter',
+            text: `تم تحويل راتبك (+${bills.salary} €) وخصم الإيجار والفواتير (-${bills.totalBills} €). الصافي: +${bills.net} €!`,
+            choices: [
+              {
+                label: 'ممتاز! (+6 مزاج)',
+                trust: 0,
+                mood: 6,
+                money: 0,
+                resultText: `💶 تم تحديث رصيدك البنكي — صافي الشهر +${bills.net} €!`
+              }
+            ]
+          });
+        } else {
+          c.overdueBills = Math.round(((c.overdueBills || 0) + bills.totalBills) * 100) / 100;
+          this.pushMessage({
+            from: '🏠 Vermieter (Haus Nr. 14)',
+            text: `تنبيه: لم يكفِ رصيدك لخصم فواتير الشهر (${bills.totalBills} €). يرجى التسديد من تبويب الميزانية.`,
+            choices: [
+              {
+                label: 'سأسدّدها قريباً (-6 مزاج)',
+                trust: 0,
+                mood: -6,
+                money: 0,
+                resultText: '⚠️ افتح تبويب الميزانية فور توفر الرصيد لتسديد المتأخرات.'
+              }
+            ]
           });
         }
-        break;
-      case 'shower':
-        this._noise(ctx, { dur: 1.4, type: 'bandpass', freq: 2200, q: 0.5, gain: 0.35 * v, attack: 0.15 });
-        break;
-      case 'flush':
-        this._noise(ctx, { dur: 1.8, type: 'lowpass', freq: 1800, freqEnd: 300, q: 0.7, gain: 0.5 * v, attack: 0.2 });
-        break;
-      case 'fridge':
-        this._noise(ctx, { dur: 0.12, type: 'lowpass', freq: 500, q: 0.8, gain: 0.6 * v, attack: 0.003 });
-        this._noise(ctx, { when: 0.1, dur: 0.05, type: 'highpass', freq: 3000, q: 1, gain: 0.15 * v, attack: 0.002 });
-        break;
-      case 'fridgeOpen':
-        // Soft rubber gasket suction release + gentle air sigh
-        this._noise(ctx, { dur: 0.11, type: 'bandpass', freq: 620, freqEnd: 1180, q: 1.4, gain: 0.34 * v, attack: 0.008 });
-        this._tone(ctx, { when: 0.015, dur: 0.09, freq: 165, freqEnd: 240, type: 'sine', gain: 0.09 * v });
-        break;
-      case 'fridgeClose':
-        // Soft muffled pneumatic thud as the rubber seal compresses
-        this._tone(ctx, { when: 0, dur: 0.14, freq: 135, freqEnd: 52, type: 'sine', gain: 0.24 * v });
-        this._noise(ctx, { dur: 0.09, type: 'lowpass', freq: 420, q: 0.9, gain: 0.42 * v, attack: 0.004 });
-        break;
-      case 'door':
-        this._noise(ctx, { dur: 0.18, type: 'lowpass', freq: 700, q: 0.8, gain: 0.7 * v, attack: 0.004 });
-        this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
-        break;
-      case 'cash':
-        this._tone(ctx, { when: 0, dur: 0.09, freq: 784, type: 'triangle', gain: 0.22 * v });
-        this._tone(ctx, { when: 0.08, dur: 0.14, freq: 1046, type: 'triangle', gain: 0.22 * v });
-        break;
-      default:
-        this._tone(ctx, { dur: 0.09, freq: 880, freqEnd: 760, type: 'sine', gain: 0.22 * v });
-        break;
-    }
-  }
 
-  /* ---------------- mount / unmount ---------------- */
-
-  mount() {
-    this.unmount();
-    ausbildungSystem.ensure();
-    this._mountButton();
-
-    this._unlockHandler = () => this._resume();
-    ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
-      window.addEventListener(ev, this._unlockHandler, { passive: true })
-    );
-
-    let lastStepAt = 0;
-    this._unsubs.push(
-      eventBus.on('input:move', ({ x, y }) => {
-        if (Math.hypot(x || 0, y || 0) > 0.25) {
-          const now = performance.now();
-          if (now - lastStepAt > 420) {
-            lastStepAt = now;
-            this.playTone('step');
+        c.monthCount += 1;
+        if (c.monthCount === 2) {
+          if (c.trust >= 50) {
+            this.pushMessage({
+              from: '🎉 Herr Schneider (Probezeit)',
+              text: 'مبروك! أداؤك ممتاز وتجاوزت فترة التجربة بنجاح — أهلاً بك رسمياً في السنة الأولى!',
+              choices: [
+                {
+                  label: 'شكراً جزيلاً! (+12 مزاج · +50 € مكافأة)',
+                  trust: 5,
+                  mood: 12,
+                  money: 50,
+                  resultText: '🎓 مبروك تجاوز الـ Probezeit ونزلت مكافأة +50 €!'
+                }
+              ]
+            });
+          } else {
+            c.warnings = Math.min(3, c.warnings + 1);
+            this.pushMessage({
+              from: '⚠️ Herr Schneider (Probezeit)',
+              text: 'ثقة الشركة بك منخفضة بنهاية فترة التجربة! حسّن التزامك ودفتر التقارير حتى لا تخسر التدريب.',
+              choices: [
+                {
+                  label: 'سأثبت نفسي هذا الشهر',
+                  trust: 3,
+                  mood: -5,
+                  money: 0,
+                  resultText: '💪 بداية جديدة — التزم بالدوام والـ Berichtsheft!'
+                }
+              ]
+            });
           }
         }
-      }),
-      eventBus.on('laptop:open', () => this.playTone('typing')),
-      eventBus.on('interaction:trigger', (t) => {
-        if (!t) return;
-        if (t.id === 'laptop' || t.id === 'fridge') return;
-        const map = { shower: 'shower', sink: 'shower', toilet: 'flush', door: 'door' };
-        this.playTone(map[t.id] || 'click');
-      }),
-      eventBus.on('settings:changed', () => this.syncVolumes()),
-      eventBus.on('phone:badge', () => this._updateBadge()),
-      eventBus.on('hud:refresh', () => {
-        this._updateBadge();
-        if (this._phoneShell) this._renderPhone();
-      })
-    );
+      }
+    }
 
-    this._updateBadge();
-    this._resume();
-  }
-
-  _mountButton() {
-    const btn = document.createElement('button');
-    btn.id = 'azubi-phone-btn';
-    btn.style.cssText = `
-      position: fixed;
-      top: 72px;
-      left: 14px;
-      z-index: 42;
-      padding: 8px 12px;
-      border-radius: 999px;
-      border: 1px solid rgba(56, 189, 248, 0.55);
-      background: rgba(15, 23, 42, 0.88);
-      color: #f8fafc;
-      font-weight: 700;
-      font-size: 0.78rem;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      backdrop-filter: blur(8px);
-    `;
-    btn.innerHTML = `
-      <span>📱 الهاتف</span>
-      <span id="azubi-phone-badge" style="
-        display: none; min-width: 18px; height: 18px; padding: 0 5px;
-        border-radius: 999px; background: #ef4444; color: #fff;
-        font-size: 0.68rem; font-weight: 800; align-items: center; justify-content: center;
-      ">0</span>
-    `;
-    btn.addEventListener('click', () => {
-      this.playTone('click');
-      if (this._phoneShell) this.closeModal();
-      else this.openModal();
+    // 4. Generate 1–2 fresh contextual German daily life events for the new morning!
+    const today = this.getTodaySchedule(newDay);
+    const freshEvents = dailyEventsSystem.generateForDay({
+      day: newDay,
+      sched: today,
+      state: gameState.state,
+      career: c,
+      hasUpgrade: (id) => this.hasUpgrade(id)
     });
-    document.body.appendChild(btn);
-    this._phoneBtn = btn;
-    this._badgeEl = btn.querySelector('#azubi-phone-badge');
+    freshEvents.forEach((ev) => this.pushMessage(ev));
+
+    // Refresh daily routine tasks for the new morning
+    meta.dailyTasks = {
+      wake: true,
+      shower: false,
+      breakfast: false,
+      work: false,
+      dinner: false,
+      sleep: false
+    };
+
+    const evHint = freshEvents.length ? ' · 📩 رسالة جديدة!' : '';
+    eventBus.emit('ui:toast', `📅 ${today.dayNameAr} (اليوم ${newDay}) — ${today.labelAr}${evHint}`);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+  }
+}
+
+export const ausbildungSystem = new AusbildungSystem();
+
+==========================================
+=== FILE: src/systems/CareerPathSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+import { worldMemorySystem } from './WorldMemorySystem.js';
+import { socialGraphSystem } from './SocialGraphSystem.js';
+import { innerLifeSystem } from './InnerLifeSystem.js';
+
+/* ============================================================================
+ * CareerPathSystem.js
+ * Phase 3A: Branching Career Spine (Ausbildung -> Specialist / University /
+ * Freelance / Own Studio).
+ *  - Organic unlocks based on reputation circles, IT XP, German level,
+ *    savings, and SCHUFA — qualitative hints for locked paths.
+ *  - 2–3 tailored active path contracts/actions logging directly into Sparkasse.
+ *  - Records WorldMemory highlights & triggers reactive SocialGraph messages.
+ *  - Strictly event-driven; zero per-frame allocations.
+ * ============================================================================ */
+
+const CYCLE_DAYS = 7;
+
+export const CAREER_PATHS = {
+  ausbildung: {
+    id: 'ausbildung',
+    icon: '🎓',
+    titleAr: 'متدرب — TechNova IT (Ausbildung)',
+    titleDe: 'Azubi — TechNova IT',
+    badgeAr: 'المسار التأسيسي',
+    color: '#38bdf8',
+    bg: 'rgba(56, 189, 248, 0.16)',
+    border: 'rgba(56, 189, 248, 0.4)',
+    descAr: 'بناء الأساس التقني، الانضباط، واكتساب ثقة المكتب والحي.',
+    salaryBonus: 0,
+    actions: [
+      {
+        id: 'azubi_ticket_sprint',
+        icon: '🛠️',
+        titleAr: 'دعم فني إضافي (Tickets)',
+        descAr: 'مساعدة الفريق بحل تذاكر عاجلة خارج الدوام.',
+        basePay: 45,
+        xp: 22,
+        debt: 6,
+        energy: 14,
+        workRep: 2,
+        marketScaled: false,
+        mins: 45
+      },
+      {
+        id: 'azubi_linux_lab',
+        icon: '🐧',
+        titleAr: 'مختبر شبكات Linux مسائي',
+        descAr: 'تعميق مهاراتك في الأنظمة لفتح مسارات أسرع.',
+        basePay: 0,
+        xp: 35,
+        debt: 5,
+        energy: 12,
+        workRep: 1,
+        languageBonus: 0.03,
+        marketScaled: false,
+        mins: 45
+      }
+    ]
+  },
+  specialist: {
+    id: 'specialist',
+    icon: '🛡️',
+    titleAr: 'مختص شبكات وأنظمة',
+    titleDe: 'Fachinformatiker Specialist',
+    badgeAr: 'تخصص وظيفي مستقر',
+    color: '#4ade80',
+    bg: 'rgba(74, 222, 128, 0.16)',
+    border: 'rgba(74, 222, 128, 0.45)',
+    descAr: 'دور متقدم في TechNova IT براتب مستقر ومكانة مهنية عالية ومخاطرة منخفضة.',
+    salaryBonus: 650,
+    actions: [
+      {
+        id: 'spec_server_migration',
+        icon: '🗄️',
+        titleAr: 'ترحيل خوادم TechNova',
+        descAr: 'إشراف على نقل قواعد البيانات بدون توقف للخدمة.',
+        basePay: 140,
+        xp: 45,
+        debt: 8,
+        energy: 18,
+        workRep: 4,
+        marketScaled: false,
+        mins: 60
+      },
+      {
+        id: 'spec_security_audit',
+        icon: '🔒',
+        titleAr: 'تدقيق أمان الشبكة',
+        descAr: 'مراجعة الصلاحيات والجدار الناري في الشركة.',
+        basePay: 110,
+        xp: 36,
+        debt: 6,
+        energy: 14,
+        workRep: 3,
+        marketScaled: false,
+        mins: 50
+      },
+      {
+        id: 'spec_mentor_azubi',
+        icon: '🤝',
+        titleAr: 'تدريب متدرب جديد',
+        descAr: 'نقل خبرتك وبناء سمعة قيادية داخل المكتب.',
+        basePay: 80,
+        xp: 28,
+        debt: 3,
+        energy: 10,
+        workRep: 4,
+        socialRep: 3,
+        marketScaled: false,
+        mins: 40
+      }
+    ]
+  },
+  university: {
+    id: 'university',
+    icon: '🏛️',
+    titleAr: 'دراسة الهندسة المعلوماتية',
+    titleDe: 'Informatik Studium / Dual',
+    badgeAr: 'مسار أكاديمي نخبوي',
+    color: '#60a5fa',
+    bg: 'rgba(96, 165, 250, 0.16)',
+    border: 'rgba(96, 165, 250, 0.45)',
+    descAr: 'ميزانية متواضعة مقابل نمو سريع جداً في الألمانية والمهارة التقنية وأبواب مستقبلية كبرى.',
+    salaryBonus: -120,
+    actions: [
+      {
+        id: 'uni_exam_module',
+        icon: '📚',
+        titleAr: 'اجتياز وحدة دراسية (Modul)',
+        descAr: 'تحضير مركز يرفع لغتك الألمانية وخبرتك التقنية بسرعة.',
+        basePay: 0,
+        xp: 68,
+        debt: 11,
+        energy: 18,
+        workRep: 2,
+        languageBonus: 0.06,
+        marketScaled: false,
+        mins: 60
+      },
+      {
+        id: 'uni_werkstudent',
+        icon: '💼',
+        titleAr: 'مهمة Werkstudent مدفوعة',
+        descAr: 'عمل طلابي مرن لتغطية مصاريف الدراسة بسلاسة.',
+        basePay: 105,
+        xp: 30,
+        debt: 7,
+        energy: 16,
+        workRep: 2,
+        marketRep: 2,
+        marketScaled: true,
+        mins: 50
+      },
+      {
+        id: 'uni_research_lab',
+        icon: '🔬',
+        titleAr: 'مختبر أبحاث الجامعة',
+        descAr: 'مشاركة في مشروع برمجي أكاديمي مع أساتذة برلين.',
+        basePay: 55,
+        xp: 52,
+        debt: 6,
+        energy: 14,
+        socialRep: 2,
+        languageBonus: 0.04,
+        marketScaled: false,
+        mins: 45
+      }
+    ]
+  },
+  freelance: {
+    id: 'freelance',
+    icon: '🚀',
+    titleAr: 'عمل تقني مستقل (Freelancer)',
+    titleDe: 'IT-Freelancer / Kleingewerbe',
+    badgeAr: 'استقلالية ومرونة',
+    color: '#fbbf24',
+    bg: 'rgba(251, 191, 36, 0.16)',
+    border: 'rgba(251, 191, 36, 0.45)',
+    descAr: 'عقود عملاء مرنة تتأثر مباشرةً بنبض السوق وسمعتك — عائد أعلى مع ضغط مواعيد.',
+    salaryBonus: 180,
+    actions: [
+      {
+        id: 'free_client_setup',
+        icon: '🌐',
+        titleAr: 'إعداد بنية موقع لعميل',
+        descAr: 'مشروع سريع لشركة صغيرة في برلين يتأثر بطلب السوق.',
+        basePay: 175,
+        xp: 34,
+        debt: 11,
+        energy: 20,
+        marketRep: 4,
+        marketScaled: true,
+        mins: 60
+      },
+      {
+        id: 'free_bugfix_sprint',
+        icon: '⚡',
+        titleAr: 'إنقاذ نظام عميل (Bugfix)',
+        descAr: 'مهمة عاجلة بمكافأة قوية وضغط ذهني أعلى.',
+        basePay: 220,
+        xp: 38,
+        debt: 14,
+        energy: 22,
+        marketRep: 3,
+        marketScaled: true,
+        mins: 60
+      },
+      {
+        id: 'free_pitch_network',
+        icon: '🤝',
+        titleAr: 'لقاء وتوسيع شبكة العملاء',
+        descAr: 'تعزيز سمعتك في السوق لفتح عقود أكبر لاحقاً.',
+        basePay: -25,
+        xp: 18,
+        debt: 2,
+        energy: 10,
+        marketRep: 6,
+        socialRep: 3,
+        marketScaled: false,
+        mins: 35
+      }
+    ]
+  },
+  studio: {
+    id: 'studio',
+    icon: '🏢',
+    titleAr: 'مشروعك التقني الخاص (Studio)',
+    titleDe: 'Eigenes Tech-Studio',
+    badgeAr: 'ريادة أعمال',
+    color: '#c084fc',
+    bg: 'rgba(192, 132, 252, 0.16)',
+    border: 'rgba(192, 132, 252, 0.45)',
+    descAr: 'استوديو تقني مستقل يدرّ إيراداً أسبوعياً مقابل تكاليف تشغيلية — يتأثر بنبض السوق وسمعتك.',
+    salaryBonus: 0,
+    actions: [
+      {
+        id: 'studio_scale_retainer',
+        icon: '📈',
+        titleAr: 'توسيع عقود الصيانة الشهرية',
+        descAr: 'يرفع عملاء الاستوديو الدائمين والإيراد الأسبوعي.',
+        basePay: -120,
+        xp: 40,
+        debt: 9,
+        energy: 16,
+        marketRep: 5,
+        retainerDelta: 1,
+        marketScaled: false,
+        mins: 55
+      },
+      {
+        id: 'studio_deliver_milestone',
+        icon: '💻',
+        titleAr: 'تسليم دفعة مشروع لعميل',
+        descAr: 'عائد كبير يتضاعف في فترات الانتعاش التقني.',
+        basePay: 290,
+        xp: 48,
+        debt: 13,
+        energy: 22,
+        marketRep: 4,
+        workRep: 2,
+        marketScaled: true,
+        mins: 65
+      },
+      {
+        id: 'studio_optimize_ops',
+        icon: '🧭',
+        titleAr: 'تحسين العمليات وتقليل الضغط',
+        descAr: 'تنظيم عمل الفريق وخفض الإرهاق الذهني مع دعم السمعة.',
+        basePay: -45,
+        xp: 22,
+        debt: -8,
+        energy: 8,
+        workRep: 3,
+        marketScaled: false,
+        mins: 35
+      }
+    ]
+  }
+};
+
+export const BRANCH_ORDER = ['specialist', 'university', 'freelance', 'studio'];
+
+export function createDefaultCareerPath() {
+  return {
+    activePath: 'ausbildung',
+    unlockedPaths: ['ausbildung'],
+    pathSelectedDay: 1,
+    actionCooldowns: {},
+    studioRetainers: 2,
+    lastStudioPayoutCycle: 0,
+    contractsCompleted: 0,
+    history: [{ pathId: 'ausbildung', day: 1 }]
+  };
+}
+
+function addLedgerTransaction(title, amount) {
+  const c = gameState.state.career;
+  const day = Number(gameState.state.time?.day) || 1;
+  if (c && Array.isArray(c.transactions)) {
+    c.transactions.unshift({
+      day,
+      title,
+      amount: Math.round(amount * 100) / 100
+    });
+    if (c.transactions.length > 20) c.transactions.length = 20;
+  }
+}
+
+class CareerPathSystem {
+  constructor() {
+    this._bound = false;
+    this._bindEvents();
   }
 
-  _updateBadge() {
-    if (!this._badgeEl) return;
-    const career = ausbildungSystem.ensure();
-    const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
-    const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
-    const socialUnread = socialGraphSystem.getUnreadCount();
-    const count = ausbildungSystem.getUnreadCount() + socialUnread + crisisUrgent + ihkReady;
-    if (count > 0) {
-      this._badgeEl.textContent = crisisUrgent ? '!' : String(count);
-      this._badgeEl.style.display = 'inline-flex';
-    } else {
-      this._badgeEl.style.display = 'none';
+  _bindEvents() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('time:newDay', ({ day }) => {
+      this._handleNewDay(day);
+    });
+
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+    });
+
+    eventBus.on('state:reset', () => {
+      this.ensure();
+    });
+  }
+
+  ensure() {
+    const st = gameState.state;
+    const base = createDefaultCareerPath();
+    if (!st.careerPath || typeof st.careerPath !== 'object') {
+      st.careerPath = base;
     }
+
+    const cp = st.careerPath;
+    if (!CAREER_PATHS[cp.activePath]) cp.activePath = 'ausbildung';
+    if (!Array.isArray(cp.unlockedPaths)) cp.unlockedPaths = ['ausbildung'];
+    if (!cp.unlockedPaths.includes('ausbildung')) cp.unlockedPaths.unshift('ausbildung');
+    if (!cp.unlockedPaths.includes(cp.activePath)) cp.unlockedPaths.push(cp.activePath);
+    if (!cp.actionCooldowns || typeof cp.actionCooldowns !== 'object') cp.actionCooldowns = {};
+    if (!Number.isFinite(Number(cp.studioRetainers)) || cp.studioRetainers < 1) cp.studioRetainers = 2;
+    if (!Number.isFinite(Number(cp.lastStudioPayoutCycle))) cp.lastStudioPayoutCycle = 0;
+    if (!Number.isFinite(Number(cp.contractsCompleted))) cp.contractsCompleted = 0;
+    if (!Array.isArray(cp.history)) cp.history = [{ pathId: cp.activePath, day: Number(st.time?.day) || 1 }];
+    return cp;
   }
 
-  /* ---------------- GTA V Corner Floating Smartphone ---------------- */
+  getActivePathId() {
+    return this.ensure().activePath;
+  }
 
-  openModal(tab = null) {
-    if (tab) this._activeTab = tab;
-    if (this._phoneShell) {
-      this._renderPhone();
-      return;
+  getActivePathMeta() {
+    const id = this.getActivePathId();
+    return CAREER_PATHS[id] || CAREER_PATHS.ausbildung;
+  }
+
+  getFoundationStage() {
+    const c = ausbildungSystem.ensure();
+    const workRep = worldMemorySystem.getCircleScore('work');
+    const shifts = Number(c.totalShifts) || 0;
+    const xp = Number(c.xp) || 0;
+
+    if (c.ihkPassed || (shifts >= 6 && xp >= 240 && workRep >= 66)) {
+      return {
+        id: 'abschlussbereit',
+        labelAr: 'جاهز للتخرج والتخصص (Abschlussbereit)',
+        labelDe: 'Abschlussbereit'
+      };
     }
-
-    injectGtaPhoneStyles();
-    const shell = document.createElement('div');
-    shell.className = 'gtap-shell';
-    shell.id = 'azubi-gta-phone';
-    shell.dir = 'rtl';
-    shell.addEventListener('pointerdown', (e) => e.stopPropagation());
-    shell.addEventListener('pointermove', (e) => e.stopPropagation());
-
-    document.body.appendChild(shell);
-    this._phoneShell = shell;
-    this._renderPhone();
-    requestAnimationFrame(() => shell.classList.add('open'));
+    if (shifts >= 2 || xp >= 80 || workRep >= 60) {
+      return {
+        id: 'fortgeschritten',
+        labelAr: 'متدرب متقدم (Fortgeschrittener Azubi)',
+        labelDe: 'Fortgeschrittener Azubi'
+      };
+    }
+    return {
+      id: 'probezeit',
+      labelAr: 'فترة التجربة (Probezeit)',
+      labelDe: 'Probezeit'
+    };
   }
 
-  _renderPhone() {
-    if (!this._phoneShell) return;
+  getCareerSalaryModifier() {
+    const id = this.getActivePathId();
+    return CAREER_PATHS[id]?.salaryBonus || 0;
+  }
 
-    const career = ausbildungSystem.ensure();
-    const sched = ausbildungSystem.getTodaySchedule();
-    const rank = ausbildungSystem.getRankInfo();
-    const bills = ausbildungSystem.getMonthlyBillSummary();
-    const money = Number(gameState.state.player?.money ?? 850);
-    const moneyStr = money.toFixed(2).replace('.00', '');
-    const unreadMsgs = career.messages.filter((m) => !m.answered).length;
-    const reportDone = ausbildungSystem.isBerichtsheftDoneThisWeek();
-    const inCrisis = (career.warnings || 0) >= 3;
-    const ihkUnlocked = isOfficialIHKUnlocked();
+  getBranchStatuses() {
+    const cp = this.ensure();
+    const c = ausbildungSystem.ensure();
+    const workRep = worldMemorySystem.getCircleScore('work');
+    const marketRep = worldMemorySystem.getCircleScore('market');
+    const schufa = Math.max(0, Math.min(100, Math.round(Number(gameState.state.economy?.schufa) || 72)));
+    const money = Number(gameState.state.player?.money) || 0;
+    const xp = Number(c.xp) || 0;
+    const shifts = Number(c.totalShifts) || 0;
+    const monthCount = Number(c.monthCount) || 1;
+    const deliveries = Number(gameState.state.meta?.deliveriesCompleted) || 0;
+    const hasThinkpad = ausbildungSystem.hasUpgrade('thinkpad');
+    const hasB2 = ausbildungSystem.hasUpgrade('deutsch_b2');
+    const germanProf = innerLifeSystem.getGermanProficiency();
 
-    const overdueBillsList = germanEconomySystem.getOverdueBills();
-    const activeBillsList = germanEconomySystem.getActiveBills();
-    const curSchufa = germanEconomySystem.getSchufa();
-    const schufaInfo = germanEconomySystem.getSchufaRating(curSchufa);
-    const neighborRep = germanEconomySystem.getNeighborReputation();
-    const neighborInfo = germanEconomySystem.getNeighborRating(neighborRep);
+    const rules = {
+      specialist: {
+        unlocked: Boolean(c.ihkPassed) || ((shifts >= 4 || xp >= 120) && workRep >= 64),
+        hintAr: 'يُفتح عندما تثبت جدارتك في TechNova IT بثقة مهنية قوية وخبرة متراكمة.'
+      },
+      university: {
+        unlocked: xp >= 100 && (hasB2 || germanProf >= 0.45 || monthCount >= 2),
+        hintAr: 'يُفتح بتطوير لغتك الألمانية وجمع خبرة تقنية تأسيسية تؤهلك للدراسة الجامعية.'
+      },
+      freelance: {
+        unlocked: hasThinkpad || marketRep >= 56 || deliveries >= 2 || xp >= 80,
+        hintAr: 'يُفتح باكتساب جهاز عمل مناسب أو بناء سمعة نشطة في السوق والعمل الجانبي.'
+      },
+      studio: {
+        unlocked: money >= 1200 && marketRep >= 68 && schufa >= 76,
+        hintAr: 'يُفتح مع مدخرات متينة، سمعة قوية في السوق، وتصنيف SCHUFA موثوق.'
+      }
+    };
 
-    const socialUnread = socialGraphSystem.getUnreadCount();
-    const totalUnreadMsgs = unreadMsgs + socialUnread;
+    return BRANCH_ORDER.map((id) => {
+      const meta = CAREER_PATHS[id];
+      const rule = rules[id];
+      const unlocked = Boolean(rule?.unlocked || cp.unlockedPaths.includes(id));
 
-    const tabs = [
-      { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
-      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
-      { id: 'shop', icon: '🛒', label: 'المتجر', dot: false },
-      { id: 'compass', icon: '🧭', label: 'بوصلة', dot: false },
-      { id: 'messages', icon: '💬', label: totalUnreadMsgs ? `رسائل ${totalUnreadMsgs}` : 'الرسائل', dot: totalUnreadMsgs > 0 }
-    ];
-
-    let bodyHtml = '';
-
-    if (this._activeTab === 'career') {
-      const trustColor = rank.trust >= 65 ? '#4ade80' : rank.trust >= 40 ? '#fbbf24' : '#f87171';
-      const weekNum = ausbildungSystem.getCurrentWeek();
-      const canFreelanceNow = ausbildungSystem.hasUpgrade('thinkpad') || sched.isWeekend;
-      const doneFreelanceToday = career.lastFreelanceDay === sched.day;
-
-      const crisisHtml = inCrisis
-        ? `
-          <div style="background:rgba(127,29,29,0.5); border:1.5px solid #ef4444; border-radius:10px; padding:8px; margin-bottom:7px;">
-            <div style="font-weight:900; color:#fecaca; font-size:0.76rem; margin-bottom:4px;">🚨 Abmahnung 3/3 — عقدك بخطر!</div>
-            <button data-act="crisisRescue" style="width:100%; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.74rem;">
-              ⚡ دخول جلسة الإنقاذ الآن
-            </button>
-          </div>
-        `
-        : '';
-
-      let ihkHtml = '';
-      if (career.ihkPassed) {
-        ihkHtml = `
-          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div style="font-size:0.71rem;">
-              <strong style="color:#fde68a;">🏆 خريج IHK (${career.ihkGrade || '1,7'})</strong><br>
-              <span style="color:#bbf7d0;">راتب: ${rank.monthlySalary} €/شهر</span>
-            </div>
-            <button data-act="viewCert" style="padding:5px 8px; border-radius:7px; border:none; cursor:pointer; background:#eab308; color:#1e293b; font-weight:800; font-size:0.7rem;">📜 الشهادة</button>
-          </div>
-        `;
-      } else if (ihkUnlocked) {
-        ihkHtml = `
-          <button data-act="ihkOfficial" style="width:100%; margin-bottom:7px; padding:8px; border-radius:9px; border:none; cursor:pointer; background:linear-gradient(135deg,#facc15,#eab308); color:#1e293b; font-weight:900; font-size:0.75rem;">
-            🏆 بدء امتحان IHK الرسمي (2400 €/شهر)
-          </button>
-        `;
-      } else {
-        const mPct = Math.min(100, Math.round((rank.monthCount / IHK_REQ_MONTH) * 100));
-        const xPct = Math.min(100, Math.round((rank.xp / IHK_REQ_XP) * 100));
-        ihkHtml = `
-          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; margin-bottom:7px;">
-            <div style="display:flex; justify-content:space-between; font-size:0.69rem; margin-bottom:4px;">
-              <strong style="color:#fde68a;">🎓 هدف IHK</strong>
-              <span style="color:#94a3b8;">شهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:6px;">
-              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${mPct}%; height:100%; background:#38bdf8;"></div></div>
-              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${xPct}%; height:100%; background:#4ade80;"></div></div>
-            </div>
-            <button data-act="ihkPractice" style="width:100%; padding:6px; border-radius:7px; border:1px solid rgba(250,204,21,0.4); background:rgba(250,204,21,0.12); color:#fde68a; font-weight:800; font-size:0.7rem; cursor:pointer;">
-              🧪 امتحان IHK التجريبي (+20 XP)
-            </button>
-          </div>
-        `;
+      if (unlocked && !cp.unlockedPaths.includes(id)) {
+        cp.unlockedPaths.push(id);
       }
 
-      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
-      const activePathMeta = careerPathSystem.getActivePathMeta();
-      const foundationStage = careerPathSystem.getFoundationStage();
-      const pathActions = careerPathSystem.getAvailableActions();
-      const branchStatuses = careerPathSystem.getBranchStatuses();
-      const isStudio = activePathMeta.id === 'studio';
-      const studioSnap = isStudio ? careerPathSystem.getStudioFinanceSnapshot() : null;
-      const sideFreelancePay = Math.round((ausbildungSystem.hasUpgrade('thinkpad') ? 75 : 48) * ecoHead.freelanceMultiplier);
+      return {
+        ...meta,
+        unlocked,
+        active: cp.activePath === id,
+        hintAr: unlocked ? meta.descAr : rule.hintAr
+      };
+    });
+  }
 
-      const pulsePillHtml = `
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
-          <div style="font-size:0.65rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
-          <div style="font-size:0.59rem; color:#e2e8f0; white-space:nowrap;">${ecoHead.freelanceDeltaPct > 0 ? `+${ecoHead.freelanceDeltaPct}% عقود` : ecoHead.freelanceDeltaPct < 0 ? `${ecoHead.freelanceDeltaPct}% طلب` : ecoHead.utilitiesDeltaPct > 0 ? `+${ecoHead.utilitiesDeltaPct}% مصاريف` : 'متوازن'}</div>
-        </div>
-      `;
+  getAvailableActions() {
+    const cp = this.ensure();
+    const meta = this.getActivePathMeta();
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const ecoMult = dynamicEconomyPulseSystem.getFreelanceRateMultiplier();
+    const demand = dynamicEconomyPulseSystem.getCurrentCycleMeta().demandLevel;
 
-      const studioSnapHtml = studioSnap
-        ? `
-          <div style="background:rgba(192,132,252,0.12); border:1px solid rgba(192,132,252,0.4); border-radius:9px; padding:6px 8px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; font-size:0.66rem;">
-            <span style="color:#e9d5ff; font-weight:800;">🏢 عملاء دائمون: ${studioSnap.retainers}</span>
-            <span style="color:${studioSnap.net >= 0 ? '#4ade80' : '#f87171'}; font-weight:800; direction:ltr;">${studioSnap.net >= 0 ? '+' : ''}${studioSnap.net} €/دورة</span>
-          </div>
-        `
-        : '';
+    return meta.actions.map((act) => {
+      const doneToday = cp.actionCooldowns[act.id] === curDay;
+      const computedPay = act.marketScaled && act.basePay > 0
+        ? Math.round(act.basePay * ecoMult)
+        : act.basePay;
 
-      const actionsHtml = pathActions.map((act) => {
-        const payLabel = act.computedPay > 0
-          ? `+${act.computedPay} €`
-          : act.computedPay < 0
-            ? `${act.computedPay} €`
-            : `+${act.xp} XP`;
-        const canPress = !act.doneToday;
-        return `
-          <button data-path-act="${act.id}" ${canPress ? '' : 'disabled'} style="width:100%; text-align:right; padding:6px 8px; border-radius:8px; border:1px solid ${canPress ? 'rgba(56,189,248,0.3)' : '#334155'}; background:${canPress ? '#0f172a' : '#1e293b'}; color:${canPress ? '#f8fafc' : '#64748b'}; cursor:${canPress ? 'pointer' : 'default'}; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div style="min-width:0;">
-              <div style="font-size:0.69rem; font-weight:800;">${act.icon} ${act.titleAr}${act.tightNote ? `<span style="color:#fbbf24; font-size:0.57rem;">${act.tightNote}</span>` : ''}</div>
-              <div style="font-size:0.58rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${act.descAr}</div>
-            </div>
-            <span style="font-size:0.64rem; font-weight:900; color:${act.doneToday ? '#64748b' : act.computedPay < 0 ? '#fca5a5' : '#4ade80'}; white-space:nowrap; direction:ltr;">
-              ${act.doneToday ? '✓ تم' : payLabel}
-            </span>
-          </button>
-        `;
-      }).join('');
-
-      const branchesHtml = branchStatuses.map((b) => {
-        const statusBadge = b.active
-          ? `<span style="font-size:0.58rem; background:${b.bg}; color:${b.color}; padding:2px 6px; border-radius:999px; font-weight:800;">✓ نشط</span>`
-          : b.unlocked
-            ? `<button data-select-path="${b.id}" style="padding:3px 8px; border-radius:6px; border:1px solid ${b.border}; background:${b.bg}; color:${b.color}; font-size:0.6rem; font-weight:800; cursor:pointer; white-space:nowrap;">اختيار</button>`
-            : `<span style="font-size:0.58rem; color:#64748b; white-space:nowrap;">🔒 مغلق</span>`;
-
-        return `
-          <div style="background:#0f172a; border:1px solid ${b.active ? b.border : b.unlocked ? 'rgba(148,163,184,0.32)' : '#1e293b'}; border-radius:8px; padding:6px 7px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-              <div style="font-size:0.68rem; font-weight:800; color:${b.unlocked ? '#f1f5f9' : '#94a3b8'};">${b.icon} ${b.titleAr}</div>
-              ${statusBadge}
-            </div>
-            <div style="font-size:0.58rem; color:${b.unlocked ? '#cbd5e1' : '#64748b'}; margin-top:2px; line-height:1.3;">${b.hintAr}</div>
-          </div>
-        `;
-      }).join('');
-
-      bodyHtml = `
-        ${crisisHtml}
-        ${pulsePillHtml}
-
-        <div style="background:rgba(2,6,23,0.52); border:1px solid ${activePathMeta.border}; border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div style="font-size:0.61rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
-            <span style="font-size:0.57rem; background:${activePathMeta.bg}; color:${activePathMeta.color}; padding:1px 6px; border-radius:999px; font-weight:800;">${activePathMeta.badgeAr}</span>
-          </div>
-          <div style="font-weight:900; font-size:0.78rem; color:${activePathMeta.color}; margin-top:2px;">${activePathMeta.icon} ${activePathMeta.titleAr}</div>
-          <div style="font-size:0.61rem; color:#cbd5e1; margin-top:1px;">${activePathMeta.id === 'ausbildung' ? foundationStage.labelAr : sched.labelAr}</div>
-        </div>
-
-        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.74rem;">
-            <strong>${rank.titleAr}</strong>
-            <span style="color:#4ade80; font-weight:800;">${rank.monthlySalary} €</span>
-          </div>
-          <div style="display:flex; justify-content:space-between; font-size:0.68rem; color:#cbd5e1; margin-bottom:3px;">
-            <span>ثقة TechNova IT</span><strong style="color:${trustColor};">${rank.trust}%</strong>
-          </div>
-          <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:7px;">
-            <div style="width:${rank.trust}%; height:100%; background:${trustColor};"></div>
-          </div>
-          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px; text-align:center;">
-            <div style="background:#0f172a; border-radius:6px; padding:4px;">
-              <div style="color:#38bdf8; font-weight:800; font-size:0.76rem;">${rank.xp}</div>
-              <div style="color:#94a3b8; font-size:0.6rem;">XP</div>
-            </div>
-            <div style="background:#0f172a; border-radius:6px; padding:4px;">
-              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.76rem;">${rank.warnings}/3</div>
-              <div style="color:#94a3b8; font-size:0.6rem;">إنذارات</div>
-            </div>
-            <div style="background:#0f172a; border-radius:6px; padding:4px;">
-              <div style="color:#fbbf24; font-weight:800; font-size:0.76rem;">${career.totalShifts}</div>
-              <div style="color:#94a3b8; font-size:0.6rem;">أيام</div>
-            </div>
-          </div>
-        </div>
-
-        ${studioSnapHtml}
-        ${ihkHtml}
-
-        <div style="display:flex; flex-direction:column; gap:5px; margin-bottom:7px;">
-          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.72rem;">
-            ${reportDone ? '✅ تم تسليم Berichtsheft للأسبوع' : '📝 تسليم Berichtsheft (+6 ثقة · +18 XP)'}
-          </button>
-          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.71rem;">
-            ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${sideFreelancePay} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
-          </button>
-        </div>
-
-        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px; margin-bottom:7px;">
-          <div style="font-size:0.68rem; font-weight:900; color:#7dd3fc; margin-bottom:5px;">⚡ مهام وعقود المسار الحالي</div>
-          <div style="display:flex; flex-direction:column; gap:4px;">${actionsHtml}</div>
-        </div>
-
-        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px;">
-          <div style="font-size:0.68rem; font-weight:900; color:#fde68a; margin-bottom:5px;">🧭 مسارات التطور المفتوحة</div>
-          <div style="display:flex; flex-direction:column; gap:5px;">${branchesHtml}</div>
-        </div>
-      `;
-    } else if (this._activeTab === 'budget') {
-      const meals = getFridgeMeals();
-      const pfandCount = getPfandCount();
-      const pfandVal = (pfandCount * 0.25).toFixed(2).replace('.', ',');
-      const activeBills = germanEconomySystem.getActiveBills();
-
-      const billsCardsHtml = activeBills.length > 0
-        ? activeBills
-            .map((b) => {
-              const totalDue = b.amount + (b.lateFee || 0);
-              const isOverdue = b.mahnstufe > 0;
-              const canAfford = money >= totalDue;
-              const statusColor = b.mahnstufe === 3 ? '#ef4444' : b.mahnstufe === 2 ? '#dc2626' : b.mahnstufe === 1 ? '#f59e0b' : '#38bdf8';
-              const statusText = b.mahnstufe === 3
-                ? '⛔ Abmahnung vom Vermieter'
-                : b.mahnstufe === 2
-                  ? `🚨 2. Mahnung (+${b.lateFee.toFixed(2)} €)`
-                  : b.mahnstufe === 1
-                    ? `⚠️ 1. Mahnung (+${b.lateFee.toFixed(2)} €)`
-                    : `استحقاق: يوم ${b.dueDay}`;
-
-              return `
-                <div style="background:#0f172a; border:1px solid ${statusColor}; border-radius:8px; padding:7px 8px; margin-bottom:5px;">
-                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
-                    <div>
-                      <div style="font-weight:800; font-size:0.73rem; color:#f8fafc;">${b.category === 'rent' ? '🏠' : b.category === 'gez' ? '📺' : '⚡'} ${b.titleAr}</div>
-                      <div style="font-size:0.63rem; color:#94a3b8;" dir="ltr">${b.titleDe}</div>
-                      <div style="font-size:0.64rem; font-weight:800; color:${statusColor}; margin-top:2px;">${statusText}</div>
-                    </div>
-                    <div style="text-align:left; white-space:nowrap;">
-                      <div style="font-weight:900; font-size:0.86rem; color:#f8fafc;">${totalDue.toFixed(2)} €</div>
-                      ${b.lateFee > 0 ? `<div style="font-size:0.59rem; color:#ef4444;">(غرامة +${b.lateFee.toFixed(2)}€)</div>` : ''}
-                    </div>
-                  </div>
-                  <button type="button" data-pay-bill="${b.id}" ${canAfford ? '' : 'disabled'} style="
-                    margin-top:5px; width:100%; border:none; border-radius:6px; padding:6px;
-                    font-size:0.71rem; font-weight:800; cursor:${canAfford ? 'pointer' : 'default'};
-                    background:${canAfford ? 'linear-gradient(135deg, #16a34a, #15803d)' : '#334155'};
-                    color:#ffffff;
-                  ">
-                    ${canAfford ? `💳 SEPA Überweisung (${totalDue.toFixed(2)} € دفع الآن)` : `💸 الرصيد لا يكفي (${totalDue.toFixed(2)} €)`}
-                  </button>
-                </div>
-              `;
-            })
-            .join('')
-        : `<div style="background:rgba(20,83,45,0.2); border:1px solid rgba(74,222,128,0.35); border-radius:8px; padding:8px; text-align:center; font-size:0.72rem; color:#86efac; font-weight:700;">
-            ✅ جميع الفواتير مسددة بالكامل! سجل ائتماني ممتاز لدى SCHUFA.
-          </div>`;
-
-      const txHtml = (career.transactions || [])
-        .map((tx) => {
-          const pos = tx.amount >= 0;
-          return `
-            <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 6px; background:#0f172a; border-radius:6px; font-size:0.69rem; gap:6px;">
-              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><span style="color:#64748b;">[ي${tx.day}]</span> ${tx.title}</span>
-              <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr; white-space:nowrap;">${pos ? '+' : ''}${tx.amount} €</strong>
-            </div>
-          `;
-        })
-        .join('');
-
-      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
-      const rentSnap = dynamicEconomyPulseSystem.getRentMarketSnapshot();
-      const housingCardHtml = `
-        <div style="background:${rentSnap.alreadyUpgraded ? 'rgba(20,83,45,0.22)' : '#162032'}; border:1px solid ${rentSnap.alreadyUpgraded ? 'rgba(74,222,128,0.45)' : 'rgba(192,132,252,0.4)'}; border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
-            <strong style="font-size:0.71rem; color:${rentSnap.alreadyUpgraded ? '#86efac' : '#e9d5ff'};">${rentSnap.currentIcon} ${rentSnap.alreadyUpgraded ? '2-Zimmer Altbau' : 'ترقية السكن: 2-Zimmer Altbau'}</strong>
-            <span style="font-size:0.61rem; color:#cbd5e1; direction:ltr;">${rentSnap.alreadyUpgraded ? `${rentSnap.currentRent} €/دورة` : `إيجار ${rentSnap.altbauRentIfSignedNow} €`}</span>
-          </div>
-          <div style="font-size:0.6rem; color:#94a3b8; line-height:1.35; margin-bottom:${rentSnap.alreadyUpgraded ? '0' : '5px'};">
-            ${rentSnap.hintAr}${rentSnap.alreadyUpgraded ? '' : ` · تأمين: ${rentSnap.altbauDeposit} € · SCHUFA ≥ ${rentSnap.altbauMinSchufa}`}
-          </div>
-          ${rentSnap.alreadyUpgraded ? '' : `
-            <button type="button" data-act="upgradeHousing" ${rentSnap.canUpgrade ? '' : 'disabled'} style="width:100%; border:none; border-radius:7px; padding:6px; font-size:0.68rem; font-weight:800; cursor:${rentSnap.canUpgrade ? 'pointer' : 'default'}; background:${rentSnap.canUpgrade ? 'linear-gradient(135deg,#9333ea,#6366f1)' : '#334155'}; color:${rentSnap.canUpgrade ? '#ffffff' : '#94a3b8'};">
-              ${rentSnap.canUpgrade ? `🔑 توقيع عقد 2-Zimmer Altbau (-${rentSnap.altbauDeposit} € تأمين)` : '🔒 غير متاح حالياً'}
-            </button>
-          `}
-        </div>
-      `;
-
-      bodyHtml = `
-        <!-- Sparkasse Girokonto Header -->
-        <div style="background:linear-gradient(135deg, rgba(220,38,38,0.18) 0%, rgba(15,23,42,0.95) 100%); border:1px solid rgba(239,68,68,0.45); border-radius:11px; padding:9px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(148,163,184,0.18); padding-bottom:5px; margin-bottom:6px;">
-            <div>
-              <span style="font-size:0.75rem; font-weight:900; color:#f87171;">🏦 Berliner Sparkasse</span>
-              <div style="font-size:0.6rem; color:#cbd5e1;" dir="ltr">IBAN: DE89 1005 0000 1234 5678 00</div>
-            </div>
-            <span style="font-size:0.64rem; background:rgba(2,6,23,0.7); padding:2px 7px; border-radius:6px; color:#94a3b8;">Girokonto</span>
-          </div>
-
-          <div style="display:flex; justify-content:space-between; align-items:flex-end;">
-            <div>
-              <div style="font-size:0.63rem; color:#94a3b8;">الرصيد المتاح</div>
-              <div style="font-size:1.22rem; font-weight:900; color:#4ade80; direction:ltr; text-align:right;">${moneyStr} €</div>
-            </div>
-            <div style="text-align:left;">
-              <div style="font-size:0.61rem; color:#94a3b8;">الراتب القادم</div>
-              <div style="font-size:0.78rem; font-weight:800; color:#fbbf24;">بعد ${bills.daysUntilPayday} يوم (+${bills.salary} €)</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Market Pulse Pill -->
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
-          <div style="font-size:0.64rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
-          <div style="font-size:0.58rem; color:#e2e8f0;">${ecoHead.summaryAr.split('،')[0]}</div>
-        </div>
-
-        ${housingCardHtml}
-
-        <!-- SCHUFA Credit Score Widget -->
-        <div style="background:#162032; border:1px solid rgba(56,189,248,0.3); border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <strong style="font-size:0.72rem; color:#e2e8f0;">📊 تقييم SCHUFA الائتماني</strong>
-            <span style="background:${schufaInfo.bg}; color:${schufaInfo.color}; font-weight:900; font-size:0.66rem; padding:2px 7px; border-radius:6px;">
-              ${schufaInfo.badge} (${curSchufa}/100)
-            </span>
-          </div>
-          <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:5px;">
-            <div style="width:${curSchufa}%; height:100%; background:linear-gradient(90deg, #ef4444 0%, #fbbf24 50%, #22c55e 100%);"></div>
-          </div>
-          <div style="display:flex; justify-content:space-between; font-size:0.62rem; color:#94a3b8;">
-            <span>${schufaInfo.descAr}</span>
-          </div>
-          <div style="margin-top:5px; padding-top:4px; border-top:1px solid rgba(148,163,184,0.15); display:flex; justify-content:space-between; font-size:0.63rem;">
-            <span style="color:#cbd5e1;">سمعة الجيران (Ruhezeit):</span>
-            <strong style="color:${neighborInfo.color};">${neighborInfo.badge} (${neighborRep}/100)</strong>
-          </div>
-        </div>
-
-        <!-- Bills & SEPA Überweisung -->
-        <div style="margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <span style="font-size:0.68rem; font-weight:800; color:#cbd5e1;">📋 الفواتير والالتزامات المستحقة (${activeBills.length})</span>
-            ${overdueBillsList.length > 0 ? `<span style="font-size:0.61rem; color:#f87171; font-weight:800;">⚠️ ${overdueBillsList.length} متأخرة</span>` : ''}
-          </div>
-          ${billsCardsHtml}
-        </div>
-
-        <!-- Fridge & Pfand quick stats -->
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
-          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
-            <div style="color:#94a3b8; font-size:0.62rem;">🧊 وجبات الثلاجة</div>
-            <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} وجبات</strong>
-          </div>
-          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
-            <div style="color:#94a3b8; font-size:0.62rem;">♻️ قناني Pfand</div>
-            <strong style="color:#fbbf24;">${pfandCount} 🍾 (${pfandVal}€)</strong>
-          </div>
-        </div>
-
-        <!-- Transaction Ledger -->
-        <div style="font-size:0.68rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 سجل العمليات (Umsätze)</div>
-        <div style="max-height:160px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; border:1px solid #1e293b; border-radius:8px; padding:4px;">
-          ${txHtml || '<div style="color:#64748b; text-align:center; padding:10px; font-size:0.68rem;">لا توجد عمليات بعد</div>'}
-        </div>
-      `;
-    } else if (this._activeTab === 'shop') {
-      const needs = gameState.state.player?.needs || {};
-      const isFull = (needs.hunger ?? 80) > 88;
-      const canOrder = money >= 12 && !isFull;
-      const ownedScooter = ownsPersonalScooter();
-      const canBuyScooter = !ownedScooter && money >= SCOOTER_BUY_PRICE;
-      const dStats = getDeliveryStats();
-      const inStreetScene = Boolean(document.querySelector('.gs-root'));
-      const scooterHtml = `
-        <div style="background:rgba(13,148,136,0.16); border:1px solid ${ownedScooter ? '#22c55e' : 'rgba(45,212,191,0.5)'}; border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-          <div>
-            <div style="font-weight:800; font-size:0.74rem; color:#5eead4;">🛴 سكوتر خاص (E-Scooter)</div>
-            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">${ownedScooter ? 'مملوك — ركوب مجاني بالشارع دائماً!' : 'بدل إيجار €1.00 كل مشوار — امتلكه للأبد!'}</div>
-          </div>
-          <button data-act="buyScooter" ${ownedScooter ? 'disabled' : ''} style="
-            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-            cursor:${ownedScooter ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
-            background:${ownedScooter ? '#14532d' : canBuyScooter ? 'linear-gradient(135deg,#0d9488,#0284c7)' : '#475569'};
-            color:${ownedScooter ? '#86efac' : '#fff'};
-          ">
-            ${ownedScooter ? '✓ مملوك' : `${SCOOTER_BUY_PRICE} €`}
-          </button>
-        </div>
-        <div style="background:rgba(249,115,22,0.14); border:1px solid rgba(251,146,60,0.5); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-          <div>
-            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 عمل توصيل (Liefer-Blitz)</div>
-            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">التوصيلات: ${dStats.completed} · Streak: 🔥×${dStats.streak}</div>
-          </div>
-          <button data-act="toggleDelivery" ${inStreetScene ? '' : 'disabled'} style="
-            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-            cursor:${inStreetScene ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
-            background:${inStreetScene ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
-            color:#fff;
-          ">
-            ${inStreetScene ? 'تشغيل / إيقاف' : 'بالشارع'}
-          </button>
-        </div>
-      `;
-      const lieferandoHtml = `
-        <div style="background:rgba(234,88,12,0.14); border:1px solid rgba(251,146,60,0.48); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-          <div>
-            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 Lieferando — توصيل طعام</div>
-            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">وجبة ساخنة فورية (+42 شبع · +12 طاقة · +1 Pfand)</div>
-          </div>
-          <button data-act="lieferando" ${canOrder ? '' : 'disabled'} style="
-            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-            cursor:${canOrder ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
-            background:${canOrder ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
-            color:#fff;
-          ">
-            ${isFull ? 'شبعان' : '12 €'}
-          </button>
-        </div>
-        <div style="font-size:0.66rem; font-weight:800; color:#94a3b8; margin:2px 0 5px;">🛒 متجر التطويرات</div>
-      `;
-      bodyHtml = scooterHtml + lieferandoHtml + UPGRADES_CATALOG.map((u) => {
-        const owned = ausbildungSystem.hasUpgrade(u.id);
-        const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
-        const canAfford = money >= u.price;
-        return `
-          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:9px; padding:7px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div>
-              <div style="font-weight:800; font-size:0.74rem;">${u.icon} ${u.nameAr}</div>
-              <div style="font-size:0.65rem; color:#94a3b8; margin-top:2px; line-height:1.3;">${u.descAr}</div>
-            </div>
-            <button data-buy="${u.id}" ${(owned || locked) ? 'disabled' : ''} style="
-              padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-              cursor:${(owned || locked) ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
-              background:${owned ? '#14532d' : locked ? '#334155' : canAfford ? '#0284c7' : '#475569'};
-              color:${owned ? '#86efac' : '#fff'};
-            ">
-              ${owned ? '✓ مملوك' : locked ? '🔒' : `${u.price}€`}
-            </button>
-          </div>
-        `;
-      }).join('');
-    } else if (this._activeTab === 'compass') {
-      const activeAspIds = new Set(lifeCompassSystem.getActiveIds());
-      const aspirationsHtml = lifeCompassSystem.getCatalog().map((asp) => {
-        const isOn = activeAspIds.has(asp.id);
-        return `
-          <button type="button" data-asp="${asp.id}" style="
-            width:100%; text-align:start; padding:6px 8px; border-radius:8px; cursor:pointer;
-            border:1px solid ${isOn ? '#38bdf8' : '#334155'};
-            background:${isOn ? 'rgba(2,132,199,0.22)' : '#0f172a'};
-            color:#f8fafc; margin-bottom:4px; display:flex; align-items:flex-start; gap:6px;
-          ">
-            <span style="font-size:0.95rem; line-height:1.1;">${asp.icon}</span>
-            <span style="flex:1;">
-              <span style="display:block; font-weight:800; font-size:0.7rem; color:${isOn ? '#7dd3fc' : '#e2e8f0'};">${isOn ? '✓ ' : ''}${asp.titleAr}</span>
-              <span style="display:block; font-size:0.6rem; color:#94a3b8; line-height:1.25;">${asp.hintAr}</span>
-            </span>
-          </button>
-        `;
-      }).join('');
-
-      const circlesHtml = CIRCLE_IDS.map((cid) => {
-        const desc = worldMemorySystem.getCircleDescriptor(cid);
-        return `
-          <div style="background:#0f172a; border:1px solid rgba(148,163,184,0.2); border-radius:8px; padding:6px 7px; display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
-            <div style="min-width:0;">
-              <div style="font-size:0.68rem; font-weight:800; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${desc.icon} ${desc.nameAr}</div>
-              <div style="font-size:0.58rem; color:#64748b;" dir="ltr">${desc.nameDe}</div>
-            </div>
-            <span style="background:${desc.bg}; color:${desc.color}; font-size:0.6rem; font-weight:900; padding:2px 6px; border-radius:999px; white-space:nowrap;">${desc.badge}</span>
-          </div>
-        `;
-      }).join('');
-
-      const doors = lifeCompassSystem.getOpenDoors();
-      const openDoors = doors.filter((d) => d.open);
-      const doorsHtml = openDoors.length > 0
-        ? openDoors.map((d) => `
-            <div style="background:rgba(20,83,45,0.22); border:1px solid rgba(74,222,128,0.38); border-radius:8px; padding:6px 8px; margin-bottom:4px;">
-              <div style="font-weight:800; font-size:0.7rem; color:#86efac;">${d.icon} ${d.titleAr}</div>
-              <div style="font-size:0.6rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">${d.descAr}</div>
-            </div>
-          `).join('')
-        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:8px; font-size:0.64rem; color:#94a3b8; text-align:center;">تابع يومياتك والتزامك في برلين — الأبواب ستُفتح تدريجياً مع أفعالك.</div>`;
-
-      const timeline = lifeCompassSystem.getTimelineHighlights(6);
-      const timelineHtml = timeline.map((mem) => {
-        const dotColor = mem.sentiment === 'positive' ? '#4ade80' : mem.sentiment === 'negative' ? '#f87171' : '#38bdf8';
-        return `
-          <div style="display:flex; gap:6px; align-items:flex-start; padding:4px 5px; border-right:2px solid ${dotColor}; background:rgba(15,23,42,0.75); border-radius:6px 0 0 6px; margin-bottom:4px;">
-            <span style="font-size:0.59rem; font-weight:800; color:#94a3b8; white-space:nowrap;">ي${mem.day}</span>
-            <span style="font-size:0.64rem; color:#e2e8f0; line-height:1.32;">${mem.summaryAr}</span>
-          </div>
-        `;
-      }).join('');
-
-      const mental = innerLifeSystem.getMentalStateDescriptor();
-      const langTier = innerLifeSystem.getLanguageTierLabel();
-      const activeHabits = innerLifeSystem.getActiveHabits();
-      const habitsHtml = activeHabits.length > 0
-        ? activeHabits.map((h) => `
-            <div style="background:rgba(15,23,42,0.85); border:1px solid rgba(251,191,36,0.35); border-radius:8px; padding:6px 8px; margin-bottom:4px; display:flex; gap:6px; align-items:flex-start;">
-              <span style="font-size:0.95rem; line-height:1.1;">${h.icon}</span>
-              <div>
-                <div style="font-size:0.69rem; font-weight:800; color:#fde68a;">${h.titleAr} <span style="font-size:0.58rem; color:#94a3b8; font-weight:600;" dir="ltr">(${h.titleDe})</span></div>
-                <div style="font-size:0.59rem; color:#cbd5e1; margin-top:1px; line-height:1.28;">${h.descAr}</div>
-              </div>
-            </div>
-          `).join('')
-        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:7px; font-size:0.61rem; color:#94a3b8; text-align:center;">عاداتك تتشكّل بصمت مع روتينك اليومي وأسلوب تعاملك.</div>`;
-
-      const calInfo = seasonAndCalendarSystem.getCalendarInfo();
-      const econMod = seasonAndCalendarSystem.getEconomicModifiers();
-      const activeOpps = opportunityWindowSystem.getActiveOpportunities();
-      const festivalBadge = calInfo.activeFestival
-        ? `<div style="font-size:0.57rem; color:#fde68a; margin-top:3px; font-weight:700;">${calInfo.activeFestival.icon} ${calInfo.activeFestival.titleAr}</div>`
-        : '';
-
-      const oppsHtml = activeOpps.length > 0
-        ? activeOpps.map((o) => {
-            const remLabel = opportunityWindowSystem.getRemainingLabelAr(o);
-            const moneyTag = o.moneyDelta > 0
-              ? `<span style="color:#4ade80; font-weight:800;">+${o.moneyDelta} €</span>`
-              : o.moneyDelta < 0
-                ? `<span style="color:#fbbf24; font-weight:800;">${o.moneyDelta} €</span>`
-                : '';
-            return `
-              <div style="background:rgba(15,23,42,0.92); border:1px solid rgba(251,191,36,0.42); border-radius:9px; padding:7px 8px; margin-bottom:5px;">
-                <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; margin-bottom:2px;">
-                  <span style="font-size:0.68rem; font-weight:800; color:#fef08a;">${o.icon} ${o.titleAr}</span>
-                  <span style="font-size:0.55rem; color:#fca5a5; white-space:nowrap; font-weight:700;">${remLabel}</span>
-                </div>
-                <div style="font-size:0.59rem; color:#cbd5e1; line-height:1.3; margin-bottom:5px;">${o.descAr} ${moneyTag}</div>
-                <div style="display:flex; gap:5px;">
-                  <button type="button" data-opp-accept="${o.id}" style="flex:1; padding:4px 6px; border-radius:6px; border:none; background:#16a34a; color:#fff; font-size:0.63rem; font-weight:800; cursor:pointer;">✓ قبول</button>
-                  <button type="button" data-opp-decline="${o.id}" style="padding:4px 8px; border-radius:6px; border:1px solid #475569; background:#1e293b; color:#cbd5e1; font-size:0.61rem; font-weight:700; cursor:pointer;">تجاهل</button>
-                </div>
-              </div>
-            `;
-          }).join('')
-        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:7px; font-size:0.6rem; color:#94a3b8; text-align:center;">لا توجد فرص عابرة اليوم — تفقّد البوصلة مع مرور الأيام.</div>`;
-
-      bodyHtml = `
-        <div style="background:linear-gradient(135deg, rgba(14,165,233,0.18), rgba(15,23,42,0.92)); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:7px 8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div style="font-size:0.75rem; font-weight:900; color:#7dd3fc;">🧭 بوصلة الحياة (Kompass)</div>
-            <div style="font-size:0.6rem; font-weight:800; color:#e0f2fe; background:rgba(2,132,199,0.28); padding:2px 6px; border-radius:999px;">${calInfo.labelAr}</div>
-          </div>
-          <div style="font-size:0.58rem; color:#cbd5e1; margin-top:2px;">يوم ${calInfo.dayInSeason}/${calInfo.daysPerSeason} في ${calInfo.nameDe} • ${econMod.noteAr}</div>
-          ${festivalBadge}
-        </div>
-
-        <div style="font-size:0.66rem; font-weight:800; color:#fca5a5; margin-bottom:4px;">⏳ فرص عابرة (${activeOpps.length})</div>
-        <div style="margin-bottom:8px;">${oppsHtml}</div>
-
-        <div style="background:${mental.bg}; border:1px solid ${mental.color}55; border-radius:9px; padding:6px 8px; margin-bottom:6px;">
-          <div style="font-size:0.65rem; font-weight:900; color:${mental.color};">🫧 الحالة الذهنية: ${mental.labelAr}</div>
-          <div style="font-size:0.59rem; color:#e2e8f0; margin-top:2px; line-height:1.3;">${mental.hintAr}</div>
-          <div style="font-size:0.57rem; color:${langTier.color}; margin-top:3px; font-weight:700;">🗣️ إدراك الألمانية (${langTier.code}): ${langTier.labelAr}</div>
-        </div>
-
-        <div style="font-size:0.66rem; font-weight:800; color:#fde68a; margin-bottom:4px;">🧩 عاداتك المتشكّلة</div>
-        <div style="margin-bottom:8px;">${habitsHtml}</div>
-
-        <div style="font-size:0.66rem; font-weight:800; color:#fde68a; margin-bottom:4px;">✨ طموحاتي (${activeAspIds.size}/${MAX_ACTIVE_ASPIRATIONS})</div>
-        <div style="margin-bottom:8px;">${aspirationsHtml}</div>
-
-        <div style="font-size:0.66rem; font-weight:800; color:#7dd3fc; margin-bottom:4px;">🎭 مكانتك في الدوائر الأربع</div>
-        <div style="margin-bottom:8px;">${circlesHtml}</div>
-
-        <div style="font-size:0.66rem; font-weight:800; color:#86efac; margin-bottom:4px;">🚪 الأبواب المفتوحة (${openDoors.length})</div>
-        <div style="margin-bottom:8px;">${doorsHtml}</div>
-
-        <div style="font-size:0.66rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 محطات حياتي</div>
-        <div>${timelineHtml || '<div style="font-size:0.64rem; color:#64748b;">لا توجد محطات مسجلة بعد.</div>'}</div>
-      `;
-    } else {
-      // Unified Messages & Contacts (Kontakte & Chat)
-      const subBar = `
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:7px;">
-          <button type="button" data-msgmode="contacts" style="
-            padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'contacts' ? '#38bdf8' : '#334155'};
-            background:${this._messagesMode === 'contacts' ? 'rgba(2,132,199,0.28)' : '#0f172a'};
-            color:${this._messagesMode === 'contacts' ? '#e0f2fe' : '#94a3b8'}; font-size:0.65rem; font-weight:800; cursor:pointer;
-          ">💬 المحادثات${socialUnread ? ` (${socialUnread})` : ''}</button>
-          <button type="button" data-msgmode="alerts" style="
-            padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'alerts' ? '#38bdf8' : '#334155'};
-            background:${this._messagesMode === 'alerts' ? 'rgba(2,132,199,0.28)' : '#0f172a'};
-            color:${this._messagesMode === 'alerts' ? '#e0f2fe' : '#94a3b8'}; font-size:0.65rem; font-weight:800; cursor:pointer;
-          ">📋 إشعارات الشركة${unreadMsgs ? ` (${unreadMsgs})` : ''}</button>
-        </div>
-      `;
-
-      if (this._messagesMode === 'alerts') {
-        const legacyHtml = career.messages
-          .map(
-            (m) => `
-            <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:9px; padding:7px; margin-bottom:6px;">
-              <div style="display:flex; justify-content:space-between; align-items:center;">
-                <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
-                <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
-              </div>
-              <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.42; white-space:pre-line;">${m.text}</div>
-              ${
-                m.answered
-                  ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
-                  : `<div style="display:flex; flex-direction:column; gap:4px;">
-                      ${(m.choices || [])
-                        .map(
-                          (c, idx) => `
-                        <button data-mid="${m.id}" data-cidx="${idx}" style="
-                          width:100%; text-align:start; padding:5px 7px; border-radius:6px; border:none; cursor:pointer;
-                          background:#0284c7; color:#fff; font-size:0.68rem; font-weight:700; line-height:1.35;
-                        ">${c.label}</button>
-                      `
-                        )
-                        .join('')}
-                    </div>`
-              }
-            </div>
-          `
-          )
-          .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد إشعارات رسمية</div>';
-
-        bodyHtml = subBar + legacyHtml;
-      } else if (this._activeChatActorId) {
-        const meta = socialGraphSystem.getContactMeta(this._activeChatActorId);
-        const st = socialGraphSystem.getContactState(this._activeChatActorId);
-        const rel = socialGraphSystem.getRelationshipLabel(this._activeChatActorId);
-        const thread = socialGraphSystem.getThread(this._activeChatActorId);
-        socialGraphSystem.markThreadRead(this._activeChatActorId);
-
-        const threadHtml = thread.map((msg) => {
-          const isPlayer = msg.from === 'player';
-          const choicesHtml = !isPlayer && !msg.answered && msg.choices?.length
-            ? `<div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
-                ${msg.choices.map((ch, idx) => `
-                  <button type="button" data-sreply="${meta.id}" data-smsg="${msg.id}" data-sidx="${idx}" style="
-                    width:100%; text-align:start; padding:5px 7px; border-radius:7px; border:none; cursor:pointer;
-                    background:#0284c7; color:#fff; font-size:0.66rem; font-weight:700; line-height:1.32;
-                  ">${ch.label}</button>
-                `).join('')}
-              </div>`
-            : '';
-
-          return `
-            <div style="
-              align-self:${isPlayer ? 'flex-start' : 'stretch'};
-              background:${isPlayer ? 'rgba(2,132,199,0.28)' : '#162032'};
-              border:1px solid ${isPlayer ? 'rgba(56,189,248,0.45)' : (!msg.answered && msg.choices?.length ? 'rgba(251,191,36,0.55)' : '#334155')};
-              border-radius:9px; padding:6px 8px; margin-bottom:5px;
-            ">
-              <div style="display:flex; justify-content:space-between; font-size:0.59rem; color:#94a3b8; margin-bottom:2px;">
-                <span>${isPlayer ? 'أنت' : meta.name}</span>
-                <span>ي${msg.day || 1}</span>
-              </div>
-              <div style="font-size:0.69rem; color:#f1f5f9; line-height:1.4;">${isPlayer ? msg.text : innerLifeSystem.applyLanguageFilter(msg.text)}</div>
-              ${choicesHtml}
-            </div>
-          `;
-        }).join('') || `<div style="text-align:center; color:#64748b; font-size:0.68rem; padding:14px;">لا توجد رسائل بعد — سيراسلك ${meta.name} مع تقدّم أحداث حياتك.</div>`;
-
-        const actorMems = worldMemorySystem.getMemoriesForActor(meta.id, 2);
-        const npcLife = npcLifeLoopSystem.getNpcState(meta.id);
-        const npcLifeDesc = npcLifeLoopSystem.getStatusDescriptor(meta.id);
-        const memChipHtml = actorMems.length
-          ? `<div style="background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.2); border-radius:8px; padding:5px 7px; margin-bottom:6px; font-size:0.6rem; color:#cbd5e1;">
-              <strong style="color:#fde68a;">🧠 ما يتذكّره عنك:</strong> ${actorMems[0].summaryAr}
-            </div>`
+      const tightNote = act.marketScaled && demand === 'tight'
+        ? ' (سوق تنافسي)'
+        : act.marketScaled && demand === 'high'
+          ? ' (طلب مرتفع +15%)'
           : '';
 
-        bodyHtml = `
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:6px;">
-            <button type="button" id="chat-back-btn" style="background:#1e293b; color:#e2e8f0; border:1px solid #475569; border-radius:7px; padding:3px 8px; font-size:0.64rem; font-weight:800; cursor:pointer;">→ الكل</button>
-            <div style="text-align:end; min-width:0; flex:1;">
-              <div style="font-weight:800; font-size:0.74rem; color:#f8fafc;">${meta.icon} ${meta.name}</div>
-              <div style="font-size:0.59rem; color:${rel.color}; font-weight:700;">${rel.labelAr} · ${npcLifeDesc.ar}</div>
-              ${npcLife?.currentLocation ? `<div style="font-size:0.55rem; color:#64748b;">📍 ${npcLife.currentLocation}</div>` : ''}
-            </div>
-          </div>
-          ${memChipHtml}
-          <div style="display:flex; flex-direction:column;">${threadHtml}</div>
-        `;
-      } else {
-        const castHtml = socialGraphSystem.getCast().map((c) => {
-          const st = socialGraphSystem.getContactState(c.id);
-          const rel = socialGraphSystem.getRelationshipLabel(c.id);
-          const unread = socialGraphSystem.getUnreadCount(c.id);
-          const thread = socialGraphSystem.getThread(c.id);
-          const last = thread[thread.length - 1];
-          const preview = last ? (last.text.length > 42 ? `${last.text.slice(0, 40)}…` : last.text) : c.roleAr;
+      return {
+        ...act,
+        computedPay,
+        doneToday,
+        tightNote
+      };
+    });
+  }
 
-          return `
-            <button type="button" data-openchat="${c.id}" style="
-              width:100%; text-align:start; background:#162032;
-              border:1px solid ${unread ? 'rgba(56,189,248,0.6)' : '#334155'};
-              border-radius:9px; padding:7px 8px; margin-bottom:5px; cursor:pointer;
-              display:flex; align-items:flex-start; gap:7px; color:#f8fafc;
-            ">
-              <span style="font-size:1.15rem; line-height:1.1;">${c.icon}</span>
-              <span style="flex:1; min-width:0;">
-                <span style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
-                  <strong style="font-size:0.72rem; color:#f8fafc;">${c.name}</strong>
-                  ${unread ? `<span style="background:#ef4444; color:#fff; border-radius:999px; font-size:0.58rem; font-weight:900; padding:1px 5px;">${unread}</span>` : `<span style="font-size:0.58rem; color:#64748b;">${st.mood}</span>`}
-                </span>
-                <span style="display:block; font-size:0.6rem; color:${rel.color}; font-weight:700; margin-top:1px;">${rel.labelAr}</span>
-                <span style="display:block; font-size:0.61rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">${preview}</span>
-              </span>
-            </button>
-          `;
-        }).join('');
+  selectPath(pathId) {
+    if (!CAREER_PATHS[pathId]) return { ok: false, msg: 'مسار غير معروف' };
+    const cp = this.ensure();
+    if (cp.activePath === pathId) {
+      return { ok: false, msg: 'أنت بالفعل على هذا المسار.' };
+    }
 
-        bodyHtml = subBar + castHtml;
+    if (pathId !== 'ausbildung') {
+      const statuses = this.getBranchStatuses();
+      const target = statuses.find((b) => b.id === pathId);
+      if (!target || !target.unlocked) {
+        return { ok: false, msg: `🔒 هذا المسار لم يُفتح بعد: ${target?.hintAr || ''}` };
       }
     }
 
-    this._phoneShell.innerHTML = `
-      <div class="gtap-status">
-        <span>${timeSystem.getFormattedTime()}</span>
-        <span class="gtap-notch"></span>
-        <span>5G DE 🔋92%</span>
-      </div>
-      <div class="gtap-head">
-        <strong style="font-size:0.78rem; color:#38bdf8; white-space:nowrap;">MeinWeg · <span style="color:#4ade80; direction:ltr; display:inline-block;">${moneyStr} €</span></strong>
-        <button id="phone-close" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.45); border-radius:7px; padding:2px 8px; font-weight:800; font-size:0.72rem; cursor:pointer;">✕</button>
-      </div>
-      <div class="gtap-body">${bodyHtml}</div>
-      <div class="gtap-dock">
-        ${tabs
-          .map(
-            (t) => `
-          <button data-tab="${t.id}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}">
-            <span style="font-size:0.92rem;">${t.icon}</span>
-            <span>${t.label}</span>
-            ${t.dot ? '<span style="position:absolute; top:2px; left:5px; width:6px; height:6px; border-radius:50%; background:#ef4444;"></span>' : ''}
-          </button>
-        `
-          )
-          .join('')}
-      </div>
-      <div class="gtap-homebar"></div>
-    `;
+    const prevPathId = cp.activePath;
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const meta = CAREER_PATHS[pathId];
 
-    this._phoneShell.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
+    cp.activePath = pathId;
+    cp.pathSelectedDay = curDay;
+    if (!cp.unlockedPaths.includes(pathId)) cp.unlockedPaths.push(pathId);
+    cp.history.push({ pathId, day: curDay });
 
-    this._phoneShell.querySelectorAll('[data-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this._activeTab = btn.dataset.tab;
-        this.playTone('click');
-        this._renderPhone();
-      });
+    // 1. Major highlight in WorldMemorySystem
+    worldMemorySystem.recordMemory({
+      actorId: pathId === 'specialist' ? 'herr_schneider' : 'world',
+      circle: pathId === 'freelance' || pathId === 'studio' ? 'market' : 'work',
+      type: 'career_branch',
+      day: curDay,
+      location: 'Berlin',
+      sentiment: 'positive',
+      weight: 8,
+      summaryAr: `انتقلت في مسارك المهني إلى: ${meta.titleAr} (${meta.titleDe}).`,
+      summaryDe: `Karrierewechsel zu: ${meta.titleDe}.`,
+      tags: ['career_branch', pathId, 'milestone'],
+      dedupeKey: `career_branch_${pathId}_${curDay}`
     });
 
-    this._phoneShell.querySelector('[data-act="crisisRescue"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openCrisisRescueModal({
-        onClose: () => {
-          this._updateBadge();
-          eventBus.emit('hud:refresh');
-        }
-      });
-    });
+    if (pathId === 'specialist') worldMemorySystem.shiftCircle('work', 8, 'تخصص مهني في TechNova IT');
+    if (pathId === 'university') worldMemorySystem.shiftCircle('social', 5, 'بداية الدراسة الجامعية');
+    if (pathId === 'freelance') worldMemorySystem.shiftCircle('market', 7, 'بداية العمل التقني المستقل');
+    if (pathId === 'studio') worldMemorySystem.shiftCircle('market', 12, 'تأسيس الاستوديو التقني الخاص');
 
-    this._phoneShell.querySelector('[data-act="ihkOfficial"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openIHKExamModal({
-        mode: 'official',
-        onClose: () => {
-          this._updateBadge();
-          eventBus.emit('hud:refresh');
-        }
-      });
-    });
+    // 2. Authentic reactive NPC messages in SocialGraphSystem
+    this._sendPathReactionMessages(pathId);
 
-    this._phoneShell.querySelector('[data-act="ihkPractice"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openIHKExamModal({
-        mode: 'practice',
-        onClose: () => {
-          this._updateBadge();
-          eventBus.emit('hud:refresh');
-        }
-      });
+    // 3. Emit events so LifeCompass / HUD / Phone update organically
+    eventBus.emit('career:pathChanged', {
+      prevPathId,
+      pathId,
+      meta,
+      day: curDay
     });
+    eventBus.emit('ui:toast', `🧭 مسارك الجديد: ${meta.icon} ${meta.titleAr}`);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
 
-    this._phoneShell.querySelector('[data-act="viewCert"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openIHKCertificateModal({ onClose: () => this.openModal('career') });
-    });
-
-    this._phoneShell.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
-      const res = ausbildungSystem.submitBerichtsheft();
-      this.playTone(res.ok ? 'cash' : 'click');
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
-      const res = ausbildungSystem.doFreelanceGig();
-      this.playTone(res.ok ? 'cash' : 'click');
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelectorAll('[data-path-act]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = careerPathSystem.performPathAction(btn.dataset.pathAct);
-        this.playTone(res.ok ? 'cash' : 'click');
-        eventBus.emit('ui:toast', res.msg);
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-select-path]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = careerPathSystem.selectPath(btn.dataset.selectPath);
-        this.playTone(res.ok ? 'cash' : 'click');
-        eventBus.emit('ui:toast', res.msg);
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelector('[data-act="upgradeHousing"]')?.addEventListener('click', () => {
-      const res = dynamicEconomyPulseSystem.upgradeHousingToAltbau();
-      this.playTone(res.ok ? 'cash' : 'click');
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelector('[data-act="buyScooter"]')?.addEventListener('click', () => {
-      const res = buyPersonalScooter();
-      this.playTone(res.ok ? 'cash' : 'click');
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelector('[data-act="toggleDelivery"]')?.addEventListener('click', () => {
-      eventBus.emit('delivery:toggleShift');
-      this.playTone('click');
-      this.closePhone?.();
-    });
-
-    this._phoneShell.querySelector('[data-act="lieferando"]')?.addEventListener('click', () => {
-      const p = gameState.state.player;
-      const needs = p?.needs || {};
-      if ((needs.hunger ?? 80) > 88) {
-        eventBus.emit('ui:toast', '😌 لست جائعاً الآن');
-        return;
-      }
-      if ((p.money || 0) < 12) {
-        this.playTone('click');
-        eventBus.emit('ui:toast', '💸 لا يوجد رصيد كافٍ للطلب (12 €)');
-        return;
-      }
-      p.money = Math.round(((p.money || 0) - 12) * 100) / 100;
-      ausbildungSystem.addTransaction('🛵 طلب طعام Lieferando', -12);
-      addPfandBottles(1);
-      if (p.needs) {
-        p.needs.hunger = Math.min(100, (p.needs.hunger ?? 70) + 42);
-        p.needs.energy = Math.min(100, (p.needs.energy ?? 80) + 12);
-        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 10);
-      }
-      const meta = (gameState.state.meta = gameState.state.meta || {});
-      if (meta.dailyTasks) {
-        if (timeSystem.getNormalizedDayTime() * 24 < 12) meta.dailyTasks.breakfast = true;
-        else meta.dailyTasks.dinner = true;
-      }
-      this.playTone('cash');
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🛵 وصل طلب Lieferando (-12 € · +42 شبع · +1 قنينة Pfand)');
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelectorAll('[data-pay-bill]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const billId = btn.dataset.payBill;
-        const res = germanEconomySystem.payBill(billId);
-        this.playTone(res.ok ? 'cash' : 'warn');
-        eventBus.emit('ui:toast', res.msg);
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
-      const res = ausbildungSystem.payOverdueBills();
-      this.playTone(res.ok ? 'cash' : 'click');
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelectorAll('[data-buy]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = ausbildungSystem.buyUpgrade(btn.dataset.buy);
-        this.playTone(res.ok ? 'cash' : 'click');
-        eventBus.emit('ui:toast', res.msg);
-        eventBus.emit('upgrades:changed');
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-mid]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const ch = ausbildungSystem.answerMessage(btn.dataset.mid, Number(btn.dataset.cidx));
-        if (!ch) return;
-        this.playTone(ch.money ? 'cash' : 'click');
-        if (!ch.resultText) eventBus.emit('ui:toast', '📩 تم إرسال الرد');
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-asp]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = lifeCompassSystem.toggleAspiration(btn.dataset.asp);
-        this.playTone('click');
-        if (res?.msg) eventBus.emit('ui:toast', res.msg);
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-opp-accept]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = opportunityWindowSystem.acceptOpportunity(btn.dataset.oppAccept);
-        this.playTone(res?.ok ? 'cash' : 'warn');
-        if (res?.msg) eventBus.emit('ui:toast', res.msg);
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-opp-decline]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = opportunityWindowSystem.declineOpportunity(btn.dataset.oppDecline);
-        this.playTone('click');
-        if (res?.msg) eventBus.emit('ui:toast', res.msg);
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-msgmode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this._messagesMode = btn.dataset.msgmode;
-        this._activeChatActorId = null;
-        this.playTone('click');
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-openchat]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this._activeChatActorId = btn.dataset.openchat;
-        socialGraphSystem.markThreadRead(this._activeChatActorId);
-        this.playTone('click');
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelector('#chat-back-btn')?.addEventListener('click', () => {
-      this._activeChatActorId = null;
-      this.playTone('click');
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelectorAll('[data-sreply]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const actorId = btn.dataset.sreply;
-        const msgId = btn.dataset.smsg;
-        const idx = Number(btn.dataset.sidx);
-        const ch = socialGraphSystem.answerMessage(actorId, msgId, idx);
-        if (!ch) return;
-        this.playTone('click');
-        this._renderPhone();
-      });
-    });
-
-    this._updateBadge();
+    return { ok: true, msg: `🎉 تم الانتقال إلى مسار: ${meta.titleAr}!` };
   }
 
-  openSparkasseApp() {
-    this.openModal('budget');
-  }
-
-  closeModal() {
-    if (this._phoneShell) {
-      const el = this._phoneShell;
-      this._phoneShell = null;
-      el.classList.remove('open');
-      setTimeout(() => el.remove(), 180);
+  _sendPathReactionMessages(pathId) {
+    if (pathId === 'specialist') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'مبروك الترقية كمختص أنظمة في TechNova IT! من بداية فترة التجربة وأنا واثق بالتزامك. المسؤوليات أكبر الآن، ونحن نعتمد عليك.',
+        mood: 'proud'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'يا وحش! رسمياً صرت Specialist في الشركة 🔥 لا تنسَ تعزمني على قهوة.',
+        mood: 'excited'
+      });
+    } else if (pathId === 'university') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'قرار محترم بدراسة الهندسة المعلوماتية! سيبقى باب TechNova IT مفتوحاً لك إذا أردت عملاً طلابياً أو عودة لاحقاً.',
+        mood: 'warm'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'دخول الجامعة في برلين خطوة كبيرة! إذا احتجت ملخصات خوارزميات أو مراجعة، أنا موجود.',
+        mood: 'happy'
+      });
+    } else if (pathId === 'freelance') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'سمعت أنك تتجه للعمل المستقل (Freelance). قرار جريء — احرص على تنظيم وقتك ومراقبة ضغط السوق، وبالتوفيق!',
+        mood: 'respectful'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'حلو كتير شغل الـ Freelance! أول ما يطلع عندك مشروع كبير وتحتاج مساعدة، خبرني فوراً.',
+        mood: 'excited'
+      });
+    } else if (pathId === 'studio') {
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'مشروعك التقني الخاص في برلين؟! مو مصدق! فخور فيك جداً، إذا في مكان لمطور إضافي بالفريق أنا أول واحد 🚀',
+        mood: 'excited'
+      });
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'من Azubi إلى صاحب Tech-Studio خاص! إنجاز يُرفع له القبعة. إذا احتجت شريكاً تقنياً يوماً ما، تواصل معنا.',
+        mood: 'proud'
+      });
     }
   }
 
-  unmount() {
-    closeIHKModals();
-    this._unsubs.forEach((u) => u && u());
-    this._unsubs = [];
-    if (this._unlockHandler) {
-      ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
-        window.removeEventListener(ev, this._unlockHandler)
+  performPathAction(actionId) {
+    const cp = this.ensure();
+    const actions = this.getAvailableActions();
+    const act = actions.find((a) => a.id === actionId);
+    if (!act) return { ok: false, msg: 'الإجراء غير متاح لهذا المسار.' };
+
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    if (act.doneToday) {
+      return { ok: false, msg: '⏳ أنجزت هذه المهمة اليوم بالفعل — جرب غداً!' };
+    }
+
+    const player = gameState.state.player;
+    const money = Number(player?.money) || 0;
+    if (act.computedPay < 0 && money < Math.abs(act.computedPay)) {
+      return { ok: false, msg: `💸 رصيدك لا يكفي لهذه الخطوة (تحتاج ${Math.abs(act.computedPay)} €).` };
+    }
+
+    const needs = player?.needs;
+    if (needs && act.energy > 0 && (Number(needs.energy) || 0) < Math.max(12, act.energy)) {
+      return { ok: false, msg: '😴 طاقتك منخفضة الآن — ارتح قليلاً قبل بدء هذه المهمة.' };
+    }
+
+    cp.actionCooldowns[act.id] = curDay;
+    cp.contractsCompleted += 1;
+
+    if (act.computedPay !== 0) {
+      player.money = Math.round((money + act.computedPay) * 100) / 100;
+      addLedgerTransaction(`${act.icon} ${act.titleAr}`, act.computedPay);
+    }
+
+    const c = ausbildungSystem.ensure();
+    if (act.xp) {
+      c.xp += act.xp;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    }
+
+    if (act.retainerDelta) {
+      cp.studioRetainers = Math.min(8, Math.max(1, (cp.studioRetainers || 2) + act.retainerDelta));
+    }
+
+    if (act.workRep) worldMemorySystem.shiftCircle('work', act.workRep, act.titleAr);
+    if (act.marketRep) worldMemorySystem.shiftCircle('market', act.marketRep, act.titleAr);
+    if (act.socialRep) worldMemorySystem.shiftCircle('social', act.socialRep, act.titleAr);
+
+    if (act.languageBonus) {
+      const il = innerLifeSystem.ensure();
+      il.languageProgressBonus = Math.min(0.6, (Number(il.languageProgressBonus) || 0) + act.languageBonus);
+    }
+
+    if (act.debt > 0) {
+      innerLifeSystem.addCognitiveDebt(act.debt, `career_${act.id}`);
+    } else if (act.debt < 0) {
+      innerLifeSystem.relieveCognitiveDebt(Math.abs(act.debt), `career_${act.id}`);
+    }
+
+    if (needs) {
+      if (act.energy) needs.energy = Math.max(5, (Number(needs.energy) || 80) - act.energy);
+      needs.mood = Math.min(100, (Number(needs.mood) || 75) + (act.computedPay >= 0 ? 5 : 2));
+    }
+
+    if (act.mins) timeSystem.advanceMinutes(act.mins);
+
+    eventBus.emit('career:pathActionCompleted', {
+      pathId: cp.activePath,
+      actionId: act.id,
+      pay: act.computedPay,
+      xp: act.xp || 0
+    });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+
+    const payText = act.computedPay > 0
+      ? `+${act.computedPay} €`
+      : act.computedPay < 0
+        ? `${act.computedPay} €`
+        : 'بدون تكلفة';
+
+    return {
+      ok: true,
+      msg: `${act.icon} أنجزت: ${act.titleAr} (${payText}${act.xp ? ` · +${act.xp} XP` : ''})`
+    };
+  }
+
+  getStudioFinanceSnapshot() {
+    const cp = this.ensure();
+    const marketRep = worldMemorySystem.getCircleScore('market');
+    const ecoMult = dynamicEconomyPulseSystem.getFreelanceRateMultiplier();
+    const overheadMult = dynamicEconomyPulseSystem.getPriceMultiplier('studioOverhead');
+    const retainers = Math.max(1, Number(cp.studioRetainers) || 2);
+    const repBonus = 1 + Math.max(0, marketRep - 50) * 0.008;
+    const revenue = Math.round(retainers * 260 * ecoMult * repBonus);
+    const overhead = Math.round((280 + retainers * 35) * overheadMult);
+    const net = revenue - overhead;
+
+    return {
+      retainers,
+      revenue,
+      overhead,
+      net
+    };
+  }
+
+  _handleNewDay(newDay) {
+    const cp = this.ensure();
+    // Auto-check unlocks gently so player gets notified when a door opens naturally
+    this.getBranchStatuses();
+
+    // Weekly recurring Studio revenue minus overhead on day 1 of each billing cycle
+    if (cp.activePath !== 'studio') return;
+    const curDay = Math.max(1, Math.floor(Number(newDay) || 1));
+    const cycleNum = Math.floor((curDay - 1) / CYCLE_DAYS) + 1;
+    const dayInCycle = ((curDay - 1) % CYCLE_DAYS) + 1;
+
+    if (dayInCycle === 1 && cycleNum > 1 && cp.lastStudioPayoutCycle < cycleNum) {
+      cp.lastStudioPayoutCycle = cycleNum;
+      const snap = this.getStudioFinanceSnapshot();
+      const player = gameState.state.player;
+      player.money = Math.round(((Number(player.money) || 0) + snap.net) * 100) / 100;
+      addLedgerTransaction(`🏢 صافي الاستوديو (${snap.retainers} عملاء)`, snap.net);
+
+      eventBus.emit('career:studioPayout', { cycleNum, ...snap });
+      eventBus.emit(
+        'ui:toast',
+        `🏢 دورة الاستوديو: إيراد +${snap.revenue} € · تكاليف -${snap.overhead} € · الصافي ${snap.net >= 0 ? '+' : ''}${snap.net} €`
       );
-      this._unlockHandler = null;
-    }
-    this.closeModal();
-    this._phoneBtn?.remove();
-    this._phoneBtn = null;
-    this._badgeEl = null;
-    if (this._ambientGain && this._ctx) {
-      this._ambientGain.gain.setTargetAtTime(0, this._ctx.currentTime, 0.05);
+      eventBus.emit('hud:refresh');
+      eventBus.emit('phone:badge');
     }
   }
 }
 
-export const audioAndPhone = new AudioAndPhoneSystem();
+export const careerPathSystem = new CareerPathSystem();
+
+==========================================
+=== FILE: src/systems/CinematicPostFX.js ===
+==========================================
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+
+/* ============================================================================
+ * CinematicPostFX.js
+ * Lightweight mobile-optimized Post-Processing pipeline:
+ *  - Selective HDR UnrealBloom (only bright LEDs, screens & street lamps glow)
+ *  - ACES Filmic tone mapping + subtle contrast & saturation grade
+ *  - Soft cinematic Vignette + accurate Linear-to-sRGB output
+ *  - Non-invasive hook on renderer.render (zero edits to existing scenes!)
+ * ============================================================================ */
+
+const PRESET_TUNING = {
+  street:   { bloomStrength: 0.18, bloomRadius: 0.42, bloomThreshold: 1.04, saturation: 1.06, contrast: 1.06, vignette: 0.22 },
+  shop:     { bloomStrength: 0.12, bloomRadius: 0.36, bloomThreshold: 1.14, saturation: 1.05, contrast: 1.06, vignette: 0.16 },
+  office:   { bloomStrength: 0.12, bloomRadius: 0.38, bloomThreshold: 1.14, saturation: 1.05, contrast: 1.06, vignette: 0.18 },
+  interior: { bloomStrength: 0.10, bloomRadius: 0.34, bloomThreshold: 1.20, saturation: 1.04, contrast: 1.07, vignette: 0.20 }
+};
+
+const CinematicGradeShader = {
+  uniforms: {
+    tDiffuse:    { value: null },
+    uExposure:   { value: 0.96 },
+    uSaturation: { value: 1.06 },
+    uContrast:   { value: 1.05 },
+    uVignette:   { value: 0.20 }
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uExposure;
+    uniform float uSaturation;
+    uniform float uContrast;
+    uniform float uVignette;
+    varying vec2 vUv;
+
+    vec3 acesFilm(vec3 x) {
+      const float a = 2.51;
+      const float b = 0.03;
+      const float c = 2.43;
+      const float d = 0.59;
+      const float e = 0.14;
+      return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    }
+
+    vec3 linearToSRGB(vec3 c) {
+      vec3 lo = c * 12.92;
+      vec3 hi = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+      return mix(lo, hi, step(vec3(0.0031308), c));
+    }
+
+    void main() {
+      vec4 texel = texture2D(tDiffuse, vUv);
+      vec3 col = texel.rgb * (uExposure * 0.92);
+
+      // Filmic tone mapping
+      col = acesFilm(col);
+
+      // Subtle saturation boost
+      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(luma), col, uSaturation);
+
+      // Gentle S-curve contrast
+      col = clamp((col - 0.5) * uContrast + 0.5, 0.0, 1.0);
+
+      // Soft cinematic lens vignette
+      vec2 distVec = (vUv - 0.5) * vec2(1.15, 1.0);
+      float distSq = dot(distVec, distVec);
+      float vig = smoothstep(0.78, 0.16, distSq);
+      col *= mix(1.0 - uVignette, 1.0, vig);
+
+      // Accurate sRGB encoding for display
+      col = linearToSRGB(clamp(col, 0.0, 1.0));
+      gl_FragColor = vec4(col, texel.a);
+    }
+  `
+};
+
+/**
+ * Fallback lightweight CSS vignette for scenes that don't expose their renderer
+ * (e.g., BedroomScene uses main app renderer externally).
+ */
+function attachCssVignette(strength = 0.26) {
+  const id = `azubi-cinematic-vig-${Math.floor(Math.random() * 1e6)}`;
+  const el = document.createElement('div');
+  el.id = id;
+  el.style.cssText = `
+    position: fixed; inset: 0; z-index: 2;
+    pointer-events: none;
+    background: radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 58%,
+      rgba(2,6,23,${(strength * 0.75).toFixed(2)}) 100%);
+  `;
+  document.body.appendChild(el);
+  return {
+    setWeatherMood() {},
+    dispose() {
+      el.remove();
+    }
+  };
+}
+
+/**
+ * Attaches mobile-friendly Bloom + ACES + Vignette post-processing directly onto
+ * an existing Three.js renderer without modifying the scene's own render loop.
+ */
+export function attachCinematicPostFX(scene, renderer, { preset = 'interior' } = {}) {
+  if (!scene) return { setWeatherMood() {}, dispose() {} };
+  const cfg = PRESET_TUNING[preset] || PRESET_TUNING.interior;
+
+  // If no dedicated renderer reference was passed, provide subtle lens framing
+  if (!renderer || typeof renderer.render !== 'function' || !renderer.domElement) {
+    return attachCssVignette(cfg.vignette);
+  }
+
+  // Avoid double-hooking the same renderer
+  if (renderer.__azubiPostFXActive) {
+    return { setWeatherMood() {}, dispose() {} };
+  }
+
+  let composer = null;
+  let renderTarget = null;
+  let renderPass = null;
+  let bloomPass = null;
+  let gradePass = null;
+  let origRender = null;
+  let disposed = false;
+
+  try {
+    const dom = renderer.domElement;
+    const initW = Math.max(dom.clientWidth || window.innerWidth || 320, 64);
+    const initH = Math.max(dom.clientHeight || window.innerHeight || 240, 64);
+    const isWebGL2 = Boolean(renderer.capabilities?.isWebGL2);
+
+    // Use HalfFloatType on WebGL2 so only true HDR emissives (>0.9) bloom cleanly
+    const rtType = isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    renderTarget = new THREE.WebGLRenderTarget(initW, initH, {
+      type: rtType,
+      samples: 0
+    });
+
+    composer = new EffectComposer(renderer, renderTarget);
+    const cappedPR = Math.min(renderer.getPixelRatio ? renderer.getPixelRatio() : 1, 1.5);
+    composer.setPixelRatio(cappedPR);
+    composer.setSize(initW, initH);
+
+    // Dummy camera replaced dynamically on every render call
+    renderPass = new RenderPass(scene, new THREE.PerspectiveCamera());
+    composer.addPass(renderPass);
+
+    bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.floor(initW * 0.5), Math.floor(initH * 0.5)),
+      cfg.bloomStrength,
+      cfg.bloomRadius,
+      isWebGL2 ? cfg.bloomThreshold : 0.84
+    );
+    composer.addPass(bloomPass);
+
+    gradePass = new ShaderPass(CinematicGradeShader);
+    gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
+    gradePass.uniforms.uSaturation.value = cfg.saturation;
+    gradePass.uniforms.uContrast.value = cfg.contrast;
+    gradePass.uniforms.uVignette.value = cfg.vignette;
+    composer.addPass(gradePass);
+
+    origRender = renderer.render.bind(renderer);
+    let insideComposer = false;
+    let lastW = initW;
+    let lastH = initH;
+
+    renderer.__azubiPostFXActive = true;
+    renderer.render = function (targetScene, targetCamera) {
+      if (disposed || insideComposer || targetScene !== scene || !targetCamera) {
+        return origRender(targetScene, targetCamera);
+      }
+
+      try {
+        const curW = Math.max(dom.clientWidth || window.innerWidth || 320, 64);
+        const curH = Math.max(dom.clientHeight || window.innerHeight || 240, 64);
+        if (curW !== lastW || curH !== lastH) {
+          lastW = curW;
+          lastH = curH;
+          composer.setSize(curW, curH);
+        }
+
+        renderPass.scene = targetScene;
+        renderPass.camera = targetCamera;
+        gradePass.uniforms.uExposure.value = renderer.toneMappingExposure || 0.98;
+
+        insideComposer = true;
+        composer.render();
+        insideComposer = false;
+      } catch {
+        insideComposer = false;
+        origRender(targetScene, targetCamera);
+      }
+    };
+  } catch {
+    // Safe fallback if GPU doesn't support float targets
+    return attachCssVignette(cfg.vignette);
+  }
+
+  return {
+    setWeatherMood({ rainy = false } = {}) {
+      if (!gradePass || !bloomPass || disposed) return;
+      gradePass.uniforms.uSaturation.value = rainy ? 0.94 : cfg.saturation;
+      gradePass.uniforms.uVignette.value = rainy ? cfg.vignette + 0.08 : cfg.vignette;
+      bloomPass.strength = rainy ? cfg.bloomStrength + 0.09 : cfg.bloomStrength;
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (origRender) {
+        renderer.render = origRender;
+      }
+      renderer.__azubiPostFXActive = false;
+      bloomPass?.dispose?.();
+      composer?.dispose?.();
+      renderTarget?.dispose?.();
+    }
+  };
+}
 

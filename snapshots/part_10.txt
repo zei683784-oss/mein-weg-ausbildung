@@ -841,7 +841,6 @@ export function getSharedPMREMEnv(renderer, preset = 'interior') {
     return entry;
   } catch {
     if (tempEnv) tempEnv.dispose();
-    if (roomEnv && typeof roomEnv.dispose === 'function') roomEnv.dispose();
     return null;
   } finally {
     if (pmrem) pmrem.dispose();
