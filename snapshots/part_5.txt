@@ -313,11 +313,21 @@ export class GermanStreetScene {
       .gs-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
       .gs-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
 
-      .gs-hud-top {
+      .gs-top-stack {
         position: absolute;
         top: calc(10px + env(safe-area-inset-top, 0px));
         left: 12px;
         right: 12px;
+        z-index: 10;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        pointer-events: none;
+      }
+      .gs-hud-top {
+        position: relative;
+        width: 100%;
         z-index: 5;
         display: flex;
         justify-content: space-between;
@@ -553,13 +563,15 @@ export class GermanStreetScene {
       <div class="gs-canvas-wrap" id="gs-canvas-wrap"></div>
       <div class="gs-crosshair" id="gs-crosshair"></div>
 
-      <div class="gs-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}" id="gs-hud-top">
-        <div class="gs-chip">
-          <span id="gs-clock">🕒 ${timeSystem.getWeekdayInfo().nameAr} ${timeSystem.getFormattedTime()}</span>
-          <span>·</span>
-          <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
+      <div class="gs-top-stack" id="gs-top-stack">
+        <div class="gs-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}" id="gs-hud-top">
+          <div class="gs-chip">
+            <span id="gs-clock">🕒 ${timeSystem.getWeekdayInfo().nameAr} ${timeSystem.getFormattedTime()}</span>
+            <span>·</span>
+            <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
+          </div>
+          <div class="gs-objective" id="gs-objective">${objText}</div>
         </div>
-        <div class="gs-objective" id="gs-objective">${objText}</div>
       </div>
 
       <div class="gs-toast" id="gs-toast"></div>

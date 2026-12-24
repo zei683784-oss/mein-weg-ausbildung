@@ -127,7 +127,7 @@ src/world/WeatherModule.js
 [part_4.txt] (66.9 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (122.2 KB):
+[part_5.txt] (122.5 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (56.4 KB):
@@ -149,7 +149,7 @@ src/world/WeatherModule.js
   - src/core/GameState.js
   - src/core/GraphicsCache.js
 
-[part_11.txt] (51.8 KB):
+[part_11.txt] (51.7 KB):
   - src/core/ModelAssetManager.js
   - src/core/PBRTextureLoader.js
   - src/core/SceneRegistry.js
@@ -177,12 +177,12 @@ src/world/WeatherModule.js
   - src/systems/CinematicPostFX.js
   - src/systems/CrosshairAimSystem.js
 
-[part_17.txt] (57.5 KB):
+[part_17.txt] (58.8 KB):
   - src/systems/DailyEventsSystem.js
   - src/systems/DeliveryGigSystem.js
   - src/systems/DynamicEconomyPulseSystem.js
 
-[part_18.txt] (36.7 KB):
+[part_18.txt] (37.2 KB):
   - src/systems/GermanArchitectureKit.js
   - src/systems/GermanEconomySystem.js
   - src/systems/GermanLifeModule.js
@@ -242,7 +242,7 @@ src/world/WeatherModule.js
   - src/systems/PhysicalITWorkSystem.js
   - src/systems/RoomDepthAOSystem.js
 
-[part_32.txt] (57.1 KB):
+[part_32.txt] (57.2 KB):
   - src/systems/RoomLifestyleSystem.js
   - src/systems/SaveSystem.js
   - src/systems/ScooterRideSystem.js
@@ -260,7 +260,7 @@ src/world/WeatherModule.js
   - src/systems/SimulatorCleanHUD.js
   - src/systems/SimulatorCompassHUD.js
 
-[part_36.txt] (26.0 KB):
+[part_36.txt] (26.1 KB):
   - src/systems/SimulatorEffectsSystem.js
   - src/systems/SmartThermalOptimizer.js
 
