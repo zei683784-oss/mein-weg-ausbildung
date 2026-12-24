@@ -40,6 +40,7 @@ function createDefaultEconomyState() {
 function createDefaultWorldMemoryState() {
   return {
     memories: [],
+    rumors: [],
     circles: {
       work: 52,
       neighborhood: 56,
@@ -57,7 +58,21 @@ function createDefaultSocialGraphState() {
     threads: {},
     seq: 10,
     lastLukasCheckDay: 1,
-    lastAnnaCheckDay: 0
+    lastAnnaCheckDay: 0,
+    vitaminB: {
+      claimed: {},
+      activePerks: {
+        altbauDiscount: 0,
+        altbauSchufaEase: 0,
+        workHurdleEase: false,
+        contractBoost: false
+      }
+    },
+    surety: {
+      lastOfferedCycle: 0,
+      active: null,
+      history: []
+    }
   };
 }
 
@@ -77,7 +92,8 @@ function createDefaultNPCLifeLoopState() {
     perks: {
       bakeryStammgast: false,
       doenerVip: false,
-      beckerAlly: false
+      beckerAlly: false,
+      lukasConfidant: false
     }
   };
 }
@@ -298,36 +314,62 @@ class GameState {
       worldMemory: (() => {
         const raw = data.worldMemory && typeof data.worldMemory === 'object' ? data.worldMemory : {};
         const rawCircles = raw.circles && typeof raw.circles === 'object' ? raw.circles : {};
+        const numOr = (val, fallback, min = 0, max = 100) => (
+          val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val))
+            ? Math.max(min, Math.min(max, Number(val)))
+            : fallback
+        );
+        const rawRumors = Array.isArray(raw.rumors)
+          ? raw.rumors.filter((r) => r && typeof r === 'object' && typeof r.summaryAr === 'string').slice(0, 12)
+          : [];
         return {
           memories: Array.isArray(raw.memories) ? raw.memories : [],
+          rumors: rawRumors,
           circles: {
-            work: Number.isFinite(Number(rawCircles.work))
-              ? Math.max(0, Math.min(100, Number(rawCircles.work)))
-              : base.worldMemory.circles.work,
-            neighborhood: Number.isFinite(Number(rawCircles.neighborhood))
-              ? Math.max(0, Math.min(100, Number(rawCircles.neighborhood)))
-              : base.worldMemory.circles.neighborhood,
-            market: Number.isFinite(Number(rawCircles.market))
-              ? Math.max(0, Math.min(100, Number(rawCircles.market)))
-              : base.worldMemory.circles.market,
-            social: Number.isFinite(Number(rawCircles.social))
-              ? Math.max(0, Math.min(100, Number(rawCircles.social)))
-              : base.worldMemory.circles.social
+            work: numOr(rawCircles.work, base.worldMemory.circles.work),
+            neighborhood: numOr(rawCircles.neighborhood, base.worldMemory.circles.neighborhood),
+            market: numOr(rawCircles.market, base.worldMemory.circles.market),
+            social: numOr(rawCircles.social, base.worldMemory.circles.social)
           },
-          lastObservedDeliveries: Number.isFinite(Number(raw.lastObservedDeliveries))
+          lastObservedDeliveries: raw.lastObservedDeliveries !== null && raw.lastObservedDeliveries !== undefined && Number.isFinite(Number(raw.lastObservedDeliveries))
             ? Math.max(0, Number(raw.lastObservedDeliveries))
             : Math.max(0, Number(data.meta?.deliveriesCompleted ?? data.career?.deliveriesCompleted) || 0),
-          seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Number(raw.seq) : 1
+          seq: raw.seq !== null && raw.seq !== undefined && Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Number(raw.seq) : 1
         };
       })(),
       socialGraph: (() => {
         const raw = data.socialGraph && typeof data.socialGraph === 'object' ? data.socialGraph : {};
+        const rawVb = raw.vitaminB && typeof raw.vitaminB === 'object' ? raw.vitaminB : {};
+        const rawVbPerks = rawVb.activePerks && typeof rawVb.activePerks === 'object' ? rawVb.activePerks : {};
+        const rawSurety = raw.surety && typeof raw.surety === 'object' ? raw.surety : {};
+        const rawSuretyActive = rawSurety.active && typeof rawSurety.active === 'object' && rawSurety.active.actorId
+          ? { ...rawSurety.active }
+          : null;
+        const numOr = (val, fallback, min = 0, max = Infinity) => (
+          val !== null && val !== undefined && val !== '' && Number.isFinite(Number(val))
+            ? Math.max(min, Math.min(max, Number(val)))
+            : fallback
+        );
         return {
           contacts: raw.contacts && typeof raw.contacts === 'object' ? raw.contacts : {},
           threads: raw.threads && typeof raw.threads === 'object' ? raw.threads : {},
-          seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Number(raw.seq) : 10,
-          lastLukasCheckDay: Number.isFinite(Number(raw.lastLukasCheckDay)) ? Number(raw.lastLukasCheckDay) : 1,
-          lastAnnaCheckDay: Number.isFinite(Number(raw.lastAnnaCheckDay)) ? Number(raw.lastAnnaCheckDay) : 0
+          seq: numOr(raw.seq, 10, 1),
+          lastLukasCheckDay: numOr(raw.lastLukasCheckDay, 1, 0),
+          lastAnnaCheckDay: numOr(raw.lastAnnaCheckDay, 0, 0),
+          vitaminB: {
+            claimed: rawVb.claimed && typeof rawVb.claimed === 'object' ? { ...rawVb.claimed } : {},
+            activePerks: {
+              altbauDiscount: numOr(rawVbPerks.altbauDiscount, 0, 0, 250),
+              altbauSchufaEase: numOr(rawVbPerks.altbauSchufaEase, 0, 0, 12),
+              workHurdleEase: Boolean(rawVbPerks.workHurdleEase),
+              contractBoost: Boolean(rawVbPerks.contractBoost)
+            }
+          },
+          surety: {
+            lastOfferedCycle: Math.floor(numOr(rawSurety.lastOfferedCycle, 0, 0)),
+            active: rawSuretyActive,
+            history: Array.isArray(rawSurety.history) ? rawSurety.history.slice(0, 12) : []
+          }
         };
       })(),
       lifeCompass: (() => {
@@ -350,7 +392,8 @@ class GameState {
           perks: {
             bakeryStammgast: Boolean(rawPerks.bakeryStammgast),
             doenerVip: Boolean(rawPerks.doenerVip),
-            beckerAlly: Boolean(rawPerks.beckerAlly)
+            beckerAlly: Boolean(rawPerks.beckerAlly),
+            lukasConfidant: Boolean(rawPerks.lukasConfidant)
           }
         };
       })(),

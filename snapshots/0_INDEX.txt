@@ -126,7 +126,7 @@ src/world/WeatherModule.js
 [part_4.txt] (65.1 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (119.3 KB):
+[part_5.txt] (119.8 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (54.8 KB):
@@ -144,7 +144,7 @@ src/world/WeatherModule.js
   - src/core/Engine.js
   - src/core/EventBus.js
 
-[part_10.txt] (59.6 KB):
+[part_10.txt] (61.4 KB):
   - src/core/GameState.js
   - src/core/GraphicsCache.js
   - src/core/ModelAssetManager.js
@@ -165,21 +165,21 @@ src/world/WeatherModule.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
 
-[part_14.txt] (75.8 KB):
+[part_14.txt] (86.2 KB):
   - src/systems/AudioAndPhone.js
 
-[part_15.txt] (60.7 KB):
+[part_15.txt] (61.6 KB):
   - src/systems/AusbildungSystem.js
   - src/systems/CareerPathSystem.js
   - src/systems/CinematicPostFX.js
 
-[part_16.txt] (61.9 KB):
+[part_16.txt] (63.2 KB):
   - src/systems/CrosshairAimSystem.js
   - src/systems/DailyEventsSystem.js
   - src/systems/DeliveryGigSystem.js
   - src/systems/DynamicEconomyPulseSystem.js
 
-[part_17.txt] (35.8 KB):
+[part_17.txt] (35.9 KB):
   - src/systems/GermanArchitectureKit.js
   - src/systems/GermanEconomySystem.js
   - src/systems/GermanLifeModule.js
@@ -188,7 +188,7 @@ src/world/WeatherModule.js
   - src/systems/GermanMailbox3DMode.js
   - src/systems/GermanMailboxSystem.js
 
-[part_19.txt] (56.7 KB):
+[part_19.txt] (56.8 KB):
   - src/systems/GermanNightAtmosphere.js
   - src/systems/GermanPBRMaterials.js
   - src/systems/GermanSoundscapeSystem.js
@@ -203,7 +203,7 @@ src/world/WeatherModule.js
   - src/systems/IHKExamModule.js
   - src/systems/ImmersionRealismSystem.js
 
-[part_22.txt] (54.1 KB):
+[part_22.txt] (58.4 KB):
   - src/systems/InnerLifeSystem.js
   - src/systems/KitchenCook3DMode.js
 
@@ -212,7 +212,7 @@ src/world/WeatherModule.js
   - src/systems/LaptopHubModule.js
   - src/systems/LifeCompassSystem.js
 
-[part_24.txt] (59.2 KB):
+[part_24.txt] (60.6 KB):
   - src/systems/LifeEconomyModule.js
   - src/systems/LivingWorldEnhancer.js
   - src/systems/MailboxSystem.js
@@ -221,7 +221,7 @@ src/world/WeatherModule.js
   - src/systems/MeinWegJourneySystem.js
   - src/systems/MuellTrennungModule.js
 
-[part_26.txt] (52.5 KB):
+[part_26.txt] (60.3 KB):
   - src/systems/NPCLifeLoopSystem.js
   - src/systems/OpportunityWindowSystem.js
 
@@ -252,26 +252,28 @@ src/world/WeatherModule.js
   - src/systems/SimulatorCleanHUD.js
   - src/systems/SimulatorCompassHUD.js
 
-[part_33.txt] (61.4 KB):
+[part_33.txt] (18.3 KB):
   - src/systems/SimulatorEffectsSystem.js
   - src/systems/SmartThermalOptimizer.js
-  - src/systems/SocialGraphSystem.js
-  - src/systems/TimeSystem.js
 
-[part_34.txt] (58.8 KB):
+[part_34.txt] (62.7 KB):
+  - src/systems/SocialGraphSystem.js
+
+[part_35.txt] (54.8 KB):
+  - src/systems/TimeSystem.js
   - src/systems/VehicleDriveSystem.js
   - src/systems/VisualUpgradePipeline.js
-  - src/systems/WorldMemorySystem.js
 
-[part_35.txt] (24.4 KB):
+[part_36.txt] (36.1 KB):
+  - src/systems/WorldMemorySystem.js
   - src/systems/WorldStationsSystem.js
   - src/ui/AutoSave.js
 
-[part_36.txt] (57.3 KB):
+[part_37.txt] (57.3 KB):
   - src/ui/CharacterCreation.js
   - src/ui/Feedback.js
 
-[part_37.txt] (54.6 KB):
+[part_38.txt] (54.6 KB):
   - src/ui/HUD.js
   - src/ui/LaptopUI.js
   - src/ui/MainMenu.js
@@ -279,26 +281,26 @@ src/world/WeatherModule.js
   - src/ui/SettingsScreen.js
   - src/ui/styles.css
 
-[part_38.txt] (42.4 KB):
+[part_39.txt] (42.4 KB):
   - src/world/AtmosphereModule.js
   - src/world/AudioModule.js
   - src/world/GermanArchitecture.js
 
-[part_39.txt] (40.4 KB):
+[part_40.txt] (40.4 KB):
   - src/world/GermanBuildingsV2.js
 
-[part_40.txt] (63.2 KB):
+[part_41.txt] (63.2 KB):
   - src/world/GermanStreetModule.js
 
-[part_41.txt] (53.7 KB):
+[part_42.txt] (53.7 KB):
   - src/world/GermanWorldTextures.js
   - src/world/StairwellModule.js
   - src/world/StreetClutterModule.js
 
-[part_42.txt] (48.7 KB):
+[part_43.txt] (48.7 KB):
   - src/world/StreetLivingTraffic.js
 
-[part_43.txt] (55.8 KB):
+[part_44.txt] (55.8 KB):
   - src/world/StreetPedestrians.js
   - src/world/StreetProps.js
   - src/world/StylizedNPCBuilder.js

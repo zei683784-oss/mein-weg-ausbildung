@@ -904,7 +904,8 @@ class OpportunityWindowSystem {
     if (this._bound) return;
     this._bound = true;
 
-    eventBus.on('time:newDay', ({ day }) => {
+    eventBus.on('time:newDay', (payload) => {
+      const { day } = payload || {};
       this._onNewDay(day);
     });
 
@@ -915,6 +916,118 @@ class OpportunityWindowSystem {
     eventBus.on('state:reset', () => {
       this.ensure();
     });
+
+    eventBus.on('social:vitaminBContract', (payload) => {
+      this.spawnVitaminBContract(payload || {});
+    });
+  }
+
+  getCurrentRiskContext({ weatherOverride = null, hourOverride = null, seasonOverride = null } = {}) {
+    const curDay = Math.max(1, Number(gameState.state.time?.day) || 1);
+    const weather = String(weatherOverride || gameState.state.meta?.currentWeather || 'clear').toLowerCase();
+    const season = String(seasonOverride || seasonAndCalendarSystem.getCalendarInfo(curDay).season || 'spring').toLowerCase();
+    const rawMins = Number(gameState.state.time?.minutes);
+    const hour = Number.isFinite(Number(hourOverride))
+      ? Number(hourOverride)
+      : (Number.isFinite(rawMins) ? rawMins / 60 : 12);
+
+    const isRainy = weather === 'rainy' || weather === 'storm' || weather === 'snow';
+    const isWinter = season === 'winter';
+    const isEvening = hour >= 18 || hour < 6;
+    const isHarsh = isRainy || isWinter || isEvening;
+
+    const tags = [];
+    if (isRainy) tags.push('🌧️ طقس ماطر/قاسٍ');
+    if (isWinter) tags.push('❄️ برد الشتاء');
+    if (isEvening) tags.push('🌙 ليل/مساء');
+
+    const factorCount = (isRainy ? 1 : 0) + (isWinter ? 1 : 0) + (isEvening ? 1 : 0);
+    const payMultiplier = isHarsh ? (factorCount >= 2 ? 1.65 : 1.45) : 1.0;
+    const debtMultiplier = isHarsh ? 2.0 : 1.0;
+
+    return {
+      isHarsh,
+      isRainy,
+      isWinter,
+      isEvening,
+      weather,
+      season,
+      hour,
+      payMultiplier,
+      debtMultiplier,
+      reasonLabelAr: tags.join(' · ')
+    };
+  }
+
+  getActiveSocialConflict(item = null) {
+    if (!item || !item.timeHeavy) return null;
+    const active = this.getActiveOpportunities();
+    return active.find((o) => o && o.id !== item.id && o.archetype === 'social_invite' && o.status === 'active') || null;
+  }
+
+  describeOpportunityStakes(item = null) {
+    if (!item) {
+      return { hasStakes: false, isHarshWeather: false, riskLabelAr: '', payBonus: 0, doubledDebt: 0, conflictFriendName: '', conflictTitleAr: '', conflictActorId: null };
+    }
+    const conflict = this.getActiveSocialConflict(item);
+    const isHarshWeather = Boolean(item.isHarshWeather);
+    const payBonus = Math.max(0, Number(item.weatherPayBonus) || 0);
+    const doubledDebt = isHarshWeather ? Math.max(0, Number(item.debtDelta) || 0) : 0;
+    const conflictActorId = conflict?.actorId || null;
+    const conflictFriendName = conflictActorId === 'anna' ? 'Anna' : conflictActorId === 'lukas' ? 'Lukas' : '';
+    return {
+      hasStakes: isHarshWeather || Boolean(conflict),
+      isHarshWeather,
+      riskLabelAr: item.riskLabelAr || '',
+      payBonus,
+      doubledDebt,
+      debtDelta: Number(item.debtDelta) || 0,
+      conflictActorId,
+      conflictFriendName,
+      conflictTitleAr: conflict?.titleAr || ''
+    };
+  }
+
+  spawnVitaminBContract({ actorId = 'lukas', day = null } = {}) {
+    const opp = this.ensure();
+    const curDay = Number.isFinite(Number(day)) ? Math.max(1, Number(day)) : Math.max(1, Number(gameState.state.time?.day) || 1);
+    const existing = opp.active.find((o) => o && o.archetype === 'vitamin_b_contract' && o.status === 'active');
+    if (existing) return existing;
+
+    const ecoCycle = gameState.state.dynamicEconomy?.cycleId || 'stable';
+    const isFreelance = gameState.state.careerPath?.activePath === 'freelance';
+    const marketMult = isFreelance ? (ecoCycle === 'boom' ? 1.15 : ecoCycle === 'tight_market' ? 0.92 : ecoCycle === 'inflation' ? 1.03 : 1.0) : 1.0;
+    const pay = Math.round(185 * marketMult);
+    const actorName = actorId === 'lukas' ? 'Lukas' : actorId;
+
+    const item = {
+      id: `opp_${opp.seq++}_${curDay}`,
+      archetype: 'vitamin_b_contract',
+      icon: '💎',
+      titleAr: `عقد تقني حصري بترشيح ${actorName} (+${pay} €)`,
+      titleDe: `Exklusiver Vitamin-B-Vertrag (+${pay} €)`,
+      descAr: 'فرصة مخفية عالية العائد لا تصل إلا بالمعارف القوية (Vitamin B).',
+      createdDay: curDay,
+      expiresDay: curDay + 2,
+      status: 'active',
+      timeHeavy: false,
+      conflictGroup: '',
+      moneyDelta: pay,
+      debtDelta: 9,
+      stressDelta: 6,
+      moodDelta: 8,
+      xpDelta: 28,
+      circle: 'market',
+      circleDelta: 8,
+      actorId,
+      memAr: `أنجزت عقداً تقنياً حصرياً بترشيح ${actorName} (+${pay} €).`,
+      memDe: `Exklusiven Auftrag über ${actorName} abgeschlossen (+${pay} €).`
+    };
+
+    opp.active.unshift(item);
+    eventBus.emit('opportunities:spawned', [item]);
+    eventBus.emit('phone:badge');
+    return item;
   }
 
   ensure() {
@@ -963,33 +1076,49 @@ class OpportunityWindowSystem {
     return `⏳ باقي ${diff} أيام`;
   }
 
-  _buildCandidateByArchetype(archetype, day, season, aspirations) {
+  _buildCandidateByArchetype(archetype, day, season, aspirations, riskOverride = null) {
     const opp = this.ensure();
     const id = `opp_${opp.seq++}_${day}`;
 
     if (archetype === 'it_rescue') {
-      const pay = 55 + ((day * 13) % 36); // €55–€90
+      const basePay = 55 + ((day * 13) % 36); // €55–€90
+      const baseDebt = 13;
+      const risk = riskOverride || this.getCurrentRiskContext({ seasonOverride: season });
+      const pay = risk.isHarsh ? Math.round(basePay * risk.payMultiplier) : basePay;
+      const weatherPayBonus = Math.max(0, pay - basePay);
+      const debtDelta = risk.isHarsh ? Math.round(baseDebt * risk.debtMultiplier) : baseDebt;
       return {
         id,
         archetype: 'it_rescue',
-        icon: '💻',
-        titleAr: `إنقاذ جهاز/شبكة عاجل (+${pay} €)`,
+        icon: risk.isHarsh ? '⚡' : '💻',
+        titleAr: risk.isHarsh
+          ? `إنقاذ عاجل في ${risk.reasonLabelAr} (+${pay} €)`
+          : `إنقاذ جهاز/شبكة عاجل (+${pay} €)`,
         titleDe: `Dringender IT-Notfall (+${pay} €)`,
-        descAr: 'مكتب صغير قرب المحطة يحتاج حلاً سريعاً اليوم — يرفع سمعتك بالسوق لكنه يستهلك طاقة ذهنية.',
+        descAr: risk.isHarsh
+          ? `مكافأة مضاعفة للظروف الصعبة (+${weatherPayBonus} € بدل طقس/ليل) — لكن الإرهاق الذهني مضاعف وقد تتعارض مع خطتك الاجتماعية!`
+          : 'مكتب صغير قرب المحطة يحتاج حلاً سريعاً اليوم — يرفع سمعتك بالسوق لكنه يستهلك طاقة ذهنية.',
         createdDay: day,
         expiresDay: day, // Same day!
         status: 'active',
         timeHeavy: true,
+        isHarshWeather: risk.isHarsh,
+        riskLabelAr: risk.reasonLabelAr,
+        baseMoneyDelta: basePay,
+        weatherPayBonus,
+        baseDebtDelta: baseDebt,
         conflictGroup: 'same_day_heavy',
         moneyDelta: pay,
-        debtDelta: 13,
-        stressDelta: 9,
-        moodDelta: 2,
-        xpDelta: 18,
+        debtDelta,
+        stressDelta: risk.isHarsh ? 14 : 9,
+        moodDelta: risk.isHarsh ? -2 : 2,
+        xpDelta: risk.isHarsh ? 24 : 18,
         circle: 'market',
-        circleDelta: 7,
+        circleDelta: risk.isHarsh ? 9 : 7,
         actorId: 'world',
-        memAr: `أنجزت مهمة إنقاذ تقني عاجلة وكسبت ${pay} € وسمعة قوية بالسوق.`,
+        memAr: risk.isHarsh
+          ? `تحملت ${risk.reasonLabelAr} لإنجاز إنقاذ تقني عاجل (+${pay} €) رغم الإرهاق المضاعف.`
+          : `أنجزت مهمة إنقاذ تقني عاجلة وكسبت ${pay} € وسمعة قوية بالسوق.`,
         memDe: `Dringenden IT-Auftrag erledigt (+${pay} €).`
       };
     }
@@ -1303,26 +1432,63 @@ class OpportunityWindowSystem {
 
     // Opportunity Cost: accepting a time-heavy opportunity expires conflicting same-day heavy windows
     let expiredConflicts = 0;
-    if (item.timeHeavy && item.conflictGroup) {
+    let bailedSocialInvite = null;
+    if (item.timeHeavy) {
       for (let i = opp.active.length - 1; i >= 0; i--) {
         const other = opp.active[i];
-        if (other.status === 'active' && other.conflictGroup === item.conflictGroup && other.expiresDay <= item.expiresDay) {
+        if (!other || other.status !== 'active') continue;
+        const sameGroupConflict = item.conflictGroup && other.conflictGroup === item.conflictGroup && other.expiresDay <= item.expiresDay;
+        const socialClash = other.archetype === 'social_invite' && (item.isHarshWeather || other.expiresDay <= (Number(item.expiresDay) || 1) + 1);
+        if (sameGroupConflict || socialClash) {
           other.status = 'expired';
           opp.history.unshift({ ...other, resolvedDay: Number(gameState.state.time?.day) || 1 });
           opp.active.splice(i, 1);
           expiredConflicts++;
+          if (other.archetype === 'social_invite' && !bailedSocialInvite) {
+            bailedSocialInvite = other;
+          }
         }
       }
     }
 
+    // Real human cost: bailing on Lukas / Anna's hangout hurts trust and triggers a disappointed message
+    let socialBailActorId = null;
+    if (bailedSocialInvite && bailedSocialInvite.actorId && bailedSocialInvite.actorId !== 'world') {
+      socialBailActorId = bailedSocialInvite.actorId;
+      const friendName = socialBailActorId === 'anna' ? 'Anna' : 'Lukas';
+      socialGraphSystem.adjustAxes(socialBailActorId, { trust: -8, closeness: -10, respect: -4 }, 'خائب الأمل');
+      worldMemorySystem.shiftCircle('social', -5, `bailed_on_${socialBailActorId}`);
+      worldMemorySystem.recordMemory({
+        actorId: socialBailActorId,
+        circle: 'social',
+        type: 'social_bail',
+        day: Number(gameState.state.time?.day) || 1,
+        location: 'Lindenstraße',
+        sentiment: 'negative',
+        weight: 6,
+        summaryAr: `ألغيت لقاء «${bailedSocialInvite.titleAr}» في اللحظة الأخيرة من أجل مهمة عاجلة — تضايق ${friendName}.`,
+        summaryDe: `Treffen mit ${friendName} kurzfristig für einen Auftrag abgesagt.`,
+        tags: ['social_bail', 'conflict', socialBailActorId],
+        dedupeKey: `bail_${item.id}_${socialBailActorId}`
+      });
+      socialGraphSystem.pushMessage(socialBailActorId, {
+        text: `😔 كنت مستنيك على «${bailedSocialInvite.titleAr}»… فهمت إن الشغل العاجل أخذ وقتك، بس بصراحة اتضايقت شوي.`,
+        mood: 'خائب الأمل'
+      });
+    }
+
     if (opp.history.length > MAX_HISTORY_ITEMS) opp.history.length = MAX_HISTORY_ITEMS;
 
-    const conflictNote = expiredConflicts > 0 ? ' (انتهت فرصة أخرى متضاربة اليوم)' : '';
+    const conflictNote = socialBailActorId
+      ? ` (💔 ألغيت دعوة ${socialBailActorId === 'anna' ? 'Anna' : 'Lukas'} — تراجعت الثقة!)`
+      : expiredConflicts > 0
+        ? ' (انتهت فرصة أخرى متضاربة اليوم)'
+        : '';
     const msg = `✅ ${item.titleAr}${conflictNote}`;
-    eventBus.emit('opportunities:accepted', { item, expiredConflicts });
+    eventBus.emit('opportunities:accepted', { item, expiredConflicts, socialBailActorId });
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
-    return { ok: true, item, expiredConflicts, msg };
+    return { ok: true, item, expiredConflicts, socialBailActorId, msg };
   }
 
   declineOpportunity(id) {

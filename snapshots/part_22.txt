@@ -35,7 +35,7 @@ function computeRoomDecorRelief(roomDecor) {
  *  - Zero per-frame allocations; strictly event-driven.
  * ============================================================================ */
 
-const HARD_GERMAN_TERMS = [
+export const HARD_GERMAN_TERMS = [
   'Kündigungsfrist',
   'Mahngebühr',
   'Nebenkostenabrechnung',
@@ -52,6 +52,24 @@ const HARD_GERMAN_TERMS = [
   'Fristgerecht',
   'Nachzahlung'
 ];
+
+export const HARD_GERMAN_TERMS_GLOSS = {
+  Kündigungsfrist: 'مهلة إنهاء العقد',
+  Mahngebühr: 'غرامة تأخير',
+  Nebenkostenabrechnung: 'حساب المصاريف الإضافية',
+  Sozialversicherung: 'التأمين الاجتماعي',
+  Betriebskosten: 'تكاليف تشغيل البناية',
+  Ausbildungsvergütung: 'راتب التدريب المهني',
+  Zwischenprüfung: 'الامتحان النصفي',
+  Zahlungsverzug: 'تأخر في السداد',
+  Hausordnung: 'نظام البناية',
+  Stromnachzahlung: 'فرق فاتورة الكهرباء',
+  Ruhezeiten: 'ساعات الهدوء',
+  Verzugszinsen: 'فوائد التأخير',
+  Pflichtversicherung: 'التأمين الإلزامي',
+  Fristgerecht: 'ضمن المهلة المحددة',
+  Nachzahlung: 'دفعة إضافية لاحقة'
+};
 
 export const HABIT_CATALOG = [
   {
@@ -245,12 +263,17 @@ class InnerLifeSystem {
     const day = Math.max(1, Number(st.time?.day) || 1);
     const upgrades = Array.isArray(st.career?.upgrades) ? st.career.upgrades : [];
     const hasB2 = upgrades.includes('deutsch_b2');
+    const isUniversity = st.careerPath?.activePath === 'university';
     const bonus = Math.max(0, Number(il.languageProgressBonus) || 0);
+
+    const dayRate = isUniversity ? 0.032 : 0.018;
+    const uniImmersion = isUniversity ? 0.08 : 0;
 
     const score =
       0.18 +
+      uniImmersion +
       Math.min(0.45, xp / 380) +
-      Math.min(0.22, (day - 1) * 0.018) +
+      Math.min(0.28, (day - 1) * dayRate) +
       (hasB2 ? 0.25 : 0) +
       bonus;
     return clamp(score * 100, 12, 100) / 100;
@@ -258,10 +281,74 @@ class InnerLifeSystem {
 
   getLanguageTierLabel() {
     const p = this.getGermanProficiency();
-    if (p >= 0.8) return { code: 'B2+', labelAr: 'تفهم الفروق الدقيقة بسلاسة', color: '#4ade80' };
-    if (p >= 0.58) return { code: 'B1', labelAr: 'اللغة تتضح يوماً بعد يوم', color: '#38bdf8' };
-    if (p >= 0.36) return { code: 'A2', labelAr: 'تفهم المعنى العام مع بعض الغموض', color: '#fbbf24' };
-    return { code: 'A1', labelAr: 'بعض التعابير الرسمية لا تزال غير واضحة', color: '#f87171' };
+    const isUniversity = gameState.state?.careerPath?.activePath === 'university';
+    if (p >= 0.8) return { code: 'B2+', labelAr: 'تفهم الفروق الدقيقة بسلاسة', color: '#4ade80', isUniversity };
+    if (p >= 0.58) return { code: 'B1', labelAr: 'اللغة تتضح يوماً بعد يوم', color: '#38bdf8', isUniversity };
+    if (p >= 0.36) return { code: 'A2', labelAr: 'تفهم المعنى العام مع بعض الغموض', color: '#fbbf24', isUniversity };
+    return { code: 'A1', labelAr: 'بعض التعابير الرسمية لا تزال غير واضحة', color: '#f87171', isUniversity };
+  }
+
+  getTermUnlockThreshold(term) {
+    const idx = HARD_GERMAN_TERMS.indexOf(term);
+    if (idx < 0) return 0.5;
+    const span = Math.max(1, HARD_GERMAN_TERMS.length - 1);
+    return Math.round((0.22 + (idx / span) * 0.54) * 100) / 100;
+  }
+
+  /**
+   * Progressive decoding for official German documents (MailboxSystem):
+   * Returns both plain text and safe HTML with crisp inline gloss badges for
+   * unlocked HARD_GERMAN_TERMS.
+   */
+  applyLanguageFilterWithMeta(germanText = '', arabicHint = '') {
+    const text = String(germanText || '');
+    const prof = this.getGermanProficiency();
+    const tier = this.getLanguageTierLabel();
+    if (!text) {
+      return { text: '', html: '', decodedTerms: [], lockedTerms: [], totalFound: 0, proficiency: prof, tier };
+    }
+
+    const esc = (s) => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    let outPlain = text;
+    let outHtml = esc(text);
+    const decodedTerms = [];
+    const lockedTerms = [];
+
+    for (const term of HARD_GERMAN_TERMS) {
+      if (!text.includes(term)) continue;
+      const threshold = this.getTermUnlockThreshold(term);
+      const gloss = HARD_GERMAN_TERMS_GLOSS[term] || '';
+      if (prof >= threshold) {
+        decodedTerms.push({ term, gloss, threshold });
+        const plainBadge = gloss ? `${term} [${gloss}]` : term;
+        const htmlBadge = gloss
+          ? `<span class="mb-decoded-term" style="display:inline-block;background:rgba(22,163,74,0.14);color:#14532d;border:1px solid rgba(22,163,74,0.42);border-radius:5px;padding:0 5px;font-weight:800;font-size:0.73rem;">${esc(term)} <span style="color:#15803d;font-weight:700;font-size:0.65rem;">(${esc(gloss)} ✓)</span></span>`
+          : `<span class="mb-decoded-term" style="font-weight:800;color:#15803d;">${esc(term)}</span>`;
+        outPlain = outPlain.split(term).join(plainBadge);
+        outHtml = outHtml.split(esc(term)).join(htmlBadge);
+      } else {
+        lockedTerms.push({ term, gloss, threshold });
+        const masked = prof < 0.3 ? '[...؟]' : `${term.slice(0, 4)}…؟`;
+        const htmlMasked = `<span class="mb-locked-term" style="display:inline-block;background:rgba(245,158,11,0.18);color:#92400e;border:1px dashed rgba(217,119,6,0.55);border-radius:5px;padding:0 4px;font-weight:700;font-size:0.71rem;" title="يتضح مع تقدّم الألمانية">${esc(masked)}</span>`;
+        outPlain = outPlain.split(term).join(masked);
+        outHtml = outHtml.split(esc(term)).join(htmlMasked);
+      }
+    }
+
+    if (prof < 0.42 && arabicHint && !outPlain.includes(arabicHint)) {
+      outPlain = `${outPlain} (${arabicHint})`;
+      outHtml = `${outHtml} <span style="color:#475569;font-size:0.7rem;">(${esc(arabicHint)})</span>`;
+    }
+
+    return {
+      text: outPlain,
+      html: outHtml,
+      decodedTerms,
+      lockedTerms,
+      totalFound: decodedTerms.length + lockedTerms.length,
+      proficiency: prof,
+      tier
+    };
   }
 
   /**
@@ -433,6 +520,11 @@ class InnerLifeSystem {
     const decorBonus = computeRoomDecorRelief(gameState.state?.meta?.roomDecor);
     if (decorBonus > 0) {
       this.relieveCognitiveDebt(decorBonus, 'room_decor');
+    }
+
+    // University career path accelerates living German comprehension daily
+    if (gameState.state?.careerPath?.activePath === 'university') {
+      il.languageProgressBonus = Math.min(0.6, Math.round(((Number(il.languageProgressBonus) || 0) + 0.025) * 1000) / 1000);
     }
 
     // Subtle organic phone reminder if debt stays high
