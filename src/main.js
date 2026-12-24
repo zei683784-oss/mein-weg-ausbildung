@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import './ui/styles.css';
 
 import { eventBus } from './core/EventBus.js';
-import { settingsSystem } from './systems/SettingsSystem.js';
+import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from './systems/SettingsSystem.js';
 import { i18n } from './systems/I18nSystem.js';
+import { saveSystem } from './systems/SaveSystem.js';
+import { gameState } from './core/GameState.js';
 import { BedroomScene } from './scenes/BedroomScene.js';
 import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
 import { MainMenu } from './ui/MainMenu.js';
@@ -16,6 +18,14 @@ import { autoSave } from './ui/AutoSave.js';
 import { muellTrennung } from './systems/MuellTrennungModule.js';
 import { pfandModule } from './systems/PfandModule.js';
 import { germanLifeModule } from './systems/GermanLifeModule.js';
+
+function isMobileDevice() {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+    (navigator.maxTouchPoints || 0) > 1
+  );
+}
 
 class App {
   constructor() {
@@ -36,7 +46,15 @@ class App {
 
     this.activeScene = null;
     this.activeUI = null;
+    this._currentScreen = 'menu';
+    this._paused = false;
+    this._pauseOverlayEl = null;
+    this._pauseSettings = null;
+
+    this._fpsLimit = 60;
+    this._frameIntervalMs = 1000 / 60;
     this._lastTime = performance.now();
+    this._lastRenderTime = this._lastTime;
     this._rafId = null;
 
     this._fpsEl = null;
@@ -46,16 +64,36 @@ class App {
 
   async init() {
     const loaded = await settingsSystem.load();
-    const s = settingsSystem.settings || loaded || { language: 'de', graphicsQuality: 'medium', showFps: false };
+    const s = settingsSystem.settings || loaded || {
+      language: 'de',
+      graphicsQuality: 'medium',
+      fpsLimit: 60,
+      showFps: false
+    };
     i18n.setLanguage(s.language || 'de');
     this._applyGraphicsSettings(s);
 
     window.addEventListener('resize', () => this._onResize());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this._stopLoop();
+      } else {
+        this._startLoop();
+      }
+    });
 
-    eventBus.on('settings:changed', (s) => this._applyGraphicsSettings(s));
+    eventBus.on('settings:changed', (next) => this._applyGraphicsSettings(next));
 
     eventBus.on('ui:navigate', ({ screen, returnTo }) => {
       this.navigate(screen, { returnTo });
+    });
+
+    eventBus.on('ui:pause', () => {
+      this._openPauseMenu();
+    });
+
+    eventBus.on('ui:resume', () => {
+      this._closePauseMenu();
     });
 
     eventBus.on('creation:appearanceChanged', (appearance) => {
@@ -72,15 +110,19 @@ class App {
     germanLifeModule.init();
 
     this.navigate('menu');
-    this._loop();
+    this._startLoop();
   }
 
   _applyGraphicsSettings(settings) {
     const quality = settings.graphicsQuality || 'medium';
     const dpr = window.devicePixelRatio || 1;
-    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(dpr, 1.75) : Math.min(dpr, 1.5);
+    const dprCap = isMobileDevice() ? 1.5 : 1.75;
+    const maxDpr = quality === 'low' ? 1 : quality === 'high' ? Math.min(dpr, dprCap) : Math.min(dpr, 1.5);
     this.renderer.setPixelRatio(maxDpr);
     this.renderer.shadowMap.enabled = quality !== 'low';
+
+    this._fpsLimit = normalizeFpsLimit(settings.fpsLimit);
+    this._frameIntervalMs = 1000 / this._fpsLimit;
 
     if (settings.showFps) {
       if (!this._fpsEl) {
@@ -95,7 +137,129 @@ class App {
     }
   }
 
+  _stopLoop() {
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+  }
+
+  _startLoop() {
+    if (this._rafId !== null || document.hidden || this._paused) return;
+    const now = performance.now();
+    this._lastTime = now;
+    this._lastRenderTime = now;
+    this._rafId = requestAnimationFrame((t) => this._loop(t));
+  }
+
+  _clearPauseOverlay() {
+    if (this._pauseSettings) {
+      this._pauseSettings.destroy();
+      this._pauseSettings = null;
+    }
+    if (this._pauseOverlayEl) {
+      this._pauseOverlayEl.remove();
+      this._pauseOverlayEl = null;
+    }
+  }
+
+  _openPauseMenu() {
+    if (this._currentScreen !== 'gameplay' || !this.activeScene) {
+      this.navigate('menu');
+      return;
+    }
+    if (this._paused) return;
+
+    this.activeScene._savePosition?.();
+    autoSave.save(true);
+
+    this._paused = true;
+    this._stopLoop();
+    this._renderPauseOverlay();
+  }
+
+  _closePauseMenu() {
+    this._clearPauseOverlay();
+    this._paused = false;
+    this._startLoop();
+  }
+
+  _renderPauseOverlay() {
+    this._clearPauseOverlay();
+
+    const overlay = document.createElement('div');
+    overlay.id = 'pause-overlay';
+    overlay.className = 'pause-overlay';
+    document.body.appendChild(overlay);
+    this._pauseOverlayEl = overlay;
+
+    const activeFps = normalizeFpsLimit(settingsSystem.settings?.fpsLimit);
+    const fpsButtonsHtml = FPS_OPTIONS.map(
+      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
+    ).join('');
+
+    overlay.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('hud.menu')}</h2>
+
+          <div class="field" style="margin-top: 10px;">
+            <label>${i18n.t('settings.fpsLimit')}</label>
+            <div class="fps-selector" id="pause-fps-limit">${fpsButtonsHtml}</div>
+          </div>
+
+          <div class="btn-stack" style="margin-top: 14px;">
+            <button type="button" class="btn btn-primary" id="pause-continue">${i18n.t('menu.continue')}</button>
+            <button type="button" class="btn" id="pause-save">${i18n.t('hud.save')}</button>
+            <button type="button" class="btn" id="pause-settings">${i18n.t('menu.settings')}</button>
+            <button type="button" class="btn btn-danger" id="pause-main-menu">${i18n.t('menu.exit')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    overlay.querySelectorAll('#pause-fps-limit [data-fps]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fps = Number(btn.getAttribute('data-fps'));
+        overlay.querySelectorAll('#pause-fps-limit [data-fps]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        await settingsSystem.update({ fpsLimit: fps });
+      });
+    });
+
+    overlay.querySelector('#pause-continue').addEventListener('click', () => {
+      this._closePauseMenu();
+    });
+
+    overlay.querySelector('#pause-save').addEventListener('click', async () => {
+      this.activeScene?._savePosition?.();
+      const slot = gameState.state.meta?.saveSlot || 1;
+      await saveSystem.save(slot);
+      eventBus.emit('ui:toast', i18n.t('hud.saved'));
+    });
+
+    overlay.querySelector('#pause-settings').addEventListener('click', () => {
+      this._pauseSettings = new SettingsScreen(overlay, 'gameplay', {
+        onClose: () => {
+          this._renderPauseOverlay();
+        }
+      });
+    });
+
+    overlay.querySelector('#pause-main-menu').addEventListener('click', async () => {
+      this.activeScene?._savePosition?.();
+      await autoSave.save(true);
+      this._clearPauseOverlay();
+      this._paused = false;
+      this.navigate('menu');
+      this._startLoop();
+    });
+  }
+
   _clearActive() {
+    this._clearPauseOverlay();
+    this._paused = false;
     if (this.activeUI) {
       this.activeUI.destroy();
       this.activeUI = null;
@@ -115,7 +279,14 @@ class App {
       screen = 'menu';
     }
 
+    // If paused during active gameplay and returning to gameplay, resume without resetting!
+    if (screen === 'gameplay' && this._paused && this._currentScreen === 'gameplay' && this.activeScene) {
+      this._closePauseMenu();
+      return;
+    }
+
     this._clearActive();
+    this._currentScreen = screen;
 
     if (screen === 'menu') {
       this.activeScene = new BedroomScene(this.renderer);
@@ -134,6 +305,8 @@ class App {
       this.activeUI = new HUD(this.uiRoot);
       this.activeUI.render();
     }
+
+    this._startLoop();
   }
 
   _onResize() {
@@ -154,14 +327,23 @@ class App {
     );
   }
 
-  _loop() {
-    this._rafId = requestAnimationFrame(() => this._loop());
+  _loop(now = performance.now()) {
+    if (document.hidden || this._paused) {
+      this._stopLoop();
+      return;
+    }
 
-    const now = performance.now();
+    this._rafId = requestAnimationFrame((t) => this._loop(t));
+
+    const elapsedSinceRender = now - this._lastRenderTime;
+    if (this._frameIntervalMs > 0 && elapsedSinceRender < this._frameIntervalMs - 1.5) {
+      return;
+    }
+    this._lastRenderTime =
+      this._frameIntervalMs > 0 ? now - (elapsedSinceRender % this._frameIntervalMs) : now;
+
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
-
-    if (document.hidden) return;
 
     if (this.activeScene && !this._isOverlayWebGLActive()) {
       this.activeScene.update(dt);

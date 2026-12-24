@@ -24,6 +24,7 @@
     "graphicsLow": "منخفضة",
     "graphicsMedium": "متوسطة",
     "graphicsHigh": "عالية",
+    "fpsLimit": "معدل الإطارات (FPS)",
     "showFps": "إظهار عداد الإطارات (FPS)",
     "masterVolume": "الصوت العام",
     "musicVolume": "الموسيقى",

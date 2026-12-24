@@ -24,6 +24,7 @@
     "graphicsLow": "Niedrig",
     "graphicsMedium": "Mittel",
     "graphicsHigh": "Hoch",
+    "fpsLimit": "Bildrate (FPS)",
     "showFps": "FPS-Zähler anzeigen",
     "masterVolume": "Gesamtlautstärke",
     "musicVolume": "Musik",

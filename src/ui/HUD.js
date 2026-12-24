@@ -169,7 +169,7 @@ export class HUD {
 
     this.container.querySelector('#hud-menu').addEventListener('click', () => {
       eventBus.emit('input:move', { x: 0, y: 0 });
-      eventBus.emit('ui:navigate', { screen: 'menu' });
+      eventBus.emit('ui:pause');
     });
 
     this.container.querySelector('#hud-interact-btn').addEventListener('click', () => {
@@ -279,6 +279,7 @@ export class HUD {
   }
 
   _handleKey(e, isDown) {
+    if (document.getElementById('pause-overlay')) return;
     if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
     const k = e.key.toLowerCase();
     if (k === 'e' && isDown && this._currentTarget) {

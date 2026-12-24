@@ -24,6 +24,7 @@
     "graphicsLow": "Low",
     "graphicsMedium": "Medium",
     "graphicsHigh": "High",
+    "fpsLimit": "Frame Rate (FPS)",
     "showFps": "Show FPS Counter",
     "masterVolume": "Master Volume",
     "musicVolume": "Music",

@@ -3,9 +3,17 @@ import { eventBus } from '../core/EventBus.js';
 
 const SETTINGS_KEY = 'mein_weg_settings_v1';
 
+export const FPS_OPTIONS = [30, 60, 90, 120];
+
+export function normalizeFpsLimit(val) {
+  const n = Number(val);
+  return FPS_OPTIONS.includes(n) ? n : 60;
+}
+
 export const DEFAULT_SETTINGS = {
   language: 'de', // 'de' | 'ar' | 'en'
   graphicsQuality: 'medium', // 'low' | 'medium' | 'high'
+  fpsLimit: 60, // 30 | 60 | 90 | 120
   showFps: false,
   masterVolume: 0.8,
   musicVolume: 0.6,
@@ -43,6 +51,7 @@ class SettingsSystem {
       if (raw) {
         const parsed = JSON.parse(raw);
         this._settings = { ...DEFAULT_SETTINGS, ...parsed };
+        this._settings.fpsLimit = normalizeFpsLimit(this._settings.fpsLimit);
       }
     } catch (err) {
       console.warn('[SettingsSystem] Failed to load settings, using defaults:', err);
@@ -55,13 +64,15 @@ class SettingsSystem {
 
   async set(key, value) {
     if (!(key in DEFAULT_SETTINGS)) return;
-    this._settings[key] = value;
+    this._settings[key] = key === 'fpsLimit' ? normalizeFpsLimit(value) : value;
     await this.save();
     eventBus.emit('settings:changed', this.all);
   }
 
   async update(partial) {
-    this._settings = { ...this._settings, ...partial };
+    const next = { ...this._settings, ...partial };
+    next.fpsLimit = normalizeFpsLimit(next.fpsLimit);
+    this._settings = next;
     await this.save();
     eventBus.emit('settings:changed', this.all);
   }

@@ -282,3 +282,35 @@ body {
   border-radius: 6px;
   z-index: 60;
 }
+
+.fps-selector {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  direction: ltr;
+}
+
+.fps-opt {
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.9);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.fps-opt.active {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+

@@ -1,11 +1,12 @@
-import { settingsSystem } from '../systems/SettingsSystem.js';
+import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from '../systems/SettingsSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 
 export class SettingsScreen {
-  constructor(container, returnTo = 'menu') {
+  constructor(container, returnTo = 'menu', options = {}) {
     this.container = container;
     this.returnTo = returnTo;
+    this._onClose = typeof options.onClose === 'function' ? options.onClose : null;
     this._unsubLang = eventBus.on('i18n:changed', () => this.render());
     this.render();
   }
@@ -14,12 +15,17 @@ export class SettingsScreen {
     const s = settingsSystem.settings || settingsSystem.all || {
       language: 'de',
       graphicsQuality: 'medium',
+      fpsLimit: 60,
       showFps: false,
       masterVolume: 0.8,
       musicVolume: 0.6,
       sfxVolume: 0.8,
       vibration: true
     };
+    const activeFps = normalizeFpsLimit(s.fpsLimit);
+    const fpsButtonsHtml = FPS_OPTIONS.map(
+      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
+    ).join('');
 
     this.container.innerHTML = `
       <div class="screen overlay-bg">
@@ -42,6 +48,11 @@ export class SettingsScreen {
               <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>${i18n.t('settings.graphicsMedium')}</option>
               <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>${i18n.t('settings.graphicsHigh')}</option>
             </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.fpsLimit')}</label>
+            <div class="fps-selector" id="set-fps-limit">${fpsButtonsHtml}</div>
           </div>
 
           <div class="field">
@@ -99,6 +110,16 @@ export class SettingsScreen {
       await settingsSystem.update({ graphicsQuality: gfxEl.value });
     });
 
+    this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fps = Number(btn.getAttribute('data-fps'));
+        this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        await settingsSystem.update({ fpsLimit: fps });
+      });
+    });
+
     masterEl.addEventListener('input', () => {
       this.container.querySelector('#val-master').textContent = `${masterEl.value}%`;
     });
@@ -135,6 +156,10 @@ export class SettingsScreen {
     });
 
     this.container.querySelector('#btn-save').addEventListener('click', () => {
+      if (this._onClose) {
+        this._onClose();
+        return;
+      }
       eventBus.emit('ui:navigate', { screen: this.returnTo });
     });
   }
