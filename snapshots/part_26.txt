@@ -1,1226 +1,1130 @@
 ==========================================
-=== FILE: src/systems/PhysicalITWorkSystem.js ===
+=== FILE: src/systems/PCBench3DMode.js ===
 ==========================================
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
 
-/**
- * PhysicalITWorkSystem.js
- * Hands-on, in-world 3D IT fault repair tasks inside TechNova IT (WorkdayInteriorScene.js).
- * - ZERO blocking 2D multiple-choice ticket modals.
- * - 3 randomized physical faults per workday out of 4 distinct 3D interactions:
- *    1. lan_cable     — Reconnect loose glowing Ethernet cable at Frau Weber's desk
- *    2. server_blade  — Pull faulty blinking rack blade, grab spare from shelf, slot it in
- *    3. usb_recovery  — Grab glowing IT-Recovery USB from Azubi desk, plug into frozen BSOD PC (live 3.5s bar)
- *    4. switch_patch  — Reset & patch blinking amber office network switch until all 6 LEDs turn green
- * - Tracks persisted Probezeit career stats: workReputation, probezeitWarnings, shiftsCompleted, salaryRaiseUnlocked.
- */
+/* ============================================================================
+ * PCBench3DMode.js
+ * True 3D Interactive PC Hardware Repair Workbench (Replaces 2D PC Modal!):
+ *  - Drag 1 finger to orbit & inspect the open ATX workstation on an ESD mat
+ *  - Tap directly on 3D objects via THREE.Raycaster:
+ *      Step 0: Tap 3D Tempered Glass side panel -> slides open onto desk
+ *      Step 1: Tap blinking red faulty 3D part (RAM / GPU / NVMe / PSU) -> pulls out
+ *      Step 2: Tap fresh 3D spare part on ESD mat (or green slot ghost) -> snaps in
+ *      Step 3: Tap side glass panel -> slides back & locks onto chassis
+ *      Step 4: Tap physical 3D Power Button on top of case -> fans spin up,
+ *              RGB lights ignite, EZ-Debug LED turns green & 3D Monitor boots Linux!
+ *  - Uses class 'pcb-backdrop' so SmartThermalOptimizer freezes background shadows.
+ * ============================================================================ */
 
-const ALL_FAULTS = ['lan_cable', 'server_blade', 'usb_recovery', 'switch_patch'];
+let activeSession = null;
 
-let _shared = null;
+const CONTRACTS = [
+  {
+    id: 'hw_ram',
+    code: '#HW-301',
+    client: 'محاسبة Weber — شاشة سوداء عند الإقلاع',
+    faultPart: 'ram',
+    partAr: 'قطعة الـ RAM (DDR5)',
+    errCode: 'DRAM_ERR · 0x55',
+    errLine: 'DIMM_B2 NO RESPONSE',
+    pay: 85,
+    xp: 32,
+    trust: 4
+  },
+  {
+    id: 'hw_gpu',
+    code: '#HW-302',
+    client: 'استوديو التصميم — كرت الشاشة فاصل إشارة',
+    faultPart: 'gpu',
+    partAr: 'كرت الشاشة (RTX GPU)',
+    errCode: 'VGA_NO_BOOT · 0x97',
+    errLine: 'PCIe x16 THERMAL FAULT',
+    pay: 120,
+    xp: 45,
+    trust: 6
+  },
+  {
+    id: 'hw_ssd',
+    code: '#HW-303',
+    client: 'سيرفر TechNova — قرص النظام تالف',
+    faultPart: 'ssd',
+    partAr: 'قرص التخزين (M.2 NVMe)',
+    errCode: 'NVME_SMART_FAIL',
+    errLine: 'NO BOOTABLE DEVICE',
+    pay: 105,
+    xp: 40,
+    trust: 5
+  },
+  {
+    id: 'hw_psu',
+    code: '#HW-304',
+    client: 'محطة مطور Linux — هبوط فولتية الباور',
+    faultPart: 'psu',
+    partAr: 'وحدة الطاقة (PSU 750W)',
+    errCode: 'PSU_12V_DROP',
+    errLine: 'ATX POWER RAIL FAULT',
+    pay: 135,
+    xp: 52,
+    trust: 7
+  }
+];
 
-function _markShared(obj) {
-  if (obj && obj.userData) obj.userData._sharedCache = true;
-  return obj;
-}
-
-function getSharedITAssets() {
-  if (_shared) return _shared;
-
-  const bladeGeo = _markShared(new RoundedBoxGeometry(0.46, 0.14, 0.34, 2, 0.015));
-  const bladeFaceGeo = _markShared(new THREE.BoxGeometry(0.42, 0.08, 0.02));
-  const handleGeo = _markShared(new THREE.BoxGeometry(0.18, 0.022, 0.04));
-  const usbBodyGeo = _markShared(new RoundedBoxGeometry(0.06, 0.026, 0.14, 2, 0.008));
-  const usbTipGeo = _markShared(new THREE.BoxGeometry(0.04, 0.018, 0.045));
-  const cableCoilGeo = _markShared(new THREE.TorusGeometry(0.09, 0.016, 8, 18));
-  const portBoxGeo = _markShared(new RoundedBoxGeometry(0.14, 0.11, 0.08, 2, 0.01));
-  const ledGeo = _markShared(new THREE.SphereGeometry(0.022, 8, 6));
-  const smallLedGeo = _markShared(new THREE.BoxGeometry(0.032, 0.022, 0.018));
-  const switchGeo = _markShared(new RoundedBoxGeometry(0.68, 0.12, 0.28, 2, 0.015));
-  const portSlotGeo = _markShared(new THREE.BoxGeometry(0.055, 0.038, 0.02));
-  const ringGeo = _markShared(new THREE.RingGeometry(0.48, 0.68, 28));
-  const pillarGeo = _markShared(new THREE.CylinderGeometry(0.28, 0.38, 2.2, 14, 1, true));
-  const standGeo = _markShared(new RoundedBoxGeometry(0.76, 0.82, 0.56, 2, 0.02));
-  const screenBackGeo = _markShared(new THREE.BoxGeometry(0.58, 0.36, 0.03));
-  const screenPlaneGeo = _markShared(new THREE.PlaneGeometry(0.54, 0.31));
-
-  const mDark = _markShared(new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45, metalness: 0.55 }));
-  const mMetal = _markShared(new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.3, metalness: 0.72 }));
-  const mShelf = _markShared(new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.6, metalness: 0.25 }));
-  const mChrome = _markShared(new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.2, metalness: 0.85 }));
-  const mCyanGlow = _markShared(new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0ea5e9', emissiveIntensity: 1.5, roughness: 0.25 }));
-  const mCableBlue = _markShared(new THREE.MeshStandardMaterial({ color: '#2563eb', emissive: '#1d4ed8', emissiveIntensity: 0.35, roughness: 0.5 }));
-  const mCableRed = _markShared(new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 0.9, roughness: 0.4 }));
-  const mGreen = _markShared(new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#16a34a', emissiveIntensity: 1.4, roughness: 0.3 }));
-  const mAmber = _markShared(new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#d97706', emissiveIntensity: 1.4, roughness: 0.3 }));
-  const mRed = _markShared(new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.6, roughness: 0.3 }));
-  const mBeaconRing = _markShared(new THREE.MeshBasicMaterial({ color: '#f97316', transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false }));
-  const mBeaconPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
-
-  _shared = {
-    geo: {
-      bladeGeo, bladeFaceGeo, handleGeo, usbBodyGeo, usbTipGeo, cableCoilGeo,
-      portBoxGeo, ledGeo, smallLedGeo, switchGeo, portSlotGeo, ringGeo,
-      pillarGeo, standGeo, screenBackGeo, screenPlaneGeo
-    },
-    mat: {
-      mDark, mMetal, mShelf, mChrome, mCyanGlow, mCableBlue, mCableRed,
-      mGreen, mAmber, mRed, mBeaconRing, mBeaconPillar
-    }
-  };
-  return _shared;
-}
-
-export function getProbezeitStats() {
-  const c = (gameState.state.career = gameState.state.career || {});
+function getDailyBenchState() {
+  const today = Number(gameState.state.time?.day) || 1;
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (meta.pcBenchDay !== today) {
+    meta.pcBenchDay = today;
+    meta.pcBenchCount = 0;
+  }
   return {
-    workReputation: Number.isFinite(Number(c.workReputation)) ? Number(c.workReputation) : 55,
-    probezeitWarnings: Math.max(0, Number(c.probezeitWarnings) || 0),
-    shiftsCompleted: Math.max(0, Number(c.shiftsCompleted) || 0),
-    salaryRaiseUnlocked: Boolean(c.salaryRaiseUnlocked)
+    today,
+    count: Number(meta.pcBenchCount) || 0,
+    maxPaid: 3,
+    totalDone: Number(meta.pcRepairsDone) || 0
   };
 }
 
-function pickDailyFaults(day = 1) {
-  // Rotate deterministically by day then shuffle slightly so every shift feels fresh
-  const pool = [...ALL_FAULTS];
-  const shift = ((Number(day) || 1) - 1) % pool.length;
-  const rotated = [...pool.slice(shift), ...pool.slice(0, shift)];
-  const picks = rotated.slice(0, 3);
-  if (Math.random() > 0.5 && picks.length >= 2) {
-    const tmp = picks[1];
-    picks[1] = picks[2];
-    picks[2] = tmp;
-  }
-  return picks;
+function injectPC3DStyles() {
+  if (document.getElementById('azubi-pc3d-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-pc3d-styles';
+  s.textContent = `
+    .pc3d-root {
+      position: fixed;
+      inset: 0;
+      z-index: 9755;
+      background: #070b14;
+      overflow: hidden;
+      pointer-events: auto !important;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .pc3d-canvas {
+      position: absolute;
+      inset: 0;
+      z-index: 1;
+    }
+    .pc3d-canvas canvas {
+      width: 100% !important;
+      height: 100% !important;
+      display: block;
+    }
+
+    /* Ultra-minimal diegetic top overlay (keeps 92%+ screen pure 3D!) */
+    .pc3d-top {
+      position: absolute;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: 12px;
+      right: 12px;
+      z-index: 5;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .pc3d-pill {
+      background: rgba(8, 13, 24, 0.86);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      border-radius: 12px;
+      padding: 6px 12px;
+      font-size: 0.76rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      pointer-events: auto;
+      max-width: 72vw;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pc3d-btn {
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      background: rgba(15, 23, 42, 0.88);
+      color: #f8fafc;
+      border-radius: 11px;
+      padding: 7px 12px;
+      font-size: 0.76rem;
+      font-weight: 800;
+      cursor: pointer;
+      pointer-events: auto;
+      touch-action: manipulation;
+    }
+    .pc3d-btn:active { transform: scale(0.95); }
+    .pc3d-btn.danger {
+      background: rgba(185, 28, 28, 0.82);
+      border-color: rgba(248, 113, 113, 0.65);
+    }
+    .pc3d-btn.success {
+      background: linear-gradient(135deg, #22c55e, #15803d);
+      border-color: #86efac;
+      color: #022c22;
+      padding: 9px 16px;
+      font-size: 0.82rem;
+    }
+
+    .pc3d-bottom {
+      position: absolute;
+      left: 50%;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+      width: min(520px, 94vw);
+    }
+    .pc3d-hint {
+      background: rgba(6, 11, 22, 0.88);
+      border: 1.5px solid rgba(56, 189, 248, 0.58);
+      border-radius: 999px;
+      padding: 7px 16px;
+      font-size: 0.79rem;
+      font-weight: 800;
+      text-align: center;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.52);
+    }
+    .pc3d-hint.done {
+      border-color: #4ade80;
+      color: #86efac;
+    }
+    .pc3d-actions {
+      display: none;
+      gap: 8px;
+      pointer-events: auto;
+    }
+    .pc3d-actions.show {
+      display: inline-flex;
+    }
+  `;
+  document.head.appendChild(s);
 }
 
-function drawMonitorCanvas(ctx, w, h, mode, progress = 0) {
-  ctx.clearRect(0, 0, w, h);
-  if (mode === 'error_net') {
-    ctx.fillStyle = '#450a0a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(10, 10, w - 20, h - 20);
-    ctx.fillStyle = '#fecaca';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('⚠ KEIN NETZWERK', w / 2, h * 0.44);
-    ctx.fillStyle = '#f87171';
-    ctx.font = '20px monospace';
-    ctx.fillText('ETH0: DISCONNECTED', w / 2, h * 0.64);
-  } else if (mode === 'bsod') {
-    ctx.fillStyle = '#0c1f4a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 32px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('KERNEL PANIC!', w / 2, h * 0.36);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '18px monospace';
-    ctx.fillText('Insert IT-Recovery USB', w / 2, h * 0.58);
-    ctx.fillStyle = '#facc15';
-    ctx.font = 'bold 17px monospace';
-    ctx.fillText('WAIT FOR MEDIA...', w / 2, h * 0.74);
-  } else if (mode === 'recovering') {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 26px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('LINUX RECOVERY...', w / 2, h * 0.35);
-    const barW = w * 0.72;
-    const bx = (w - barW) / 2;
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(bx, h * 0.5, barW, 28);
-    ctx.fillStyle = '#22c55e';
-    ctx.fillRect(bx + 2, h * 0.5 + 2, Math.max(4, (barW - 4) * progress), 24);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = 'bold 20px monospace';
-    ctx.fillText(`${Math.round(progress * 100)}%`, w / 2, h * 0.76);
-  } else {
-    ctx.fillStyle = '#052e16';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#22c55e';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(10, 10, w - 20, h - 20);
-    ctx.fillStyle = '#86efac';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('✓ SYSTEM OK', w / 2, h * 0.44);
-    ctx.fillStyle = '#4ade80';
-    ctx.font = '20px monospace';
-    ctx.fillText('LAN: 1000 Mbps · ONLINE', w / 2, h * 0.66);
-  }
-}
+class PCBench3DSession {
+  constructor({ contractIdx = null, onClose = () => {} } = {}) {
+    this.onClose = onClose;
+    this._active = true;
+    this._geos = [];
+    this._mats = [];
+    this._texs = [];
 
-export class PhysicalITWorkSystem {
-  constructor(opts = {}) {
-    this._world = opts.world;
-    this._camera = opts.camera;
-    this._rootEl = opts.rootEl;
-    this._tr = opts.tr || ((ar) => ar);
-    this._toast = opts.toast || ((m) => eventBus.emit('ui:toast', m));
-    this._weberScreenMesh = opts.weberScreenMesh || null;
-    this._serverAlarmMat = opts.serverAlarmMat || null;
-    this._serverAlarmLight = opts.serverAlarmLight || null;
-    this._onServerFixed = opts.onServerFixed || (() => {});
-    this._onAllDone = opts.onAllDone || (() => {});
+    const daily = getDailyBenchState();
+    this._contractIdx =
+      typeof contractIdx === 'number'
+        ? contractIdx % CONTRACTS.length
+        : daily.totalDone % CONTRACTS.length;
+    this._contract = CONTRACTS[this._contractIdx];
 
-    this._assets = getSharedITAssets();
-    this._day = Number(gameState.state.time?.day) || 1;
-    this._activeFaults = pickDailyFaults(this._day);
-    this._completed = new Set();
-    this._heldItem = null; // null | 'spare_blade' | 'recovery_usb'
-    this._bladeState = 'faulty'; // 'faulty' | 'removed' | 'fixed'
-    this._usbState = 'idle'; // 'idle' | 'recovering' | 'fixed'
-    this._usbProgress = 0;
-    this._switchClicks = 0; // 0 -> 1 (reset) -> 2 (patched/fixed)
-    this._lanFixed = false;
-    this._allDoneFired = false;
-    this._beepCooldown = 0;
+    // Repair State Machine: 0=OPEN_GLASS, 1=REMOVE_FAULTY, 2=INSTALL_SPARE, 3=CLOSE_GLASS, 4=POWER_ON, 5=DONE
+    this._step = 0;
+    this._poweredOn = false;
+    this._fanSpeed = 0;
+
+    // Smooth Orbit Camera around the 3D PC Case
+    this._yaw = 0.24;
+    this._pitch = 0.22;
+    this._dist = 1.62;
+    this._targetYaw = 0.24;
+    this._targetPitch = 0.22;
+    this._targetDist = 1.62;
+    this._lookAt = new THREE.Vector3(0.08, 0.42, 0.0);
+    this._targetLookAt = new THREE.Vector3(0.08, 0.42, 0.0);
+
+    // Animated 3D transform targets
+    this._anims = new Map();
+    this._interactables = [];
+    this._fans = [];
+    this._rgbMats = [];
+
+    this._raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
+    this._clock = new THREE.Clock();
     this._audioCtx = null;
 
-    this._createdTextures = [];
-    this._createdMaterials = [];
-
-    // Check which faults are active today
-    this._hasLan = this._activeFaults.includes('lan_cable');
-    this._hasBlade = this._activeFaults.includes('server_blade');
-    this._hasUsb = this._activeFaults.includes('usb_recovery');
-    this._hasSwitch = this._activeFaults.includes('switch_patch');
-
-    this._buildInWorldProps();
-    this._buildHeldPropRig();
-    this._buildBeacon();
-    this._buildHudPill();
-    this._updateHudPill();
-    this._updateBeaconTarget();
-
-    // Non-blocking quick morning toast from Herr Schneider
-    setTimeout(() => {
-      if (!this._rootEl?.isConnected) return;
-      this._toast(this._tr(
-        `👔 Herr Schneider: "صباح الخير! عندنا ${this._activeFaults.length} أعطال IT اليوم — اتبع الإشارة المضيئة!"`,
-        `👔 Herr Schneider: "Guten Morgen! Heute ${this._activeFaults.length} IT-Störungen — folge dem Signal!"`,
-        `👔 Herr Schneider: "Morning! ${this._activeFaults.length} IT faults today — follow the beacon!"`
-      ));
-    }, 600);
+    this._mount();
   }
 
-  _makeDynamicScreenTex(initialMode) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 384;
-    canvas.height = 224;
-    const ctx = canvas.getContext('2d');
-    drawMonitorCanvas(ctx, canvas.width, canvas.height, initialMode, 0);
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this._createdTextures.push(tex);
-    const mat = new THREE.MeshBasicMaterial({ map: tex });
-    this._createdMaterials.push(mat);
-    return { canvas, ctx, tex, mat };
+  _g(geo) { this._geos.push(geo); return geo; }
+  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
+  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
+
+  _put(geo, mat, x, y, z, parent, rot = null) {
+    const mesh = new THREE.Mesh(this._g(geo), mat);
+    mesh.position.set(x, y, z);
+    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(mesh);
+    return mesh;
   }
 
-  _buildInWorldProps() {
-    const { geo, mat } = this._assets;
-
-    // 1. Disconnected LAN Cable & Glowing Port at Frau Weber's desk (x: 3.32, z: -0.22)
-    this._lanGroup = new THREE.Group();
-    this._lanGroup.position.set(3.26, 0.78, -0.22);
-    const portBox = new THREE.Mesh(geo.portBoxGeo, mat.mDark);
-    this._lanGroup.add(portBox);
-    this._lanLed = new THREE.Mesh(geo.ledGeo, this._hasLan ? mat.mRed : mat.mGreen);
-    this._lanLed.position.set(0, 0.06, 0.03);
-    this._lanGroup.add(this._lanLed);
-    this._lanCable = new THREE.Mesh(geo.cableCoilGeo, this._hasLan ? mat.mCableRed : mat.mCableBlue);
-    this._lanCable.rotation.x = Math.PI / 2;
-    this._lanCable.position.set(this._hasLan ? -0.14 : 0, -0.02, this._hasLan ? 0.14 : 0.02);
-    this._lanGroup.add(this._lanCable);
-    this._world.add(this._lanGroup);
-
-    if (this._weberScreenMesh) {
-      this._weberNetScr = this._makeDynamicScreenTex(this._hasLan ? 'error_net' : 'ok');
-      this._weberScreenMesh.material = this._weberNetScr.mat;
-    }
-
-    // 2. Server Blade Swap: Rack bay slot (x: -4.15, z: -6.18) + Spare Blade shelf beside Azubi desk (x: -5.45, z: -0.55)
-    this._rackBladeMesh = new THREE.Mesh(geo.bladeGeo, this._hasBlade ? mat.mRed : mat.mMetal);
-    this._rackBladeMesh.position.set(-4.15, 1.32, -6.16);
-    const rHandle = new THREE.Mesh(geo.handleGeo, mat.mChrome);
-    rHandle.position.set(0, 0, 0.18);
-    this._rackBladeMesh.add(rHandle);
-    this._world.add(this._rackBladeMesh);
-
-    this._spareShelf = new THREE.Group();
-    this._spareShelf.position.set(-5.65, 0.41, -0.55);
-    const stand = new THREE.Mesh(geo.standGeo, mat.mShelf);
-    this._spareShelf.add(stand);
-    this._spareBladePickup = new THREE.Mesh(geo.bladeGeo, mat.mCyanGlow);
-    this._spareBladePickup.position.set(0, 0.49, 0.04);
-    const sHandle = new THREE.Mesh(geo.handleGeo, mat.mChrome);
-    sHandle.position.set(0, 0, 0.18);
-    this._spareBladePickup.add(sHandle);
-    this._spareBladePickup.visible = this._hasBlade;
-    this._spareShelf.add(this._spareBladePickup);
-    this._world.add(this._spareShelf);
-
-    // 3. USB Linux Recovery Fix: Glowing USB stick on Azubi desk (x: -4.68, z: -0.35) + Frozen BSOD PC monitor on Azubi desk (x: -3.35, z: -0.80)
-    this._usbPickup = new THREE.Group();
-    this._usbPickup.position.set(-4.68, 0.80, -0.35);
-    const uBody = new THREE.Mesh(geo.usbBodyGeo, mat.mCyanGlow);
-    const uTip = new THREE.Mesh(geo.usbTipGeo, mat.mChrome);
-    uTip.position.z = -0.09;
-    this._usbPickup.add(uBody, uTip);
-    this._usbPickup.visible = this._hasUsb;
-    this._world.add(this._usbPickup);
-
-    this._bsodScreenScr = this._makeDynamicScreenTex(this._hasUsb ? 'bsod' : 'ok');
-    this._bsodMonitor = new THREE.Group();
-    this._bsodMonitor.position.set(-3.35, 1.05, -0.80);
-    this._bsodMonitor.rotation.y = -0.26;
-    const bBack = new THREE.Mesh(geo.screenBackGeo, mat.mDark);
-    const bPlane = new THREE.Mesh(geo.screenPlaneGeo, this._bsodScreenScr.mat);
-    bPlane.position.z = 0.018;
-    this._bsodMonitor.add(bBack, bPlane);
-    this._world.add(this._bsodMonitor);
-
-    // 4. Office Network Switch / Patch Unit (x: -2.15, y: 1.15, z: -3.22)
-    this._switchGroup = new THREE.Group();
-    this._switchGroup.position.set(-2.15, 1.15, -3.22);
-    const swBox = new THREE.Mesh(geo.switchGeo, mat.mDark);
-    this._switchGroup.add(swBox);
-    this._switchLeds = [];
-    for (let i = 0; i < 6; i++) {
-      const px = -0.22 + i * 0.088;
-      const slot = new THREE.Mesh(geo.portSlotGeo, mat.mChrome);
-      slot.position.set(px, -0.015, 0.142);
-      this._switchGroup.add(slot);
-
-      const led = new THREE.Mesh(geo.smallLedGeo, this._hasSwitch ? mat.mAmber : mat.mGreen);
-      led.position.set(px, 0.025, 0.144);
-      this._switchGroup.add(led);
-      this._switchLeds.push(led);
-    }
-    this._world.add(this._switchGroup);
+  _tagInteractive(obj, partKey) {
+    obj.userData.partKey = partKey;
+    obj.traverse((child) => {
+      if (child.isMesh) {
+        child.userData.partKey = partKey;
+        this._interactables.push(child);
+      }
+    });
   }
 
-  _buildHeldPropRig() {
-    const { geo, mat } = this._assets;
-    this._heldRig = new THREE.Group();
-    this._heldRig.position.set(0.27, -0.28, -0.48);
-
-    // Held spare server blade
-    this._heldBlade = new THREE.Mesh(geo.bladeGeo, mat.mMetal);
-    this._heldBlade.scale.set(0.58, 0.58, 0.58);
-    this._heldBlade.rotation.set(0.15, -0.35, 0.05);
-    const hLed = new THREE.Mesh(geo.ledGeo, mat.mGreen);
-    hLed.position.set(-0.15, 0.01, 0.175);
-    this._heldBlade.add(hLed);
-    this._heldBlade.visible = false;
-    this._heldRig.add(this._heldBlade);
-
-    // Held IT-Recovery USB stick
-    this._heldUsb = new THREE.Group();
-    const huBody = new THREE.Mesh(geo.usbBodyGeo, mat.mCyanGlow);
-    const huTip = new THREE.Mesh(geo.usbTipGeo, mat.mChrome);
-    huTip.position.z = -0.09;
-    this._heldUsb.add(huBody, huTip);
-    this._heldUsb.scale.set(1.45, 1.45, 1.45);
-    this._heldUsb.rotation.set(0.3, -0.4, 0.1);
-    this._heldUsb.visible = false;
-    this._heldRig.add(this._heldUsb);
-
-    this._camera.add(this._heldRig);
-  }
-
-  _buildBeacon() {
-    const { geo, mat } = this._assets;
-    this._beacon = new THREE.Group();
-    const ring = new THREE.Mesh(geo.ringGeo, mat.mBeaconRing);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.03;
-    const pillar = new THREE.Mesh(geo.pillarGeo, mat.mBeaconPillar);
-    pillar.position.y = 1.1;
-    this._beacon.add(ring, pillar);
-    this._beaconRing = ring;
-    this._beacon.visible = false;
-    this._world.add(this._beacon);
-  }
-
-  _buildHudPill() {
-    if (!document.getElementById('wi-it-styles')) {
-      const st = document.createElement('style');
-      st.id = 'wi-it-styles';
-      st.textContent = `
-        .wi-it-pill {
-          position: absolute;
-          top: 50px;
-          left: 50%;
-          transform: translateX(-50%);
-          z-index: 9;
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          padding: 5px 12px;
-          border-radius: 999px;
-          background: rgba(15, 23, 42, 0.88);
-          border: 1px solid rgba(56, 189, 248, 0.55);
-          color: #f8fafc;
-          font-size: 0.74rem;
-          font-weight: 800;
-          white-space: nowrap;
-          pointer-events: none;
-          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-        }
-        .wi-it-pill.done {
-          border-color: rgba(34, 197, 94, 0.75);
-          color: #86efac;
-        }
-      `;
-      document.head.appendChild(st);
-    }
-
-    const pill = document.createElement('div');
-    pill.className = 'wi-it-pill';
-    pill.id = 'wi-it-pill';
-    this._rootEl.appendChild(pill);
-    this._pillEl = pill;
-  }
-
-  _updateHudPill() {
-    if (!this._pillEl) return;
-    const total = this._activeFaults.length;
-    const done = this._completed.size;
-    const stats = getProbezeitStats();
-    const isDone = done >= total;
-    this._pillEl.classList.toggle('done', isDone);
-    if (isDone) {
-      this._pillEl.textContent = this._tr(
-        `✅ مهام IT اليوم: ${done}/${total} · سمعة: ${stats.workReputation}% — الباب مفتوح!`,
-        `✅ IT-Aufgaben: ${done}/${total} · Ruf: ${stats.workReputation}% — Feierabend!`,
-        `✅ IT Tasks: ${done}/${total} · Rep: ${stats.workReputation}% — Exit open!`
-      );
-    } else {
-      this._pillEl.textContent = this._tr(
-        `🔧 مهام IT اليوم: ${done}/${total} · سمعة: ${stats.workReputation}%`,
-        `🔧 IT-Aufgaben: ${done}/${total} · Ruf: ${stats.workReputation}%`,
-        `🔧 IT Tasks: ${done}/${total} · Rep: ${stats.workReputation}%`
-      );
-    }
-  }
-
-  _ensureAudio() {
-    if (this._audioCtx) return this._audioCtx;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) this._audioCtx = new AC();
-    } catch {}
-    return this._audioCtx;
+  _animateTo(obj, pos, rot = null, speed = 8.5) {
+    this._anims.set(obj, {
+      pos: pos.clone(),
+      rot: rot ? rot.clone() : obj.rotation.clone(),
+      speed
+    });
   }
 
   _sfx(type) {
-    const ctx = this._ensureAudio();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.connect(g);
-    g.connect(ctx.destination);
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!this._audioCtx) this._audioCtx = new Ctx();
+      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
+      const ctx = this._audioCtx;
+      const now = ctx.currentTime;
 
-    if (type === 'click') {
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(640, now);
-      osc.frequency.exponentialRampToValueAtTime(980, now + 0.05);
-      g.gain.setValueAtTime(0.06, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
-      osc.start(now);
-      osc.stop(now + 0.08);
-    } else if (type === 'fan') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(110, now);
-      osc.frequency.exponentialRampToValueAtTime(380, now + 0.55);
-      g.gain.setValueAtTime(0.035, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
-      osc.start(now);
-      osc.stop(now + 0.68);
-    } else if (type === 'beep') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, now);
-      g.gain.setValueAtTime(0.03, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
-      osc.start(now);
-      osc.stop(now + 0.16);
-    } else {
-      // 'ok' / 'done'
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(523, now);
-      osc.frequency.setValueAtTime(659, now + 0.08);
-      osc.frequency.setValueAtTime(784, now + 0.16);
-      g.gain.setValueAtTime(0.07, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
-      osc.start(now);
-      osc.stop(now + 0.36);
-    }
-  }
-
-  getDoneCount() {
-    return this._completed.size;
-  }
-
-  getTotalCount() {
-    return this._activeFaults.length;
-  }
-
-  isAllDone() {
-    return this._completed.size >= this._activeFaults.length;
-  }
-
-  _setHeldItem(item) {
-    this._heldItem = item;
-    this._heldBlade.visible = item === 'spare_blade';
-    this._heldUsb.visible = item === 'recovery_usb';
-  }
-
-  _nextBeaconPos() {
-    for (let i = 0; i < this._activeFaults.length; i++) {
-      const f = this._activeFaults[i];
-      if (this._completed.has(f)) continue;
-      if (f === 'lan_cable') return { x: 3.3, z: 0.45 };
-      if (f === 'server_blade') {
-        if (this._bladeState === 'removed' && this._heldItem !== 'spare_blade') {
-          return { x: -5.25, z: -0.55 };
-        }
-        return { x: -4.15, z: -5.55 };
-      }
-      if (f === 'usb_recovery') {
-        if (this._usbState === 'idle' && this._heldItem !== 'recovery_usb') {
-          return { x: -4.68, z: 0.48 };
-        }
-        return { x: -3.35, z: 0.48 };
-      }
-      if (f === 'switch_patch') return { x: -2.15, z: -2.55 };
-    }
-    return null;
-  }
-
-  _updateBeaconTarget() {
-    const pos = this._nextBeaconPos();
-    if (!pos) {
-      this._beacon.visible = false;
-      return;
-    }
-    this._beacon.position.set(pos.x, 0, pos.z);
-    this._beacon.visible = true;
-  }
-
-  getInteractCandidate(playerPos) {
-    if (!playerPos) return null;
-
-    // 1. Disconnected LAN cable at Frau Weber's desk
-    if (this._hasLan && !this._completed.has('lan_cable')) {
-      if (Math.hypot(playerPos.x - 3.3, playerPos.z - 0.55) < 2.2) {
-        return {
-          id: 'it_lan_fix',
-          style: 'success',
-          label: this._tr('🔌 توصيل كبل الشبكة (LAN)', '🔌 LAN-Kabel einstecken', '🔌 Plug In LAN Cable')
-        };
-      }
-    }
-
-    // 2. Server Blade Swap
-    if (this._hasBlade && !this._completed.has('server_blade')) {
-      if (this._bladeState === 'faulty' && Math.hypot(playerPos.x + 4.15, playerPos.z + 5.55) < 2.2) {
-        return {
-          id: 'it_blade_pull',
-          style: 'danger',
-          label: this._tr('📤 سحب الـ Blade المعطّل', '📤 Defektes Blade ziehen', '📤 Pull Faulty Blade')
-        };
-      }
-      if (this._bladeState === 'removed' && this._heldItem !== 'spare_blade' && Math.hypot(playerPos.x + 5.25, playerPos.z + 0.55) < 2.2) {
-        return {
-          id: 'it_blade_grab',
-          style: 'success',
-          label: this._tr('📦 حمل قطعة سيرفر احتياطية', '📦 Ersatz-Blade nehmen', '📦 Grab Spare Blade')
-        };
-      }
-      if (this._bladeState === 'removed' && this._heldItem === 'spare_blade' && Math.hypot(playerPos.x + 4.15, playerPos.z + 5.55) < 2.3) {
-        return {
-          id: 'it_blade_insert',
-          style: 'success',
-          label: this._tr('📥 تركيب الـ Blade الجديد', '📥 Neues Blade einsetzen', '📥 Slot New Blade')
-        };
-      }
-    }
-
-    // 3. USB Linux Recovery Fix
-    if (this._hasUsb && !this._completed.has('usb_recovery')) {
-      if (this._usbState === 'idle' && this._heldItem !== 'recovery_usb' && Math.hypot(playerPos.x + 4.68, playerPos.z - 0.5) < 2.0) {
-        return {
-          id: 'it_usb_grab',
-          style: 'success',
-          label: this._tr('💾 حمل فلاشة IT-Recovery USB', '💾 Recovery-USB nehmen', '💾 Grab Recovery USB')
-        };
-      }
-      if (this._usbState === 'idle' && this._heldItem === 'recovery_usb' && Math.hypot(playerPos.x + 3.35, playerPos.z - 0.5) < 2.2) {
-        return {
-          id: 'it_usb_plug',
-          style: 'success',
-          label: this._tr('🔌 تركيب الفلاشة وتشغيل الإصلاح', '🔌 USB einstecken & starten', '🔌 Plug USB & Recover')
-        };
-      }
-    }
-
-    // 4. Office Network Switch Reset & Patch
-    if (this._hasSwitch && !this._completed.has('switch_patch')) {
-      if (Math.hypot(playerPos.x + 2.15, playerPos.z + 2.55) < 2.2) {
-        if (this._switchClicks === 0) {
-          return {
-            id: 'it_switch_reset',
-            label: this._tr('🔄 إعادة تشغيل السويتش (Reset)', '🔄 Switch neu starten', '🔄 Reset Switch')
-          };
-        }
-        return {
-          id: 'it_switch_patch',
-          style: 'success',
-          label: this._tr('🔌 تثبيت Patch الكابلات (6/6)', '🔌 Patchkabel prüfen', '🔌 Patch Switch Ports')
-        };
-      }
-    }
-
-    return null;
-  }
-
-  _markFaultComplete(id, toastMsg) {
-    if (this._completed.has(id)) return;
-    this._completed.add(id);
-    this._sfx('ok');
-    this._updateHudPill();
-    this._updateBeaconTarget();
-    this._toast(toastMsg);
-
-    if (this.isAllDone() && !this._allDoneFired) {
-      this._allDoneFired = true;
-      this._onAllDone();
-    }
-  }
-
-  handleInteract(actionId) {
-    if (actionId === 'it_lan_fix') {
-      this._lanFixed = true;
-      this._lanLed.material = this._assets.mat.mGreen;
-      this._lanCable.material = this._assets.mat.mCableBlue;
-      this._lanCable.position.set(0, -0.02, 0.02);
-      if (this._weberNetScr) {
-        drawMonitorCanvas(this._weberNetScr.ctx, 384, 224, 'ok');
-        this._weberNetScr.tex.needsUpdate = true;
-      }
-      this._sfx('click');
-      this._markFaultComplete('lan_cable', this._tr(
-        '✅ Frau Weber: "Danke! الإنترنت رجع فوراً!"',
-        '✅ Frau Weber: "Danke! Das Netz läuft wieder!"',
-        '✅ Frau Weber: "Thanks! Network is back!"'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_blade_pull') {
-      this._bladeState = 'removed';
-      this._rackBladeMesh.visible = false;
-      this._sfx('click');
-      this._updateBeaconTarget();
-      this._toast(this._tr(
-        '📤 تم سحب القطعة المعطّلة — روح الرف جنب مكتبك وجيب وحدة جديدة!',
-        '📤 Defektes Blade draußen — hol Ersatz am Regal!',
-        '📤 Faulty blade removed — grab spare blade from supply shelf!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_blade_grab') {
-      this._spareBladePickup.visible = false;
-      this._setHeldItem('spare_blade');
-      this._sfx('click');
-      this._updateBeaconTarget();
-      this._toast(this._tr(
-        '📦 حملت قطعة السيرفر الجديدة — ارجع غرفة السيرفرات وركّبها!',
-        '📦 Ersatz-Blade dabei — ab in den Serverraum!',
-        '📦 Holding spare blade — return to server rack!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_blade_insert') {
-      this._bladeState = 'fixed';
-      this._setHeldItem(null);
-      this._rackBladeMesh.material = this._assets.mat.mGreen;
-      this._rackBladeMesh.visible = true;
-      if (this._serverAlarmMat) {
-        this._serverAlarmMat.color.set('#22c55e');
-        this._serverAlarmMat.emissive.set('#22c55e');
-      }
-      if (this._serverAlarmLight) this._serverAlarmLight.color.set('#22c55e');
-      this._onServerFixed();
-      this._sfx('fan');
-      this._markFaultComplete('server_blade', this._tr(
-        '✅ تم تركيب الـ Blade الجديد — المراوح والـ LED خضراء تمام!',
-        '✅ Neues Server-Blade läuft — alle LEDs grün!',
-        '✅ New server blade running — green LEDs!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_usb_grab') {
-      this._usbPickup.visible = false;
-      this._setHeldItem('recovery_usb');
-      this._sfx('click');
-      this._updateBeaconTarget();
-      this._toast(this._tr(
-        '💾 حملت فلاشة Recovery USB — ركّبها بالكمبيوتر المعطّل!',
-        '💾 Recovery-USB bereit — in den abgestürzten PC stecken!',
-        '💾 Holding Recovery USB — plug into the frozen PC!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_usb_plug') {
-      this._usbState = 'recovering';
-      this._usbProgress = 0;
-      this._setHeldItem(null);
-      this._sfx('click');
-      this._toast(this._tr(
-        '⏳ جاري إصلاح النظام عبر Linux Recovery...',
-        '⏳ Linux Recovery läuft...',
-        '⏳ Running Linux Recovery...'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_switch_reset') {
-      this._switchClicks = 1;
-      for (let i = 0; i < 3; i++) {
-        this._switchLeds[i].material = this._assets.mat.mGreen;
-      }
-      this._sfx('click');
-      this._toast(this._tr(
-        '🔄 تمت إعادة التشغيل (3/6 LED خضراء) — ثبّت Patch الكابلات!',
-        '🔄 Neustart OK (3/6 LEDs grün) — jetzt patchen!',
-        '🔄 Switch reset OK (3/6 LEDs green) — patch remaining ports!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_switch_patch') {
-      this._switchClicks = 2;
-      for (let i = 0; i < this._switchLeds.length; i++) {
-        this._switchLeds[i].material = this._assets.mat.mGreen;
-      }
-      this._sfx('click');
-      this._markFaultComplete('switch_patch', this._tr(
-        '✅ السويتش يعمل بكفاءة — جميع المؤشرات خضراء (6/6)!',
-        '✅ Switch gepatcht — alle 6 LEDs grün!',
-        '✅ Switch patched — all 6 LEDs green!'
-      ));
-      return true;
-    }
-
-    return false;
-  }
-
-  /**
-   * Apply Probezeit career result when leaving TechNova IT.
-   * Returns { reputationDelta, bonusMoney, warningIssued, raiseUnlocked, msg }
-   */
-  applyShiftOutcome() {
-    const c = (gameState.state.career = gameState.state.career || {});
-    const n = gameState.state.player?.needs;
-    let rep = Number.isFinite(Number(c.workReputation)) ? Number(c.workReputation) : 55;
-    let warnings = Math.max(0, Number(c.probezeitWarnings) || 0);
-    let shifts = Math.max(0, Number(c.shiftsCompleted) || 0);
-    let raiseUnlocked = Boolean(c.salaryRaiseUnlocked);
-
-    if (this.isAllDone()) {
-      const bonus = 15 + Math.floor(Math.random() * 11); // €15–€25
-      rep = Math.min(100, rep + 6);
-      shifts += 1;
-      gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + bonus) * 100) / 100;
-      germanEconomySystem.addTransaction('💼 مكافأة أداء TechNova IT', bonus);
-
-      let raiseMsg = '';
-      if (!raiseUnlocked && rep >= 85 && shifts >= 3) {
-        raiseUnlocked = true;
-        gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + 80) * 100) / 100;
-        germanEconomySystem.addTransaction('🎉 علاوة اجتياز Probezeit (+80 €)', 80);
-        raiseMsg = ' · 🎉 اجتزت Probezeit (+80 € علاوة)!';
-      }
-
-      c.workReputation = rep;
-      c.probezeitWarnings = warnings;
-      c.shiftsCompleted = shifts;
-      c.salaryRaiseUnlocked = raiseUnlocked;
-      eventBus.emit('hud:refresh');
-
-      return {
-        allDone: true,
-        bonusMoney: bonus,
-        reputationDelta: 6,
-        warningIssued: false,
-        raiseUnlocked,
-        msg: this._tr(
-          `👔 Herr Schneider: "شغل ممتاز! (+${bonus} € · سمعة ${rep}%)${raiseMsg}"`,
-          `👔 Herr Schneider: "Top Arbeit! (+${bonus} € · Ruf ${rep}%)${raiseMsg}"`,
-          `👔 Herr Schneider: "Great work! (+${bonus} € · Rep ${rep}%)${raiseMsg}"`
-        )
+      const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = wave;
+        o.frequency.setValueAtTime(f0, now + delay);
+        o.frequency.exponentialRampToValueAtTime(f1, now + delay + dur);
+        g.gain.setValueAtTime(0.0001, now + delay);
+        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+        o.connect(g).connect(ctx.destination);
+        o.start(now + delay);
+        o.stop(now + delay + dur + 0.02);
       };
+
+      if (type === 'glass') {
+        tone(640, 320, 0.14, 0.06, 'sine', 0);
+        tone(220, 150, 0.12, 0.06, 'triangle', 0.06);
+      } else if (type === 'pull') {
+        tone(380, 190, 0.11, 0.08, 'triangle', 0);
+        tone(760, 520, 0.06, 0.05, 'square', 0.02);
+      } else if (type === 'snap') {
+        // Crisp DIMM / PCIe plastic latch click!
+        tone(420, 960, 0.05, 0.09, 'square', 0);
+        tone(1180, 1560, 0.07, 0.07, 'triangle', 0.035);
+      } else if (type === 'boot') {
+        // Classic PC POST beep + fan spin-up whoosh!
+        tone(1000, 1000, 0.14, 0.08, 'square', 0.06);
+        tone(140, 310, 0.45, 0.05, 'sawtooth', 0.18);
+        tone(523.25, 659.25, 0.12, 0.07, 'triangle', 0.35);
+        tone(783.99, 1046.5, 0.22, 0.08, 'triangle', 0.48);
+      } else if (type === 'wrong') {
+        tone(210, 150, 0.12, 0.06, 'sawtooth', 0);
+      }
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  _mount() {
+    injectPC3DStyles();
+
+    this.root = document.createElement('div');
+    // Includes 'pcb-backdrop' so SmartThermalOptimizer automatically pauses background scene shadows!
+    this.root.className = 'pc3d-root pcb-backdrop';
+    this.root.dir = 'rtl';
+    this.root.innerHTML = `
+      <div class="pc3d-canvas" id="pc3d-canvas"></div>
+
+      <div class="pc3d-top">
+        <div class="pc3d-pill">
+          <span style="color:#4ade80;">🔧 ${this._contract.code}</span>
+          <span>·</span>
+          <span>${this._contract.client}</span>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button type="button" class="pc3d-btn" id="pc3d-cam">🔍 تقريب</button>
+          <button type="button" class="pc3d-btn danger" id="pc3d-exit">✕ خروج</button>
+        </div>
+      </div>
+
+      <div class="pc3d-bottom">
+        <div class="pc3d-hint" id="pc3d-hint"></div>
+        <div class="pc3d-actions" id="pc3d-actions">
+          <button type="button" class="pc3d-btn success" id="pc3d-next">⚡ استلام جهاز تالي</button>
+          <button type="button" class="pc3d-btn" id="pc3d-done-exit">✅ العودة للمكتب</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+
+    this._init3D();
+    this._bindEvents();
+    this._updateStepUI();
+
+    this._clock.start();
+    this._loop();
+  }
+
+  _init3D() {
+    const wrap = this.root.querySelector('#pc3d-canvas');
+    const w = Math.max(window.innerWidth, 320);
+    const h = Math.max(window.innerHeight, 240);
+
+    this._scene = new THREE.Scene();
+    this._scene.background = new THREE.Color('#0c1322');
+    this._scene.fog = new THREE.Fog('#0c1322', 3.4, 8.5);
+
+    this._camera = new THREE.PerspectiveCamera(46, w / h, 0.04, 24);
+    this._scene.add(this._camera);
+
+    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this._renderer.setSize(w, h);
+    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMappingExposure = 1.08;
+    wrap.appendChild(this._renderer.domElement);
+
+    // Crisp TechNova IT Workbench Studio Lighting
+    const amb = new THREE.AmbientLight('#cbd5e1', 0.65);
+    const hemi = new THREE.HemisphereLight('#e0f2fe', '#1e293b', 0.6);
+    const key = new THREE.DirectionalLight('#fff8eb', 1.45);
+    key.position.set(1.6, 2.5, 2.2);
+    const rim = new THREE.DirectionalLight('#38bdf8', 0.72);
+    rim.position.set(-2.0, 1.6, -1.5);
+    const benchSpot = new THREE.PointLight('#fef3c7', 1.1, 4.5, 1.5);
+    benchSpot.position.set(0.0, 1.45, 0.55);
+    this._scene.add(amb, hemi, key, rim, benchSpot);
+
+    this._buildWorkbench();
+    this._buildPCCase();
+    this._buildSpareAndMonitor();
+    this._updateMonitorScreen();
+  }
+
+  _buildWorkbench() {
+    const mDesk = this._m({ color: '#272c36', roughness: 0.72, metalness: 0.18 });
+    const mWall = this._m({ color: '#111827', roughness: 0.9 });
+    const mPeg = this._m({ color: '#1e293b', roughness: 0.65, metalness: 0.35 });
+
+    // Workbench surface & dark workshop back wall
+    this._put(new THREE.BoxGeometry(3.8, 0.08, 1.8), mDesk, 0, -0.04, 0, this._scene);
+    this._put(new THREE.PlaneGeometry(5.5, 3.2), mWall, 0, 1.2, -0.85, this._scene);
+    this._put(new RoundedBoxGeometry(2.1, 0.75, 0.04, 2, 0.01), mPeg, 0, 0.85, -0.82, this._scene);
+
+    // Blue Anti-Static ESD Mat with German markings
+    const matC = document.createElement('canvas');
+    matC.width = 512; matC.height = 256;
+    const g = matC.getContext('2d');
+    g.fillStyle = '#0f3d68'; g.fillRect(0, 0, 512, 256);
+    g.strokeStyle = 'rgba(125,211,252,0.28)'; g.lineWidth = 2;
+    for (let x = 24; x < 512; x += 24) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x, 256); g.stroke(); }
+    for (let y = 24; y < 256; y += 24) { g.beginPath(); g.moveTo(0, y); g.lineTo(512, y); g.stroke(); }
+    g.strokeStyle = '#38bdf8'; g.lineWidth = 5; g.strokeRect(8, 8, 496, 240);
+    g.fillStyle = '#bae6fd'; g.font = 'bold 20px monospace';
+    g.fillText('TECHNOVA IT · ESD SAFE WORKBENCH', 24, 34);
+    g.fillStyle = '#fde047'; g.font = 'bold 16px monospace';
+    g.fillText('ERSATZTEIL / SPARE', 300, 236);
+    const matTex = new THREE.CanvasTexture(matC);
+    matTex.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(matTex);
+
+    this._put(
+      new THREE.BoxGeometry(1.75, 0.008, 0.88),
+      this._m({ map: matTex, roughness: 0.78 }),
+      0.06, 0.004, 0.08, this._scene
+    );
+
+    // Magnetic Screw Bowl + Precision Screwdriver prop
+    const mChrome = this._m({ color: '#cbd5e1', roughness: 0.25, metalness: 0.85 });
+    const mGrip = this._m({ color: '#f97316', roughness: 0.55 });
+    this._put(new THREE.CylinderGeometry(0.065, 0.048, 0.025, 16), mChrome, -0.62, 0.016, 0.28, this._scene);
+    this._put(new THREE.CylinderGeometry(0.011, 0.011, 0.11, 10), mGrip, -0.45, 0.015, 0.36, this._scene, [0, 0.4, Math.PI / 2]);
+    this._put(new THREE.CylinderGeometry(0.003, 0.003, 0.12, 8), mChrome, -0.35, 0.015, 0.31, this._scene, [0, 0.4, Math.PI / 2]);
+  }
+
+  _makeSpinningFan(radius, parent, x, y, z, rot = [0, 0, 0], withRgb = false) {
+    const grp = new THREE.Group();
+    grp.position.set(x, y, z);
+    grp.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(grp);
+
+    const mFrame = this._m({ color: '#111827', roughness: 0.5, metalness: 0.3 });
+    const mBlade = this._m({ color: '#334155', roughness: 0.4, metalness: 0.25 });
+    this._put(new THREE.TorusGeometry(radius, radius * 0.13, 8, 20), mFrame, 0, 0, 0, grp);
+
+    if (withRgb) {
+      const rgbMat = this._m({ color: '#1e293b', emissive: '#38bdf8', emissiveIntensity: 0.0 });
+      this._rgbMats.push(rgbMat);
+      this._put(new THREE.TorusGeometry(radius * 0.96, radius * 0.06, 8, 20), rgbMat, 0, 0, 0.006, grp);
     }
 
-    // Left early with unfinished critical faults
-    rep = Math.max(0, rep - 10);
-    warnings = Math.min(3, warnings + 1);
-    if (n) n.stress = Math.min(100, (n.stress || 20) + 15);
-    c.workReputation = rep;
-    c.probezeitWarnings = warnings;
-    eventBus.emit('hud:refresh');
+    const rotor = new THREE.Group();
+    this._put(new THREE.CylinderGeometry(radius * 0.28, radius * 0.28, 0.018, 12), mFrame, 0, 0, 0, rotor, [Math.PI / 2, 0, 0]);
+    for (let i = 0; i < 7; i++) {
+      const a = (i / 7) * Math.PI * 2;
+      const blade = this._put(
+        new THREE.BoxGeometry(radius * 0.68, radius * 0.22, 0.006),
+        mBlade,
+        Math.cos(a) * radius * 0.46,
+        Math.sin(a) * radius * 0.46,
+        0,
+        rotor,
+        [0.32, 0, a]
+      );
+      blade.updateMatrix();
+    }
+    grp.add(rotor);
+    this._fans.push(rotor);
+    return grp;
+  }
 
-    return {
-      allDone: false,
-      bonusMoney: 0,
-      reputationDelta: -10,
-      warningIssued: true,
-      raiseUnlocked,
-      msg: this._tr(
-        `⚠️ Herr Schneider: "خرجت قبل إصلاح الأعطال! تحذير Abmahnung (${warnings}/3 · سمعة ${rep}%)"`,
-        `⚠️ Herr Schneider: "Abmahnung! (${warnings}/3 · Ruf ${rep}%)"`,
-        `⚠️ Herr Schneider: "Early exit warning! Abmahnung (${warnings}/3 · Rep ${rep}%)"`
-      )
+  _buildPartMesh(partKey, isSpare = false) {
+    const g = new THREE.Group();
+    const isFaulty = !isSpare && this._contract.faultPart === partKey;
+
+    const faultEmissive = isFaulty ? '#ef4444' : isSpare ? '#22c55e' : '#000000';
+    const baseEmissiveInt = isFaulty ? 0.55 : isSpare ? 0.25 : 0.0;
+
+    const mBody = this._m({
+      color: isFaulty ? '#3b1518' : '#1e293b',
+      emissive: faultEmissive,
+      emissiveIntensity: baseEmissiveInt,
+      roughness: 0.38,
+      metalness: 0.55
+    });
+    const mAccent = this._m({
+      color: isFaulty ? '#f87171' : '#38bdf8',
+      emissive: isFaulty ? '#ef4444' : '#0284c7',
+      emissiveIntensity: isFaulty ? 0.9 : 0.22,
+      roughness: 0.3
+    });
+    const mGold = this._m({ color: '#eab308', roughness: 0.25, metalness: 0.85 });
+
+    if (partKey === 'ram') {
+      // Tall DDR5 Memory Stick with heatspreader & top RGB bar
+      this._put(new RoundedBoxGeometry(0.018, 0.175, 0.044, 2, 0.004), mBody, 0, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.016, 0.17, 0.010), mAccent, 0, 0, 0.022, g);
+      this._put(new THREE.BoxGeometry(0.008, 0.155, 0.008), mGold, 0, 0, -0.022, g);
+      // Generous invisible touch hitbox for effortless mobile tapping
+      const hit = this._put(new THREE.BoxGeometry(0.075, 0.21, 0.09), this._bm({ visible: false }), 0, 0, 0, g);
+      hit.userData.isHitbox = true;
+    } else if (partKey === 'gpu') {
+      // Dual-Fan RTX Workstation GPU
+      this._put(new RoundedBoxGeometry(0.32, 0.056, 0.145, 2, 0.008), mBody, 0, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.28, 0.012, 0.010), mAccent, 0, 0.012, 0.074, g);
+      this._put(new THREE.BoxGeometry(0.14, 0.008, 0.012), mGold, -0.05, 0, -0.073, g);
+      this._makeSpinningFan(0.042, g, -0.075, -0.03, 0.0, [Math.PI / 2, 0, 0], false);
+      this._makeSpinningFan(0.042, g, 0.075, -0.03, 0.0, [Math.PI / 2, 0, 0], false);
+      this._put(new THREE.BoxGeometry(0.35, 0.09, 0.17), this._bm({ visible: false }), 0, 0, 0, g);
+    } else if (partKey === 'ssd') {
+      // M.2 2280 NVMe SSD with controller & NAND chips
+      const mPcb = this._m({
+        color: isFaulty ? '#7f1d1d' : '#0f5132',
+        emissive: faultEmissive,
+        emissiveIntensity: baseEmissiveInt,
+        roughness: 0.45
+      });
+      this._put(new THREE.BoxGeometry(0.125, 0.036, 0.008), mPcb, 0, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.028, 0.024, 0.012), mBody, -0.025, 0, 0.003, g);
+      this._put(new THREE.BoxGeometry(0.028, 0.024, 0.012), mBody, 0.022, 0, 0.003, g);
+      this._put(new THREE.BoxGeometry(0.012, 0.030, 0.010), mGold, 0.062, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.16, 0.085, 0.07), this._bm({ visible: false }), 0, 0, 0, g);
+    } else {
+      // Modular 750W ATX PSU Module
+      this._put(new RoundedBoxGeometry(0.21, 0.12, 0.16, 2, 0.01), mBody, 0, 0, 0, g);
+      this._put(new THREE.BoxGeometry(0.18, 0.022, 0.008), mAccent, 0, 0.02, 0.082, g);
+      this._put(new THREE.BoxGeometry(0.12, 0.036, 0.008), mGold, 0, -0.025, 0.082, g);
+      this._put(new THREE.BoxGeometry(0.24, 0.15, 0.19), this._bm({ visible: false }), 0, 0, 0, g);
+    }
+
+    return { group: g, pulseMat: mBody, accentMat: mAccent };
+  }
+
+  _buildPCCase() {
+    // Open Mid-Tower Chassis centered slightly left on the ESD mat
+    this._caseRoot = new THREE.Group();
+    this._caseRoot.position.set(-0.18, 0.01, -0.02);
+    this._scene.add(this._caseRoot);
+
+    const mShell = this._m({ color: '#141a24', roughness: 0.42, metalness: 0.62 });
+    const mInner = this._m({ color: '#0b1019', roughness: 0.65, metalness: 0.35 });
+    const mShroud = this._m({ color: '#1e293b', roughness: 0.5, metalness: 0.48 });
+
+    // Case structural walls: bottom, top, rear, front, backplate (open towards +Z camera!)
+    this._put(new RoundedBoxGeometry(0.62, 0.028, 0.28, 2, 0.008), mShell, 0, 0.014, 0, this._caseRoot);
+    this._put(new RoundedBoxGeometry(0.62, 0.028, 0.28, 2, 0.008), mShell, 0, 0.666, 0, this._caseRoot);
+    this._put(new RoundedBoxGeometry(0.026, 0.68, 0.28, 2, 0.008), mShell, -0.298, 0.34, 0, this._caseRoot);
+    this._put(new RoundedBoxGeometry(0.028, 0.68, 0.28, 2, 0.008), mShell, 0.298, 0.34, 0, this._caseRoot);
+    this._put(new THREE.BoxGeometry(0.58, 0.63, 0.02), mInner, 0, 0.34, -0.125, this._caseRoot);
+    // PSU lower shroud cover (right side left open if PSU is the faulty part!)
+    this._put(new THREE.BoxGeometry(0.32, 0.145, 0.23), mShroud, 0.12, 0.095, -0.01, this._caseRoot);
+
+    // Top RGB Case Light Strip
+    const stripRgb = this._m({ color: '#0f172a', emissive: '#38bdf8', emissiveIntensity: 0.0 });
+    this._rgbMats.push(stripRgb);
+    this._put(new THREE.BoxGeometry(0.52, 0.012, 0.016), stripRgb, 0, 0.646, 0.09, this._caseRoot);
+
+    // Physical 3D Power Button on top-right of the PC chassis
+    this._powerBtnGroup = new THREE.Group();
+    this._powerBtnGroup.position.set(0.22, 0.684, 0.07);
+    this._caseRoot.add(this._powerBtnGroup);
+    this._powerRingMat = this._m({ color: '#334155', emissive: '#38bdf8', emissiveIntensity: 0.15, roughness: 0.25 });
+    this._put(new THREE.CylinderGeometry(0.028, 0.032, 0.014, 18), mShell, 0, 0, 0, this._powerBtnGroup);
+    this._put(new THREE.TorusGeometry(0.018, 0.004, 8, 18), this._powerRingMat, 0, 0.008, 0, this._powerBtnGroup, [Math.PI / 2, 0, 0]);
+    this._put(new THREE.CylinderGeometry(0.055, 0.055, 0.06, 12), this._bm({ visible: false }), 0, 0.01, 0, this._powerBtnGroup);
+    this._tagInteractive(this._powerBtnGroup, 'power');
+
+    // Detailed ATX Motherboard PCB Texture
+    const mbC = document.createElement('canvas');
+    mbC.width = 512; mbC.height = 512;
+    const g = mbC.getContext('2d');
+    g.fillStyle = '#0d1522'; g.fillRect(0, 0, 512, 512);
+    g.strokeStyle = 'rgba(56,189,248,0.22)'; g.lineWidth = 2;
+    for (let i = 24; i < 488; i += 22) {
+      g.beginPath(); g.moveTo(i, 30); g.lineTo(i, 480); g.stroke();
+      g.beginPath(); g.moveTo(30, i); g.lineTo(480, i); g.stroke();
+    }
+    g.fillStyle = '#1e293b';
+    g.fillRect(34, 40, 68, 175); // VRM Heatsink Left
+    g.fillRect(116, 32, 165, 42); // VRM Heatsink Top
+    g.fillRect(320, 350, 125, 95); // Chipset Heatsink
+    g.fillStyle = '#64748b'; g.font = 'bold 20px monospace';
+    g.fillText('TECHNOVA Z790 PRO', 140, 485);
+    const mbTex = new THREE.CanvasTexture(mbC);
+    mbTex.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(mbTex);
+
+    this._put(
+      new THREE.BoxGeometry(0.42, 0.44, 0.012),
+      this._m({ map: mbTex, roughness: 0.52, metalness: 0.25 }),
+      -0.04, 0.40, -0.105, this._caseRoot
+    );
+
+    // EZ-Debug Motherboard Status LED (Blinks Red while broken -> Solid Green on POST OK!)
+    this._ezDebugMat = this._m({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 2.2 });
+    this._put(new THREE.SphereGeometry(0.011, 10, 8), this._ezDebugMat, 0.145, 0.56, -0.095, this._caseRoot);
+
+    // CPU Air Cooler Tower + Spinning Fan
+    const mAlum = this._m({ color: '#94a3b8', roughness: 0.28, metalness: 0.82 });
+    this._put(new RoundedBoxGeometry(0.11, 0.11, 0.09, 2, 0.01), mAlum, -0.07, 0.47, -0.055, this._caseRoot);
+    this._makeSpinningFan(0.046, this._caseRoot, -0.07, 0.47, -0.006, [0, 0, 0], true);
+
+    // Rear Exhaust & Front Intake Spinning RGB Case Fans
+    this._makeSpinningFan(0.058, this._caseRoot, -0.275, 0.50, -0.01, [0, Math.PI / 2, 0], true);
+    this._makeSpinningFan(0.058, this._caseRoot, 0.275, 0.49, -0.01, [0, -Math.PI / 2, 0], true);
+    this._makeSpinningFan(0.058, this._caseRoot, 0.275, 0.34, -0.01, [0, -Math.PI / 2, 0], true);
+
+    // Installed Motherboard Components (RAM, GPU, NVMe SSD, PSU)
+    this._partSlots = {
+      ram: new THREE.Vector3(0.075, 0.47, -0.075),
+      gpu: new THREE.Vector3(-0.06, 0.30, -0.025),
+      ssd: new THREE.Vector3(-0.05, 0.375, -0.092),
+      psu: new THREE.Vector3(-0.16, 0.09, -0.02)
+    };
+
+    // Decorative second RAM stick beside the main RAM slot
+    const mRamDeco = this._m({ color: '#1e293b', roughness: 0.38, metalness: 0.5 });
+    this._put(new RoundedBoxGeometry(0.016, 0.175, 0.042, 2, 0.003), mRamDeco, 0.045, 0.47, -0.075, this._caseRoot);
+
+    this._installedParts = {};
+    for (const key of ['ram', 'gpu', 'ssd', 'psu']) {
+      const built = this._buildPartMesh(key, false);
+      built.group.position.copy(this._partSlots[key]);
+      this._caseRoot.add(built.group);
+      this._installedParts[key] = built;
+
+      if (key === this._contract.faultPart) {
+        this._faultyObj = built;
+        this._tagInteractive(built.group, 'faulty');
+      }
+    }
+
+    // Glowing Green 3D Target Ghost Slot (appears after pulling out the faulty part!)
+    const fKey = this._contract.faultPart;
+    const ghostDims =
+      fKey === 'ram' ? [0.028, 0.185, 0.055] :
+      fKey === 'gpu' ? [0.33, 0.068, 0.155] :
+      fKey === 'ssd' ? [0.135, 0.045, 0.022] :
+      [0.22, 0.13, 0.17];
+
+    this._slotGhostMat = this._m({
+      color: '#4ade80',
+      emissive: '#22c55e',
+      emissiveIntensity: 1.1,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false
+    });
+    this._slotGhost = new THREE.Mesh(this._g(new THREE.BoxGeometry(...ghostDims)), this._slotGhostMat);
+    this._slotGhost.position.copy(this._partSlots[fKey]);
+    this._slotGhost.visible = false;
+    this._caseRoot.add(this._slotGhost);
+    this._tagInteractive(this._slotGhost, 'slot_ghost');
+
+    // Removable Tempered Glass Side Panel + 4 Knurled Thumbscrews
+    this._glassClosedPos = new THREE.Vector3(0, 0.34, 0.145);
+    this._glassOpenPos = new THREE.Vector3(-0.74, 0.34, 0.22);
+    this._glassGroup = new THREE.Group();
+    this._glassGroup.position.copy(this._glassClosedPos);
+    this._caseRoot.add(this._glassGroup);
+
+    this._glassMat = this._m({
+      color: '#bae6fd',
+      roughness: 0.08,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false
+    });
+    const mBorder = this._m({ color: '#0f172a', roughness: 0.4, metalness: 0.5 });
+    const mScrew = this._m({ color: '#cbd5e1', roughness: 0.25, metalness: 0.85 });
+
+    this._put(new THREE.BoxGeometry(0.60, 0.64, 0.010), this._glassMat, 0, 0, 0, this._glassGroup);
+    // Thin dark bezel border
+    this._put(new THREE.BoxGeometry(0.60, 0.024, 0.013), mBorder, 0, 0.31, 0, this._glassGroup);
+    this._put(new THREE.BoxGeometry(0.60, 0.024, 0.013), mBorder, 0, -0.31, 0, this._glassGroup);
+    this._put(new THREE.BoxGeometry(0.024, 0.64, 0.013), mBorder, -0.29, 0, 0, this._glassGroup);
+    this._put(new THREE.BoxGeometry(0.024, 0.64, 0.013), mBorder, 0.29, 0, 0, this._glassGroup);
+    [[-0.27, 0.29], [0.27, 0.29], [-0.27, -0.29], [0.27, -0.29]].forEach(([sx, sy]) => {
+      this._put(new THREE.CylinderGeometry(0.012, 0.012, 0.018, 12), mScrew, sx, sy, 0.006, this._glassGroup, [Math.PI / 2, 0, 0]);
+    });
+    this._tagInteractive(this._glassGroup, 'glass');
+  }
+
+  _buildSpareAndMonitor() {
+    // 1. Fresh Replacement 3D Component resting on the blue ESD Mat to the right!
+    const fKey = this._contract.faultPart;
+    this._spareObj = this._buildPartMesh(fKey, true);
+    this._spareStartPos = new THREE.Vector3(0.46, 0.09, 0.24);
+    this._spareObj.group.position.copy(this._spareStartPos);
+    if (fKey === 'ram') this._spareObj.group.rotation.set(0, 0.2, Math.PI / 2);
+    else if (fKey === 'ssd') this._spareObj.group.rotation.set(-Math.PI / 2, 0, 0.2);
+    else this._spareObj.group.rotation.set(0, -0.35, 0);
+    this._scene.add(this._spareObj.group);
+    this._tagInteractive(this._spareObj.group, 'spare');
+
+    // 2. Live 3D Diagnostic Monitor sitting to the right of the PC Case!
+    const mon = new THREE.Group();
+    mon.position.set(0.56, 0.01, -0.14);
+    mon.rotation.y = -0.32;
+    this._scene.add(mon);
+
+    const mMon = this._m({ color: '#111827', roughness: 0.42, metalness: 0.55 });
+    this._put(new RoundedBoxGeometry(0.22, 0.014, 0.16, 2, 0.004), mMon, 0, 0.007, 0, mon);
+    this._put(new THREE.BoxGeometry(0.04, 0.22, 0.025), mMon, 0, 0.12, -0.04, mon);
+    this._put(new RoundedBoxGeometry(0.56, 0.34, 0.024, 2, 0.008), mMon, 0, 0.34, -0.01, mon);
+
+    this._monCanvas = document.createElement('canvas');
+    this._monCanvas.width = 512;
+    this._monCanvas.height = 300;
+    this._monTex = new THREE.CanvasTexture(this._monCanvas);
+    this._monTex.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(this._monTex);
+
+    this._put(
+      new THREE.PlaneGeometry(0.52, 0.30),
+      this._bm({ map: this._monTex }),
+      0, 0.34, 0.004, mon
+    );
+  }
+
+  _updateMonitorScreen() {
+    if (!this._monCanvas || !this._monTex) return;
+    const g = this._monCanvas.getContext('2d');
+    const w = 512, h = 300;
+    const ct = this._contract;
+
+    if (this._poweredOn) {
+      g.fillStyle = '#031d14';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#4ade80'; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16);
+      g.fillStyle = '#4ade80'; g.font = 'bold 30px monospace';
+      g.fillText('✓ UEFI BIOS POST: OK', 26, 62);
+      g.fillStyle = '#e2e8f0'; g.font = '20px monospace';
+      g.fillText('CPU: AMD Ryzen 7 · 42°C', 26, 110);
+      g.fillText('RAM: 32GB DDR5-6000 OK', 26, 144);
+      g.fillText('GPU & NVMe: HEALTHY 100%', 26, 178);
+      g.fillStyle = '#38bdf8'; g.font = 'bold 22px monospace';
+      g.fillText('> Ubuntu 26.04 LTS Booted!', 26, 230);
+      g.fillStyle = '#fde047'; g.font = 'bold 20px monospace';
+      g.fillText(`CONTRACT ${ct.code} PASSED`, 26, 268);
+    } else if (this._step >= 3) {
+      g.fillStyle = '#0b1629';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#38bdf8'; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16);
+      g.fillStyle = '#38bdf8'; g.font = 'bold 28px monospace';
+      g.fillText('TECHNOVA DIAGNOSTIC', 26, 62);
+      g.fillStyle = '#4ade80'; g.font = 'bold 22px monospace';
+      g.fillText('✓ NEW HARDWARE DETECTED', 26, 128);
+      g.fillStyle = '#fde047'; g.font = '20px monospace';
+      g.fillText(this._step === 3 ? '> Close Side Glass Panel' : '> Press POWER BUTTON', 26, 182);
+    } else {
+      g.fillStyle = '#1f080b';
+      g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#ef4444'; g.lineWidth = 6; g.strokeRect(8, 8, w - 16, h - 16);
+      g.fillStyle = '#f87171'; g.font = 'bold 30px monospace';
+      g.fillText('! HARDWARE POST ERROR', 26, 60);
+      g.fillStyle = '#fecaca'; g.font = 'bold 24px monospace';
+      g.fillText(ct.errCode, 26, 114);
+      g.fillStyle = '#e2e8f0'; g.font = '20px monospace';
+      g.fillText(ct.errLine, 26, 156);
+      g.fillStyle = '#fde047'; g.font = '18px monospace';
+      g.fillText(
+        this._step === 0
+          ? '> STEP 1: Remove Side Glass'
+          : this._step === 1
+            ? '> STEP 2: Pull Faulty Part'
+            : '> STEP 3: Snap Spare Part',
+        26, 232
+      );
+    }
+    this._monTex.needsUpdate = true;
+  }
+
+  _updateStepUI() {
+    const hint = this.root.querySelector('#pc3d-hint');
+    const acts = this.root.querySelector('#pc3d-actions');
+    const ct = this._contract;
+    if (!hint) return;
+
+    hint.classList.toggle('done', this._step === 5);
+    acts?.classList.toggle('show', this._step === 5);
+
+    if (this._step === 0) {
+      hint.textContent = '1️⃣ اضغط على الغطاء الزجاجي للكيس لفكّه وفتحه';
+      this._targetYaw = 0.24; this._targetPitch = 0.20; this._targetDist = 1.62;
+      this._targetLookAt.set(0.06, 0.38, 0.0);
+    } else if (this._step === 1) {
+      hint.textContent = `2️⃣ اضغط مباشرة على ${ct.partAr} العطلانة (تضوي أحمر) لسحبها`;
+      this._targetYaw = 0.04; this._targetPitch = 0.14; this._targetDist = 1.24;
+      this._targetLookAt.set(-0.18, 0.36, -0.02);
+    } else if (this._step === 2) {
+      hint.textContent = `3️⃣ اضغط على القطعة الجديدة عالطاولة (يمين) لتركيبها بالمذربورد`;
+      this._targetYaw = 0.26; this._targetPitch = 0.28; this._targetDist = 1.48;
+      this._targetLookAt.set(0.08, 0.28, 0.04);
+    } else if (this._step === 3) {
+      hint.textContent = '4️⃣ ممتاز! اضغط على الغطاء الزجاجي (يسار) لإغلاق الكيس';
+      this._targetYaw = -0.18; this._targetPitch = 0.18; this._targetDist = 1.65;
+      this._targetLookAt.set(-0.26, 0.36, 0.02);
+    } else if (this._step === 4) {
+      hint.textContent = '5️⃣ اضغط زر التشغيل (Power) أعلى الكيس للتشغيل والفحص!';
+      this._targetYaw = 0.22; this._targetPitch = 0.42; this._targetDist = 1.45;
+      this._targetLookAt.set(0.06, 0.46, 0.0);
+    } else {
+      hint.textContent = `✅ تم الإصلاح وإقلاع النظام بنجاح! (${ct.code})`;
+      this._targetYaw = 0.34; this._targetPitch = 0.18; this._targetDist = 1.66;
+      this._targetLookAt.set(0.14, 0.38, -0.02);
+    }
+
+    this._updateMonitorScreen();
+  }
+
+  _handlePartTap(partKey) {
+    if (this._step === 0 && partKey === 'glass') {
+      this._step = 1;
+      this._sfx('glass');
+      this._animateTo(this._glassGroup, this._glassOpenPos, new THREE.Euler(0, 0.32, 0), 7.5);
+      this._updateStepUI();
+    } else if (this._step === 1 && partKey === 'faulty') {
+      this._step = 2;
+      this._sfx('pull');
+      // Slide faulty part out to the discard side of the desk
+      this._animateTo(this._faultyObj.group, new THREE.Vector3(-0.62, 0.07, 0.38), new THREE.Euler(0.4, 0.6, 0.2), 7.5);
+      this._slotGhost.visible = true;
+      this._updateStepUI();
+    } else if (this._step === 2 && (partKey === 'spare' || partKey === 'slot_ghost')) {
+      this._step = 3;
+      this._sfx('snap');
+      this._slotGhost.visible = false;
+      // Reparent spare part into caseRoot preserving world position, then animate smoothly into slot!
+      this._caseRoot.attach(this._spareObj.group);
+      this._animateTo(this._spareObj.group, this._partSlots[this._contract.faultPart], new THREE.Euler(0, 0, 0), 9.0);
+      this._updateStepUI();
+    } else if (this._step === 3 && partKey === 'glass') {
+      this._step = 4;
+      this._sfx('glass');
+      this._animateTo(this._glassGroup, this._glassClosedPos, new THREE.Euler(0, 0, 0), 8.5);
+      this._updateStepUI();
+    } else if (this._step === 4 && partKey === 'power') {
+      this._step = 5;
+      this._poweredOn = true;
+      this._sfx('boot');
+      this._completeContractRewards();
+      this._updateStepUI();
+    } else {
+      this._sfx('wrong');
+    }
+  }
+
+  _completeContractRewards() {
+    const ct = this._contract;
+    const daily = getDailyBenchState();
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    meta.pcRepairsDone = (Number(meta.pcRepairsDone) || 0) + 1;
+
+    const c = ausbildungSystem.ensure();
+    const p = gameState.state.player;
+
+    if (daily.count < daily.maxPaid) {
+      meta.pcBenchCount = (Number(meta.pcBenchCount) || 0) + 1;
+      const payMult = ausbildungSystem.hasUpgrade('thinkpad') ? 1.15 : 1.0;
+      const xpMult = ausbildungSystem.hasUpgrade('dual_monitor') ? 1.15 : 1.0;
+      const earnedPay = Math.round(ct.pay * payMult);
+      const earnedXp = Math.round(ct.xp * xpMult);
+
+      p.money = Math.round(((p.money || 0) + earnedPay) * 100) / 100;
+      c.xp += earnedXp;
+      c.trust = Math.min(100, c.trust + ct.trust);
+      meta.ausbildungXp = c.xp;
+      ausbildungSystem.addTransaction(`🔧 صيانة PC (${ct.code})`, earnedPay);
+
+      if (p.needs) {
+        p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 8);
+        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 8);
+      }
+      timeSystem.advanceMinutes(30);
+      eventBus.emit('ui:toast', `🔧 صيانة ناجحة (${ct.code})! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
+    } else {
+      c.xp += 10;
+      meta.ausbildungXp = c.xp;
+      eventBus.emit('ui:toast', '🔧 تدريب صيانة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+  }
+
+  _bindEvents() {
+    const dom = this._renderer.domElement;
+    let pointerDown = false;
+    let downX = 0;
+    let downY = 0;
+    let lastX = 0;
+    let lastY = 0;
+    let moved = false;
+    let zoomed = false;
+
+    const onDown = (e) => {
+      pointerDown = true;
+      moved = false;
+      downX = lastX = e.clientX;
+      downY = lastY = e.clientY;
+    };
+
+    const onMove = (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
+      if (moved) {
+        this._targetYaw = THREE.MathUtils.clamp(this._targetYaw - dx * 0.0065, -0.85, 0.95);
+        this._targetPitch = THREE.MathUtils.clamp(this._targetPitch + dy * 0.005, 0.02, 0.72);
+      }
+    };
+
+    const onUp = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      if (moved) return;
+
+      const rect = dom.getBoundingClientRect();
+      this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this._raycaster.setFromCamera(this._ndc, this._camera);
+
+      const hits = this._raycaster.intersectObjects(this._interactables, false);
+      if (hits.length === 0) return;
+
+      // Prioritize the expected part for the current step if multiple hitboxes overlap along ray
+      const expectedKey =
+        this._step === 0 || this._step === 3 ? 'glass' :
+        this._step === 1 ? 'faulty' :
+        this._step === 2 ? 'spare' :
+        this._step === 4 ? 'power' : '';
+
+      let chosen = null;
+      for (const h of hits) {
+        const k = h.object?.userData?.partKey;
+        if (!k) continue;
+        if (k === expectedKey || (this._step === 2 && k === 'slot_ghost')) {
+          chosen = k;
+          break;
+        }
+        if (!chosen) chosen = k;
+      }
+      if (chosen) this._handlePartTap(chosen);
+    };
+
+    dom.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+
+    const onCamToggle = () => {
+      zoomed = !zoomed;
+      this._targetDist = zoomed ? 1.08 : 1.62;
+      const btn = this.root.querySelector('#pc3d-cam');
+      if (btn) btn.textContent = zoomed ? '🔭 إبعاد' : '🔍 تقريب';
+    };
+    const onExit = () => this.destroy();
+    const onNext = () => {
+      const nextIdx = (this._contractIdx + 1) % CONTRACTS.length;
+      const cb = this.onClose;
+      this.destroy();
+      openPCBench3D({ contractIdx: nextIdx, onClose: cb });
+    };
+    const onResize = () => {
+      if (!this._renderer || !this._camera) return;
+      const w = Math.max(window.innerWidth, 320);
+      const h = Math.max(window.innerHeight, 240);
+      this._camera.aspect = w / h;
+      this._camera.updateProjectionMatrix();
+      this._renderer.setSize(w, h);
+    };
+
+    this.root.querySelector('#pc3d-cam')?.addEventListener('click', onCamToggle);
+    this.root.querySelector('#pc3d-exit')?.addEventListener('click', onExit);
+    this.root.querySelector('#pc3d-done-exit')?.addEventListener('click', onExit);
+    this.root.querySelector('#pc3d-next')?.addEventListener('click', onNext);
+    window.addEventListener('resize', onResize);
+
+    this._unbind = () => {
+      dom.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('resize', onResize);
     };
   }
 
-  update(dt, t) {
-    // Animate pulsing 3D beacon
-    if (this._beacon.visible) {
-      const s = 1 + Math.sin(t * 4.5) * 0.09;
-      this._beaconRing.scale.set(s, s, 1);
-      this._beacon.rotation.y = t * 0.7;
-    }
+  _loop() {
+    if (!this._active) return;
+    this._rafId = requestAnimationFrame(() => this._loop());
 
-    // Subtle warning beep while server blade is faulty
-    if (this._hasBlade && this._bladeState === 'faulty') {
-      this._beepCooldown -= dt;
-      if (this._beepCooldown <= 0) {
-        this._beepCooldown = 3.2;
-        this._sfx('beep');
+    const dt = Math.min(this._clock.getDelta(), 0.05);
+    const t = this._clock.elapsedTime;
+
+    // 1. Smoothly orbit & frame camera
+    const lerpF = Math.min(1, dt * 7.5);
+    this._yaw += (this._targetYaw - this._yaw) * lerpF;
+    this._pitch += (this._targetPitch - this._pitch) * lerpF;
+    this._dist += (this._targetDist - this._dist) * lerpF;
+    this._lookAt.lerp(this._targetLookAt, lerpF);
+
+    const cx = this._lookAt.x + Math.sin(this._yaw) * Math.cos(this._pitch) * this._dist;
+    const cy = this._lookAt.y + Math.sin(this._pitch) * this._dist;
+    const cz = this._lookAt.z + Math.cos(this._yaw) * Math.cos(this._pitch) * this._dist;
+    this._camera.position.set(cx, cy, cz);
+    this._camera.lookAt(this._lookAt);
+
+    // 2. Smoothly step active 3D object animations
+    for (const [obj, anim] of this._anims.entries()) {
+      const f = Math.min(1, dt * anim.speed);
+      obj.position.lerp(anim.pos, f);
+      obj.rotation.x += (anim.rot.x - obj.rotation.x) * f;
+      obj.rotation.y += (anim.rot.y - obj.rotation.y) * f;
+      obj.rotation.z += (anim.rot.z - obj.rotation.z) * f;
+      if (obj.position.distanceTo(anim.pos) < 0.002) {
+        obj.position.copy(anim.pos);
+        obj.rotation.copy(anim.rot);
+        this._anims.delete(obj);
       }
     }
 
-    // Live 3.5s USB Linux Recovery progress bar on 3D monitor
-    if (this._usbState === 'recovering') {
-      this._usbProgress = Math.min(1, this._usbProgress + dt / 3.5);
-      drawMonitorCanvas(this._bsodScreenScr.ctx, 384, 224, 'recovering', this._usbProgress);
-      this._bsodScreenScr.tex.needsUpdate = true;
-      if (this._usbProgress >= 1) {
-        this._usbState = 'fixed';
-        drawMonitorCanvas(this._bsodScreenScr.ctx, 384, 224, 'ok', 1);
-        this._bsodScreenScr.tex.needsUpdate = true;
-        this._markFaultComplete('usb_recovery', this._tr(
-          '✅ تم إصلاح النظام بنجاح! (Linux Recovery 100%)',
-          '✅ System wiederhergestellt (100%)!',
-          '✅ System recovered (100%)!'
-        ));
+    // 3. Diegetic 3D visual cues (pulsing faulty part / glass / spare / power button)
+    const pulse = 0.5 + 0.5 * Math.sin(t * 6.0);
+    if (this._glassMat) {
+      this._glassMat.opacity = this._step === 0 || this._step === 3 ? 0.24 + pulse * 0.14 : 0.22;
+    }
+    if (this._faultyObj) {
+      this._faultyObj.pulseMat.emissiveIntensity = this._step === 1 ? 0.45 + pulse * 0.9 : 0.18;
+    }
+    if (this._spareObj) {
+      this._spareObj.pulseMat.emissiveIntensity = this._step === 2 ? 0.35 + pulse * 0.8 : 0.06;
+    }
+    if (this._slotGhost && this._slotGhost.visible) {
+      this._slotGhostMat.opacity = 0.22 + pulse * 0.22;
+    }
+    if (this._powerRingMat) {
+      this._powerRingMat.emissive.set(this._poweredOn ? '#4ade80' : '#38bdf8');
+      this._powerRingMat.emissiveIntensity = this._step === 4 ? 0.8 + pulse * 1.6 : this._poweredOn ? 1.8 : 0.12;
+    }
+
+    // 4. Motherboard EZ-Debug LED, RGB Lighting & Spinning Fans!
+    if (this._ezDebugMat) {
+      if (this._poweredOn) {
+        this._ezDebugMat.color.set('#4ade80');
+        this._ezDebugMat.emissive.set('#22c55e');
+        this._ezDebugMat.emissiveIntensity = 2.0;
+      } else {
+        this._ezDebugMat.color.set('#ef4444');
+        this._ezDebugMat.emissive.set('#ef4444');
+        this._ezDebugMat.emissiveIntensity = this._step < 3 ? 0.6 + pulse * 1.8 : 0.3;
       }
     }
 
-    // Blink faulty pickup glow gently
-    if (this._usbPickup?.visible) {
-      this._usbPickup.position.y = 0.80 + Math.sin(t * 3.8) * 0.015;
+    const targetFan = this._poweredOn ? 16.0 : 0.0;
+    this._fanSpeed += (targetFan - this._fanSpeed) * Math.min(1, dt * 2.8);
+    if (this._fanSpeed > 0.02) {
+      for (let i = 0; i < this._fans.length; i++) {
+        this._fans[i].rotation.z -= this._fanSpeed * dt;
+      }
     }
-    if (this._spareBladePickup?.visible) {
-      this._spareBladePickup.position.y = 0.49 + Math.sin(t * 3.4) * 0.012;
+    const targetRgb = this._poweredOn ? 1.65 : 0.0;
+    for (let i = 0; i < this._rgbMats.length; i++) {
+      this._rgbMats[i].emissiveIntensity += (targetRgb - this._rgbMats[i].emissiveIntensity) * Math.min(1, dt * 4.0);
     }
+
+    this._renderer.render(this._scene, this._camera);
   }
 
-  dispose() {
+  destroy() {
+    if (!this._active) return;
+    this._active = false;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    this._unbind?.();
     if (this._audioCtx) {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
-    this._pillEl?.remove();
-    this._pillEl = null;
-    this._camera?.remove(this._heldRig);
-    this._world?.remove(this._lanGroup, this._rackBladeMesh, this._spareShelf, this._usbPickup, this._bsodMonitor, this._switchGroup, this._beacon);
-    this._createdTextures.forEach((tex) => tex.dispose());
-    this._createdTextures = [];
-    this._createdMaterials.forEach((m) => m.dispose());
-    this._createdMaterials = [];
-    document.getElementById('wi-it-styles')?.remove();
+    this._geos.forEach((g) => g?.dispose?.());
+    this._mats.forEach((m) => m?.dispose?.());
+    this._texs.forEach((t) => t?.dispose?.());
+    if (this._renderer) {
+      this._renderer.dispose();
+      this._renderer.forceContextLoss();
+      this._renderer = null;
+    }
+    this.root?.remove();
+    if (activeSession === this) activeSession = null;
+    this.onClose?.();
   }
 }
 
-==========================================
-=== FILE: src/systems/RoomDepthAOSystem.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * RoomDepthAOSystem.js
- * 1. Architectural Corner Ambient Occlusion (soft shadow gradient strips along
- *    every floor-wall & ceiling-wall seam — kills the "flat plastic room" look!)
- * 2. Automatic German Grocery Packaging Upgrader for EDEKA shelves
- *    (turns plain colored shelf cubes into printed Milch, Pasta, Kaffee,
- *    Schoko, Bio-Salat & Soda packages with ZERO edits to EdekaShopScene.js!)
- * ============================================================================ */
-
-const ROOM_BOUNDS_PRESETS = {
-  shop:   { minX: -6.2, maxX: 6.2, minZ: -6.8, maxZ: 5.8, height: 3.35 },
-  office: { minX: -6.5, maxX: 6.5, minZ: -7.5, maxZ: 6.0, height: 3.25 }
-};
-
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-const _pos = new THREE.Vector3();
-
-/* ---------------- Corner AO Gradient Texture ---------------- */
-
-function createCornerAOTexture() {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const g = c.getContext('2d');
-
-  // Strongest shadow right at the wall seam (y=0), fading smoothly to transparent
-  const grad = g.createLinearGradient(0, 0, 0, 64);
-  grad.addColorStop(0.0,  'rgba(10, 15, 28, 0.56)');
-  grad.addColorStop(0.28, 'rgba(10, 15, 28, 0.26)');
-  grad.addColorStop(0.65, 'rgba(10, 15, 28, 0.08)');
-  grad.addColorStop(1.0,  'rgba(10, 15, 28, 0.0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 64, 64);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  return tex;
-}
-
-/**
- * Auto-detects floor plane bounds for scenes like the apartment without hardcoding.
- */
-function detectInteriorBounds(scene) {
-  let bestArea = 0;
-  let found = null;
-
-  scene.traverse((obj) => {
-    if (!obj.isMesh || !obj.geometry) return;
-    obj.updateWorldMatrix(true, false);
-    _box.setFromObject(obj);
-    _box.getSize(_size);
-    // Horizontal floor surface near y=0
-    if (_size.y < 0.16 && Math.abs(_box.max.y) < 0.18 && _size.x > 3.5 && _size.z > 3.5) {
-      const area = _size.x * _size.z;
-      if (area > bestArea && area < 90) {
-        bestArea = area;
-        found = {
-          minX: _box.min.x,
-          maxX: _box.max.x,
-          minZ: _box.min.z,
-          maxZ: _box.max.z,
-          height: 2.75
-        };
-      }
-    }
-  });
-
-  return found || { minX: -3.45, maxX: 3.45, minZ: -3.45, maxZ: 3.55, height: 2.75 };
-}
-
-function buildPerimeterAO(scene, bounds) {
-  const group = new THREE.Group();
-  group.name = 'azubi-corner-ao-group';
-
-  const tex = createCornerAOTexture();
-  const floorMat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false
-  });
-  const ceilMat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: 0.44,
-    depthWrite: false
-  });
-
-  const geos = [];
-  const W = bounds.maxX - bounds.minX;
-  const D = bounds.maxZ - bounds.minZ;
-  const cx = (bounds.minX + bounds.maxX) * 0.5;
-  const cz = (bounds.minZ + bounds.maxZ) * 0.5;
-  const stripDepth = 0.58;
-
-  const addFloorStrip = (len, x, z, rotY) => {
-    const geo = new THREE.PlaneGeometry(len, stripDepth);
-    geos.push(geo);
-    const m = new THREE.Mesh(geo, floorMat);
-    m.rotation.order = 'YXZ';
-    m.rotation.y = rotY;
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(x, 0.006, z);
-    m.renderOrder = 1;
-    group.add(m);
-  };
-
-  const addCeilStrip = (len, x, z, rotY) => {
-    const geo = new THREE.PlaneGeometry(len, stripDepth * 0.82);
-    geos.push(geo);
-    const m = new THREE.Mesh(geo, ceilMat);
-    m.rotation.order = 'YXZ';
-    m.rotation.y = rotY;
-    m.rotation.x = Math.PI / 2;
-    m.position.set(x, bounds.height - 0.008, z);
-    m.renderOrder = 1;
-    group.add(m);
-  };
-
-  // North wall (minZ), South wall (maxZ), West wall (minX), East wall (maxX)
-  addFloorStrip(W, cx, bounds.minZ + stripDepth * 0.5, 0);
-  addFloorStrip(W, cx, bounds.maxZ - stripDepth * 0.5, Math.PI);
-  addFloorStrip(D, bounds.minX + stripDepth * 0.5, cz, Math.PI / 2);
-  addFloorStrip(D, bounds.maxX - stripDepth * 0.5, cz, -Math.PI / 2);
-
-  addCeilStrip(W, cx, bounds.minZ + stripDepth * 0.41, Math.PI);
-  addCeilStrip(W, cx, bounds.maxZ - stripDepth * 0.41, 0);
-  addCeilStrip(D, bounds.minX + stripDepth * 0.41, cz, -Math.PI / 2);
-  addCeilStrip(D, bounds.maxX - stripDepth * 0.41, cz, Math.PI / 2);
-
-  scene.add(group);
-
-  return () => {
-    group.parent?.remove(group);
-    geos.forEach((g) => g.dispose());
-    floorMat.dispose();
-    ceilMat.dispose();
-    tex.dispose();
-  };
-}
-
-/* ---------------- Procedural German Supermarket Packaging Labels ---------------- */
-
-function makePackageTex({ bg, band, accent, title, sub, badge }) {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const g = c.getContext('2d');
-
-  // Base cardboard/carton tone
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 256, 256);
-
-  // Subtle paper highlight & seam shading
-  const shade = g.createLinearGradient(0, 0, 256, 0);
-  shade.addColorStop(0, 'rgba(0,0,0,0.14)');
-  shade.addColorStop(0.15, 'rgba(255,255,255,0.08)');
-  shade.addColorStop(0.85, 'rgba(255,255,255,0.04)');
-  shade.addColorStop(1, 'rgba(0,0,0,0.16)');
-  g.fillStyle = shade;
-  g.fillRect(0, 0, 256, 256);
-
-  // Top brand band
-  g.fillStyle = band;
-  g.fillRect(0, 16, 256, 62);
-
-  // Accent stripe
-  g.fillStyle = accent;
-  g.fillRect(0, 78, 256, 12);
-
-  // Brand title
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 34px sans-serif';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(title, 128, 48);
-
-  // Subtitle
-  g.fillStyle = '#0f172a';
-  g.fillRect(28, 114, 200, 48);
-  g.fillStyle = '#f8fafc';
-  g.font = 'bold 21px sans-serif';
-  g.fillText(sub, 128, 139);
-
-  // German weight / Nutri-Score style badge + mini barcode
-  g.fillStyle = accent;
-  g.fillRect(26, 184, 86, 40);
-  g.fillStyle = '#0f172a';
-  g.font = 'bold 20px sans-serif';
-  g.fillText(badge, 69, 205);
-
-  g.fillStyle = '#ffffff';
-  g.fillRect(132, 184, 98, 40);
-  g.fillStyle = '#0f172a';
-  for (let bx = 140; bx < 222; bx += 6) {
-    g.fillRect(bx, 190, bx % 12 === 0 ? 3 : 1.5, 28);
+export function closePCBench3D() {
+  if (activeSession) {
+    activeSession.destroy();
+    activeSession = null;
   }
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
 }
 
-function makeBottleWrapTex({ bg, band, title, badge }) {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 128;
-  const g = c.getContext('2d');
-
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 256, 128);
-  g.fillStyle = band;
-  g.fillRect(0, 30, 256, 68);
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 26, 256, 4);
-  g.fillRect(0, 98, 256, 4);
-
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 28px sans-serif';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(title, 128, 56);
-  g.fillStyle = '#fef08a';
-  g.font = 'bold 16px sans-serif';
-  g.fillText(badge, 128, 82);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function upgradeEdekaPackages(scene) {
-  const createdTextures = [];
-  const createdMaterials = [];
-  const originalMats = [];
-
-  const mkBoxMat = (spec, rough = 0.5) => {
-    const tex = makePackageTex(spec);
-    createdTextures.push(tex);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: rough, metalness: 0.04 });
-    createdMaterials.push(mat);
-    return mat;
-  };
-
-  const mkBottleMat = (spec) => {
-    const tex = makeBottleWrapTex(spec);
-    createdTextures.push(tex);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.22, metalness: 0.1 });
-    createdMaterials.push(mat);
-    return mat;
-  };
-
-  const mats = {
-    milk:   mkBoxMat({ bg: '#f1f5f9', band: '#0284c7', accent: '#38bdf8', title: 'MILCH',   sub: 'FRISCH 3,5%',  badge: '1 L' }),
-    bio:    mkBoxMat({ bg: '#dcfce7', band: '#15803d', accent: '#4ade80', title: 'EDEKA',   sub: 'BIO SALAT',    badge: 'BIO' }),
-    pasta:  mkBoxMat({ bg: '#fef3c7', band: '#1d4ed8', accent: '#facc15', title: 'PASTA',   sub: 'SPAGHETTI',    badge: '500g' }),
-    tomato: mkBoxMat({ bg: '#fee2e2', band: '#b91c1c', accent: '#f97316', title: 'SUGO',    sub: 'TOMATEN',      badge: '400g' }),
-    coffee: mkBoxMat({ bg: '#451a03', band: '#78350f', accent: '#f59e0b', title: 'KAFFEE',  sub: 'CREMA GOLD',   badge: '500g' }, 0.42),
-    schoko: mkBoxMat({ bg: '#4c1d95', band: '#6d28d9', accent: '#fde047', title: 'SCHOKO',  sub: 'ALPENMILCH',   badge: '100g' }, 0.36),
-    water:  mkBottleMat({ bg: '#0369a1', band: '#0284c7', title: 'WASSER',  badge: 'PFAND 0,25€' }),
-    cola:   mkBottleMat({ bg: '#7f1d1d', band: '#b91c1c', title: 'COLA',    badge: 'CLASSIC' }),
-    limo:   mkBottleMat({ bg: '#c2410c', band: '#ea580c', title: 'ORANGE',  badge: 'VITAMIN C' }),
-    sprite: mkBottleMat({ bg: '#14532d', band: '#16a34a', title: 'ZITRONE', badge: 'FRISCH' })
-  };
-
-  const colorHSL = { h: 0, s: 0, l: 0 };
-
-  scene.traverse((obj) => {
-    if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
-    if (obj.material.map || !obj.material.isMeshStandardMaterial) return;
-
-    obj.updateWorldMatrix(true, false);
-    obj.getWorldPosition(_pos);
-    // Only consider items resting on supermarket shelves & produce crates
-    if (_pos.y < 0.55 || _pos.y > 1.96) return;
-
-    obj.geometry.computeBoundingBox();
-    if (!obj.geometry.boundingBox) return;
-    obj.geometry.boundingBox.getSize(_size);
-
-    const gType = obj.geometry.type || '';
-    obj.material.color.getHSL(colorHSL);
-
-    // 1. Boxed grocery packages (pasta, coffee, chocolate, chilled meals, milk)
-    const isSmallBox =
-      (gType.includes('Box') || gType.includes('BufferGeometry')) &&
-      _size.x >= 0.13 && _size.x <= 0.32 &&
-      _size.y >= 0.14 && _size.y <= 0.32 &&
-      _size.z >= 0.11 && _size.z <= 0.34;
-
-    if (isSmallBox && !gType.includes('Sphere') && !gType.includes('Cylinder')) {
-      let chosen = mats.pasta;
-      if (colorHSL.l > 0.85) chosen = mats.milk;
-      else if (colorHSL.h > 0.66 && colorHSL.h < 0.85) chosen = mats.schoko;
-      else if (colorHSL.h > 0.22 && colorHSL.h < 0.45) chosen = mats.bio;
-      else if (colorHSL.h < 0.05 || colorHSL.h > 0.94) chosen = mats.tomato;
-      else if (colorHSL.l < 0.35) chosen = mats.coffee;
-
-      originalMats.push({ obj, mat: obj.material });
-      obj.material = chosen;
-      return;
-    }
-
-    // 2. Drink bottles on the drinks gondola
-    const isDrinkBottle =
-      gType === 'CylinderGeometry' &&
-      _size.y >= 0.2 && _size.y <= 0.3 &&
-      _size.x >= 0.09 && _size.x <= 0.14;
-
-    if (isDrinkBottle) {
-      let chosen = mats.water;
-      if (colorHSL.h < 0.04 || colorHSL.h > 0.94) chosen = mats.cola;
-      else if (colorHSL.h >= 0.04 && colorHSL.h < 0.14) chosen = mats.limo;
-      else if (colorHSL.h >= 0.25 && colorHSL.h < 0.45) chosen = mats.sprite;
-
-      originalMats.push({ obj, mat: obj.material });
-      obj.material = chosen;
-    }
-  });
-
-  return () => {
-    originalMats.forEach(({ obj, mat }) => {
-      if (obj) obj.material = mat;
-    });
-    createdMaterials.forEach((m) => m.dispose());
-    createdTextures.forEach((t) => t.dispose());
-  };
-}
-
-/* ---------------- Main Entrypoint ---------------- */
-
-export function attachRoomDepthAndDetails(scene, { preset = 'interior' } = {}) {
-  if (!scene || preset === 'street') return { dispose() {} };
-
-  const cleanups = [];
-  try {
-    const bounds = ROOM_BOUNDS_PRESETS[preset] || detectInteriorBounds(scene);
-    cleanups.push(buildPerimeterAO(scene, bounds));
-
-    if (preset === 'shop') {
-      cleanups.push(upgradeEdekaPackages(scene));
-    }
-  } catch {
-    // Non-fatal visual enhancement
-  }
-
-  return {
-    dispose() {
-      cleanups.forEach((fn) => {
-        try { fn(); } catch { /* ignore */ }
-      });
-    }
-  };
+export function openPCBench3D(opts = {}) {
+  closePCBench3D();
+  activeSession = new PCBench3DSession(opts);
+  return activeSession;
 }
 

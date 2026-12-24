@@ -37,6 +37,7 @@ import { ScooterRideSystem } from '../systems/ScooterRideSystem.js';
 import { DeliveryGigSystem } from '../systems/DeliveryGigSystem.js';
 import { npcLifeLoopSystem } from '../systems/NPCLifeLoopSystem.js';
 import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
+import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
 
 const HOME_BUS_STOP_X = 10.6;
 const DEST_BUS_STOP_X = 152.0;
@@ -764,17 +765,13 @@ export class GermanStreetScene {
     const h = Math.max(window.innerHeight, 240);
 
     this._scene = new THREE.Scene();
-    const dp = this._dayPhase();
-    const skyColors = {
-      morning: '#d9ecfb',
-      noon: '#cce3f8',
-      sunset: '#f59c5b',
-      night: '#0e1a33'
-    };
-    const skyCol = new THREE.Color(skyColors[dp]);
+    const startHour = timeSystem.getNormalizedDayTime() * 24;
+    const seasonProfile = seasonAndCalendarSystem.getSeasonVisualProfile(startHour);
+    const dp = seasonProfile.phase || this._dayPhase();
+    const skyCol = new THREE.Color(seasonProfile.sky);
     this._scene.background = skyCol;
-    const fogDensities = { morning: 0.010, noon: 0.0075, sunset: 0.0115, night: 0.014 };
-    this._scene.fog = new THREE.FogExp2(skyCol, fogDensities[dp] ?? 0.009);
+    this._scene.fog = new THREE.FogExp2(skyCol, seasonProfile.fogDensity ?? 0.009);
+    this._seasonLightKey = `${seasonProfile.season}_${dp}`;
 
     this._camera = new THREE.PerspectiveCamera(62, w / h, 0.08, 120);
     this._camera.rotation.order = 'YXZ';
@@ -785,7 +782,7 @@ export class GermanStreetScene {
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = dp === 'night' ? 0.96 : 1.00;
+    this._renderer.toneMappingExposure = seasonProfile.exposure ?? (dp === 'night' ? 0.96 : 1.00);
     wrap.appendChild(this._renderer.domElement);
 
     const streetEnv = getSharedPMREMEnv(this._renderer, 'street');
@@ -811,21 +808,26 @@ export class GermanStreetScene {
 
     const isNight = dp === 'night';
     const isSunset = dp === 'sunset';
-    const isMorning = dp === 'morning';
     const hemi = new THREE.HemisphereLight(
-      isNight ? '#4a5f8a' : isSunset ? '#ffd0ad' : isMorning ? '#fff6e8' : '#f4f8ff',
-      isNight ? '#31394a' : isSunset ? '#8f7768' : '#c8b8a4',
-      isNight ? 0.78 : isSunset ? 0.98 : 1.12
+      seasonProfile.hemiSky,
+      seasonProfile.hemiGround,
+      seasonProfile.hemiIntensity
     );
-    const streetAmb = new THREE.AmbientLight('#ffffff', isNight ? 0.34 : 0.42);
+    const streetAmb = new THREE.AmbientLight('#ffffff', seasonProfile.ambientIntensity);
     this._scene.add(hemi, streetAmb);
 
     const sun = new THREE.DirectionalLight(
-      isNight ? '#9cb7e6' : isSunset ? '#ffb06b' : isMorning ? '#ffe8bd' : '#fffaf0',
-      isNight ? 0.45 : isSunset ? 1.02 : 1.25
+      seasonProfile.sunColor,
+      seasonProfile.sunIntensity
     );
     sun.position.set(16, 22, 12);
     this._scene.add(sun);
+
+    this._hemiLight = hemi;
+    this._ambLight = streetAmb;
+    this._sunLight = sun;
+    this._seasonTime = 0;
+    this._initSeasonParticles(seasonProfile);
 
     this._streetGroup = new THREE.Group();
     this._scene.add(this._streetGroup);
@@ -2321,9 +2323,138 @@ export class GermanStreetScene {
     }
   }
 
+  _initSeasonParticles(profile) {
+    const MAX_COUNT = 140;
+    const pos = new Float32Array(MAX_COUNT * 3);
+    const meta = new Float32Array(MAX_COUNT * 2); // speedMul, phase
+    for (let i = 0; i < MAX_COUNT; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * 44;
+      pos[i * 3 + 1] = 1 + Math.random() * 14;
+      pos[i * 3 + 2] = (Math.random() - 0.5) * 28;
+      meta[i * 2] = 0.75 + Math.random() * 0.65;
+      meta[i * 2 + 1] = Math.random() * Math.PI * 2;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: profile?.particles?.color || '#ffffff',
+      size: profile?.particles?.size || 0.22,
+      transparent: true,
+      opacity: profile?.particles?.opacity ?? 0.8,
+      depthWrite: false,
+      sizeAttenuation: true
+    });
+
+    const pts = new THREE.Points(geo, mat);
+    pts.frustumCulled = false;
+    pts.renderOrder = 2;
+
+    this._seasonParticles = pts;
+    this._seasonParticleGeo = geo;
+    this._seasonParticleMat = mat;
+    this._seasonParticlePos = pos;
+    this._seasonParticleMeta = meta;
+    this._seasonParticleCfg = profile?.particles || { mode: 'none', count: 0, fallSpeed: 0, driftAmp: 0 };
+    this._configureSeasonParticles(this._seasonParticleCfg);
+    this._scene.add(pts);
+  }
+
+  _configureSeasonParticles(cfg) {
+    if (!this._seasonParticles || !this._seasonParticleGeo || !this._seasonParticleMat) return;
+    this._seasonParticleCfg = cfg || { mode: 'none', count: 0, fallSpeed: 0, driftAmp: 0 };
+    const count = Math.max(0, Math.min(140, cfg?.count || 0));
+    if (cfg?.mode === 'none' || count === 0) {
+      this._seasonParticles.visible = false;
+      this._seasonParticleGeo.setDrawRange(0, 0);
+      return;
+    }
+    this._seasonParticleMat.color.set(cfg.color || '#ffffff');
+    this._seasonParticleMat.size = cfg.size || 0.22;
+    this._seasonParticleMat.opacity = cfg.opacity ?? 0.8;
+    this._seasonParticleGeo.setDrawRange(0, count);
+    this._seasonParticles.visible = true;
+  }
+
+  _updateSeasonParticles(dt) {
+    const pts = this._seasonParticles;
+    const cfg = this._seasonParticleCfg;
+    if (!pts || !pts.visible || !cfg || cfg.mode === 'none') return;
+
+    const count = Math.max(0, Math.min(140, cfg.count || 0));
+    if (count === 0) return;
+
+    const pos = this._seasonParticlePos;
+    const meta = this._seasonParticleMeta;
+    const fall = (cfg.fallSpeed || 0.8) * dt;
+    const drift = cfg.driftAmp || 0.6;
+    const t = (this._seasonTime = (this._seasonTime || 0) + dt);
+    const camX = this._camera ? this._camera.position.x : 0;
+
+    for (let i = 0; i < count; i++) {
+      const i3 = i * 3;
+      const spd = meta[i * 2];
+      const ph = meta[i * 2 + 1];
+
+      let x = pos[i3] + Math.sin(t * 0.9 + ph) * drift * dt;
+      let y = pos[i3 + 1] - fall * spd;
+      let z = pos[i3 + 2] + Math.cos(t * 0.7 + ph) * drift * 0.55 * dt;
+
+      if (y < 0.15) {
+        y = 14.2;
+        x = camX + ((i * 7.31) % 44) - 22;
+      } else if (x < camX - 24) {
+        x += 48;
+      } else if (x > camX + 24) {
+        x -= 48;
+      }
+
+      if (z < -15) z += 30;
+      else if (z > 15) z -= 30;
+
+      pos[i3] = x;
+      pos[i3 + 1] = y;
+      pos[i3 + 2] = z;
+    }
+
+    this._seasonParticleGeo.attributes.position.needsUpdate = true;
+  }
+
+  _applySeasonAtmosphere(hour) {
+    const profile = seasonAndCalendarSystem.getSeasonVisualProfile(hour);
+    const key = `${profile.season}_${profile.phase}`;
+    if (this._seasonLightKey === key) return;
+    this._seasonLightKey = key;
+
+    if (this._scene?.background?.set) {
+      this._scene.background.set(profile.sky);
+    }
+    if (this._scene?.fog) {
+      this._scene.fog.color?.set?.(profile.sky);
+      this._scene.fog.density = profile.fogDensity ?? 0.009;
+    }
+    if (this._hemiLight) {
+      this._hemiLight.color.set(profile.hemiSky);
+      this._hemiLight.groundColor.set(profile.hemiGround);
+      this._hemiLight.intensity = profile.hemiIntensity;
+    }
+    if (this._ambLight) {
+      this._ambLight.intensity = profile.ambientIntensity;
+    }
+    if (this._sunLight) {
+      this._sunLight.color.set(profile.sunColor);
+      this._sunLight.intensity = profile.sunIntensity;
+    }
+    if (this._renderer) {
+      this._renderer.toneMappingExposure = profile.exposure ?? 1.0;
+    }
+    this._configureSeasonParticles(profile.particles);
+  }
+
   _updateWetnessAndSkyFollow() {
     const rain = this._scene?.userData?._weatherParams?.rain || 0;
     const hour = timeSystem.getNormalizedDayTime() * 24;
+    this._applySeasonAtmosphere(hour);
     const isNight = hour < 6.2 || hour > 18.8 ? 1 : 0;
     const duskFactor = hour >= 17.5 && hour <= 19.5 ? (hour - 17.5) / 2 : isNight;
 
@@ -2598,6 +2729,8 @@ export class GermanStreetScene {
       playerPos: this._playerPos
     });
 
+    this._updateSeasonParticles(dt);
+
     const bobY = ridingScooter
       ? (scState?.vibY || 0)
       : (len > 0.08 && !this._homeDoorOpening && !this._enteringDest ? Math.sin(this._walkBob) * 0.038 : 0);
@@ -2737,6 +2870,21 @@ export class GermanStreetScene {
     this._traffic = null;
     this._pedestrians?.dispose();
     this._pedestrians = null;
+
+    if (this._seasonParticles) {
+      this._scene?.remove?.(this._seasonParticles);
+      this._seasonParticles = null;
+    }
+    if (this._seasonParticleGeo) {
+      try { safeDisposeGeo(this._seasonParticleGeo); } catch {}
+      this._seasonParticleGeo = null;
+    }
+    if (this._seasonParticleMat) {
+      try { safeDisposeMat(this._seasonParticleMat); } catch {}
+      this._seasonParticleMat = null;
+    }
+    this._seasonParticlePos = null;
+    this._seasonParticleMeta = null;
 
     if (this._scene?.userData?._weather) {
       try { this._scene.userData._weather.dispose(); } catch {}

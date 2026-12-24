@@ -1,1712 +1,1573 @@
 ==========================================
-=== FILE: src/systems/GermanMailbox3DMode.js ===
+=== FILE: src/systems/DeliveryGigSystem.js ===
 ==========================================
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
 
-/* ============================================================================
- * GermanMailbox3DMode.js
- * True 3D Interactive German Briefkasten & Physical Envelope Opening:
- *  - Replaces the 2D HTML list modal while sharing 100% of save data
- *    (gameState.state.meta.mailOpened & mailHandled)
- *  - Step 0: Tap the 3D wall-mounted Briefkasten door -> metallic lock click
- *            -> hinged front flap swings open revealing stacked 3D envelopes!
- *  - Step 1: Tap any 3D Deutsche Post envelope inside -> slides right in front
- *            of the camera so you can inspect the 0,85 € stamp & sender
- *  - Step 2: Tap the sealed 3D envelope flap -> crisp paper-tear SFX -> flap
- *            flips open and the DIN-5008 official letter sheet slides upward!
- *  - Step 3: Tap your decision -> physical 3D green ERLEDIGT stamp imprints
- *            onto the paper with stamp thud SFX & awards money / XP / trust!
- *  - Uses class 'mb-backdrop' so SmartThermalOptimizer pauses background shadows.
- * ============================================================================ */
+/**
+ * DeliveryGigSystem.js
+ * Real-time in-world 3D delivery gig ("Liefer-Blitz") inside GermanStreetScene.js.
+ * - Zero blocking modals, zero per-frame allocations, shared cached beacon geometry/materials.
+ * - Pickups: Döner (open daily incl. Sundays!), Bäckerei, Café.
+ * - Drop-offs: real street doorways with glowing 3D ring + vertical light beacon.
+ * - Payouts logged cleanly into germanEconomySystem / Sparkasse transaction ledger.
+ */
 
-let activeMail3D = null;
-
-const GERMAN_LETTERS = [
-  {
-    id: 'buergeramt_anmeldung',
-    unlockDay: 1,
-    senderDe: 'Bürgeramt Berlin-Mitte',
-    subjectDe: 'Amtliche Meldebestätigung',
-    subjectAr: 'تأكيد تسجيل السكن الرسمي (Anmeldung)',
-    stampColor: '#1d4ed8',
-    bodyLines: [
-      'تم تسجيل عنوان سكنك بنجاح في Lindenstraße 14.',
-      'هذه أهم ورقة رسمية لفتح الحساب البنكي واستلام',
-      'الرقم الضريبي الألماني (Steuer-ID).'
-    ],
-    choices: [
-      {
-        label: '✅ حفظ الورقة وتفعيل Steuer-ID (+25 € · +20 XP)',
-        money: 25,
-        xp: 20,
-        mood: 8,
-        tx: '🏛️ تأكيد Anmeldung والرقم الضريبي'
-      }
-    ]
-  },
-  {
-    id: 'tk_krankenkasse',
-    unlockDay: 1,
-    senderDe: 'Techniker Krankenkasse (TK)',
-    subjectDe: 'Elektronische Gesundheitskarte',
-    subjectAr: 'وصول بطاقة التأمين الصحي (TK)',
-    stampColor: '#0284c7',
-    bodyLines: [
-      'وصلت بطاقة التأمين الصحي الألمانية بالبريد!',
-      'فعّل برنامج المكافآت الصحي في TK لاستلام',
-      'بونص فوري ورفع مزاجك اليومي.'
-    ],
-    choices: [
-      {
-        label: '💳 تفعيل البطاقة وبرنامج المكافآت (+15 € · +12 XP)',
-        money: 15,
-        xp: 12,
-        mood: 10,
-        tx: '🏥 بونص التأمين الصحي TK'
-      }
-    ]
-  },
-  {
-    id: 'gez_rundfunk',
-    unlockDay: 2,
-    senderDe: 'ARD ZDF Beitragsservice',
-    subjectDe: 'Rundfunkbeitrag (GEZ)',
-    subjectAr: 'فاتورة التلفزيون والإذاعة الشهيرة (GEZ)',
-    stampColor: '#dc2626',
-    bodyLines: [
-      'أشهر ظرف ألماني! الرسم الشهري 18,36 € للشقة.',
-      'بما أنك ساكن في WG، يمكنك تقسيم الفاتورة بالنص',
-      'مع زميل السكن لتوفير نصف المبلغ.'
-    ],
-    choices: [
-      {
-        label: '🤝 تقسيمها مع زميل الـ WG (-9,18 € · +15 XP)',
-        money: -9.18,
-        xp: 15,
-        mood: 4,
-        tx: '📺 حصة Rundfunkbeitrag (WG)'
-      },
-      {
-        label: '💶 دفع الفاتورة كاملة (-18,36 € · +10 XP)',
-        money: -18.36,
-        xp: 10,
-        mood: 0,
-        tx: '📺 فاتورة Rundfunkbeitrag كاملة'
-      }
-    ]
-  },
-  {
-    id: 'technova_praise',
-    unlockDay: 3,
-    senderDe: 'TechNova IT GmbH',
-    subjectDe: 'Zwischenfeedback & Prämie',
-    subjectAr: 'تقييم ومكافأة أداء من Herr Schneider',
-    stampColor: '#15803d',
-    bodyLines: [
-      'مديرك Herr Schneider أشاد بشغلك بالشبكات',
-      'وصيانة الـ PC، وبعتلك عرض توثيق إضافي مقابل',
-      'مكافأة مالية فورية وثقة أعلى بالشركة.'
-    ],
-    choices: [
-      {
-        label: '⚡ قبول التوثيق الإضافي (+55 € · +25 XP · +6% ثقة)',
-        money: 55,
-        xp: 25,
-        trust: 6,
-        energy: -10,
-        tx: '🏢 مكافأة أداء TechNova IT'
-      },
-      {
-        label: '🙏 شكر المدير والراحة (+20 € · +10 طاقة)',
-        money: 20,
-        xp: 10,
-        trust: 2,
-        energy: 10,
-        tx: '🏢 تقدير TechNova IT'
-      }
-    ]
-  },
-  {
-    id: 'finanzamt_tax',
-    unlockDay: 5,
-    senderDe: 'Finanzamt Berlin',
-    subjectDe: 'Steuerbescheid Rückerstattung',
-    subjectAr: 'استرجاع ضريبي من Finanzamt!',
-    stampColor: '#7c3aed',
-    bodyLines: [
-      'تم قبول إقرارك الضريبي (Steuererklärung) بنجاح!',
-      'احتُسبت مصاريف تجهيزات الـ IT والتنقل وسيتم',
-      'تحويل مبلغ الاسترجاع لحسابك فوراً.'
-    ],
-    dynamicBonus: () => {
-      const ups = gameState.state.career?.upgrades?.length || 0;
-      return 125 + Math.min(85, ups * 25);
-    },
-    choices: [
-      {
-        label: '🏦 استلام الاسترجاع الضريبي فوراً (+35 XP)',
-        useDynamicMoney: true,
-        xp: 35,
-        mood: 14,
-        tx: '💶 استرجاع ضريبي Finanzamt'
-      }
-    ]
-  },
-  {
-    id: 'strom_rebate',
-    unlockDay: 7,
-    senderDe: 'Vattenfall Strom Berlin',
-    subjectDe: 'Guthaben Jahresabrechnung',
-    subjectAr: 'رصيد مسترجع من شركة الكهرباء',
-    stampColor: '#0f766e',
-    bodyLines: [
-      'استهلاكك للكهرباء بالشقة كان منظماً واقتصادياً.',
-      'شركة الكهرباء أرجعت لك فرق الفاتورة كرصيد',
-      'مباشر لحسابك البنكي.'
-    ],
-    choices: [
-      {
-        label: '💰 استلام رصيد الكهرباء (+48 € · +12 XP)',
-        money: 48,
-        xp: 12,
-        mood: 8,
-        tx: '⚡ استرجاع فاتورة الكهرباء'
-      }
-    ]
-  },
-  {
-    id: 'ihk_letter',
-    unlockDay: 9,
-    senderDe: 'IHK Berlin',
-    subjectDe: 'Ausbildungsnachweis Bestätigung',
-    subjectAr: 'رسالة رسمية من غرفة IHK',
-    stampColor: '#b45309',
-    bodyLines: [
-      'أكدت غرفة التجارة والصناعة IHK ملف تدريبك',
-      'وأرسلت حزمة نماذج تدريبية رسمية تساعدك على',
-      'التفوّق في الامتحان النهائي.'
-    ],
-    choices: [
-      {
-        label: '📘 دراسة حزمة IHK الرسمية (+45 XP · +5% ثقة)',
-        money: 0,
-        xp: 45,
-        trust: 5,
-        mood: 10,
-        tx: ''
-      }
-    ]
-  }
+const PICKUP_SHOPS = [
+  { id: 'doener', nameAr: 'Döner & Imbiss', nameDe: 'Döner & Imbiss', icon: '🥙', x: 19.2, z: 4.5, openSunday: true },
+  { id: 'bakery', nameAr: 'Bäckerei Müller', nameDe: 'Bäckerei Müller', icon: '🥨', x: -5.2, z: 4.5, openSunday: false },
+  { id: 'cafe', nameAr: 'Café am Markt', nameDe: 'Café am Markt', icon: '☕', x: 0.6, z: -8.6, openSunday: true }
 ];
 
-function ensureMailState() {
+const DROPOFF_DOORS = [
+  { id: 'nr14', nameAr: 'بناية Nr. 14', nameDe: 'Haus Nr. 14', x: -15.5, z: 4.7 },
+  { id: 'spaeti', nameAr: 'جانب Späti (West)', nameDe: 'Lindenstraße West', x: -24.8, z: 4.7 },
+  { id: 'apotheke', nameAr: 'مدخل Apotheke', nameDe: 'Apotheke Eingang', x: 7.5, z: 4.7 },
+  { id: 'sparkasse', nameAr: 'مدخل Sparkasse', nameDe: 'Sparkasse Eingang', x: -19.8, z: -8.8 },
+  { id: 'edeka', nameAr: 'ساحة EDEKA', nameDe: 'EDEKA Vorplatz', x: 10.8, z: -8.8 },
+  { id: 'busstop', nameAr: 'موقف الباص 42', nameDe: 'Haltestelle Bus 42', x: 10.6, z: 2.8 },
+  { id: 'east_apt', nameAr: 'بناية الشرق (Ost)', nameDe: 'Ost-Eingang', x: 22.8, z: -8.6 },
+  { id: 'west_apt', nameAr: 'الشارع الغربي (Nr. 2)', nameDe: 'Lindenstraße Nr. 2', x: -24.0, z: -8.6 }
+];
+
+let _beaconCache = null;
+
+function _markShared(obj) {
+  if (obj && obj.userData) obj.userData._sharedCache = true;
+  return obj;
+}
+
+function getSharedBeaconAssets() {
+  if (_beaconCache) return _beaconCache;
+
+  const ringGeo = _markShared(new THREE.RingGeometry(0.68, 0.96, 32));
+  const innerGeo = _markShared(new THREE.RingGeometry(0.18, 0.56, 24));
+  const pillarGeo = _markShared(new THREE.CylinderGeometry(0.46, 0.62, 5.2, 16, 1, true));
+  const handBagGeo = _markShared(new RoundedBoxGeometry(0.24, 0.22, 0.18, 2, 0.025));
+
+  const mPickupRing = _markShared(new THREE.MeshBasicMaterial({ color: '#f97316', transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+  const mPickupPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
+  const mDropRing = _markShared(new THREE.MeshBasicMaterial({ color: '#22c55e', transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false }));
+  const mDropPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#4ade80', transparent: true, opacity: 0.20, side: THREE.DoubleSide, depthWrite: false }));
+  const mHandBag = _markShared(new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.55, metalness: 0.06 }));
+
+  _beaconCache = {
+    geo: { ringGeo, innerGeo, pillarGeo, handBagGeo },
+    mat: { mPickupRing, mPickupPillar, mDropRing, mDropPillar, mHandBag }
+  };
+  return _beaconCache;
+}
+
+export function getDeliveryStats() {
   const meta = (gameState.state.meta = gameState.state.meta || {});
-  if (!Array.isArray(meta.mailOpened)) meta.mailOpened = [];
-  if (!Array.isArray(meta.mailHandled)) meta.mailHandled = [];
-  return meta;
+  return {
+    completed: Number(meta.deliveriesCompleted) || 0,
+    streak: Number(meta.deliveryStreak) || 0
+  };
 }
 
-function getUnlockedLetters() {
-  const day = Number(gameState.state.time?.day) || 1;
-  return GERMAN_LETTERS.filter((l) => day >= l.unlockDay);
-}
+export class DeliveryGigSystem {
+  constructor(opts = {}) {
+    this._streetGroup = opts.streetGroup || opts.scene;
+    this._camera = opts.camera;
+    this._rootEl = opts.rootEl;
+    this._tr = opts.tr || ((ar) => ar);
+    this._toast = opts.toast || ((m) => eventBus.emit('ui:toast', m));
+    this._onHudRefresh = opts.onHudRefresh || (() => {});
+    this._onSfx = opts.onSfx || (() => {});
+    this._onBagChange = opts.onBagChange || (() => {});
+    this._isScooterRiding = opts.isScooterRiding || (() => false);
 
-export function getUnreadMailCount() {
-  const meta = ensureMailState();
-  const handled = new Set(meta.mailHandled);
-  return getUnlockedLetters().filter((l) => !handled.has(l.id)).length;
-}
+    this._assets = getSharedBeaconAssets();
+    this._active = false;
+    this._stage = 'idle'; // 'idle' | 'toPickup' | 'toDropoff'
+    this._currentOrder = null;
+    this._timeLeft = 0;
+    this._totalTime = 60;
+    this._lastUiSec = -1;
+    this._lastUiDist = -1;
+    this._lastUiArrow = '';
+    this._lastPickupId = '';
+    this._lastDropId = '';
 
-function injectMail3DStyles() {
-  if (document.getElementById('azubi-mb3d-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-mb3d-styles';
-  s.textContent = `
-    .mb3d-root {
-      position: fixed;
-      inset: 0;
-      z-index: 9758;
-      background: #090d16;
-      overflow: hidden;
-      pointer-events: auto !important;
-      user-select: none;
-      -webkit-user-select: none;
-      touch-action: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .mb3d-canvas { position: absolute; inset: 0; z-index: 1; }
-    .mb3d-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
+    // 3D Beacon Group (reused across every order — zero per-frame allocations)
+    this._beacon = new THREE.Group();
+    const { geo, mat } = this._assets;
+    this._ringMesh = new THREE.Mesh(geo.ringGeo, mat.mPickupRing);
+    this._ringMesh.rotation.x = -Math.PI / 2;
+    this._ringMesh.position.y = 0.04;
+    this._beacon.add(this._ringMesh);
 
-    .mb3d-top {
-      position: absolute;
-      top: calc(10px + env(safe-area-inset-top, 0px));
-      left: 12px;
-      right: 12px;
-      z-index: 5;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      pointer-events: none;
-    }
-    .mb3d-pill {
-      background: rgba(10, 15, 28, 0.88);
-      border: 1px solid rgba(250, 204, 21, 0.5);
-      border-radius: 12px;
-      padding: 6px 12px;
-      font-size: 0.76rem;
-      font-weight: 800;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      pointer-events: auto;
-    }
-    .mb3d-btn {
-      border: 1px solid rgba(148, 163, 184, 0.42);
-      background: rgba(15, 23, 42, 0.92);
-      color: #f8fafc;
-      border-radius: 11px;
-      padding: 7px 12px;
-      font-size: 0.76rem;
-      font-weight: 800;
-      cursor: pointer;
-      pointer-events: auto;
-      touch-action: manipulation;
-    }
-    .mb3d-btn:active { transform: scale(0.95); }
-    .mb3d-btn.danger {
-      background: rgba(185, 28, 28, 0.84);
-      border-color: rgba(248, 113, 113, 0.65);
-    }
+    this._innerMesh = new THREE.Mesh(geo.innerGeo, mat.mPickupRing);
+    this._innerMesh.rotation.x = -Math.PI / 2;
+    this._innerMesh.position.y = 0.05;
+    this._beacon.add(this._innerMesh);
 
-    .mb3d-bottom {
-      position: absolute;
-      left: 50%;
-      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      z-index: 5;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 7px;
-      pointer-events: none;
-      width: min(540px, 94vw);
-    }
-    .mb3d-hint {
-      background: rgba(8, 13, 24, 0.90);
-      border: 1.5px solid rgba(250, 204, 21, 0.58);
-      border-radius: 999px;
-      padding: 6px 15px;
-      font-size: 0.77rem;
-      font-weight: 800;
-      text-align: center;
-      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
-    }
-    .mb3d-choices {
-      display: none;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 7px;
-      pointer-events: auto;
-      width: 100%;
-    }
-    .mb3d-choices.show { display: flex; }
-    .mb3d-choice-btn {
-      border: 1.5px solid rgba(56, 189, 248, 0.75);
-      background: linear-gradient(135deg, #0284c7, #0369a1);
-      color: #ffffff;
-      border-radius: 12px;
-      padding: 9px 14px;
-      font-size: 0.78rem;
-      font-weight: 900;
-      cursor: pointer;
-      touch-action: manipulation;
-      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
-    }
-    .mb3d-choice-btn:active { transform: scale(0.96); }
-    .mb3d-choice-btn.sec {
-      background: rgba(15, 23, 42, 0.92);
-      border-color: rgba(148, 163, 184, 0.5);
-      color: #e2e8f0;
-    }
-  `;
-  document.head.appendChild(s);
-}
+    this._pillarMesh = new THREE.Mesh(geo.pillarGeo, mat.mPickupPillar);
+    this._pillarMesh.position.y = 2.6;
+    this._beacon.add(this._pillarMesh);
 
-class GermanMailbox3DSession {
-  constructor({ onClose = () => {} } = {}) {
-    this.onClose = onClose;
-    this._active = true;
-    this._geos = [];
-    this._mats = [];
-    this._texs = [];
+    this._beacon.visible = false;
+    this._streetGroup.add(this._beacon);
 
-    // State: 'closed' | 'open_box' | 'envelope' | 'reading' | 'stamped'
-    this._stage = 'closed';
-    this._doorAngle = 0;
-    this._flapAngle = 0;
-    this._sheetSlide = 0;
-    this._activeLetter = null;
+    // Optional on-foot carried thermal bag attached to lower-right camera view
+    this._handBag = new THREE.Mesh(geo.handBagGeo, mat.mHandBag);
+    this._handBag.position.set(0.28, -0.34, -0.52);
+    this._handBag.rotation.set(0.18, -0.32, 0.08);
+    this._handBag.visible = false;
+    this._camera?.add(this._handBag);
 
-    this._yaw = 0.0;
-    this._pitch = 0.04;
-    this._dist = 1.22;
-    this._targetYaw = 0.0;
-    this._targetPitch = 0.04;
-    this._targetDist = 1.22;
-    this._lookAt = new THREE.Vector3(0, 0.02, 0);
-    this._targetLookAt = new THREE.Vector3(0, 0.02, 0);
+    this._buildUI();
 
-    this._interactables = [];
-    this._stackEnvelopes = [];
-    this._raycaster = new THREE.Raycaster();
-    this._ndc = new THREE.Vector2();
-    this._clock = new THREE.Clock();
-    this._audioCtx = null;
-
-    this._mount();
+    // Listen to Phone UI quick-toggle event
+    this._unsubToggle = eventBus.on('delivery:toggleShift', (preferredShopId) => {
+      if (this._active) this.stopShift();
+      else this.startShift(preferredShopId || null);
+    });
   }
 
-  _g(geo) { this._geos.push(geo); return geo; }
-  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
-  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
-
-  _makeTex(w, h, draw) {
-    const c = document.createElement('canvas');
-    c.width = w; c.height = h;
-    draw(c.getContext('2d'), w, h);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    this._texs.push(t);
-    return t;
-  }
-
-  _put(geo, mat, x, y, z, parent, rot = null) {
-    const mesh = new THREE.Mesh(this._g(geo), mat);
-    mesh.position.set(x, y, z);
-    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
-    parent.add(mesh);
-    return mesh;
-  }
-
-  _tagHit(mesh, payload) {
-    mesh.userData.hit = payload;
-    this._interactables.push(mesh);
-    return mesh;
-  }
-
-  _sfx(type) {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
-      const now = ctx.currentTime;
-
-      if (type === 'unlock') {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = 'square';
-        o.frequency.setValueAtTime(620, now);
-        o.frequency.exponentialRampToValueAtTime(280, now + 0.09);
-        g.gain.setValueAtTime(0.08, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-        o.connect(g).connect(ctx.destination);
-        o.start(now); o.stop(now + 0.12);
-      } else if (type === 'tear') {
-        const len = Math.floor(ctx.sampleRate * 0.22);
-        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const d = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        const flt = ctx.createBiquadFilter();
-        flt.type = 'bandpass';
-        flt.frequency.setValueAtTime(1850, now);
-        flt.frequency.exponentialRampToValueAtTime(3400, now + 0.2);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.09, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-        src.connect(flt).connect(g).connect(ctx.destination);
-        src.start(now);
-      } else if (type === 'stamp') {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(240, now);
-        o.frequency.exponentialRampToValueAtTime(85, now + 0.11);
-        g.gain.setValueAtTime(0.12, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-        o.connect(g).connect(ctx.destination);
-        o.start(now); o.stop(now + 0.14);
-
-        const o2 = ctx.createOscillator();
-        const g2 = ctx.createGain();
-        o2.type = 'triangle';
-        o2.frequency.setValueAtTime(587, now + 0.08);
-        o2.frequency.exponentialRampToValueAtTime(880, now + 0.22);
-        g2.gain.setValueAtTime(0.07, now + 0.08);
-        g2.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-        o2.connect(g2).connect(ctx.destination);
-        o2.start(now + 0.08); o2.stop(now + 0.26);
-      }
-    } catch {
-      // Ignore audio errors
+  _buildUI() {
+    if (!document.getElementById('gs-delivery-styles')) {
+      const st = document.createElement('style');
+      st.id = 'gs-delivery-styles';
+      st.textContent = `
+        .lb-pill {
+          position: absolute;
+          top: 52px;
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 9;
+          display: none;
+          align-items: center;
+          gap: 7px;
+          padding: 5px 11px;
+          border-radius: 999px;
+          background: rgba(15, 23, 42, 0.88);
+          border: 1px solid rgba(249, 115, 22, 0.65);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+          color: #f8fafc;
+          font-size: 0.74rem;
+          font-weight: 800;
+          white-space: nowrap;
+          pointer-events: auto !important;
+          max-width: 92vw;
+        }
+        .lb-pill.visible { display: inline-flex; }
+        .lb-pill.dropoff { border-color: rgba(34, 197, 94, 0.7); }
+        .lb-pill.late { border-color: rgba(239, 68, 68, 0.75); }
+        .lb-heat {
+          width: 40px;
+          height: 5px;
+          border-radius: 99px;
+          background: rgba(255, 255, 255, 0.16);
+          overflow: hidden;
+        }
+        .lb-heat-fill {
+          height: 100%;
+          width: 100%;
+          background: #22c55e;
+          transition: width 0.25s linear;
+        }
+        .lb-end-btn {
+          background: rgba(239, 68, 68, 0.22);
+          border: 1px solid rgba(248, 113, 113, 0.55);
+          color: #fecaca;
+          border-radius: 999px;
+          padding: 2px 7px;
+          font-size: 0.66rem;
+          font-weight: 800;
+          cursor: pointer;
+        }
+        .lb-shift-btn {
+          display: none;
+          background: linear-gradient(135deg, #f97316, #ea580c);
+          color: #fff;
+          border: 1.5px solid rgba(255, 255, 255, 0.55);
+          padding: 8px 14px;
+          border-radius: 12px;
+          font-size: 0.78rem;
+          font-weight: 800;
+          cursor: pointer;
+          pointer-events: auto !important;
+          box-shadow: 0 6px 18px rgba(234, 88, 12, 0.42);
+        }
+        .lb-shift-btn.visible { display: inline-flex; align-items: center; gap: 6px; }
+      `;
+      document.head.appendChild(st);
     }
-  }
 
-  _getPendingLetters() {
-    const meta = ensureMailState();
-    const handled = new Set(meta.mailHandled);
-    return getUnlockedLetters().filter((l) => !handled.has(l.id));
-  }
-
-  _mount() {
-    injectMail3DStyles();
-    ausbildungSystem.ensure();
-
-    this.root = document.createElement('div');
-    // Includes 'mb-backdrop' so SmartThermalOptimizer pauses background shadows
-    this.root.className = 'mb3d-root mb-backdrop';
-    this.root.dir = 'rtl';
-    this.root.innerHTML = `
-      <div class="mb3d-canvas" id="mb3d-canvas"></div>
-
-      <div class="mb3d-top">
-        <div class="mb3d-pill">
-          <span style="color:#fde047;">📬 صندوق البريد الألماني</span>
-          <span>·</span>
-          <span id="mb3d-count"></span>
-        </div>
-        <button type="button" class="mb3d-btn danger" id="mb3d-exit">✕ خروج</button>
-      </div>
-
-      <div class="mb3d-bottom">
-        <div class="mb3d-hint" id="mb3d-hint"></div>
-        <div class="mb3d-choices" id="mb3d-choices"></div>
-      </div>
+    const pill = document.createElement('div');
+    pill.className = 'lb-pill';
+    pill.id = 'lb-pill';
+    pill.innerHTML = `
+      <span id="lb-icon">🛵</span>
+      <span id="lb-arrow">↑</span>
+      <span id="lb-target">--</span>
+      <span id="lb-dist" style="color:#38bdf8;">0m</span>
+      <span id="lb-timer" style="color:#fbbf24; font-variant-numeric:tabular-nums;">60s</span>
+      <span class="lb-heat"><span class="lb-heat-fill" id="lb-heat-fill"></span></span>
+      <span id="lb-streak" style="color:#4ade80; display:none;">🔥×0</span>
+      <button type="button" class="lb-end-btn" id="lb-end-btn">${this._tr('إنهاء', 'Ende', 'End')}</button>
     `;
-    document.body.appendChild(this.root);
+    this._rootEl.appendChild(pill);
+    this._pillEl = pill;
+    this._elIcon = pill.querySelector('#lb-icon');
+    this._elArrow = pill.querySelector('#lb-arrow');
+    this._elTarget = pill.querySelector('#lb-target');
+    this._elDist = pill.querySelector('#lb-dist');
+    this._elTimer = pill.querySelector('#lb-timer');
+    this._elHeatFill = pill.querySelector('#lb-heat-fill');
+    this._elStreak = pill.querySelector('#lb-streak');
 
-    this._init3D();
-    this._bindEvents();
-    this._refreshStackAndUI();
+    this._onEndClick = () => this.stopShift();
+    pill.querySelector('#lb-end-btn').addEventListener('click', this._onEndClick);
 
-    this._clock.start();
-    this._loop();
-  }
-
-  _init3D() {
-    const wrap = this.root.querySelector('#mb3d-canvas');
-    const w = Math.max(window.innerWidth, 320);
-    const h = Math.max(window.innerHeight, 240);
-
-    this._scene = new THREE.Scene();
-    this._scene.background = new THREE.Color('#131926');
-    this._scene.fog = new THREE.Fog('#131926', 2.8, 7.2);
-
-    this._camera = new THREE.PerspectiveCamera(44, w / h, 0.04, 18);
-    this._scene.add(this._camera);
-
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-    this._renderer.setSize(w, h);
-    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = 1.06;
-    wrap.appendChild(this._renderer.domElement);
-
-    const amb = new THREE.AmbientLight('#e2e8f0', 0.68);
-    const hemi = new THREE.HemisphereLight('#fef3c7', '#1e293b', 0.58);
-    const key = new THREE.DirectionalLight('#fff8eb', 1.38);
-    key.position.set(1.2, 1.8, 2.2);
-    const fill = new THREE.DirectionalLight('#bae6fd', 0.55);
-    fill.position.set(-1.6, 0.8, 1.4);
-    this._scene.add(amb, hemi, key, fill);
-
-    this._buildWallAndBriefkasten();
-    this._buildInspectEnvelopeRig();
-  }
-
-  _buildWallAndBriefkasten() {
-    // Altbau hallway stucco wall behind the Briefkasten
-    const mWall = this._m({ color: '#d8d2c5', roughness: 0.92 });
-    const mDoorTrim = this._m({ color: '#7c4a26', roughness: 0.7 });
-    this._put(new THREE.PlaneGeometry(4.2, 3.2), mWall, 0, 0, -0.26, this._scene);
-    this._put(new THREE.BoxGeometry(0.18, 3.2, 0.06), mDoorTrim, -0.82, 0, -0.23, this._scene);
-
-    // 3D Wall-Mounted German Briefkasten Cabinet
-    this._boxRoot = new THREE.Group();
-    this._boxRoot.position.set(0, 0.02, -0.14);
-    this._scene.add(this._boxRoot);
-
-    const mBody = this._m({ color: '#1e293b', roughness: 0.4, metalness: 0.6 });
-    const mInside = this._m({ color: '#0b1120', roughness: 0.8 });
-    const mPostYellow = this._m({ color: '#facc15', roughness: 0.34, metalness: 0.2 });
-    const mChrome = this._m({ color: '#cbd5e1', roughness: 0.22, metalness: 0.88 });
-
-    // Hollow cabinet back, top, bottom, left, right so stacked envelopes sit visibly INSIDE!
-    this._put(new THREE.BoxGeometry(0.56, 0.66, 0.024), mInside, 0, 0, -0.11, this._boxRoot);
-    this._put(new RoundedBoxGeometry(0.58, 0.036, 0.24, 2, 0.008), mBody, 0, 0.33, 0, this._boxRoot);
-    this._put(new RoundedBoxGeometry(0.58, 0.032, 0.24, 2, 0.008), mBody, 0, -0.33, 0, this._boxRoot);
-    this._put(new RoundedBoxGeometry(0.032, 0.66, 0.24, 2, 0.008), mBody, -0.28, 0, 0, this._boxRoot);
-    this._put(new RoundedBoxGeometry(0.032, 0.66, 0.24, 2, 0.008), mBody, 0.28, 0, 0, this._boxRoot);
-    // Top rain hood + mail slot flap
-    this._put(new RoundedBoxGeometry(0.60, 0.045, 0.27, 2, 0.01), mPostYellow, 0, 0.355, 0.015, this._boxRoot, [0.10, 0, 0]);
-
-    // Hinged Front Mailbox Door (pivots at bottom edge y = -0.31!)
-    this._doorPivot = new THREE.Group();
-    this._doorPivot.position.set(0, -0.31, 0.115);
-    this._boxRoot.add(this._doorPivot);
-
-    this._put(new RoundedBoxGeometry(0.55, 0.62, 0.022, 2, 0.006), mBody, 0, 0.31, 0, this._doorPivot);
-    // Yellow Deutsche Post header stripe + metallic keyhole cylinder
-    this._put(new THREE.BoxGeometry(0.49, 0.09, 0.012), mPostYellow, 0, 0.52, 0.012, this._doorPivot);
-    this._put(new THREE.CylinderGeometry(0.024, 0.024, 0.018, 16), mChrome, 0.19, 0.42, 0.014, this._doorPivot, [Math.PI / 2, 0, 0]);
-    this._put(new THREE.BoxGeometry(0.006, 0.022, 0.022), mInside, 0.19, 0.42, 0.016, this._doorPivot);
-
-    // Nameplate on door ("Lindenstraße 14 · WG")
-    const pName = gameState.state.player?.name || 'Azubi IT';
-    const plateTex = this._makeTex(320, 96, (g, w, h) => {
-      g.fillStyle = '#f8fafc'; g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#334155'; g.lineWidth = 5; g.strokeRect(4, 4, w - 8, h - 8);
-      g.fillStyle = '#0f172a'; g.font = 'bold 28px sans-serif'; g.textAlign = 'center';
-      g.fillText(pName, w / 2, 42);
-      g.fillStyle = '#475569'; g.font = 'bold 20px sans-serif';
-      g.fillText('Lindenstraße 14 · WG', w / 2, 76);
-    });
-    this._put(new THREE.PlaneGeometry(0.32, 0.095), this._bm({ map: plateTex }), -0.04, 0.25, 0.014, this._doorPivot);
-
-    this._boxLedMat = this._m({ color: '#f97316', emissive: '#f97316', emissiveIntensity: 0 });
-    this._put(new THREE.SphereGeometry(0.022, 10, 8), this._boxLedMat, 0.19, 0.16, 0.018, this._doorPivot);
-
-    // Door touch hitbox
-    const doorHit = this._put(new THREE.BoxGeometry(0.58, 0.64, 0.08), this._bm({ visible: false }), 0, 0.31, 0.03, this._doorPivot);
-    this._tagHit(doorHit, { kind: 'door' });
-
-    // Container for physical stacked 3D envelopes resting INSIDE the cabinet
-    this._stackGroup = new THREE.Group();
-    this._stackGroup.position.set(0, -0.22, -0.02);
-    this._boxRoot.add(this._stackGroup);
-  }
-
-  _buildInspectEnvelopeRig() {
-    // Physical 3D Sealed Envelope + Sliding Official Paper Sheet held right in front of the camera!
-    this._inspectGroup = new THREE.Group();
-    this._inspectGroup.position.set(0, -0.04, 0.42);
-    this._inspectGroup.visible = false;
-    this._scene.add(this._inspectGroup);
-
-    this._envFrontCanvas = document.createElement('canvas');
-    this._envFrontCanvas.width = 512;
-    this._envFrontCanvas.height = 300;
-    this._envFrontTex = new THREE.CanvasTexture(this._envFrontCanvas);
-    this._envFrontTex.colorSpace = THREE.SRGBColorSpace;
-    this._texs.push(this._envFrontTex);
-
-    const mPaperEnv = this._m({ color: '#f1f5f9', roughness: 0.82 });
-    const mEnvFront = this._m({ map: this._envFrontTex, roughness: 0.78 });
-
-    // Envelope pocket body
-    this._put(new RoundedBoxGeometry(0.56, 0.33, 0.016, 2, 0.004), mPaperEnv, 0, 0, 0, this._inspectGroup);
-    this._put(new THREE.PlaneGeometry(0.55, 0.32), mEnvFront, 0, 0, 0.0095, this._inspectGroup);
-
-    // Hinged Sealed Top Envelope Flap (flips open upward on tap!)
-    this._flapPivot = new THREE.Group();
-    this._flapPivot.position.set(0, 0.162, 0.009);
-    this._inspectGroup.add(this._flapPivot);
-
-    const flapShape = new THREE.Shape();
-    flapShape.moveTo(-0.275, 0);
-    flapShape.lineTo(0.275, 0);
-    flapShape.lineTo(0, -0.145);
-    flapShape.closePath();
-    const flapGeo = new THREE.ShapeGeometry(flapShape);
-    this._flapMat = this._m({ color: '#e2e8f0', roughness: 0.78, side: THREE.DoubleSide });
-    this._put(flapGeo, this._flapMat, 0, 0, 0.002, this._flapPivot);
-
-    // Red wax / peel seal dot on flap tip
-    this._sealMat = this._m({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.45, roughness: 0.35 });
-    this._put(new THREE.CylinderGeometry(0.022, 0.022, 0.008, 16), this._sealMat, 0, -0.115, 0.006, this._flapPivot, [Math.PI / 2, 0, 0]);
-
-    // Generous envelope tap hitbox
-    const envHit = this._put(new THREE.BoxGeometry(0.60, 0.38, 0.09), this._bm({ visible: false }), 0, 0, 0.03, this._inspectGroup);
-    this._tagHit(envHit, { kind: 'envelope_open' });
-
-    // Official DIN-5008 3D Paper Letter Sheet that slides UP out of the opened envelope!
-    this._sheetCanvas = document.createElement('canvas');
-    this._sheetCanvas.width = 640;
-    this._sheetCanvas.height = 512;
-    this._sheetTex = new THREE.CanvasTexture(this._sheetCanvas);
-    this._sheetTex.colorSpace = THREE.SRGBColorSpace;
-    this._texs.push(this._sheetTex);
-
-    this._sheetMesh = this._put(
-      new THREE.BoxGeometry(0.52, 0.42, 0.005),
-      this._m({ map: this._sheetTex, roughness: 0.85 }),
-      0, 0.0, 0.004, this._inspectGroup
-    );
-    this._sheetMesh.visible = false;
-  }
-
-  _drawEnvelopeTexture(letter) {
-    const g = this._envFrontCanvas.getContext('2d');
-    const w = 512, h = 300;
-    const pName = gameState.state.player?.name || 'Azubi IT';
-
-    g.fillStyle = '#f8fafc'; g.fillRect(0, 0, w, h);
-    g.strokeStyle = '#cbd5e1'; g.lineWidth = 6; g.strokeRect(4, 4, w - 8, h - 8);
-
-    // Deutsche Post Stamp top-right
-    g.fillStyle = letter.stampColor || '#1d4ed8';
-    g.fillRect(364, 22, 122, 82);
-    g.strokeStyle = '#ffffff'; g.lineWidth = 3; g.setLineDash([6, 4]);
-    g.strokeRect(370, 28, 110, 70); g.setLineDash([]);
-    g.fillStyle = '#ffffff'; g.font = 'bold 16px sans-serif'; g.textAlign = 'center';
-    g.fillText('DEUTSCHE POST', 425, 56);
-    g.font = 'bold 26px sans-serif';
-    g.fillText('0,85 €', 425, 88);
-
-    // Sender top-left
-    g.textAlign = 'left';
-    g.fillStyle = '#475569'; g.font = 'bold 18px sans-serif';
-    g.fillText(`Absender: ${letter.senderDe}`, 26, 48);
-
-    // Transparent address window box
-    g.fillStyle = '#ffffff'; g.fillRect(26, 152, 320, 112);
-    g.strokeStyle = '#94a3b8'; g.lineWidth = 2; g.strokeRect(26, 152, 320, 112);
-    g.fillStyle = '#0f172a'; g.font = 'bold 24px sans-serif';
-    g.fillText(pName, 42, 192);
-    g.font = '20px sans-serif';
-    g.fillText('Lindenstraße 14 (WG)', 42, 224);
-    g.fillText('10115 Berlin · Germany', 42, 250);
-
-    this._envFrontTex.needsUpdate = true;
-  }
-
-  _drawLetterSheetTexture(letter, stamped = false) {
-    const g = this._sheetCanvas.getContext('2d');
-    const w = 640, h = 512;
-
-    g.fillStyle = '#fffdf7'; g.fillRect(0, 0, w, h);
-    g.strokeStyle = '#cbd5e1'; g.lineWidth = 6; g.strokeRect(6, 6, w - 12, h - 12);
-
-    // Official DIN-5008 Top Header Bar
-    g.fillStyle = letter.stampColor || '#1e3a8a';
-    g.fillRect(22, 22, w - 44, 68);
-    g.fillStyle = '#ffffff';
-    g.textAlign = 'left';
-    g.font = 'bold 24px sans-serif';
-    g.fillText(letter.senderDe, 38, 56);
-    g.font = '18px sans-serif';
-    g.fillStyle = 'rgba(255,255,255,0.88)';
-    g.fillText(letter.subjectDe, 38, 80);
-
-    // Arabic Title & Body (Right-aligned for crystal-clear reading on mobile!)
-    g.textAlign = 'right';
-    g.fillStyle = '#0f172a';
-    g.font = 'bold 28px sans-serif';
-    g.fillText(letter.subjectAr, w - 34, 145);
-
-    g.strokeStyle = '#cbd5e1'; g.lineWidth = 2;
-    g.beginPath(); g.moveTo(34, 166); g.lineTo(w - 34, 166); g.stroke();
-
-    g.fillStyle = '#334155';
-    g.font = 'bold 24px sans-serif';
-    (letter.bodyLines || []).forEach((line, i) => {
-      g.fillText(line, w - 34, 218 + i * 44);
-    });
-
-    if (typeof letter.dynamicBonus === 'function') {
-      const amt = letter.dynamicBonus();
-      g.fillStyle = '#15803d';
-      g.font = 'bold 28px sans-serif';
-      g.fillText(`مبلغ الاسترجاع المحتسب لك: +${amt} €`, w - 34, 376);
+    const actionWrap = this._rootEl.querySelector('.gs-action-wrap');
+    if (actionWrap) {
+      const shiftBtn = document.createElement('button');
+      shiftBtn.type = 'button';
+      shiftBtn.className = 'lb-shift-btn';
+      shiftBtn.id = 'lb-shift-btn';
+      shiftBtn.textContent = this._tr('🛵 بدء توصيل الطلبات (Liefer-Blitz)', '🛵 Liefer-Blitz starten', '🛵 Start Delivery (Liefer-Blitz)');
+      this._onShiftBtnClick = () => this.startShift(this._nearbyShopIdForBtn);
+      shiftBtn.addEventListener('click', this._onShiftBtnClick);
+      actionWrap.appendChild(shiftBtn);
+      this._shiftBtn = shiftBtn;
     }
-
-    // German footer line
-    g.textAlign = 'left';
-    g.fillStyle = '#64748b';
-    g.font = '17px monospace';
-    g.fillText('Mit freundlichen Grüßen · Lindenstraße 14, Berlin', 34, h - 32);
-
-    // Physical Stamped Ink Mark when completed!
-    if (stamped) {
-      g.save();
-      g.translate(w * 0.34, h * 0.68);
-      g.rotate(-0.22);
-      g.strokeStyle = '#16a34a';
-      g.lineWidth = 8;
-      g.strokeRect(-122, -40, 244, 80);
-      g.fillStyle = '#16a34a';
-      g.font = '900 38px sans-serif';
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.fillText('ERLEDIGT ✓', 0, 2);
-      g.restore();
-    }
-
-    this._sheetTex.needsUpdate = true;
+    this._nearbyShopIdForBtn = null;
   }
 
-  _rebuildInsideStack() {
-    // Clear previous inside envelopes & their hitboxes
-    while (this._stackGroup.children.length > 0) {
-      this._stackGroup.remove(this._stackGroup.children[0]);
-    }
-    this._interactables = this._interactables.filter((m) => m.userData?.hit?.kind !== 'stack_env');
-    this._stackEnvelopes.length = 0;
+  isActive() {
+    return this._active;
+  }
 
-    const pending = this._getPendingLetters();
-    pending.slice(0, 4).forEach((letter, i) => {
-      const mEnv = this._m({ color: '#f8fafc', roughness: 0.78 });
-      const mStripe = this._m({ color: letter.stampColor || '#1d4ed8', roughness: 0.5 });
-
-      const grp = new THREE.Group();
-      grp.position.set((i - 1) * 0.03, i * 0.032, -0.02 + i * 0.025);
-      grp.rotation.set(-0.25, (i % 2 === 0 ? 1 : -1) * 0.08, 0);
-      this._stackGroup.add(grp);
-
-      this._put(new RoundedBoxGeometry(0.38, 0.22, 0.014, 2, 0.003), mEnv, 0, 0.11, 0, grp);
-      this._put(new THREE.BoxGeometry(0.10, 0.06, 0.016), mStripe, 0.11, 0.16, 0.002, grp);
-
-      const hit = this._put(new THREE.BoxGeometry(0.42, 0.26, 0.08), this._bm({ visible: false }), 0, 0.11, 0.03, grp);
-      this._tagHit(hit, { kind: 'stack_env', letter });
-      this._stackEnvelopes.push(grp);
+  _availableShops() {
+    const isSunday = germanEconomySystem.isSunday();
+    const isBakeryOpen = germanEconomySystem.isBakeryOpen();
+    return PICKUP_SHOPS.filter((s) => {
+      if (!isSunday) return true;
+      if (s.id === 'bakery') return isBakeryOpen;
+      return s.openSunday;
     });
   }
 
-  _refreshStackAndUI() {
-    this._rebuildInsideStack();
-    const pending = this._getPendingLetters();
-    const cntEl = this.root.querySelector('#mb3d-count');
-    const hintEl = this.root.querySelector('#mb3d-hint');
-    const chEl = this.root.querySelector('#mb3d-choices');
-
-    if (cntEl) {
-      cntEl.innerHTML = pending.length > 0
-        ? `رسائل جديدة: <strong style="color:#f87171;">${pending.length}</strong>`
-        : `<strong style="color:#4ade80;">لا توجد رسائل جديدة</strong>`;
-    }
-
-    if (chEl) {
-      chEl.innerHTML = '';
-      chEl.classList.remove('show');
-    }
-
-    if (this._stage === 'closed') {
-      this._inspectGroup.visible = false;
-      this._targetDist = 1.24; this._targetYaw = 0.0; this._targetPitch = 0.05;
-      this._targetLookAt.set(0, 0.02, -0.08);
-      if (hintEl) {
-        hintEl.textContent = pending.length > 0
-          ? '1️⃣ اضغط على باب صندوق البريد لفتحه وتفقّد الظروف'
-          : '📭 صندوق البريد فارغ حالياً — تفقّده في الأيام القادمة!';
-      }
-    } else if (this._stage === 'open_box') {
-      this._inspectGroup.visible = false;
-      this._flapPivot.visible = true;
-      this._sheetMesh.position.z = 0.004;
-      this._targetDist = 1.02; this._targetYaw = 0.0; this._targetPitch = 0.14;
-      this._targetLookAt.set(0, -0.06, -0.06);
-      if (hintEl) {
-        hintEl.textContent = pending.length > 0
-          ? `2️⃣ اضغط على أي ظرف بريد داخل الصندوق لسحبه (${pending.length} متبقي)`
-          : '✅ تم التعامل مع جميع رسائل اليوم — يمكنك إغلاق الصندوق!';
-      }
-    } else if (this._stage === 'envelope' && this._activeLetter) {
-      this._inspectGroup.visible = true;
-      this._flapPivot.visible = true;
-      this._sheetMesh.visible = false;
-      this._sheetMesh.position.z = 0.004;
-      this._targetDist = 0.92; this._targetYaw = 0.0; this._targetPitch = 0.0;
-      this._targetLookAt.set(0, -0.02, 0.42);
-      if (hintEl) hintEl.textContent = '3️⃣ اضغط على لسان الظرف لتمزيقه وسحب الرسالة الرسمية';
-    } else if ((this._stage === 'reading' || this._stage === 'stamped') && this._activeLetter) {
-      this._inspectGroup.visible = true;
-      this._sheetMesh.visible = true;
-      this._targetDist = 0.98; this._targetYaw = 0.0; this._targetPitch = 0.02;
-      this._targetLookAt.set(0, 0.18, 0.48);
-
-      if (this._stage === 'reading') {
-        if (hintEl) hintEl.textContent = `📄 ${this._activeLetter.senderDe} — اختر الإجراء المناسب للختم:`;
-        if (chEl) {
-          const letter = this._activeLetter;
-          const dynAmt = typeof letter.dynamicBonus === 'function' ? letter.dynamicBonus() : null;
-          letter.choices.forEach((ch, ci) => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'mb3d-choice-btn';
-            btn.textContent = ch.useDynamicMoney && dynAmt
-              ? `🏦 استلام الاسترجاع الضريبي (+${dynAmt} € · +${ch.xp} XP)`
-              : ch.label;
-            btn.addEventListener('click', () => this._applyLetterChoice(letter, ci));
-            chEl.appendChild(btn);
-          });
-          chEl.classList.add('show');
-        }
-      } else {
-        if (hintEl) hintEl.textContent = '✅ تم ختم الرسالة الرسمية بنجاح (ERLEDIGT)!';
-        if (chEl) {
-          const left = this._getPendingLetters().length;
-          const nextBtn = document.createElement('button');
-          nextBtn.type = 'button';
-          nextBtn.className = left > 0 ? 'mb3d-choice-btn' : 'mb3d-choice-btn sec';
-          nextBtn.textContent = left > 0 ? `📬 العودة للصندوق (${left} رسائل متبقية)` : '✅ إغلاق صندوق البريد';
-          nextBtn.addEventListener('click', () => {
-            if (left > 0) {
-              this._stage = 'open_box';
-              this._activeLetter = null;
-              this._flapAngle = 0;
-              this._flapPivot.visible = true;
-              this._sheetSlide = 0;
-              this._sheetMesh.position.z = 0.004;
-              this._refreshStackAndUI();
-            } else {
-              this.destroy();
-            }
-          });
-          chEl.appendChild(nextBtn);
-          chEl.classList.add('show');
-        }
-      }
-    }
+  startShift(preferredShopId = null) {
+    this._active = true;
+    this._queueNextOrder(preferredShopId);
+    this._onSfx('scan');
   }
 
-  _applyLetterChoice(letter, choiceIdx) {
-    const ch = letter.choices[choiceIdx];
-    if (!ch) return;
-
-    const meta = ensureMailState();
-    if (meta.mailHandled.includes(letter.id)) return;
-
-    const p = gameState.state.player;
-    const c = ausbildungSystem.ensure();
-    const deltaMoney = ch.useDynamicMoney && typeof letter.dynamicBonus === 'function'
-      ? letter.dynamicBonus()
-      : Number(ch.money) || 0;
-
-    if (deltaMoney < 0 && (p.money || 0) < Math.abs(deltaMoney)) {
-      eventBus.emit('ui:toast', `💸 تحتاج ${Math.abs(deltaMoney).toFixed(2)} € لدفع هذه الفاتورة`);
-      return;
-    }
-
-    meta.mailHandled.push(letter.id);
-    if (deltaMoney !== 0) {
-      p.money = Math.round(((p.money || 0) + deltaMoney) * 100) / 100;
-      if (ch.tx) ausbildungSystem.addTransaction(ch.tx, deltaMoney);
-    }
-    if (ch.xp) {
-      c.xp += ch.xp;
-      meta.ausbildungXp = c.xp;
-    }
-    if (ch.trust) {
-      c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
-    }
-    if (p.needs) {
-      if (ch.mood) p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 75) + ch.mood));
-      if (ch.energy) p.needs.energy = Math.max(5, Math.min(100, (p.needs.energy ?? 80) + ch.energy));
-    }
-
-    this._sfx('stamp');
-    this._stage = 'stamped';
-    this._drawLetterSheetTexture(letter, true);
-
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    const moneyTxt = deltaMoney > 0 ? `+${deltaMoney} €` : deltaMoney < 0 ? `${deltaMoney} €` : '';
-    const xpTxt = ch.xp ? `+${ch.xp} XP` : '';
-    eventBus.emit('ui:toast', `📬 تمت معالجة رسالة ${letter.senderDe} (${[moneyTxt, xpTxt].filter(Boolean).join(' · ')})`);
-    this._refreshStackAndUI();
-  }
-
-  _handleHit(hit) {
-    if (!hit) return;
-
-    if (hit.kind === 'door' && this._stage === 'closed') {
-      this._sfx('unlock');
-      this._stage = 'open_box';
-      this._refreshStackAndUI();
-    } else if (hit.kind === 'stack_env' && this._stage === 'open_box') {
-      this._activeLetter = hit.letter;
-      this._stage = 'envelope';
-      this._flapAngle = 0;
-      this._sheetSlide = 0;
-      this._drawEnvelopeTexture(hit.letter);
-      this._drawLetterSheetTexture(hit.letter, false);
-      this._sfx('unlock');
-      this._refreshStackAndUI();
-    } else if (hit.kind === 'envelope_open' && this._stage === 'envelope' && this._activeLetter) {
-      const meta = ensureMailState();
-      if (!meta.mailOpened.includes(this._activeLetter.id)) {
-        meta.mailOpened.push(this._activeLetter.id);
-      }
-      this._sfx('tear');
-      this._stage = 'reading';
-      this._refreshStackAndUI();
-    }
-  }
-
-  _bindEvents() {
-    const dom = this._renderer.domElement;
-    let pointerDown = false;
-    let downX = 0, downY = 0, lastX = 0, lastY = 0;
-    let moved = false;
-
-    const onDown = (e) => {
-      pointerDown = true;
-      moved = false;
-      downX = lastX = e.clientX;
-      downY = lastY = e.clientY;
-    };
-
-    const onMove = (e) => {
-      if (!pointerDown) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      lastX = e.clientX;
-      lastY = e.clientY;
-      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
-      if (moved) {
-        this._targetYaw = THREE.MathUtils.clamp(this._targetYaw - dx * 0.005, -0.45, 0.45);
-        this._targetPitch = THREE.MathUtils.clamp(this._targetPitch + dy * 0.004, -0.15, 0.35);
-      }
-    };
-
-    const onUp = (e) => {
-      if (!pointerDown) return;
-      pointerDown = false;
-      if (moved) return;
-
-      const rect = dom.getBoundingClientRect();
-      this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      this._raycaster.setFromCamera(this._ndc, this._camera);
-
-      const hits = this._raycaster.intersectObjects(this._interactables, false);
-      if (hits.length === 0) return;
-
-      // Prioritize stage-appropriate hitbox so opened door never blocks inside envelopes
-      const want =
-        this._stage === 'closed' ? 'door' :
-        this._stage === 'open_box' ? 'stack_env' :
-        this._stage === 'envelope' ? 'envelope_open' : '';
-
-      const matched = hits.find((h) => h.object?.userData?.hit?.kind === want);
-      if (matched) this._handleHit(matched.object.userData.hit);
-    };
-
-    dom.addEventListener('pointerdown', onDown);
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-
-    const onExit = () => this.destroy();
-    const onResize = () => {
-      if (!this._renderer || !this._camera) return;
-      const w = Math.max(window.innerWidth, 320);
-      const h = Math.max(window.innerHeight, 240);
-      this._camera.aspect = w / h;
-      this._camera.updateProjectionMatrix();
-      this._renderer.setSize(w, h);
-    };
-
-    this.root.querySelector('#mb3d-exit')?.addEventListener('click', onExit);
-    window.addEventListener('resize', onResize);
-
-    this._unbind = () => {
-      dom.removeEventListener('pointerdown', onDown);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      window.removeEventListener('resize', onResize);
-    };
-  }
-
-  _loop() {
-    if (!this._active) return;
-    this._rafId = requestAnimationFrame(() => this._loop());
-
-    const dt = Math.min(this._clock.getDelta(), 0.05);
-    const t = this._clock.elapsedTime;
-
-    // 1. Smooth Camera Framing
-    const lf = Math.min(1, dt * 7.5);
-    this._yaw += (this._targetYaw - this._yaw) * lf;
-    this._pitch += (this._targetPitch - this._pitch) * lf;
-    this._dist += (this._targetDist - this._dist) * lf;
-    this._lookAt.lerp(this._targetLookAt, lf);
-
-    const cx = this._lookAt.x + Math.sin(this._yaw) * Math.cos(this._pitch) * this._dist;
-    const cy = this._lookAt.y + Math.sin(this._pitch) * this._dist;
-    const cz = this._lookAt.z + Math.cos(this._yaw) * Math.cos(this._pitch) * this._dist;
-    this._camera.position.set(cx, cy, cz);
-    this._camera.lookAt(this._lookAt);
-
-    // 2. Smooth 3D Mailbox Door Swing & Status LED
-    const targetDoor = this._stage === 'closed' ? 0 : 1.72;
-    this._doorAngle += (targetDoor - this._doorAngle) * Math.min(1, dt * 8.5);
-    this._doorPivot.rotation.x = this._doorAngle;
-
-    const unread = this._getPendingLetters().length;
-    this._boxLedMat.emissiveIntensity = unread > 0 ? 1.2 + Math.sin(t * 6) * 0.7 : 0;
-
-    // 3. Smooth 3D Envelope Flap Tear & Official Letter Slide-Out
-    const opening = this._stage === 'reading' || this._stage === 'stamped';
-    const targetFlap = opening ? 2.65 : 0;
-    this._flapAngle += (targetFlap - this._flapAngle) * Math.min(1, dt * 10);
-    this._flapPivot.rotation.x = this._flapAngle;
-    this._flapPivot.visible = !(opening && this._flapAngle > 1.25);
-
-    const targetSlide = opening ? 0.23 : 0;
-    this._sheetSlide += (targetSlide - this._sheetSlide) * Math.min(1, dt * 8.5);
-    this._sheetMesh.position.y = this._sheetSlide;
-    const targetSheetZ = opening ? 0.065 : 0.004;
-    this._sheetMesh.position.z += (targetSheetZ - this._sheetMesh.position.z) * Math.min(1, dt * 10);
-
-    // Subtle floating breath on the active envelope/paper
-    if (this._inspectGroup.visible) {
-      this._inspectGroup.rotation.y = Math.sin(t * 1.4) * 0.035;
-      this._sealMat.emissiveIntensity = this._stage === 'envelope' ? 0.6 + Math.sin(t * 6) * 0.5 : 0.0;
-    }
-
-    this._renderer.render(this._scene, this._camera);
-  }
-
-  destroy() {
+  stopShift() {
     if (!this._active) return;
     this._active = false;
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-    this._unbind?.();
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
-    this._geos.forEach((g) => g?.dispose?.());
-    this._mats.forEach((m) => m?.dispose?.());
-    this._texs.forEach((t) => t?.dispose?.());
-    if (this._renderer) {
-      this._renderer.dispose();
-      this._renderer.forceContextLoss();
-      this._renderer = null;
-    }
-    this.root?.remove();
-    if (activeMail3D === this) activeMail3D = null;
-    this.onClose?.();
+    this._stage = 'idle';
+    this._currentOrder = null;
+    this._beacon.visible = false;
+    this._handBag.visible = false;
+    this._onBagChange(false);
+    this._pillEl?.classList.remove('visible', 'dropoff', 'late');
+    this._toast(this._tr('🛵 تم إنهاء شفت Liefer-Blitz', '🛵 Liefer-Blitz Schicht beendet', '🛵 Liefer-Blitz shift ended'));
   }
-}
 
-export function closeMailbox3D() {
-  if (activeMail3D) {
-    activeMail3D.destroy();
-    activeMail3D = null;
+  _queueNextOrder(preferredShopId = null) {
+    const shops = this._availableShops();
+    const pool = shops.length ? shops : [PICKUP_SHOPS[0]];
+    let shop = null;
+    if (preferredShopId) {
+      shop = pool.find((s) => s.id === preferredShopId) || null;
+    }
+    if (!shop) {
+      const candidates = pool.filter((s) => s.id !== this._lastPickupId);
+      const pickFrom = candidates.length ? candidates : pool;
+      shop = pickFrom[Math.floor(Math.random() * pickFrom.length)];
+    }
+
+    const dropCandidates = DROPOFF_DOORS.filter(
+      (d) => d.id !== this._lastDropId && Math.hypot(d.x - shop.x, d.z - shop.z) > 10
+    );
+    const drop = dropCandidates[Math.floor(Math.random() * dropCandidates.length)] || DROPOFF_DOORS[0];
+
+    const dist = Math.hypot(drop.x - shop.x, drop.z - shop.z);
+    const basePay = Math.round(Math.min(13, Math.max(6, 5 + dist * 0.2)));
+    const totalTime = Math.round(Math.min(75, Math.max(45, 36 + dist * 0.85)));
+
+    this._lastPickupId = shop.id;
+    this._lastDropId = drop.id;
+    this._currentOrder = { shop, drop, basePay, totalTime };
+    this._stage = 'toPickup';
+    this._timeLeft = totalTime;
+    this._totalTime = totalTime;
+    this._lastUiSec = -1;
+    this._lastUiDist = -1;
+    this._lastUiArrow = '';
+
+    this._onBagChange(false);
+    this._handBag.visible = false;
+    this._placeBeacon(shop.x, shop.z, 'pickup');
+    this._pillEl?.classList.add('visible');
+    this._pillEl?.classList.remove('dropoff', 'late');
+
+    this._toast(this._tr(
+      `🛵 طلب جديد! استلم من ${shop.icon} ${shop.nameAr} → ${drop.nameAr} (€${basePay}+)`,
+      `🛵 Neuer Auftrag: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`,
+      `🛵 New Order: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`
+    ));
   }
-}
 
-export function openMailbox3D(opts = {}) {
-  closeMailbox3D();
-  activeMail3D = new GermanMailbox3DSession(opts);
-  return activeMail3D;
+  _placeBeacon(x, z, type) {
+    const { mat } = this._assets;
+    const isDrop = type === 'dropoff';
+    this._ringMesh.material = isDrop ? mat.mDropRing : mat.mPickupRing;
+    this._innerMesh.material = isDrop ? mat.mDropRing : mat.mPickupRing;
+    this._pillarMesh.material = isDrop ? mat.mDropPillar : mat.mPickupPillar;
+    const onWalk = z > 2.02 || z < -6.22;
+    this._beacon.position.set(x, onWalk ? 0.14 : 0.0, z);
+    this._beacon.visible = true;
+  }
+
+  setStartPromptForShop(shopId) {
+    if (!this._shiftBtn) return;
+    const valid = !this._active && (shopId === 'doener' || shopId === 'bakery' || shopId === 'cafe');
+    this._nearbyShopIdForBtn = valid ? shopId : null;
+    this._shiftBtn.classList.toggle('visible', valid);
+  }
+
+  getActiveInteractSpot(playerPos) {
+    if (!this._active || !this._currentOrder || !playerPos) return null;
+
+    if (this._stage === 'toPickup') {
+      const s = this._currentOrder.shop;
+      if (Math.hypot(playerPos.x - s.x, playerPos.z - s.z) <= 3.1) {
+        return {
+          id: 'deliveryPickup',
+          style: 'success',
+          label: this._tr(`📦 استلام الطلب من ${s.icon} ${s.nameAr}`, `📦 Bestellung abholen (${s.nameDe})`, `📦 Pick Up Order (${s.nameDe})`)
+        };
+      }
+    } else if (this._stage === 'toDropoff') {
+      const d = this._currentOrder.drop;
+      if (Math.hypot(playerPos.x - d.x, playerPos.z - d.z) <= 3.1) {
+        return {
+          id: 'deliveryDropoff',
+          style: 'success',
+          label: this._tr(`✅ تسليم الطلب عند ${d.nameAr}`, `✅ Bestellung liefern (${d.nameDe})`, `✅ Deliver Order (${d.nameDe})`)
+        };
+      }
+    }
+    return null;
+  }
+
+  handlePickup() {
+    if (!this._active || this._stage !== 'toPickup' || !this._currentOrder) return;
+    this._stage = 'toDropoff';
+    const d = this._currentOrder.drop;
+    this._placeBeacon(d.x, d.z, 'dropoff');
+    this._pillEl?.classList.add('dropoff');
+    this._onBagChange(true);
+    this._handBag.visible = !this._isScooterRiding();
+    this._onSfx('scan');
+    this._toast(this._tr(
+      `📦 استلمت الطلب! وصّله إلى ${d.nameAr} وهو ساخن!`,
+      `📦 Abgeholt! Schnell zu ${d.nameDe}!`,
+      `📦 Picked up! Deliver hot to ${d.nameDe}!`
+    ));
+  }
+
+  handleDropoff() {
+    if (!this._active || this._stage !== 'toDropoff' || !this._currentOrder) return;
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    const isLate = this._timeLeft <= 0;
+    const ratio = this._totalTime > 0 ? Math.max(0, this._timeLeft / this._totalTime) : 0;
+
+    let base = this._currentOrder.basePay;
+    let tip = 0;
+    let streakBonus = 0;
+    let streak = Number(meta.deliveryStreak) || 0;
+
+    if (isLate) {
+      base = 3;
+      tip = 0;
+      streak = 0;
+    } else {
+      tip = Math.round(ratio * 4);
+      if (ratio >= 0.35) {
+        streak += 1;
+        if (streak >= 2) streakBonus = Math.min(4, streak - 1);
+      } else {
+        streak = 0;
+      }
+    }
+
+    const total = base + tip + streakBonus;
+    gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + total) * 100) / 100;
+    meta.deliveriesCompleted = (Number(meta.deliveriesCompleted) || 0) + 1;
+    meta.deliveryStreak = streak;
+
+    const label = isLate
+      ? `🛵 توصيل متأخر Liefer-Blitz (${this._currentOrder.shop.nameDe})`
+      : `🛵 Liefer-Blitz +${tip}€ Trinkgeld${streakBonus ? ` (Streak ×${streak})` : ''}`;
+    germanEconomySystem.addTransaction(label, total);
+
+    this._onBagChange(false);
+    this._handBag.visible = false;
+    this._onSfx('buy');
+    this._onHudRefresh();
+
+    const msg = isLate
+      ? this._tr(`✅ تم التسليم (+${total} € — تأخرت عن الوقت، بدون إكرامية)`, `✅ Geliefert (+${total} € — verspätet)`, `✅ Delivered (+${total} € — late)`)
+      : this._tr(
+          `💶 تسليم ممتاز! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak 🔥×${streak}` : ''})`,
+          `💶 Super! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak` : ''})`,
+          `💶 Delivered! +${total} € (${base}€ + ${tip}€ tip${streakBonus ? ` + ${streakBonus}€ streak` : ''})`
+        );
+    this._toast(msg);
+
+    this._queueNextOrder();
+  }
+
+  update(dt, { playerPos, yaw }) {
+    // Sync handheld vs scooter-mounted thermal bag visibility
+    if (this._stage === 'toDropoff') {
+      const riding = this._isScooterRiding();
+      if (this._handBag.visible === riding) {
+        this._handBag.visible = !riding;
+      }
+    } else if (this._handBag.visible) {
+      this._handBag.visible = false;
+    }
+
+    if (!this._active || !this._currentOrder) return;
+
+    // Pulse 3D beacon cleanly
+    if (this._beacon.visible) {
+      const t = performance.now() * 0.0045;
+      const pulse = 1 + Math.sin(t) * 0.09;
+      this._ringMesh.scale.set(pulse, pulse, 1);
+      this._innerMesh.scale.set(1.05 - Math.sin(t) * 0.08, 1.05 - Math.sin(t) * 0.08, 1);
+      this._pillarMesh.rotation.y += dt * 0.65;
+    }
+
+    // Countdown timer
+    if (this._timeLeft > 0) {
+      this._timeLeft = Math.max(0, this._timeLeft - dt);
+    }
+
+    const sec = Math.ceil(this._timeLeft);
+    const target = this._stage === 'toPickup' ? this._currentOrder.shop : this._currentOrder.drop;
+    const dx = target.x - playerPos.x;
+    const dz = target.z - playerPos.z;
+    const dist = Math.round(Math.hypot(dx, dz));
+
+    // Relative bearing arrow (no allocations)
+    const targetAngle = Math.atan2(-dx, -dz);
+    let diff = targetAngle - yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    const arrow = Math.abs(diff) < 0.42 ? '↑' : diff > 0 ? '←' : '→';
+
+    if (sec !== this._lastUiSec || dist !== this._lastUiDist || arrow !== this._lastUiArrow) {
+      this._lastUiSec = sec;
+      this._lastUiDist = dist;
+      this._lastUiArrow = arrow;
+
+      const ratio = this._totalTime > 0 ? Math.max(0, this._timeLeft / this._totalTime) : 0;
+      if (this._elIcon) this._elIcon.textContent = this._stage === 'toPickup' ? target.icon : '🏠';
+      if (this._elArrow) this._elArrow.textContent = arrow;
+      if (this._elTarget) this._elTarget.textContent = this._stage === 'toPickup' ? this._tr('استلام', 'Abholen', 'Pickup') : this._tr('تسليم', 'Liefern', 'Drop');
+      if (this._elDist) this._elDist.textContent = `${dist}m`;
+      if (this._elTimer) this._elTimer.textContent = sec > 0 ? `${sec}s` : this._tr('متأخر', 'Spät', 'Late');
+
+      if (this._elHeatFill) {
+        this._elHeatFill.style.width = `${Math.round(ratio * 100)}%`;
+        this._elHeatFill.style.background = ratio > 0.5 ? '#22c55e' : ratio > 0.2 ? '#f59e0b' : '#ef4444';
+      }
+      this._pillEl?.classList.toggle('late', sec <= 0);
+
+      const streak = Number(gameState.state.meta?.deliveryStreak) || 0;
+      if (this._elStreak) {
+        this._elStreak.style.display = streak >= 1 ? 'inline' : 'none';
+        if (streak >= 1) this._elStreak.textContent = `🔥×${streak}`;
+      }
+    }
+  }
+
+  dispose() {
+    if (this._unsubToggle) {
+      this._unsubToggle();
+      this._unsubToggle = null;
+    }
+    if (this._pillEl) {
+      this._pillEl.querySelector('#lb-end-btn')?.removeEventListener('click', this._onEndClick);
+      this._pillEl.remove();
+      this._pillEl = null;
+    }
+    if (this._shiftBtn) {
+      this._shiftBtn.removeEventListener('click', this._onShiftBtnClick);
+      this._shiftBtn.remove();
+      this._shiftBtn = null;
+    }
+    this._streetGroup?.remove(this._beacon);
+    this._camera?.remove(this._handBag);
+    document.getElementById('gs-delivery-styles')?.remove();
+  }
 }
 
 ==========================================
-=== FILE: src/systems/GermanMailboxSystem.js ===
+=== FILE: src/systems/GermanArchitectureKit.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+
+const _box = new THREE.Box3();
+const _size = new THREE.Vector3();
+const _center = new THREE.Vector3();
+const _hsl = { h: 0, s: 0, l: 0 };
+
+function createGermanSkyDome(scene, pool) {
+  const geo = new THREE.SphereGeometry(92, 24, 16);
+  pool.geos.push(geo);
+
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+    transparent: true,
+    uniforms: {
+      uTopColor:     { value: new THREE.Color('#2f6ec4') },
+      uHorizonColor: { value: new THREE.Color('#d9ecff') },
+      uGroundColor:  { value: new THREE.Color('#8ea2b8') },
+      uSunDir:       { value: new THREE.Vector3(-0.42, 0.48, -0.76).normalize() },
+      uSunColor:     { value: new THREE.Color('#fff5d6') },
+      uOpacity:      { value: 1.0 }
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldDir;
+      void main() {
+        vWorldDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uTopColor;
+      uniform vec3 uHorizonColor;
+      uniform vec3 uGroundColor;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform float uOpacity;
+      varying vec3 vWorldDir;
+
+      void main() {
+        vec3 dir = normalize(vWorldDir);
+        float h = dir.y;
+        vec3 sky = h >= 0.0
+          ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.58))
+          : mix(uHorizonColor, uGroundColor, clamp(-h * 4.0, 0.0, 1.0));
+
+        float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
+        sky += uSunColor * (pow(sunAmt, 14.0) * 0.24 + pow(sunAmt, 220.0) * 0.65);
+
+        gl_FragColor = vec4(sky, uOpacity);
+      }
+    `
+  });
+  pool.mats.push(mat);
+
+  const dome = new THREE.Mesh(geo, mat);
+  dome.renderOrder = -10;
+  scene.add(dome);
+
+  return {
+    mesh: dome,
+    syncWithSceneBg(bg) {
+      if (!(bg instanceof THREE.Color)) return;
+      bg.getHSL(_hsl);
+      if (_hsl.l < 0.24) {
+        dome.visible = false;
+        return;
+      }
+      dome.visible = true;
+      const dayFactor = THREE.MathUtils.clamp((_hsl.l - 0.24) / 0.34, 0, 1);
+      mat.uniforms.uOpacity.value = dayFactor;
+
+      if (_hsl.h < 0.15 && _hsl.s > 0.25) {
+        mat.uniforms.uTopColor.value.set('#2c3e6e');
+        mat.uniforms.uHorizonColor.value.copy(bg).offsetHSL(0, 0.08, 0.08);
+        mat.uniforms.uSunColor.value.set('#ff9e58');
+      } else if (_hsl.s < 0.24) {
+        mat.uniforms.uTopColor.value.copy(bg).multiplyScalar(0.84);
+        mat.uniforms.uHorizonColor.value.copy(bg).multiplyScalar(1.12);
+        mat.uniforms.uSunColor.value.set('#cbd5e1');
+      } else {
+        mat.uniforms.uTopColor.value.set('#2d6dc4');
+        mat.uniforms.uHorizonColor.value.set('#dceeff');
+        mat.uniforms.uSunColor.value.set('#fff6d6');
+      }
+    }
+  };
+}
+
+function buildCleanStreetLandmarks(root, helpers) {
+  const { put, mTrack, bTrack, makeTex } = helpers;
+  const sidewalkY = 0.14;
+
+  const mAnthracite = mTrack({ color: '#1f2937', roughness: 0.42, metalness: 0.62 });
+  const mSteel = mTrack({ color: '#94a3b8', roughness: 0.30, metalness: 0.78 });
+  const mCopperGreen = mTrack({ color: '#2d6a5c', roughness: 0.46, metalness: 0.38 });
+  const mPostYellow = mTrack({ color: '#facc15', roughness: 0.34, metalness: 0.22 });
+
+  /* 1. Berliner Litfaßsäule placed cleanly on open Far Sidewalk (-13.5, -7.8) */
+  const lit = new THREE.Group();
+  lit.position.set(-13.5, sidewalkY, -7.8);
+  root.add(lit);
+
+  const posterTex = makeTex(512, 256, (g, w, h) => {
+    g.fillStyle = '#f8fafc'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#0f172a'; g.fillRect(8, 12, 156, 232);
+    g.fillStyle = '#38bdf8'; g.fillRect(8, 12, 156, 44);
+    g.fillStyle = '#0f172a'; g.font = 'bold 20px sans-serif'; g.textAlign = 'center';
+    g.fillText('BERLIN IT', 86, 41);
+    g.fillStyle = '#facc15'; g.font = 'bold 18px sans-serif';
+    g.fillText('AUSBILDUNG', 86, 118);
+    g.fillStyle = '#e2e8f0'; g.font = '15px sans-serif';
+    g.fillText('IHK · 2026', 86, 156);
+
+    g.fillStyle = '#991b1b'; g.fillRect(174, 12, 156, 232);
+    g.fillStyle = '#fef3c7'; g.font = 'bold 21px sans-serif';
+    g.fillText('KONZERT', 252, 66);
+    g.fillText('HAUS', 252, 96);
+    g.fillStyle = '#facc15'; g.font = 'bold 16px sans-serif';
+    g.fillText('SYMPHONIE', 252, 162);
+
+    g.fillStyle = '#fef3c7'; g.fillRect(340, 12, 164, 232);
+    g.fillStyle = '#b45309'; g.fillRect(340, 12, 164, 52);
+    g.fillStyle = '#ffffff'; g.font = 'bold 20px sans-serif';
+    g.fillText('FRISCH!', 422, 46);
+    g.fillStyle = '#78350f'; g.font = 'bold 22px sans-serif';
+    g.fillText('BREZEL', 422, 130);
+    g.fillText('1,20 €', 422, 174);
+  });
+
+  put(new THREE.CylinderGeometry(0.62, 0.66, 0.36, 22), mAnthracite, 0, 0.18, 0, lit);
+  put(new THREE.CylinderGeometry(0.56, 0.56, 2.05, 22), mTrack({ map: posterTex, roughness: 0.62 }), 0, 1.38, 0, lit);
+  const capPts = [
+    new THREE.Vector2(0.58, 0.0),
+    new THREE.Vector2(0.64, 0.06),
+    new THREE.Vector2(0.60, 0.14),
+    new THREE.Vector2(0.46, 0.32),
+    new THREE.Vector2(0.18, 0.44),
+    new THREE.Vector2(0.0,  0.50)
+  ];
+  put(new THREE.LatheGeometry(capPts, 22), mCopperGreen, 0, 2.40, 0, lit);
+
+  /* 2. Yellow Deutsche Post Street Postbox cleanly beside Haus Nr. 14 (-13.0, 5.75) */
+  const pb = new THREE.Group();
+  pb.position.set(-13.0, sidewalkY, 5.75);
+  pb.rotation.y = Math.PI;
+  root.add(pb);
+
+  const postTex = makeTex(192, 224, (g, w, h) => {
+    g.fillStyle = '#facc15'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#0f172a'; g.fillRect(24, 24, 144, 18);
+    g.strokeStyle = '#0f172a'; g.lineWidth = 7;
+    g.beginPath(); g.arc(96, 98, 26, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#0f172a'; g.fillRect(66, 94, 60, 8);
+    g.fillStyle = '#ffffff'; g.fillRect(28, 142, 136, 60);
+    g.strokeStyle = '#0f172a'; g.lineWidth = 3; g.strokeRect(28, 142, 136, 60);
+    g.fillStyle = '#0f172a'; g.font = 'bold 16px sans-serif'; g.textAlign = 'center';
+    g.fillText('Deutsche Post', 96, 165);
+    g.font = 'bold 14px sans-serif';
+    g.fillText('Mo-Sa 17:00', 96, 188);
+  });
+
+  put(new THREE.CylinderGeometry(0.038, 0.042, 1.12, 10), mSteel, 0, 0.56, 0, pb);
+  put(new RoundedBoxGeometry(0.42, 0.52, 0.28, 2, 0.025), mPostYellow, 0, 1.24, 0, pb);
+  put(new THREE.BoxGeometry(0.45, 0.04, 0.34), mPostYellow, 0, 1.51, 0.02, pb, [0.18, 0, 0]);
+  put(new THREE.PlaneGeometry(0.36, 0.44), bTrack({ map: postTex }), 0, 1.24, 0.143, pb);
+}
+
+function buildGermanApartmentDetails(root, helpers) {
+  const { put, gTrack, mTrack } = helpers;
+
+  const mWhiteTrim = mTrack({ color: '#f4f4f0', roughness: 0.45 });
+  const mThermoCap = mTrack({ color: '#e2e8f0', roughness: 0.4 });
+  const mChrome = mTrack({ color: '#cbd5e1', roughness: 0.18, metalness: 0.88 });
+
+  // Verified Apartment bounds: x[-3.38..3.38], z[-3.37..3.58], ceiling y=2.80
+  const W = 6.76;
+  const D = 6.95;
+  const cx = 0;
+  const cz = 0.105;
+  const cY = 2.76;
+
+  // White Altbau Ceiling Crown Moulding
+  put(new THREE.BoxGeometry(W, 0.08, 0.06), mWhiteTrim, cx, cY, -3.34, root);
+  put(new THREE.BoxGeometry(W, 0.08, 0.06), mWhiteTrim, cx, cY, 3.55, root);
+  put(new THREE.BoxGeometry(0.06, 0.08, D), mWhiteTrim, -3.35, cY, cz, root);
+  put(new THREE.BoxGeometry(0.06, 0.08, D), mWhiteTrim, 3.35, cY, cz, root);
+
+  // Schuko Light Switch & Wall Socket on clear East wall (x=3.36, z=0.95)
+  const sw = new THREE.Group();
+  sw.position.set(3.365, 1.12, 0.95);
+  sw.rotation.y = -Math.PI / 2;
+  root.add(sw);
+  put(new RoundedBoxGeometry(0.085, 0.085, 0.014, 2, 0.004), mWhiteTrim, 0, 0, 0, sw);
+  put(new RoundedBoxGeometry(0.056, 0.056, 0.018, 2, 0.003), mThermoCap, 0, 0, 0.004, sw);
+  put(new RoundedBoxGeometry(0.085, 0.085, 0.014, 2, 0.004), mWhiteTrim, 0, -0.78, 0, sw);
+  put(new THREE.CylinderGeometry(0.022, 0.022, 0.012, 14), mChrome, 0, -0.78, 0.004, sw, [Math.PI / 2, 0, 0]);
+
+  // Soft Diagonal Window Sunbeams streaming from the REAL North window (x=0, z=-3.45)
+  const beamMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uColor: { value: new THREE.Color('#fff1c9') },
+      uOpacity: { value: 0.065 }
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying vec2 vUv;
+      void main() {
+        float edgeX = sin(vUv.x * 3.14159265);
+        float fadeY = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
+        float alpha = edgeX * edgeX * fadeY * uOpacity;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `
+  });
+  helpers.mats.push(beamMat);
+
+  const beamGeo = gTrack(new THREE.PlaneGeometry(1.3, 2.8));
+  for (let i = 0; i < 2; i++) {
+    const beam = new THREE.Mesh(beamGeo, beamMat);
+    beam.position.set(-0.35 + i * 0.65, 1.45, -2.55);
+    beam.rotation.set(-0.48, 0.08 * (i === 0 ? -1 : 1), 0);
+    beam.renderOrder = 3;
+    root.add(beam);
+  }
+}
+
+export function attachGermanArchitectureKit(scene, { preset = 'interior' } = {}) {
+  if (!scene || (preset !== 'street' && preset !== 'interior')) {
+    return { dispose() {} };
+  }
+
+  let disposed = false;
+  let rafId = null;
+  let lastSync = 0;
+
+  const geos = [];
+  const mats = [];
+  const texs = [];
+
+  const helpers = {
+    geos,
+    mats,
+    texs,
+    gTrack: (g) => { geos.push(g); return g; },
+    mTrack: (opts) => { const m = new THREE.MeshStandardMaterial(opts); mats.push(m); return m; },
+    bTrack: (opts) => { const m = new THREE.MeshBasicMaterial(opts); mats.push(m); return m; },
+    makeTex: (w, h, draw) => {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      draw(c.getContext('2d'), w, h);
+      const t = new THREE.CanvasTexture(c);
+      t.colorSpace = THREE.SRGBColorSpace;
+      texs.push(t);
+      return t;
+    },
+    put: (geo, mat, x, y, z, parent, rot = null) => {
+      const m = new THREE.Mesh(geo, mat);
+      geos.push(geo);
+      m.position.set(x, y, z);
+      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+      parent.add(m);
+      return m;
+    }
+  };
+
+  const root = new THREE.Group();
+  root.name = `azubi-german-arch-${preset}`;
+  scene.add(root);
+
+  let skyDome = null;
+
+  try {
+    if (preset === 'street') {
+      skyDome = createGermanSkyDome(root, helpers);
+      buildCleanStreetLandmarks(root, helpers);
+    } else if (preset === 'interior') {
+      buildGermanApartmentDetails(root, helpers);
+    }
+  } catch {
+    // Graceful non-fatal fallback
+  }
+
+  if (skyDome) {
+    const tick = (now) => {
+      if (disposed) return;
+      rafId = requestAnimationFrame(tick);
+      if (now - lastSync >= 180) {
+        lastSync = now;
+        skyDome.syncWithSceneBg(scene.background);
+      }
+    };
+    skyDome.syncWithSceneBg(scene.background);
+    rafId = requestAnimationFrame(tick);
+  }
+
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      root.parent?.remove(root);
+      geos.forEach((g) => g?.dispose?.());
+      mats.forEach((m) => m?.dispose?.());
+      texs.forEach((t) => t?.dispose?.());
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/GermanEconomySystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
+import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 
 /* ============================================================================
- * GermanMailboxSystem.js
- * Authentic German "Briefkasten" (Physical Postal Mailbox) for your WG:
- *  - Sealed Deutsche Post envelopes with 0,85 € stamps addressed to your WG
- *  - Tactile paper-tear opening sound + official German DIN-5008 style letters:
- *      * Bürgeramt Anmeldung (Meldebestätigung)
- *      * Techniker Krankenkasse (TK Gesundheitskarte & Bonus)
- *      * ARD ZDF Rundfunkbeitrag (GEZ — split with WG roommate or pay full!)
- *      * TechNova IT Early Feedback Bonus from Herr Schneider
- *      * Finanzamt Steuererklärung (German Tax Refund scaling with your gear!)
- *      * IHK Ausbildungsnachweis Confirmation & Energy Credit Rebate
- *  - Unread badge updates automatically every game day — ZERO edits to scenes!
+ * GermanEconomySystem.js
+ * Comprehensive German Economy, SCHUFA Credit Score, Bills & Daily Rules:
+ *  - Real days of the week synced to game date (Sonntagsruhe & Saturday reminder)
+ *  - Realistic recurring German bills: Warmmiete, Strom & WLAN, ARD ZDF GEZ
+ *  - SCHUFA score tracking (0–100, default 72) with Mahnungen & late fees
+ *  - One-tap SEPA Überweisung execution with audio feedback
+ *  - Ruhezeit quiet hours monitoring (22:00–07:00) with neighborReputation (0–100)
  * ============================================================================ */
 
-let activeMailEl = null;
-let mailAudio = null;
+const CYCLE_DAYS = 7; // 1 full German week = 1 billing cycle / month
 
-function playPaperSfx(type) {
+export const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+export const WEEKDAYS_DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+export const WEEKDAYS_DE_FULL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+
+let ecoAudioCtx = null;
+
+function getEcoAudioCtx() {
   try {
     const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!mailAudio) mailAudio = new Ctx();
-    if (mailAudio.state === 'suspended') mailAudio.resume();
-    const ctx = mailAudio;
-    const now = ctx.currentTime;
+    if (!Ctx) return null;
+    if (!ecoAudioCtx) ecoAudioCtx = new Ctx();
+    if (ecoAudioCtx.state === 'suspended') ecoAudioCtx.resume();
+    return ecoAudioCtx;
+  } catch {
+    return null;
+  }
+}
 
-    if (type === 'tear') {
-      const len = Math.floor(ctx.sampleRate * 0.22);
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-      }
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const flt = ctx.createBiquadFilter();
-      flt.type = 'bandpass';
-      flt.frequency.setValueAtTime(1900, now);
-      flt.frequency.exponentialRampToValueAtTime(3400, now + 0.2);
+function playSound(type) {
+  const ctx = getEcoAudioCtx();
+  if (!ctx) return;
+  const now = ctx.currentTime;
+
+  try {
+    if (type === 'sepa') {
+      // Pleasant banking transaction chime (ascending major triad)
+      [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now + i * 0.08);
+        g.gain.setValueAtTime(0.001, now + i * 0.08);
+        g.gain.exponentialRampToValueAtTime(0.07, now + i * 0.08 + 0.015);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 0.22);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now + i * 0.08);
+        osc.stop(now + i * 0.08 + 0.25);
+      });
+    } else if (type === 'knock') {
+      // Heavy wall knocking thud for Ruhezeit complaint
+      [0, 0.16, 0.32].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(110, now + delay);
+        osc.frequency.exponentialRampToValueAtTime(45, now + delay + 0.1);
+        g.gain.setValueAtTime(0.09, now + delay);
+        g.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.12);
+        osc.connect(g).connect(ctx.destination);
+        osc.start(now + delay);
+        osc.stop(now + delay + 0.14);
+      });
+    } else if (type === 'warn') {
+      const osc = ctx.createOscillator();
       const g = ctx.createGain();
+      osc.type = 'square';
+      osc.frequency.setValueAtTime(260, now);
+      osc.frequency.exponentialRampToValueAtTime(180, now + 0.2);
       g.gain.setValueAtTime(0.08, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      src.connect(flt).connect(g).connect(ctx.destination);
-      src.start(now);
-    } else if (type === 'stamp') {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(520, now);
-      o.frequency.exponentialRampToValueAtTime(780, now + 0.14);
-      g.gain.setValueAtTime(0.08, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-      o.connect(g).connect(ctx.destination);
-      o.start(now);
-      o.stop(now + 0.18);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.24);
     }
   } catch {
-    // Ignore audio errors
+    // Ignore audio context errors
   }
 }
 
-const GERMAN_LETTERS = [
-  {
-    id: 'buergeramt_anmeldung',
-    unlockDay: 1,
-    senderDe: 'Bürgeramt Berlin-Mitte',
-    subjectDe: 'Amtliche Meldebestätigung (Anmeldung)',
-    subjectAr: 'تأكيد تسجيل السكن الرسمي (Anmeldung)',
-    stampColor: '#1d4ed8',
-    icon: '🏛️',
-    bodyAr: 'تم تسجيل عنوان سكنك بنجاح في Lindenstraße 14! هي أهم ورقة ببداية حياتك بألمانيا لفتح الحساب البنكي واستلام الرقم الضريبي (Steuer-ID).',
-    choices: [
-      {
-        label: '✅ حفظ الورقة وتفعيل الرقم الضريبي (+25 € مكافأة بداية · +20 XP)',
-        money: 25,
-        xp: 20,
-        mood: 8,
-        tx: '🏛️ تأكيد Anmeldung والرقم الضريبي'
-      }
-    ]
-  },
-  {
-    id: 'tk_krankenkasse',
-    unlockDay: 1,
-    senderDe: 'Techniker Krankenkasse (TK)',
-    subjectDe: 'Ihre elektronische Gesundheitskarte (eGK)',
-    subjectAr: 'وصول بطاقة التأمين الصحي الألماني (TK)',
-    stampColor: '#0284c7',
-    icon: '🏥',
-    bodyAr: 'وصلت بطاقة التأمين الصحي الخاصة بك بالبريد! برنامج المكافآت في TK بيعطيك بونص سنوي إذا حافظت على صحتك ونشاطك.',
-    choices: [
-      {
-        label: '💳 تفعيل البطاقة وبرنامج المكافآت (+15 € بونص صحي · +10 مزاج)',
-        money: 15,
-        xp: 12,
-        mood: 10,
-        tx: '🏥 بونص التأمين الصحي TK'
-      }
-    ]
-  },
-  {
-    id: 'gez_rundfunk',
-    unlockDay: 2,
-    senderDe: 'ARD ZDF Deutschlandradio',
-    subjectDe: 'Rundfunkbeitrag — Beitragsservice Köln',
-    subjectAr: 'رسالة رسوم التلفزيون والإذاعة الشهيرة (GEZ)',
-    stampColor: '#dc2626',
-    icon: '📺',
-    bodyAr: 'أشهر ظرف بيوصل لكل ساكن جديد بألمانيا! الرسم الشهري 18,36 € للشقة كاملة — بس لأنك ساكن بـ WG بتقدر تقسمها مع زميلك بالنص.',
-    choices: [
-      {
-        label: '🤝 تقسيم الفاتورة مع زميل الـ WG (-9,18 € · +15 XP ذكاء معيشي)',
-        money: -9.18,
-        xp: 15,
-        mood: 4,
-        tx: '📺 حصة Rundfunkbeitrag (WG)'
-      },
-      {
-        label: '💶 دفع الفاتورة كاملة لوحدك (-18,36 € · +10 XP)',
-        money: -18.36,
-        xp: 10,
-        mood: 0,
-        tx: '📺 فاتورة Rundfunkbeitrag كاملة'
-      }
-    ]
-  },
-  {
-    id: 'technova_praise',
-    unlockDay: 3,
-    senderDe: 'TechNova IT GmbH — Personalabteilung',
-    subjectDe: 'Zwischenfeedback & Leistungsprämie',
-    subjectAr: 'تقييم إيجابي ومكافأة أداء من Herr Schneider',
-    stampColor: '#15803d',
-    icon: '🏢',
-    bodyAr: 'Herr Schneider لاحظ التزامك وحماسك بمهام الشبكة والصيانة، وبعتلك عرض تستلم مهمة توثيق إضافية مقابل مكافأة فورية!',
-    choices: [
-      {
-        label: '⚡ قبول التوثيق الإضافي (+55 € · +25 XP · +6% ثقة الشركة)',
-        money: 55,
-        xp: 25,
-        trust: 6,
-        energy: -10,
-        tx: '🏢 مكافأة أداء TechNova IT'
-      },
-      {
-        label: '🙏 شكر المدير والتركيز عالدراسة (+20 € · +10 طاقة)',
-        money: 20,
-        xp: 10,
-        trust: 2,
-        energy: 10,
-        tx: '🏢 تقدير TechNova IT'
-      }
-    ]
-  },
-  {
-    id: 'finanzamt_tax',
-    unlockDay: 5,
-    senderDe: 'Finanzamt Berlin — Einkommensteuer',
-    subjectDe: 'Steuerbescheid — Rückerstattung (Werbungskosten)',
-    subjectAr: 'استرجاع ضريبي من مصلحة الضرائب (Finanzamt)!',
-    stampColor: '#7c3aed',
-    icon: '💶',
-    bodyAr: 'قدّمت إقرارك الضريبي (Steuererklärung) وحسبت مصاريف اللابتوب وتذكرة التنقل! مصلحة الضرائب وافقت على تحويل مبلغ الاسترجاع لحسابك فوراً.',
-    dynamicBonus: () => {
-      const ups = gameState.state.career?.upgrades?.length || 0;
-      return 125 + Math.min(85, ups * 25);
-    },
-    choices: [
-      {
-        label: '🏦 تحويل الاسترجاع الضريبي لحسابك فوراً (+XP +مزاج)',
-        useDynamicMoney: true,
-        xp: 35,
-        mood: 14,
-        tx: '💶 استرجاع ضريبي Finanzamt'
-      }
-    ]
-  },
-  {
-    id: 'strom_rebate',
-    unlockDay: 7,
-    senderDe: 'Vattenfall Strom — Jahresabrechnung',
-    subjectDe: 'Guthaben aus Ihrer Stromabrechnung',
-    subjectAr: 'رصيد مسترجع من شركة الكهرباء (Guthaben)',
-    stampColor: '#0f766e',
-    icon: '⚡',
-    bodyAr: 'استهلاكك للكهرباء هالفترة كان اقتصادي ومنظّم — شركة الكهرباء رجّعتلك فرق الفاتورة كرصيد مباشر.',
-    choices: [
-      {
-        label: '💰 استلام رصيد الكهرباء (+48 € · +8 مزاج)',
-        money: 48,
-        xp: 12,
-        mood: 8,
-        tx: '⚡ استرجاع فاتورة الكهرباء'
-      }
-    ]
-  },
-  {
-    id: 'ihk_letter',
-    unlockDay: 9,
-    senderDe: 'IHK — Industrie- und Handelskammer',
-    subjectDe: 'Bestätigung Ausbildungsnachweis & Prüfungsvorbereitung',
-    subjectAr: 'رسالة رسمية من غرفة التجارة والصناعة (IHK)',
-    stampColor: '#b45309',
-    icon: '🎓',
-    bodyAr: 'غرفة IHK أكدت تسجيل ملف تدريبك بنجاح وأرسلتلك حزمة نماذج تدريبية رسمية بتساعدك تتفوّق بالامتحان النهائي.',
-    choices: [
-      {
-        label: '📘 دراسة حزمة IHK الرسمية (+45 XP · +5% ثقة الشركة)',
-        money: 0,
-        xp: 45,
-        trust: 5,
-        mood: 10,
-        tx: ''
-      }
-    ]
+class GermanEconomySystem {
+  constructor() {
+    this._bound = false;
+    this._bindEvents();
   }
-];
 
-function ensureMailState() {
-  const meta = (gameState.state.meta = gameState.state.meta || {});
-  if (!Array.isArray(meta.mailOpened)) meta.mailOpened = [];
-  if (!Array.isArray(meta.mailHandled)) meta.mailHandled = [];
-  return meta;
-}
+  _bindEvents() {
+    if (this._bound) return;
+    this._bound = true;
 
-function getUnlockedLetters() {
-  const day = Number(gameState.state.time?.day) || 1;
-  return GERMAN_LETTERS.filter((l) => day >= l.unlockDay);
-}
-
-export function getUnreadMailCount() {
-  const meta = ensureMailState();
-  const handled = new Set(meta.mailHandled);
-  return getUnlockedLetters().filter((l) => !handled.has(l.id)).length;
-}
-
-function injectMailStyles() {
-  if (document.getElementById('azubi-mailbox-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-mailbox-styles';
-  s.textContent = `
-    .mb-btn {
-      position: fixed;
-      left: 144px;
-      top: 158px;
-      z-index: 44;
-      height: 34px;
-      padding: 0 11px;
-      border-radius: 11px;
-      border: 1px solid rgba(251, 191, 36, 0.56);
-      background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(8px);
-      color: #fef3c7;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.73rem;
-      font-weight: 800;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-      white-space: nowrap;
-    }
-    .mb-badge {
-      position: absolute; top: -5px; right: -5px;
-      min-width: 17px; height: 17px; padding: 0 4px;
-      border-radius: 999px; background: #ef4444; color: #fff;
-      font-size: 0.64rem; font-weight: 900;
-      display: none; align-items: center; justify-content: center;
-    }
-    body.azubi-clean-hud .mb-btn {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-    }
-
-    .mb-backdrop {
-      position: fixed; inset: 0; z-index: 9725;
-      background: rgba(2, 6, 23, 0.84);
-      backdrop-filter: blur(8px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 10px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .mb-backdrop * { box-sizing: border-box; }
-    .mb-shell {
-      width: min(560px, 96vw);
-      max-height: 90dvh;
-      display: flex; flex-direction: column;
-      background: linear-gradient(155deg, #0b1220 0%, #16223c 100%);
-      border: 1.5px solid rgba(251, 191, 36, 0.5);
-      border-radius: 18px;
-      overflow: hidden;
-      box-shadow: 0 26px 66px rgba(0, 0, 0, 0.82);
-    }
-    .mb-head {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: 10px 14px;
-      background: #060b16;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
-    }
-    .mb-list {
-      padding: 11px 13px; overflow-y: auto; flex: 1;
-      display: flex; flex-direction: column; gap: 9px;
-    }
-
-    /* Sealed German Envelope Card */
-    .mb-envelope {
-      position: relative;
-      background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
-      color: #0f172a;
-      border: 2px solid #cbd5e1;
-      border-radius: 12px;
-      padding: 11px 12px;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-    }
-    .mb-envelope.done {
-      opacity: 0.62;
-      background: #1e293b;
-      color: #cbd5e1;
-      border-color: #334155;
-    }
-    .mb-stamp {
-      display: inline-block;
-      padding: 2px 6px;
-      border: 1.5px dashed rgba(255, 255, 255, 0.85);
-      border-radius: 4px;
-      color: #fff;
-      font-size: 0.6rem;
-      font-weight: 900;
-      direction: ltr;
-    }
-    .mb-open-btn {
-      margin-top: 8px; width: 100%; border: none; border-radius: 9px;
-      padding: 8px 12px; font-weight: 900; font-size: 0.78rem;
-      cursor: pointer; touch-action: manipulation;
-      background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b;
-    }
-
-    /* Opened Official Paper Letter */
-    .mb-paper {
-      background: #fffdf8;
-      color: #0f172a;
-      border: 2px solid #94a3b8;
-      border-radius: 12px;
-      padding: 13px 14px;
-    }
-    .mb-choice-btn {
-      width: 100%; text-align: right; border: none; border-radius: 9px;
-      padding: 9px 11px; margin-top: 6px;
-      font-weight: 800; font-size: 0.76rem;
-      cursor: pointer; touch-action: manipulation;
-      background: linear-gradient(135deg, #0284c7, #0369a1); color: #ffffff;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function closeMailboxModal() {
-  if (activeMailEl) {
-    activeMailEl.remove();
-    activeMailEl = null;
-  }
-}
-
-export function openMailboxModal({ onBadgeChange = () => {} } = {}) {
-  closeMailboxModal();
-  injectMailStyles();
-  ausbildungSystem.ensure();
-
-  const backdrop = document.createElement('div');
-  backdrop.className = 'mb-backdrop';
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) closeMailboxModal();
-  });
-
-  const shell = document.createElement('div');
-  shell.className = 'mb-shell';
-  shell.dir = 'rtl';
-  backdrop.appendChild(shell);
-  document.body.appendChild(backdrop);
-  activeMailEl = backdrop;
-
-  const render = () => {
-    const meta = ensureMailState();
-    const openedSet = new Set(meta.mailOpened);
-    const handledSet = new Set(meta.mailHandled);
-    const letters = getUnlockedLetters();
-    const pName = gameState.state.player?.name || 'Azubi IT';
-
-    const itemsHtml = letters
-      .slice()
-      .reverse()
-      .map((l) => {
-        const isHandled = handledSet.has(l.id);
-        const isOpened = openedSet.has(l.id);
-        const dynAmt = typeof l.dynamicBonus === 'function' ? l.dynamicBonus() : null;
-
-        if (isHandled) {
-          return `
-            <div class="mb-envelope done">
-              <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.76rem;">
-                <strong>${l.icon} ${l.subjectAr}</strong>
-                <span style="color:#4ade80; font-weight:800;">✓ مُعالَج</span>
-              </div>
-              <div style="font-size:0.67rem; opacity:0.8; margin-top:2px;" dir="ltr">${l.senderDe}</div>
-            </div>
-          `;
-        }
-
-        if (!isOpened) {
-          return `
-            <div class="mb-envelope">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-                <div>
-                  <div style="font-size:0.66rem; color:#475569; font-weight:700;" dir="ltr">Absender: ${l.senderDe}</div>
-                  <div style="font-size:0.84rem; font-weight:900; margin-top:2px;">${l.icon} ${l.subjectAr}</div>
-                  <div style="font-size:0.68rem; color:#334155; margin-top:2px;" dir="ltr">An: ${pName} · Lindenstraße 14 (WG)</div>
-                </div>
-                <span class="mb-stamp" style="background:${l.stampColor};">DEUTSCHE POST<br>0,85 €</span>
-              </div>
-              <button type="button" class="mb-open-btn" data-open="${l.id}">✉️ فتح الظرف وقراءة الرسالة</button>
-            </div>
-          `;
-        }
-
-        return `
-          <div class="mb-paper">
-            <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #1e3a8a; padding-bottom:6px; margin-bottom:7px;">
-              <div>
-                <div style="font-weight:900; color:#1e3a8a; font-size:0.8rem;" dir="ltr">${l.senderDe}</div>
-                <div style="font-size:0.7rem; color:#475569;" dir="ltr">${l.subjectDe}</div>
-              </div>
-              <span style="font-size:1.25rem;">${l.icon}</span>
-            </div>
-            <div style="font-size:0.82rem; font-weight:800; margin-bottom:4px;">${l.subjectAr}</div>
-            <div style="font-size:0.75rem; color:#334155; line-height:1.5; margin-bottom:7px;">
-              ${l.bodyAr}
-              ${dynAmt ? `<br><strong style="color:#15803d;">مبلغ الاسترجاع المحتسب لك: +${dynAmt} €</strong>` : ''}
-            </div>
-            ${l.choices
-              .map((ch, ci) => {
-                const lbl = ch.useDynamicMoney && dynAmt
-                  ? `🏦 استلام الاسترجاع الضريبي (+${dynAmt} € · +${ch.xp} XP)`
-                  : ch.label;
-                return `<button type="button" class="mb-choice-btn" data-act-mail="${l.id}" data-cidx="${ci}">${lbl}</button>`;
-              })
-              .join('')}
-          </div>
-        `;
-      })
-      .join('');
-
-    shell.innerHTML = `
-      <div class="mb-head">
-        <div>
-          <strong style="font-size:0.92rem; color:#fde047;">📬 صندوق البريد الألماني (Briefkasten)</strong>
-          <div style="font-size:0.68rem; color:#94a3b8;">Lindenstraße 14 · ${timeSystem.getFormattedDate()}</div>
-        </div>
-        <button type="button" id="mb-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
-      </div>
-      <div class="mb-list">
-        ${itemsHtml || '<div style="text-align:center; color:#94a3b8; padding:24px;">صندوق البريد فارغ حالياً — تفقّده بالأيام القادمة!</div>'}
-      </div>
-    `;
-
-    shell.querySelector('#mb-close')?.addEventListener('click', closeMailboxModal);
-
-    shell.querySelectorAll('[data-open]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.open;
-        const m = ensureMailState();
-        if (!m.mailOpened.includes(id)) m.mailOpened.push(id);
-        playPaperSfx('tear');
-        render();
-      });
+    eventBus.on('time:newDay', ({ prevDay, day, dayRoll }) => {
+      this._handleDayRollover(prevDay, day, dayRoll);
     });
 
-    shell.querySelectorAll('[data-act-mail]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.actMail;
-        const ci = Number(btn.dataset.cidx);
-        const letter = GERMAN_LETTERS.find((x) => x.id === id);
-        if (!letter) return;
-        const ch = letter.choices[ci];
-        if (!ch) return;
-
-        const m = ensureMailState();
-        if (m.mailHandled.includes(id)) return;
-
-        const p = gameState.state.player;
-        const c = ausbildungSystem.ensure();
-        const deltaMoney = ch.useDynamicMoney && typeof letter.dynamicBonus === 'function'
-          ? letter.dynamicBonus()
-          : Number(ch.money) || 0;
-
-        if (deltaMoney < 0 && (p.money || 0) < Math.abs(deltaMoney)) {
-          eventBus.emit('ui:toast', `💸 تحتاج ${Math.abs(deltaMoney).toFixed(2)} € لدفع هذه الفاتورة`);
-          return;
-        }
-
-        m.mailHandled.push(id);
-        if (deltaMoney !== 0) {
-          p.money = Math.round(((p.money || 0) + deltaMoney) * 100) / 100;
-          if (ch.tx) ausbildungSystem.addTransaction(ch.tx, deltaMoney);
-        }
-        if (ch.xp) {
-          c.xp += ch.xp;
-          m.ausbildungXp = c.xp;
-        }
-        if (ch.trust) {
-          c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
-        }
-        if (p.needs) {
-          if (ch.mood) p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 75) + ch.mood));
-          if (ch.energy) p.needs.energy = Math.max(5, Math.min(100, (p.needs.energy ?? 80) + ch.energy));
-        }
-
-        playPaperSfx('stamp');
-        eventBus.emit('hud:refresh');
-        eventBus.emit('phone:badge');
-        const moneyTxt = deltaMoney > 0 ? `+${deltaMoney} €` : deltaMoney < 0 ? `${deltaMoney} €` : '';
-        const xpTxt = ch.xp ? `+${ch.xp} XP` : '';
-        eventBus.emit('ui:toast', `📬 تمت معالجة رسالة ${letter.senderDe} (${[moneyTxt, xpTxt].filter(Boolean).join(' · ')})`);
-        onBadgeChange();
-        render();
-      });
+    eventBus.on('time:tick', ({ day, hour }) => {
+      this._checkSaturdayReminder(day, hour);
     });
-  };
 
-  render();
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+    });
+
+    eventBus.on('state:reset', () => {
+      this.ensure();
+    });
+  }
+
+  ensure() {
+    const st = gameState.state;
+    if (!st.economy || typeof st.economy !== 'object') {
+      st.economy = {
+        schufa: 72,
+        neighborReputation: 65,
+        bills: [],
+        mailbox: [],
+        lastMailDay: 0,
+        sundayReminderDay: 0,
+        lastRuhezeitComplaintDay: 0
+      };
+    }
+
+    const eco = st.economy;
+    if (!Number.isFinite(Number(eco.schufa))) eco.schufa = 72;
+    if (!Number.isFinite(Number(eco.neighborReputation))) eco.neighborReputation = 65;
+    if (!Array.isArray(eco.bills)) eco.bills = [];
+    if (!Array.isArray(eco.mailbox)) eco.mailbox = [];
+    if (!Number.isFinite(Number(eco.lastMailDay))) eco.lastMailDay = 0;
+    if (!Number.isFinite(Number(eco.sundayReminderDay))) eco.sundayReminderDay = 0;
+
+    // Seed initial bills for cycle 1 if empty
+    if (eco.bills.length === 0) {
+      this._seedInitialBills();
+    }
+
+    return eco;
+  }
+
+  _seedInitialBills() {
+    const currentDay = Number(gameState.state.time?.day) || 1;
+    const eco = gameState.state.economy;
+    if (!eco) return;
+
+    eco.bills = [
+      {
+        id: 'bill_rent_c1',
+        category: 'rent',
+        titleAr: 'إيجار الشقة الشهري (Warmmiete)',
+        titleDe: 'Warmmiete (Lindenstraße 14, WG)',
+        senderDe: 'Hausverwaltung Lindenstraße 14',
+        amount: 420.00,
+        issuedDay: 1,
+        dueDay: 5,
+        status: 'pending',
+        mahnstufe: 0,
+        lateFee: 0,
+        paidDay: null,
+        cycle: 1
+      },
+      {
+        id: 'bill_strom_c1',
+        category: 'strom',
+        titleAr: 'فاتورة الكهرباء والإنترنت (Strom & WLAN)',
+        titleDe: 'Abschlagsrechnung Strom & Highspeed-WLAN',
+        senderDe: 'Stadtwerke Berlin GmbH',
+        amount: 55.00,
+        issuedDay: 1,
+        dueDay: 4,
+        status: 'pending',
+        mahnstufe: 0,
+        lateFee: 0,
+        paidDay: null,
+        cycle: 1
+      },
+      {
+        id: 'bill_gez_c1',
+        category: 'gez',
+        titleAr: 'رسوم البث الإذاعي والتلفزيوني (ARD ZDF / GEZ)',
+        titleDe: 'Rundfunkbeitrag (Beitragsservice Köln)',
+        senderDe: 'ARD ZDF Deutschlandradio Beitragsservice',
+        amount: 18.36,
+        issuedDay: 1,
+        dueDay: 3,
+        status: 'pending',
+        mahnstufe: 0,
+        lateFee: 0,
+        paidDay: null,
+        cycle: 1
+      }
+    ];
+  }
+
+  /* ---------------- Weekday & Calendar Helpers ---------------- */
+
+  getWeekday(dayOverride = null) {
+    return timeSystem.getDayOfWeek(dayOverride); // 0 = Sunday, 1 = Monday, ... 6 = Saturday
+  }
+
+  getWeekdayInfo(dayOverride = null) {
+    const dow = this.getWeekday(dayOverride);
+    return {
+      index: dow,
+      nameAr: WEEKDAYS_AR[dow] || 'اليوم',
+      nameDeShort: WEEKDAYS_DE_SHORT[dow] || 'So',
+      nameDeFull: WEEKDAYS_DE_FULL[dow] || 'Sonntag',
+      isSunday: dow === 0,
+      isSaturday: dow === 6,
+      isWeekend: dow === 0 || dow === 6
+    };
+  }
+
+  /* ---------------- SCHUFA Credit Score ---------------- */
+
+  getSchufa() {
+    const eco = this.ensure();
+    return Math.max(0, Math.min(100, Math.round(Number(eco.schufa) || 72)));
+  }
+
+  getSchufaRating(scoreOverride = null) {
+    const s = Number.isFinite(scoreOverride) ? scoreOverride : this.getSchufa();
+    if (s >= 90) {
+      return {
+        labelAr: 'ممتاز',
+        labelDe: 'Hervorragend',
+        badge: '🟢 ممتاز (Hervorragend)',
+        color: '#22c55e',
+        bg: 'rgba(34, 197, 94, 0.16)',
+        descAr: 'تصنيف ائتماني ممتاز — يفتح جميع عقود التقسيط وإيجار الشقق بسهولة'
+      };
+    }
+    if (s >= 70) {
+      return {
+        labelAr: 'جيد جداً / إيجابي',
+        labelDe: 'Positiv / Gut',
+        badge: '🔵 إيجابي (Positiv)',
+        color: '#38bdf8',
+        bg: 'rgba(56, 189, 248, 0.16)',
+        descAr: 'تصنيف ائتماني جيد ومعتمد لدى البنوك والشركات الألمانية'
+      };
+    }
+    if (s >= 50) {
+      return {
+        labelAr: 'مقبول / يحتاج حذر',
+        labelDe: 'Ausreichend',
+        badge: '🟡 مقبول (Ausreichend)',
+        color: '#fbbf24',
+        bg: 'rgba(251, 191, 36, 0.16)',
+        descAr: 'تصنيف متوسط — تجنّب التأخر في سداد الفواتير لتفادي تدهور التقييم'
+      };
+    }
+    return {
+      labelAr: 'حرج / سلبي',
+      labelDe: 'Kritisch / Negativ',
+      badge: '🔴 حرج (Negativer Eintrag)',
+      color: '#ef4444',
+      bg: 'rgba(239, 68, 68, 0.16)',
+      descAr: 'تحذير: توجد قيود سلبية لدى SCHUFA تؤثر على العقود والبطاقات البنكية'
+    };
+  }
+
+  updateSchufa(delta, reason = '') {
+    const eco = this.ensure();
+    const prev = this.getSchufa();
+    const next = Math.max(0, Math.min(100, prev + Math.round(delta)));
+    eco.schufa = next;
+
+    if (delta !== 0) {
+      const sign = delta > 0 ? '+' : '';
+      const color = delta > 0 ? '#4ade80' : '#f87171';
+      eventBus.emit('economy:schufaChanged', { prev, next, delta, reason });
+      eventBus.emit('hud:refresh');
+    }
+    return next;
+  }
+
+  /* ---------------- Neighbor Reputation (Ruhezeit) ---------------- */
+
+  getNeighborReputation() {
+    const eco = this.ensure();
+    return Math.max(0, Math.min(100, Math.round(Number(eco.neighborReputation) || 65)));
+  }
+
+  getNeighborRating(scoreOverride = null) {
+    const r = Number.isFinite(scoreOverride) ? scoreOverride : this.getNeighborReputation();
+    if (r >= 75) {
+      return {
+        labelAr: 'جيران ودودون ومتعاونون',
+        labelDe: 'Gute Nachbarschaft',
+        badge: '🤝 ممتاز',
+        color: '#22c55e'
+      };
+    }
+    if (r >= 50) {
+      return {
+        labelAr: 'علاقة طبيعية وهادئة',
+        labelDe: 'Ruhige Nachbarschaft',
+        badge: '🏠 عادي',
+        color: '#38bdf8'
+      };
+    }
+    return {
+      labelAr: 'جيران متوترون ويشتكون',
+      labelDe: 'Lärmbeschwerden drohen',
+      badge: '⚠️ شكاوى',
+      color: '#ef4444'
+    };
+  }
+
+  updateNeighborReputation(delta, reason = '') {
+    const eco = this.ensure();
+    const prev = this.getNeighborReputation();
+    const next = Math.max(0, Math.min(100, prev + Math.round(delta)));
+    eco.neighborReputation = next;
+    eventBus.emit('economy:reputationChanged', { prev, next, delta, reason });
+    eventBus.emit('hud:refresh');
+    return next;
+  }
+
+  /* ---------------- Ruhezeit (22:00–07:00) ---------------- */
+
+  isRuhezeit(hourOverride = null) {
+    const h = Number.isFinite(hourOverride)
+      ? hourOverride
+      : (timeSystem.getNormalizedDayTime() * 24);
+    return h >= 22.0 || h < 7.0;
+  }
+
+  triggerRuhezeitNoise(source = 'general') {
+    if (!this.isRuhezeit()) return { isRuhezeit: false };
+
+    const currentDay = Number(gameState.state.time?.day) || 1;
+    const eco = this.ensure();
+
+    // Prevent spamming complaints on the same in-game night
+    if (eco.lastRuhezeitComplaintDay === currentDay) {
+      return { isRuhezeit: true, penalized: false };
+    }
+    eco.lastRuhezeitComplaintDay = currentDay;
+
+    playSound('knock');
+    this.updateNeighborReputation(-6, 'Ruhezeit-Lärm nach 22:00');
+
+    const p = gameState.state.player;
+    if (p?.needs) {
+      p.needs.stress = Math.min(100, (p.needs.stress ?? 15) + 12);
+      p.needs.mood = Math.max(0, (p.needs.mood ?? 80) - 8);
+    }
+
+    eventBus.emit('economy:ruhezeitNoise', { source, day: currentDay });
+
+    eventBus.emit(
+      'ui:toast',
+      '🔇 Ruhezeit! الجيران يشتكون من الضجة بعد العاشرة ليلاً (Herr Becker يطرق على الجدار)'
+    );
+
+    return { isRuhezeit: true, penalized: true };
+  }
+
+  /* ---------------- Sonntagsruhe (Sunday Shop Closing) ---------------- */
+
+  isSunday(dayOverride = null) {
+    return this.getWeekday(dayOverride) === 0;
+  }
+
+  isEdekaOpen(dayOverride = null, hourOverride = null) {
+    if (this.isSunday(dayOverride)) return false;
+    const h = Number.isFinite(hourOverride)
+      ? hourOverride
+      : (timeSystem.getNormalizedDayTime() * 24);
+    return h >= 7.0 && h < 22.0;
+  }
+
+  isBakeryOpen(dayOverride = null, hourOverride = null) {
+    const isSun = this.isSunday(dayOverride);
+    const h = Number.isFinite(hourOverride)
+      ? hourOverride
+      : (timeSystem.getNormalizedDayTime() * 24);
+    if (isSun) {
+      // German Bakeries open Sunday mornings only (07:00–12:00)
+      return h >= 7.0 && h < 12.0;
+    }
+    return h >= 6.5 && h < 18.5;
+  }
+
+  _checkSaturdayReminder(day, hour) {
+    const dow = this.getWeekday(day);
+    if (dow !== 6) return; // Only Saturday
+    if (hour < 16) return; // After 16:00
+
+    const eco = this.ensure();
+    if (eco.sundayReminderDay === day) return;
+    eco.sundayReminderDay = day;
+
+    eventBus.emit(
+      'ui:toast',
+      '🛒 تذكير: غداً الأحد — EDEKA مغلق (Sonntagsruhe)، جهّز أغراضك اليوم!'
+    );
+  }
+
+  /* ---------------- Bills & SEPA Überweisung ---------------- */
+
+  getBills() {
+    const eco = this.ensure();
+    return eco.bills;
+  }
+
+  getActiveBills() {
+    return this.getBills().filter((b) => b.status !== 'paid');
+  }
+
+  getOverdueBills() {
+    return this.getBills().filter((b) => b.status === 'mahnung1' || b.status === 'mahnung2' || b.status === 'abmahnung');
+  }
+
+  payBill(billId) {
+    const eco = this.ensure();
+    const bill = eco.bills.find((b) => b.id === billId);
+    if (!bill) return { ok: false, msg: 'الفاتورة غير موجودة' };
+    if (bill.status === 'paid') return { ok: false, msg: 'تم تسديد الفاتورة بالفعل' };
+
+    const totalDue = Math.round((bill.amount + (bill.lateFee || 0)) * 100) / 100;
+    const player = gameState.state.player;
+    const curMoney = Number(player?.money || 0);
+
+    if (curMoney < totalDue) {
+      playSound('warn');
+      return { ok: false, msg: `💸 الرصيد لا يكفي للتحويل البنكي (تحتاج ${totalDue.toFixed(2)} €)` };
+    }
+
+    // Deduct funds
+    player.money = Math.round((curMoney - totalDue) * 100) / 100;
+    const curDay = Number(gameState.state.time?.day) || 1;
+
+    // Record positive SCHUFA impact
+    const schufaGain = bill.mahnstufe > 0 ? 2 : 3;
+    this.updateSchufa(schufaGain, `SEPA-Zahlung: ${bill.titleDe}`);
+
+    // Update bill
+    bill.status = 'paid';
+    bill.paidDay = curDay;
+
+    // Log transaction
+    this.addTransaction(`🏦 SEPA: ${bill.titleDe}`, -totalDue);
+
+    // Audio confirmation
+    playSound('sepa');
+
+    // Relieve player stress
+    if (player.needs) {
+      player.needs.stress = Math.max(0, (player.needs.stress ?? 15) - 8);
+      player.needs.mood = Math.min(100, (player.needs.mood ?? 75) + 4);
+    }
+
+    eventBus.emit('economy:billPaid', { bill, totalDue, schufaGain });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+
+    return {
+      ok: true,
+      msg: `✅ تم التحويل البنكي SEPA بنجاح (-${totalDue.toFixed(2)} € · +${schufaGain} SCHUFA)!`
+    };
+  }
+
+  addTransaction(title, amount) {
+    const c = gameState.state.career;
+    const day = Number(gameState.state.time?.day) || 1;
+    if (c && Array.isArray(c.transactions)) {
+      c.transactions.unshift({
+        day,
+        title,
+        amount: Math.round(amount * 100) / 100
+      });
+      if (c.transactions.length > 20) c.transactions.length = 20;
+    }
+  }
+
+  /* ---------------- Day Rollover & Mahnung Escalation ---------------- */
+
+  _handleDayRollover(prevDay, newDay, dayRoll) {
+    const eco = this.ensure();
+    const currentDay = newDay;
+
+    // 1. Escalate overdue bills into 1. Mahnung / 2. Mahnung / Abmahnung
+    eco.bills.forEach((bill) => {
+      if (bill.status === 'paid') return;
+
+      const daysOverdue = currentDay - bill.dueDay;
+      if (daysOverdue > 0) {
+        if (bill.mahnstufe === 0) {
+          // Escalation to 1. Mahnung
+          bill.mahnstufe = 1;
+          bill.status = 'mahnung1';
+          bill.lateFee = 5.00;
+          this.updateSchufa(-5, `1. Mahnung: ${bill.titleDe}`);
+          eventBus.emit('economy:mahnung', { bill, level: 1 });
+          eventBus.emit('ui:toast', `⚠️ 1. Mahnung: تأخر سداد ${bill.titleAr} (+5 € غرامة · -5 SCHUFA)!`);
+        } else if (daysOverdue >= 3 && bill.mahnstufe === 1) {
+          // Escalation to 2. Mahnung
+          bill.mahnstufe = 2;
+          bill.status = 'mahnung2';
+          bill.lateFee = 15.00;
+          this.updateSchufa(-8, `2. Mahnung: ${bill.titleDe}`);
+          eventBus.emit('economy:mahnung', { bill, level: 2 });
+          eventBus.emit('ui:toast', `🚨 2. Mahnung: إنذار أخير لسداد ${bill.titleAr} (+10 € غرامة · -8 SCHUFA)!`);
+        } else if (daysOverdue >= 5 && bill.category === 'rent' && bill.mahnstufe === 2) {
+          // Formal Abmahnung vom Vermieter for unpaid rent
+          bill.mahnstufe = 3;
+          bill.status = 'abmahnung';
+          bill.lateFee = 25.00;
+          this.updateSchufa(-15, 'Abmahnung vom Vermieter (Warmmiete)');
+          this.updateNeighborReputation(-12, 'Vermieter-Abmahnung');
+          eventBus.emit('economy:mahnung', { bill, level: 3 });
+          const p = gameState.state.player;
+          if (p?.needs) p.needs.stress = Math.min(100, (p.needs.stress ?? 20) + 25);
+          eventBus.emit('ui:toast', '⛔ Abmahnung vom Vermieter: إنذار رسمي خطير من المؤجر بسبب تأخر الإيجار!');
+        }
+      }
+    });
+
+    // 2. Generate recurring bills every CYCLE_DAYS (week / month)
+    const cycleNum = Math.floor((currentDay - 1) / CYCLE_DAYS) + 1;
+    const dayInCycle = ((currentDay - 1) % CYCLE_DAYS) + 1;
+
+    if (dayInCycle === 1 && cycleNum > 1) {
+      const hasCycleBills = eco.bills.some((b) => b.cycle === cycleNum);
+      if (!hasCycleBills) {
+        const econMod = seasonAndCalendarSystem.getEconomicModifiers();
+        const stromAmount = Math.round(55.00 * (econMod.stromMultiplier || 1) * 100) / 100;
+        const stromNote = econMod.season === 'winter'
+          ? ' (يشمل فرق التدفئة الشتوية +12%)'
+          : '';
+        eco.bills.push(
+          {
+            id: `bill_rent_c${cycleNum}`,
+            category: 'rent',
+            titleAr: 'إيجار الشقة الشهري (Warmmiete)',
+            titleDe: `Warmmiete (Haus Nr. 14 · Monat ${cycleNum})`,
+            senderDe: 'Hausverwaltung Lindenstraße 14',
+            amount: 420.00,
+            issuedDay: currentDay,
+            dueDay: currentDay + 4,
+            status: 'pending',
+            mahnstufe: 0,
+            lateFee: 0,
+            paidDay: null,
+            cycle: cycleNum
+          },
+          {
+            id: `bill_strom_c${cycleNum}`,
+            category: 'strom',
+            titleAr: `فاتورة الكهرباء والتدفئة والإنترنت (Strom & WLAN)${stromNote}`,
+            titleDe: `Abschlagsrechnung Strom & WLAN (Monat ${cycleNum})`,
+            senderDe: 'Stadtwerke Berlin GmbH',
+            amount: stromAmount,
+            issuedDay: currentDay,
+            dueDay: currentDay + 3,
+            status: 'pending',
+            mahnstufe: 0,
+            lateFee: 0,
+            paidDay: null,
+            cycle: cycleNum
+          },
+          {
+            id: `bill_gez_c${cycleNum}`,
+            category: 'gez',
+            titleAr: 'رسوم البث التلفزيوني (ARD ZDF / GEZ)',
+            titleDe: `Rundfunkbeitrag (Monat ${cycleNum})`,
+            senderDe: 'ARD ZDF Deutschlandradio Beitragsservice',
+            amount: 18.36,
+            issuedDay: currentDay,
+            dueDay: currentDay + 3,
+            status: 'pending',
+            mahnstufe: 0,
+            lateFee: 0,
+            paidDay: null,
+            cycle: cycleNum
+          }
+        );
+        eventBus.emit('ui:toast', `📬 صدرت فواتير الشهر الجديد (Warmmiete, Strom ${stromAmount.toFixed(2)}€, GEZ) — تفقّد صندوق البريد وتطبيق Sparkasse!`);
+      }
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+  }
 }
 
-export function attachGermanMailboxHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene || preset !== 'interior') return { dispose() {} };
+export const germanEconomySystem = new GermanEconomySystem();
 
-  injectMailStyles();
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+==========================================
+=== FILE: src/systems/GermanLifeModule.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { showSceneToast } from '../core/SceneRegistry.js';
 
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'mb-btn';
-  btn.dir = 'rtl';
-  btn.innerHTML = '<span>📬 البريد</span><span class="mb-badge" id="mb-badge">0</span>';
+const SHOP_CLOSE_HOUR = 22;
+const SHOP_OPEN_HOUR = 6;
+const RUHZEIT_START = 22;
+const RUHZEIT_END = 6;
 
-  const badge = btn.querySelector('#mb-badge');
-  const syncBadge = () => {
-    if (!badge) return;
-    const cnt = getUnreadMailCount();
-    if (cnt > 0) {
-      badge.textContent = String(cnt);
-      badge.style.display = 'inline-flex';
+class GermanLifeModule {
+  constructor() {
+    this._initialized = false;
+    this._lastNoiseCheck = 0;
+    this._noiseAccum = 0;
+    this._lastPos = null;
+    this._lastComplaintNight = null;
+    this._captureHandler = null;
+  }
+
+  init() {
+    if (this._initialized) return;
+    this._initialized = true;
+    this._captureHandler = (e) => this._onCaptureClick(e);
+    document.addEventListener('click', this._captureHandler, true);
+    this._loop = this._loop.bind(this);
+    requestAnimationFrame(this._loop);
+  }
+
+  _isSunday() {
+    return timeSystem.getDayOfWeek() === 0;
+  }
+
+  _isShopOpen() {
+    if (this._isSunday()) return false;
+    const h = timeSystem.getNormalizedDayTime() * 24;
+    if (h < SHOP_OPEN_HOUR || h >= SHOP_CLOSE_HOUR) return false;
+    return true;
+  }
+
+  _getNightDay() {
+    const h = timeSystem.getNormalizedDayTime() * 24;
+    const day = gameState.state.time?.day || 1;
+    if (h >= RUHZEIT_START) return day;
+    if (h < RUHZEIT_END) return day - 1;
+    return null;
+  }
+
+  _onCaptureClick(e) {
+    const target = e.target.closest && e.target.closest('#gs-interact-btn');
+    if (!target || !target.classList.contains('visible')) return;
+
+    const txt = target.textContent || '';
+    // Späti & Sparkasse 24h ATM remain open; regular shops close on Sunday & after 22:00
+    const isRegularShop = /قهوة|بريتزل|بريتسل|صيدلية|دونر|مقهى|سوبرماركت|Kaffee|Brezel|Brot|Apotheke|Döner|Café|EDEKA|Coffee|Pretzel|Pharmacy|Doner|Groceries/i.test(txt);
+    if (!isRegularShop) return;
+
+    if (this._isShopOpen()) return;
+
+    e.stopImmediatePropagation();
+    e.preventDefault();
+
+    if (this._isSunday()) {
+      showSceneToast('🚫 اليوم أحد (Sonntag)! المحلات مغلقة — فقط Späti و Sparkasse ATM مفتوحان');
     } else {
-      badge.style.display = 'none';
+      showSceneToast('🚫 المحلات أغلقت (22:00–06:00) — يمكنك الشراء من Späti أو الصراف الآلي');
     }
-  };
+  }
 
-  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openMailboxModal({ onBadgeChange: syncBadge });
-  });
-  hostParent.appendChild(btn);
+  _loop() {
+    if (!this._initialized) return;
+    requestAnimationFrame(this._loop);
+    const now = performance.now();
+    if (now - this._lastNoiseCheck < 600) return;
+    this._lastNoiseCheck = now;
+    this._checkNoise();
+  }
 
-  const unsubHud = eventBus.on('hud:refresh', syncBadge);
-  const unsubDay = eventBus.on('time:newDay', syncBadge);
-  syncBadge();
-
-  return {
-    dispose() {
-      unsubHud?.();
-      unsubDay?.();
-      closeMailboxModal();
-      btn.remove();
+  _checkNoise() {
+    if (!document.getElementById('hud-interact-btn') || document.querySelector('.gs-root, .st-root, .wi-root, .ed-root')) {
+      this._noiseAccum = 0;
+      this._lastPos = null;
+      return;
     }
-  };
+
+    const nightDay = this._getNightDay();
+    if (nightDay === null) {
+      this._noiseAccum = 0;
+      this._lastPos = null;
+      return;
+    }
+
+    const pos = gameState.state.player.pos;
+    if (!pos) return;
+
+    if (!this._lastPos) {
+      this._lastPos = { x: pos.x, z: pos.z };
+      return;
+    }
+
+    const dist = Math.hypot(pos.x - this._lastPos.x, pos.z - this._lastPos.z);
+    this._lastPos.x = pos.x;
+    this._lastPos.z = pos.z;
+
+    if (dist > 0.15) {
+      this._noiseAccum += dist;
+    } else {
+      this._noiseAccum = Math.max(0, this._noiseAccum - 0.05);
+    }
+
+    if (this._noiseAccum > 10 && this._lastComplaintNight !== nightDay) {
+      this._lastComplaintNight = nightDay;
+      this._noiseAccum = 0;
+      showSceneToast('🔊 الجار يطرق الباب: "Es ist Ruhezeit (22:00–06:00)! هدوء من فضلك!"');
+      const needs = gameState.state.player.needs;
+      if (needs) {
+        needs.stress = Math.min(100, (needs.stress ?? 15) + 12);
+        needs.mood = Math.max(0, (needs.mood ?? 80) - 8);
+      }
+      eventBus.emit('hud:refresh');
+    }
+  }
 }
+
+export const germanLifeModule = new GermanLifeModule();
 

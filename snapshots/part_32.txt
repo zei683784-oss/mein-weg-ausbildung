@@ -1,711 +1,1664 @@
 ==========================================
-=== FILE: src/systems/WorldStationsSystem.js ===
+=== FILE: src/systems/SimulatorEffectsSystem.js ===
 ==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { isUIBlocking, getActionStack } from '../core/SceneRegistry.js';
-import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
-import { openServerPatch3D, closeServerPatch3D } from './ServerPatch3DMode.js';
-import { openKitchenCook3D, closeKitchenCook3D } from './KitchenCook3DMode.js';
-import { openMailbox3D, closeMailbox3D, getUnreadMailCount } from './GermanMailbox3DMode.js';
-import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from './MeinWegJourneySystem.js';
-import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSystem.js';
-import { launchDirectVehicleDrive, ownsPersonalScooter, buyPersonalScooter } from './VehicleDriveSystem.js';
-import { createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } from '../world/StreetLivingTraffic.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
 
-const _camPos = new THREE.Vector3();
-const _camDir = new THREE.Vector3();
+/* ============================================================================
+ * SimulatorEffectsSystem.js
+ * Tactile Simulator Feedback & Progression Polish (Zero edits to scenes):
+ *  1. Floating Delta Popups (+75 €, -13 €, +35 XP, +5% ثقة) whenever player
+ *     stats change across ANY system in the game!
+ *  2. Cinematic Promotion / Rank-Up Banner when reaching a new Ausbildung rank
+ *  3. German End-of-Day Report ("Tagesbericht") on new day or on-demand tap
+ * ============================================================================ */
 
-function injectStationStyles() {
-  if (document.getElementById('azubi-worldstations-styles')) return;
+let activeSummaryEl = null;
+
+function injectFxStyles() {
+  if (document.getElementById('azubi-simfx-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-worldstations-styles';
+  s.id = 'azubi-simfx-styles';
   s.textContent = `
-    .cf-dock,
-    .mw-dock,
-    .spb-launch-btn,
-    .rd-launch-btn,
-    .mb-btn,
-    .kc-btn,
-    .sfx-day-btn,
-    .vd-street-btn,
-    .sdc-toggle,
-    .sdc-drawer-bg {
-      position: fixed !important;
-      left: -9999px !important;
-      top: -9999px !important;
-      width: 1px !important;
-      height: 1px !important;
-      opacity: 0 !important;
-      overflow: hidden !important;
+    .sfx-layer {
+      position: fixed; inset: 0; z-index: 9850;
+      pointer-events: none; overflow: hidden;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    }
+    .sfx-float {
+      position: absolute;
+      left: 50%;
+      top: 44%;
+      transform: translate(-50%, 0);
+      font-size: 1.05rem;
+      font-weight: 900;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid currentColor;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
+      white-space: nowrap;
+      animation: sfxFloatUp 1.35s cubic-bezier(0.2, 0.85, 0.25, 1) forwards;
+    }
+    @keyframes sfxFloatUp {
+      0%   { opacity: 0; transform: translate(-50%, 14px) scale(0.84); }
+      18%  { opacity: 1; transform: translate(-50%, -6px) scale(1.06); }
+      78%  { opacity: 1; transform: translate(-50%, -44px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -68px) scale(0.95); }
+    }
+
+    .sfx-promo {
+      position: fixed;
+      top: 22%; left: 50%; transform: translateX(-50%);
+      z-index: 9860;
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 58, 138, 0.96));
+      border: 2px solid #facc15;
+      border-radius: 18px;
+      padding: 14px 24px;
+      text-align: center;
+      color: #f8fafc;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.78), 0 0 28px rgba(250, 204, 21, 0.45);
+      pointer-events: none;
+      animation: sfxPromoIn 0.35s ease;
+    }
+    @keyframes sfxPromoIn {
+      from { opacity: 0; transform: translate(-50%, -14px) scale(0.9); }
+      to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+
+    .sfx-day-btn {
+      position: fixed;
+      left: 116px;
+      top: 198px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(74, 222, 128, 0.52);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #dcfce7;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
+    }
+    body.azubi-clean-hud .sfx-day-btn {
+      opacity: 0.08 !important;
       pointer-events: none !important;
     }
 
-    .sim-compass.ws-compass-shift {
-      top: calc(50px + env(safe-area-inset-top, 0px)) !important;
-      height: 25px !important;
-      width: min(210px, 38vw) !important;
-    }
-    .sim-compass.ws-hidden {
-      opacity: 0 !important;
-      visibility: hidden !important;
-    }
-
-    .ws-prompt-wrap {
-      display: none;
-      align-items: center;
-      gap: 7px;
-      pointer-events: none;
+    .sfx-sum-bg {
+      position: fixed; inset: 0; z-index: 9745;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
+      pointer-events: auto !important;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    }
-    .ws-prompt-wrap.show {
-      display: flex;
-    }
-    .ws-prompt-btn {
-      border: 1.5px solid rgba(56, 189, 248, 0.78);
-      background: rgba(10, 17, 32, 0.92);
       color: #f8fafc;
-      padding: 8px 15px;
-      border-radius: 13px;
-      font-size: 0.80rem;
-      font-weight: 900;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      white-space: nowrap;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 14px rgba(56, 189, 248, 0.25);
     }
-    .ws-prompt-btn:active { transform: scale(0.95); }
-    .ws-prompt-sec {
-      border: 1.5px solid rgba(74, 222, 128, 0.65);
-      background: rgba(10, 24, 20, 0.92);
-      color: #dcfce7;
-      padding: 8px 12px;
-      border-radius: 13px;
-      font-size: 0.76rem;
-      font-weight: 800;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      white-space: nowrap;
-      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+    .sfx-sum-card {
+      width: min(440px, 95vw);
+      background: linear-gradient(155deg, #0b1220 0%, #17253f 100%);
+      border: 1.5px solid rgba(74, 222, 128, 0.5);
+      border-radius: 18px;
+      padding: 15px 16px;
+      box-shadow: 0 26px 64px rgba(0, 0, 0, 0.82);
     }
-    .ws-prompt-badge {
-      background: #ef4444;
-      color: #ffffff;
-      font-size: 0.68rem;
-      font-weight: 900;
-      padding: 1px 6px;
-      border-radius: 999px;
+    .sfx-kpi-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+      margin: 10px 0 12px;
+    }
+    .sfx-kpi {
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 11px; padding: 9px; text-align: center;
     }
   `;
   document.head.appendChild(s);
 }
 
-export function attachWorldStations(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  injectStationStyles();
-
-  let disposed = false;
-  let camera = null;
-  let rafId = null;
-  let activeStation = null;
-  let lastOverlayCheck = 0;
-  let overlayBlocked = true;
-
-  const geos = [];
-  const mats = [];
-  const texs = [];
-  const gTrack = (g) => { geos.push(g); return g; };
-  const mTrack = (opts) => { const m = new THREE.MeshStandardMaterial(opts); mats.push(m); return m; };
-  const bTrack = (opts) => { const m = new THREE.MeshBasicMaterial(opts); mats.push(m); return m; };
-
-  const makeTex = (w, h, draw) => {
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    draw(c.getContext('2d'), w, h);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    texs.push(t);
-    return t;
-  };
-
-  const put = (geo, mat, x, y, z, parent, rot = null) => {
-    const m = new THREE.Mesh(gTrack(geo), mat);
-    m.position.set(x, y, z);
-    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-    parent.add(m);
-    return m;
-  };
-
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-
-  const suppressLoosePills = () => {
-    const scopes = [hostParent, document.body];
-    for (const sc of scopes) {
-      if (!sc) continue;
-      if (preset === 'street') {
-        sc.querySelectorAll('button').forEach((b) => {
-          if (b.dataset.wsOwn === '1' || b.closest?.('[data-ws-own="1"]')) return;
-          const t = (b.textContent || '').trim();
-          if (t.includes('°C') || t.includes('جو تلقائي') || t.includes('غروب ألماني') || t.includes('ليل وإنارة')) {
-            b.style.display = 'none';
-            b.style.pointerEvents = 'none';
-          }
-        });
-      }
-      if (preset === 'street' || preset === 'shop') {
-        sc.querySelectorAll('.sim-compass').forEach((c) => c.classList.add('ws-compass-shift'));
-      }
-    }
-  };
-  suppressLoosePills();
-
-  const root = new THREE.Group();
-  root.name = `azubi-world-stations-${preset}`;
-  scene.add(root);
-
-  const stations = [];
-  const addStation = (st) => {
-    const ringMat = bTrack({
-      color: st.ringColor || '#38bdf8',
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    const ring = new THREE.Mesh(gTrack(new THREE.RingGeometry(0.28, 0.36, 24)), ringMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(st.ringX ?? st.pos.x, st.ringY ?? 0.022, st.ringZ ?? st.pos.z);
-    if (st.ringScale) ring.scale.setScalar(st.ringScale);
-    if (st.hideRing) ring.visible = false;
-    root.add(ring);
-
-    stations.push({ ...st, ring, ringMat });
-  };
-
-  let mailLedMat = null;
-  let boardLedMat = null;
-  let officeStationsGroup = null;
-  let isBerufsschuleDetected = false;
-
-  if (preset === 'interior') {
-    /* 1. 3D Briefkasten on solid hallway wall (x=-0.97, z=1.55) */
-    const mailPos = new THREE.Vector3(-0.97, 1.34, 1.55);
-    const mailGroup = new THREE.Group();
-    mailGroup.position.copy(mailPos);
-    mailGroup.rotation.y = Math.PI / 2;
-    root.add(mailGroup);
-
-    const mMailBody = mTrack({ color: '#1e293b', roughness: 0.42, metalness: 0.55 });
-    const mPostYellow = mTrack({ color: '#eab308', roughness: 0.38, metalness: 0.25 });
-    const mSlot = mTrack({ color: '#020617', roughness: 0.8 });
-    mailLedMat = mTrack({ color: '#f97316', emissive: '#f97316', emissiveIntensity: 0 });
-
-    put(new RoundedBoxGeometry(0.36, 0.44, 0.14, 2, 0.015), mMailBody, 0, 0, 0, mailGroup);
-    put(new THREE.BoxGeometry(0.32, 0.09, 0.02), mPostYellow, 0, 0.14, 0.072, mailGroup);
-    put(new THREE.BoxGeometry(0.26, 0.028, 0.02), mSlot, 0, 0.05, 0.072, mailGroup);
-    put(new THREE.SphereGeometry(0.022, 10, 8), mailLedMat, 0.12, -0.14, 0.078, mailGroup);
-
-    const mailSignTex = makeTex(256, 96, (g, w, h) => {
-      g.fillStyle = '#facc15';
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = '#0f172a';
-      g.font = 'bold 30px sans-serif';
-      g.textAlign = 'center';
-      g.fillText('BRIEFKASTEN', w / 2, 42);
-      g.font = 'bold 20px sans-serif';
-      g.fillText('DEUTSCHE POST', w / 2, 74);
-    });
-    put(new THREE.PlaneGeometry(0.30, 0.10), bTrack({ map: mailSignTex }), 0, -0.05, 0.074, mailGroup);
-
-    addStation({
-      id: 'mailbox',
-      pos: mailPos.clone(),
-      range: 1.85,
-      minDot: 0.86,
-      hideRing: true,
-      canUse: (p) => p.x > -0.95 && p.x < 0.85 && p.z > 0.6,
-      label: () => '📬 فتح صندوق البريد الألماني',
-      badge: () => getUnreadMailCount(),
-      onInteract: () => openMailbox3D()
-    });
-
-    /* 2. 3D Cast-Iron Frying Pan on rear-right stove burner */
-    const stoveTop = new THREE.Vector3(3.12, 0.915, 3.31);
-    const panGroup = new THREE.Group();
-    panGroup.position.copy(stoveTop);
-    panGroup.rotation.y = Math.PI;
-    root.add(panGroup);
-
-    const mIron = mTrack({ color: '#18181b', roughness: 0.45, metalness: 0.65 });
-    const mCopper = mTrack({ color: '#b45309', roughness: 0.35, metalness: 0.7 });
-    put(new THREE.CylinderGeometry(0.14, 0.12, 0.04, 20), mIron, 0, 0.02, 0, panGroup);
-    put(new THREE.BoxGeometry(0.028, 0.018, 0.20), mCopper, 0, 0.032, 0.21, panGroup);
-
-    addStation({
-      id: 'stove_cook',
-      pos: stoveTop.clone(),
-      range: 1.95,
-      minDot: 0.88,
-      hideRing: true,
-      canUse: (p) => p.x > 0.85 && p.z > 1.8,
-      label: () => '🍳 الطبخ عالغاز',
-      onInteract: () => openKitchenCook3D()
-    });
-
-    /* 3. 3D Mein Weg Career & Payslip Wall Board on clear East wall */
-    const boardPos = new THREE.Vector3(3.36, 1.54, 0.35);
-    const boardGroup = new THREE.Group();
-    boardGroup.position.copy(boardPos);
-    boardGroup.rotation.y = -Math.PI / 2;
-    root.add(boardGroup);
-
-    const boardTex = makeTex(320, 224, (g, w, h) => {
-      g.fillStyle = '#0f172a';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#38bdf8';
-      g.lineWidth = 8;
-      g.strokeRect(8, 8, w - 16, h - 16);
-      g.fillStyle = '#000000'; g.fillRect(22, 22, 92, 10);
-      g.fillStyle = '#dc2626'; g.fillRect(114, 22, 92, 10);
-      g.fillStyle = '#facc15'; g.fillRect(206, 22, 92, 10);
-      g.fillStyle = '#f8fafc';
-      g.font = 'bold 28px sans-serif';
-      g.textAlign = 'center';
-      g.fillText('MEIN WEG · IHK', w / 2, 78);
-      g.fillStyle = '#4ade80';
-      g.font = 'bold 21px sans-serif';
-      g.fillText('Gehaltsabrechnung', w / 2, 124);
-      g.fillStyle = '#94a3b8';
-      g.font = 'bold 18px sans-serif';
-      g.fillText('Ausbildung & Tagesbericht', w / 2, 166);
-    });
-    const mFrame = mTrack({ color: '#1e293b', roughness: 0.4, metalness: 0.5 });
-    boardLedMat = mTrack({ color: '#4ade80', emissive: '#4ade80', emissiveIntensity: 0 });
-    put(new THREE.BoxGeometry(0.76, 0.54, 0.032), mFrame, 0, 0, 0, boardGroup);
-    put(new THREE.PlaneGeometry(0.70, 0.48), bTrack({ map: boardTex }), 0, 0, 0.018, boardGroup);
-    put(new THREE.SphereGeometry(0.022, 10, 8), boardLedMat, 0.30, 0.20, 0.024, boardGroup);
-
-    addStation({
-      id: 'mein_weg_board',
-      pos: boardPos.clone(),
-      range: 2.15,
-      minDot: 0.86,
-      hideRing: true,
-      label: () => '🇩🇪 لوحة رحلتي وكشف الراتب',
-      badge: () => getUnclaimedMilestoneCount(),
-      onInteract: () => openMeinWegModal(),
-      secondaryLabel: '📊 ملخص اليوم',
-      onSecondary: () => openDaySummaryModal()
-    });
-
-    /* 4. 3D Studio Decor Configurator Tablet on Desk */
-    const tabPos = new THREE.Vector3(2.98, 0.762, -0.72);
-    const tabGroup = new THREE.Group();
-    tabGroup.position.copy(tabPos);
-    tabGroup.rotation.y = -Math.PI / 2;
-    root.add(tabGroup);
-
-    const mTabBody = mTrack({ color: '#0f172a', roughness: 0.3, metalness: 0.65 });
-    const mTabScr = mTrack({ color: '#c084fc', emissive: '#9333ea', emissiveIntensity: 1.15 });
-    put(new RoundedBoxGeometry(0.24, 0.16, 0.018, 2, 0.005), mTabBody, 0, 0.08, 0, tabGroup, [-0.28, 0, 0]);
-    put(new THREE.PlaneGeometry(0.21, 0.13), mTabScr, 0, 0.082, 0.011, tabGroup, [-0.28, 0, 0]);
-
-    addStation({
-      id: 'studio_decor',
-      pos: tabPos.clone(),
-      range: 1.85,
-      minDot: 0.90,
-      hideRing: true,
-      label: () => '🛋️ تعديل ديكور الاستوديو',
-      onInteract: () => {
-        const hiddenBtn = hostParent.querySelector('.rd-launch-btn') || document.querySelector('.rd-launch-btn');
-        hiddenBtn?.click();
-      }
-    });
-  } else if (preset === 'office') {
-    officeStationsGroup = new THREE.Group();
-    root.add(officeStationsGroup);
-
-    const pcBench = new THREE.Group();
-    pcBench.position.set(3.25, 0, 5.25);
-    pcBench.rotation.y = Math.PI;
-    officeStationsGroup.add(pcBench);
-
-    const mSteel = mTrack({ color: '#334155', roughness: 0.42, metalness: 0.6 });
-    const mTop = mTrack({ color: '#1e293b', roughness: 0.65 });
-    const mTower = mTrack({ color: '#0f172a', roughness: 0.35, metalness: 0.5 });
-    const mErrLed = mTrack({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 2.0 });
-    const mMonScr = mTrack({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.0 });
-
-    put(new RoundedBoxGeometry(1.32, 0.06, 0.72, 2, 0.012), mTop, 0, 0.80, 0, pcBench);
-    [[-0.58, -0.28], [0.58, -0.28], [-0.58, 0.28], [0.58, 0.28]].forEach(([lx, lz]) => {
-      put(new THREE.BoxGeometry(0.05, 0.78, 0.05), mSteel, lx, 0.39, lz, pcBench);
-    });
-    put(new RoundedBoxGeometry(0.24, 0.44, 0.42, 2, 0.01), mTower, -0.34, 1.05, 0, pcBench);
-    put(new THREE.SphereGeometry(0.025, 10, 8), mErrLed, -0.21, 1.12, 0.08, pcBench);
-    put(new RoundedBoxGeometry(0.46, 0.30, 0.03, 2, 0.006), mTower, 0.25, 1.08, -0.14, pcBench);
-    put(new THREE.PlaneGeometry(0.41, 0.25), mMonScr, 0.25, 1.08, -0.123, pcBench);
-
-    const pcSignTex = makeTex(256, 64, (g, w, h) => {
-      g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#4ade80'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
-      g.fillStyle = '#4ade80'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center';
-      g.fillText('PC REPAIR BENCH', w / 2, 41);
-    });
-    put(new THREE.PlaneGeometry(0.76, 0.19), bTrack({ map: pcSignTex }), 0, 1.46, -0.32, pcBench);
-
-    addStation({
-      id: 'pc_repair_bench',
-      pos: new THREE.Vector3(3.25, 1.0, 5.25),
-      ringX: 3.25,
-      ringZ: 4.35,
-      range: 2.55,
-      minDot: 0.78,
-      ringColor: '#4ade80',
-      ringScale: 1.35,
-      hideRing: true,
-      label: () => '🔧 صيانة الـ PC',
-      onInteract: () => openPCBench3D()
-    });
-
-    const rack = new THREE.Group();
-    rack.position.set(-1.96, 0, -6.70);
-    rack.rotation.y = 0;
-    officeStationsGroup.add(rack);
-
-    const mRack = mTrack({ color: '#090e1a', roughness: 0.38, metalness: 0.65 });
-    const mUnit = mTrack({ color: '#1e293b', roughness: 0.45, metalness: 0.55 });
-    const mCyanLed = mTrack({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.9 });
-    const mGrnLed = mTrack({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.8 });
-
-    put(new RoundedBoxGeometry(0.74, 1.92, 0.66, 2, 0.02), mRack, 0, 0.96, 0, rack);
-    [0.52, 0.84, 1.16, 1.48].forEach((uy, idx) => {
-      put(new THREE.BoxGeometry(0.64, 0.22, 0.03), mUnit, 0, uy, 0.325, rack);
-      put(new THREE.BoxGeometry(0.46, 0.022, 0.02), idx % 2 === 0 ? mCyanLed : mGrnLed, 0, uy + 0.04, 0.34, rack);
-    });
-    const srvSignTex = makeTex(256, 64, (g, w, h) => {
-      g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#38bdf8'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
-      g.fillStyle = '#38bdf8'; g.font = 'bold 23px sans-serif'; g.textAlign = 'center';
-      g.fillText('SERVER · PATCH', w / 2, 41);
-    });
-    put(new THREE.PlaneGeometry(0.68, 0.17), bTrack({ map: srvSignTex }), 0, 1.78, 0.34, rack);
-
-    addStation({
-      id: 'server_patch_rack',
-      pos: new THREE.Vector3(-1.96, 1.1, -6.70),
-      ringX: -1.96,
-      ringZ: -5.85,
-      range: 2.55,
-      minDot: 0.78,
-      ringColor: '#38bdf8',
-      ringScale: 1.35,
-      hideRing: true,
-      label: () => '🌐 توصيل السيرفر والـ Patch Panel',
-      onInteract: () => openServerPatch3D()
-    });
-  } else if (preset === 'street') {
-    // Seamless in-world E-Scooters are now owned directly by ScooterRideSystem inside GermanStreetScene.js
-    const carPos = new THREE.Vector3(-5.5, 0.0, -5.12);
-    const parkedCarRig = createEuropeanCarRig('hatchback', EUROPEAN_PAINT_PALETTE.navy, {
-      dynamicLights: false,
-      includeBeam: false
-    });
-    parkedCarRig.group.position.copy(carPos);
-    parkedCarRig.group.rotation.y = Math.PI;
-    root.add(parkedCarRig.group);
-    root.userData._parkedCarGroup = parkedCarRig.group;
-
-    addStation({
-      id: 'parked_car',
-      pos: new THREE.Vector3(carPos.x, 1.0, carPos.z),
-      ringY: 0.025,
-      range: 3.7,
-      minDot: 0.70,
-      ringColor: '#facc15',
-      ringScale: 3.0,
-      label: () => '🚗 ركوب وقيادة السيارة',
-      onInteract: () => launchDirectVehicleDrive('car')
-    });
+export function closeDaySummaryModal() {
+  if (activeSummaryEl) {
+    activeSummaryEl.remove();
+    activeSummaryEl = null;
   }
+}
 
-  const promptWrap = document.createElement('div');
-  promptWrap.className = 'ws-prompt-wrap';
-  promptWrap.dataset.wsOwn = '1';
-  promptWrap.dir = 'rtl';
+export function openDaySummaryModal({ titleAr = '📊 ملخص يومك في ألمانيا (Tagesbericht)' } = {}) {
+  closeDaySummaryModal();
+  injectFxStyles();
 
-  const mainBtn = document.createElement('button');
-  mainBtn.type = 'button';
-  mainBtn.className = 'ws-prompt-btn';
+  const career = ausbildungSystem.ensure();
+  const rank = ausbildungSystem.getRankInfo();
+  const today = Number(gameState.state.time?.day) || 1;
+  const txs = (career.transactions || []).filter((t) => t.day === today);
+  const earned = Math.round(txs.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0) * 100) / 100;
+  const spent = Math.round(Math.abs(txs.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0)) * 100) / 100;
+  const net = Math.round((earned - spent) * 100) / 100;
+  const money = Number(gameState.state.player?.money || 0).toFixed(2).replace('.00', '');
+  const meta = gameState.state.meta || {};
 
-  const secBtn = document.createElement('button');
-  secBtn.type = 'button';
-  secBtn.className = 'ws-prompt-sec';
-  secBtn.style.display = 'none';
-
-  promptWrap.append(mainBtn, secBtn);
-  getActionStack(hostParent).appendChild(promptWrap);
-
-  const ownEls = new Set([promptWrap]);
-
-  const stopProp = (e) => e.stopPropagation();
-  mainBtn.addEventListener('pointerdown', stopProp);
-  secBtn.addEventListener('pointerdown', stopProp);
-
-  mainBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!overlayBlocked && activeStation) activeStation.onInteract?.();
+  const bg = document.createElement('div');
+  bg.className = 'sfx-sum-bg';
+  bg.addEventListener('pointerdown', (e) => e.stopPropagation());
+  bg.addEventListener('click', (e) => {
+    if (e.target === bg) closeDaySummaryModal();
   });
 
-  secBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!overlayBlocked && activeStation?.onSecondary) activeStation.onSecondary();
+  const card = document.createElement('div');
+  card.className = 'sfx-sum-card';
+  card.dir = 'rtl';
+  card.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
+      <div>
+        <strong style="font-size:0.92rem; color:#4ade80;">${titleAr}</strong>
+        <div style="font-size:0.69rem; color:#94a3b8;">${timeSystem.getFormattedDate()} · ${rank.titleAr}</div>
+      </div>
+      <button type="button" id="sfx-sum-x" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+    </div>
+
+    <div class="sfx-kpi-grid">
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#4ade80; direction:ltr;">+${earned} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">أرباح اليوم</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#f87171; direction:ltr;">-${spent} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">مصاريف اليوم</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#38bdf8;">${rank.xp} XP</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">الخبرة (ثقة: ${rank.trust}%)</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#fde047; direction:ltr;">${money} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">الرصيد الحالي (صافي اليوم: ${net >= 0 ? '+' : ''}${net}€)</div>
+      </div>
+    </div>
+
+    <div style="background:rgba(15,23,42,0.8); border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.73rem; color:#cbd5e1; margin-bottom:11px; line-height:1.5;">
+      🔧 صيانات PC منجزة: <strong>${Number(meta.pcRepairsDone) || 0}</strong> ·
+      🌐 عقود شبكات: <strong>${Number(meta.netContractsDone) || 0}</strong> ·
+      🚗 مشاوير قيادة: <strong>${Number(meta.driveTripsDone) || 0}</strong>
+    </div>
+
+    <button type="button" id="sfx-sum-ok" style="width:100%; border:none; border-radius:11px; padding:10px; font-weight:900; font-size:0.82rem; cursor:pointer; background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">
+      🚀 متابعة رحلة الأوسبيلدونغ
+    </button>
+  `;
+
+  card.querySelector('#sfx-sum-x')?.addEventListener('click', closeDaySummaryModal);
+  card.querySelector('#sfx-sum-ok')?.addEventListener('click', closeDaySummaryModal);
+
+  bg.appendChild(card);
+  document.body.appendChild(bg);
+  activeSummaryEl = bg;
+}
+
+export function attachSimulatorEffects(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene) return { dispose() {} };
+  injectFxStyles();
+
+  const layer = document.createElement('div');
+  layer.className = 'sfx-layer';
+  document.body.appendChild(layer);
+
+  let prevMoney = Number(gameState.state.player?.money ?? 0);
+  let prevXp = Number(gameState.state.career?.xp ?? 0);
+  let prevTrust = Number(gameState.state.career?.trust ?? 50);
+  let prevRankTitle = ausbildungSystem.getRankInfo().titleAr;
+
+  const spawnFloat = (text, color, offsetY = 0) => {
+    const el = document.createElement('div');
+    el.className = 'sfx-float';
+    el.style.color = color;
+    el.style.top = `calc(44% + ${offsetY}px)`;
+    el.textContent = text;
+    layer.appendChild(el);
+    setTimeout(() => el.remove(), 1400);
+  };
+
+  const showPromoBanner = (newTitle) => {
+    const b = document.createElement('div');
+    b.className = 'sfx-promo';
+    b.dir = 'rtl';
+    b.innerHTML = `
+      <div style="font-size:0.76rem; color:#fde047; font-weight:800;">🎉 ترقية جديدة في مسارك المهني!</div>
+      <div style="font-size:1.1rem; font-weight:900; margin-top:4px;">${newTitle}</div>
+    `;
+    document.body.appendChild(b);
+    setTimeout(() => b.remove(), 3400);
+  };
+
+  const onRefresh = () => {
+    const curMoney = Number(gameState.state.player?.money ?? prevMoney);
+    const curXp = Number(gameState.state.career?.xp ?? prevXp);
+    const curTrust = Number(gameState.state.career?.trust ?? prevTrust);
+
+    const dMoney = Math.round((curMoney - prevMoney) * 100) / 100;
+    const dXp = Math.round(curXp - prevXp);
+    const dTrust = Math.round(curTrust - prevTrust);
+
+    let stack = 0;
+    if (Math.abs(dMoney) >= 0.2) {
+      spawnFloat(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, dMoney > 0 ? '#4ade80' : '#f87171', stack);
+      stack += 32;
+    }
+    if (dXp > 0) {
+      spawnFloat(`+${dXp} XP`, '#38bdf8', stack);
+      stack += 32;
+    }
+    if (dTrust !== 0) {
+      spawnFloat(dTrust > 0 ? `+${dTrust}% ثقة` : `${dTrust}% ثقة`, dTrust > 0 ? '#fbbf24' : '#f87171', stack);
+    }
+
+    prevMoney = curMoney;
+    prevXp = curXp;
+    prevTrust = curTrust;
+
+    const curTitle = ausbildungSystem.getRankInfo().titleAr;
+    if (curTitle && curTitle !== prevRankTitle) {
+      prevRankTitle = curTitle;
+      showPromoBanner(curTitle);
+    }
+  };
+
+  const unsubHud = eventBus.on('hud:refresh', onRefresh);
+  const unsubNewDay = eventBus.on('time:newDay', () => {
+    if (preset === 'interior') {
+      setTimeout(() => openDaySummaryModal({ titleAr: '☀️ صباح يوم جديد — ملخص تقدّمك' }), 1400);
+    }
   });
 
-  const onKeyDown = (e) => {
-    if (e.code === 'KeyE' && !e.repeat && !overlayBlocked && activeStation) {
-      activeStation.onInteract?.();
-    }
-  };
-  window.addEventListener('keydown', onKeyDown);
-
-  let lastPromptKey = '';
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-
-    if (now - lastOverlayCheck >= 160) {
-      lastOverlayCheck = now;
-      suppressLoosePills();
-
-      overlayBlocked = isUIBlocking(preset, hostParent, ownEls);
-      const compassEl = hostParent.querySelector('.sim-compass') || document.querySelector('.sim-compass');
-      if (compassEl) compassEl.classList.toggle('ws-hidden', overlayBlocked);
-
-      if (preset === 'office' && officeStationsGroup) {
-        const hudText = (hostParent.querySelector('.wi-hud-top')?.textContent || '').trim();
-        isBerufsschuleDetected = hudText.includes('المدرسة') || hudText.includes('Berufsschule') || hudText.includes('R204');
-        officeStationsGroup.visible = !isBerufsschuleDetected;
-      }
-
-      if (mailLedMat) {
-        const unread = getUnreadMailCount();
-        mailLedMat.emissiveIntensity = unread > 0 ? 1.4 + Math.sin(now * 0.008) * 0.6 : 0;
-      }
-      if (boardLedMat) {
-        const unclaimed = getUnclaimedMilestoneCount();
-        boardLedMat.emissiveIntensity = unclaimed > 0 ? 1.4 + Math.sin(now * 0.007) * 0.6 : 0;
-      }
-    }
-
-    if (overlayBlocked || (preset === 'office' && isBerufsschuleDetected) || stations.length === 0) {
-      activeStation = null;
-      promptWrap.classList.remove('show');
-      return;
-    }
-
-    if (!camera) {
-      scene.traverse((o) => {
-        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
-      });
-      if (!camera) return;
-    }
-
-    camera.getWorldPosition(_camPos);
-    camera.getWorldDirection(_camDir);
-
-    let best = null;
-    let bestScore = Infinity;
-
-    for (let i = 0; i < stations.length; i++) {
-      const st = stations[i];
-      if (typeof st.canUse === 'function' && !st.canUse(_camPos)) {
-        if (st.ring && st.ring.visible) st.ringMat.opacity = 0.14;
-        continue;
-      }
-
-      const dx = st.pos.x - _camPos.x;
-      const dy = st.pos.y - _camPos.y;
-      const dz = st.pos.z - _camPos.z;
-      const dist2D = Math.hypot(dx, dz);
-      const dist3D = Math.hypot(dx, dy, dz) || 1;
-      const dot3D = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / dist3D;
-      const reqDot = st.minDot ?? 0.78;
-
-      const looking = dist2D <= st.range && dot3D >= reqDot;
-
-      if (st.ring && st.ring.visible) {
-        st.ringMat.opacity = looking ? 0.65 : 0.18 + Math.sin(now * 0.003 + i) * 0.05;
-      }
-
-      if (looking) {
-        const score = dist2D - dot3D * 1.2;
-        if (score < bestScore) {
-          bestScore = score;
-          best = st;
-        }
-      }
-    }
-
-    activeStation = best;
-
-    if (!best) {
-      promptWrap.classList.remove('show');
-      return;
-    }
-
-    const badgeCount = typeof best.badge === 'function' ? best.badge() : 0;
-    const labelText = typeof best.label === 'function' ? best.label() : best.label;
-    const secText = typeof best.secondaryLabel === 'function' ? best.secondaryLabel() : (best.secondaryLabel || '');
-    const key = `${best.id}|${badgeCount}|${labelText}|${secText}`;
-
-    if (key !== lastPromptKey) {
-      lastPromptKey = key;
-      mainBtn.innerHTML = badgeCount > 0
-        ? `<span>${labelText}</span><span class="ws-prompt-badge">${badgeCount}</span>`
-        : `<span>${labelText}</span>`;
-
-      if (secText) {
-        secBtn.textContent = secText;
-        secBtn.style.display = 'inline-flex';
-      } else {
-        secBtn.style.display = 'none';
-      }
-    }
-
-    promptWrap.classList.add('show');
-  };
-
-  rafId = requestAnimationFrame(tick);
+  let dayBtn = null;
+  if (preset === 'interior') {
+    const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+    dayBtn = document.createElement('button');
+    dayBtn.type = 'button';
+    dayBtn.className = 'sfx-day-btn';
+    dayBtn.dir = 'rtl';
+    dayBtn.textContent = '📊 ملخص اليوم';
+    dayBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    dayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDaySummaryModal();
+    });
+    hostParent.appendChild(dayBtn);
+  }
 
   return {
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      window.removeEventListener('keydown', onKeyDown);
-      closePCBench3D();
-      closeServerPatch3D();
-      closeKitchenCook3D();
-      closeMailbox3D();
-      closeMeinWegModal();
+      unsubHud?.();
+      unsubNewDay?.();
       closeDaySummaryModal();
-      promptWrap.remove();
-      if (root.userData._parkedCarGroup?.userData) {
-        root.userData._parkedCarGroup.userData._disposed = true;
-      }
-      root.parent?.remove(root);
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
-      texs.forEach((t) => t.dispose());
+      dayBtn?.remove();
+      layer.remove();
     }
   };
 }
 
 ==========================================
-=== FILE: src/ui/AutoSave.js ===
+=== FILE: src/systems/SmartThermalOptimizer.js ===
 ==========================================
-import { gameState } from '../core/GameState.js';
-import { saveSystem } from '../systems/SaveSystem.js';
+import * as THREE from 'three';
 import { eventBus } from '../core/EventBus.js';
 
-const INTERVAL_MS = 120000; // دقيقتين
+/* ============================================================================
+ * SmartThermalOptimizer.js
+ * Zero-risk mobile thermal reducer (keeps full FPS, resolution & PostFX intact):
+ *  1. Disables expensive WebView GPU backdrop-filter blur readbacks over WebGL
+ *  2. Throttles redundant 120Hz shadow-map passes safely via Three.js native
+ *     shadowMap.autoUpdate/needsUpdate (ZERO monkey-patching of renderer.render!)
+ *  3. Freezes background shadow redraws automatically while full-screen benches,
+ *     modals, or the 3D driving overlay are open (and when app is backgrounded)
+ *  4. Trims invisible shadow casters (tiny <22cm props, transparent glass/beams)
+ *     and caps excessive texture anisotropy for Mali/Dimensity mobile GPUs
+ *  5. Restores every modified flag cleanly on dispose()
+ * ============================================================================ */
 
-class AutoSave {
-  constructor() {
-    this._started = false;
-    this._timer = null;
-    this._iconTimer = null;
-    this._busy = false;
+const _box = new THREE.Box3();
+const _size = new THREE.Vector3();
+
+const FULLSCREEN_MODAL_SELECTORS = [
+  '.pcb-backdrop',
+  '.spb-backdrop',
+  '.mw-backdrop',
+  '.mb-backdrop',
+  '.kc-backdrop',
+  '.rd-backdrop',
+  '.vd-drive-root',
+  '.vd-modal-bg',
+  '.sfx-sum-bg'
+];
+
+function injectNoBlurStyle() {
+  if (document.getElementById('azubi-thermal-noblur')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-thermal-noblur';
+  s.textContent = `
+    /* Removes costly Android WebView GPU blur readbacks over live 3D canvas
+       without changing button positions, visibility, or layout. */
+    *, *::before, *::after {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+function isKnownModalCoveringScene() {
+  for (let i = 0; i < FULLSCREEN_MODAL_SELECTORS.length; i++) {
+    if (document.querySelector(FULLSCREEN_MODAL_SELECTORS[i])) return true;
   }
+  return false;
+}
 
-  start() {
-    if (this._started) return;
-    this._started = true;
-    this._injectStyle();
+export function attachSmartThermalOptimizer(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene) return { dispose() {} };
 
-    // حفظ دوري
-    this._timer = setInterval(() => this.save(), INTERVAL_MS);
+  injectNoBlurStyle();
 
-    // حفظ بعد النوم (رسالة "نمت جيداً" بتطلع بعد ما يخلص النوم)
-    eventBus.on('ui:toast', (msg) => {
-      if (typeof msg === 'string' && msg.includes('نمت جيداً')) {
-        setTimeout(() => this.save(), 1200);
+  let disposed = false;
+  const savedShadowCasters = [];
+  const savedTexAniso = [];
+
+  /* ---- 1. Safe Micro-Mesh Shadow Culling & Texture Anisotropy Cap ---- */
+
+  const optimizeSceneOnce = () => {
+    if (disposed) return;
+    const seenTex = new Set();
+
+    scene.traverse((obj) => {
+      if (!obj || !obj.isMesh || !obj.geometry) return;
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+      // Cap high anisotropy on mobile GPUs (huge thermal relief, virtually identical visuals)
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m) continue;
+        const texSlots = [m.map, m.normalMap, m.roughnessMap, m.bumpMap];
+        for (let t = 0; t < texSlots.length; t++) {
+          const tex = texSlots[t];
+          if (!tex || seenTex.has(tex)) continue;
+          seenTex.add(tex);
+          const cap = t === 0 ? 2 : 1; // Keep crisp 2x on color maps, 1x on normal/roughness
+          if (typeof tex.anisotropy === 'number' && tex.anisotropy > cap) {
+            savedTexAniso.push({ tex, prev: tex.anisotropy });
+            tex.anisotropy = cap;
+            tex.needsUpdate = true;
+          }
+        }
+      }
+
+      // Trim shadow casting ONLY on meshes whose shadow is invisible or invalid
+      if (!obj.castShadow) return;
+      const firstMat = mats[0];
+      const isNonShadowMat = Boolean(
+        firstMat &&
+          (firstMat.isMeshBasicMaterial ||
+            firstMat.isShaderMaterial ||
+            (firstMat.transparent && (firstMat.opacity ?? 1) < 0.75))
+      );
+
+      let isTinyProp = false;
+      if (!isNonShadowMat) {
+        try {
+          obj.updateWorldMatrix(true, false);
+          _box.setFromObject(obj);
+          _box.getSize(_size);
+          const maxDim = Math.max(_size.x, _size.y, _size.z);
+          if (Number.isFinite(maxDim) && maxDim > 0 && maxDim < 0.22) {
+            isTinyProp = true;
+          }
+        } catch {
+          // Ignore exotic geometries
+        }
+      }
+
+      if (isNonShadowMat || isTinyProp) {
+        savedShadowCasters.push({ obj, prev: true });
+        obj.castShadow = false;
       }
     });
+  };
 
-    // حفظ لما تطلع من التطبيق أو تقفل الشاشة
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') this.save(true);
+  // Run once immediately and once after delayed add-ons settle
+  optimizeSceneOnce();
+  const settleTimer = setTimeout(optimizeSceneOnce, 450);
+
+  /* ---- 2. Safe Native Shadow Map Refresh Throttling (No Render Hook!) ---- */
+
+  const hasShadows = Boolean(renderer && renderer.shadowMap && renderer.shadowMap.enabled);
+  const origAutoUpdate = hasShadows ? renderer.shadowMap.autoUpdate : true;
+  let shadowTimer = null;
+
+  const requestShadowRefresh = () => {
+    if (disposed || !hasShadows || document.hidden) return;
+    if (isKnownModalCoveringScene()) return;
+    renderer.shadowMap.needsUpdate = true;
+  };
+
+  if (hasShadows) {
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
+
+    // Refresh shadow map smoothly without recalculating it 120 times/sec:
+    // Apartment ~6.5Hz, EDEKA/Office ~12Hz, Street ~15Hz (87-94% fewer shadow passes!)
+    const intervalMs =
+      preset === 'interior' ? 150 :
+      preset === 'street' ? 65 :
+      85;
+
+    shadowTimer = setInterval(requestShadowRefresh, intervalMs);
+  }
+
+  // Trigger instant shadow refresh whenever player interacts, equips decor, or returns to app
+  const unsubHud = eventBus.on('hud:refresh', requestShadowRefresh);
+  const unsubReticle = eventBus.on('reticle:mode', requestShadowRefresh);
+  const onVisChange = () => {
+    if (!document.hidden) requestShadowRefresh();
+  };
+  document.addEventListener('visibilitychange', onVisChange);
+
+  return {
+    requestShadowRefresh,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(settleTimer);
+      if (shadowTimer) {
+        clearInterval(shadowTimer);
+        shadowTimer = null;
+      }
+      unsubHud?.();
+      unsubReticle?.();
+      document.removeEventListener('visibilitychange', onVisChange);
+
+      if (hasShadows && renderer && renderer.shadowMap) {
+        renderer.shadowMap.autoUpdate = origAutoUpdate;
+        renderer.shadowMap.needsUpdate = true;
+      }
+
+      for (let i = 0; i < savedShadowCasters.length; i++) {
+        const s = savedShadowCasters[i];
+        if (s.obj) s.obj.castShadow = s.prev;
+      }
+      savedShadowCasters.length = 0;
+
+      for (let i = 0; i < savedTexAniso.length; i++) {
+        const t = savedTexAniso[i];
+        if (t.tex) {
+          t.tex.anisotropy = t.prev;
+          t.tex.needsUpdate = true;
+        }
+      }
+      savedTexAniso.length = 0;
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/SocialGraphSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { worldMemorySystem } from './WorldMemorySystem.js';
+
+/* ============================================================================
+ * SocialGraphSystem.js
+ * Multi-Dimensional Social Graph & Memory-Aware Reactive Messaging
+ *  - Reuses the existing repository cast (Herr Schneider, Frau Weber,
+ *    Herr Becker, Frau Müller, Usta Mehmet/Döner, Lukas, Anna).
+ *  - 4 hidden axes (0–100): familiarity, trust, respect, closeness.
+ *  - Strictly event-driven; zero per-frame allocations.
+ * ============================================================================ */
+
+export const SOCIAL_CAST = [
+  {
+    id: 'herr_schneider',
+    name: 'Herr Schneider',
+    nameAr: 'Herr Schneider (المدرّب)',
+    roleAr: 'مشرف الـ Ausbildung · TechNova IT',
+    roleDe: 'Ausbilder · TechNova IT',
+    icon: '🏢',
+    circle: 'work',
+    defaultGoal: 'التأكد من التزامك بالدوام والـ Berichtsheft وتأهيلك لامتحان IHK',
+    defaultMood: 'جاد ومتابع',
+    baseAxes: { familiarity: 42, trust: 62, respect: 68, closeness: 24 }
+  },
+  {
+    id: 'frau_weber',
+    name: 'Frau Weber',
+    nameAr: 'Frau Weber (زميلة المكتب)',
+    roleAr: 'موظفة · TechNova IT',
+    roleDe: 'Kollegin · TechNova IT',
+    icon: '💼',
+    circle: 'work',
+    defaultGoal: 'الحفاظ على سير عمل الشبكة والمكتب بدون أعطال',
+    defaultMood: 'عمليّة وهادئة',
+    baseAxes: { familiarity: 34, trust: 52, respect: 58, closeness: 28 }
+  },
+  {
+    id: 'herr_becker',
+    name: 'Herr Becker',
+    nameAr: 'Herr Becker (جار البناية)',
+    roleAr: 'ممثل سكان Lindenstraße 14',
+    roleDe: 'Nachbar · Hausgemeinschaft Nr. 14',
+    icon: '🏠',
+    circle: 'neighborhood',
+    defaultGoal: 'حفظ الهدوء (Ruhezeit) والالتزام بقواعد السكن وفرز النفايات',
+    defaultMood: 'منظّم وحذر',
+    baseAxes: { familiarity: 38, trust: 54, respect: 56, closeness: 26 }
+  },
+  {
+    id: 'frau_mueller',
+    name: 'Frau Müller',
+    nameAr: 'Frau Müller (صاحبة المخبز)',
+    roleAr: 'Bäckerei Müller · جارة الطابق الثالث',
+    roleDe: 'Bäckerei Müller · 3. OG',
+    icon: '🥨',
+    circle: 'neighborhood',
+    defaultGoal: 'خدمة أهل الحي بخبز طازج وبناء جيرة طيبة',
+    defaultMood: 'ودودة ونشيطة',
+    baseAxes: { familiarity: 30, trust: 52, respect: 54, closeness: 34 }
+  },
+  {
+    id: 'doener_meister',
+    name: 'Usta Mehmet',
+    nameAr: 'Usta Mehmet (محل الدونر)',
+    roleAr: 'صاحب Döner & Imbiss · Lindenstraße',
+    roleDe: 'Döner & Imbiss · Lindenstraße',
+    icon: '🥙',
+    circle: 'market',
+    defaultGoal: 'تقديم أسرع خدمة وكسب زبائن أوفياء من أهل الحي والموصّلين',
+    defaultMood: 'مرح ومضياف',
+    baseAxes: { familiarity: 28, trust: 50, respect: 52, closeness: 38 }
+  },
+  {
+    id: 'lukas',
+    name: 'Lukas',
+    nameAr: 'Lukas (زميلك Azubi)',
+    roleAr: 'زميل التدريب وصديق في Berlin',
+    roleDe: 'Azubi-Kollege & Freund',
+    icon: '💻',
+    circle: 'social',
+    defaultGoal: 'موازنة الدراسة والدوام والبحث عن رفقة لطيفة بعد الشغل',
+    defaultMood: 'متحمّس ومرتاح',
+    baseAxes: { familiarity: 50, trust: 56, respect: 52, closeness: 54 }
+  },
+  {
+    id: 'anna',
+    name: 'Anna',
+    nameAr: 'Anna (جارة الشارع)',
+    roleAr: 'جارة من الحي وتدرس التصميم',
+    roleDe: 'Nachbarin · Lindenstraße',
+    icon: '☕',
+    circle: 'social',
+    defaultGoal: 'التعرّف على وجوه لطيفة في الحي وتجربة مقاهي جديدة',
+    defaultMood: 'هادئة ومبتسمة',
+    baseAxes: { familiarity: 26, trust: 48, respect: 50, closeness: 36 }
+  }
+];
+
+const CAST_BY_ID = Object.fromEntries(SOCIAL_CAST.map((c) => [c.id, c]));
+const MAX_THREAD_LEN = 24;
+
+function clamp(v, min = 0, max = 100) {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function createDefaultSocialGraph() {
+  const contacts = {};
+  const threads = {};
+
+  for (const c of SOCIAL_CAST) {
+    contacts[c.id] = {
+      familiarity: c.baseAxes.familiarity,
+      trust: c.baseAxes.trust,
+      respect: c.baseAxes.respect,
+      closeness: c.baseAxes.closeness,
+      currentGoal: c.defaultGoal,
+      mood: c.defaultMood,
+      lastContactDay: 0
+    };
+    threads[c.id] = [];
+  }
+
+  // Seed 2 grounded starting threads so Contacts & Chat immediately feels alive
+  threads.herr_becker.push({
+    id: 'msg_becker_welcome',
+    from: 'npc',
+    day: 1,
+    read: false,
+    answered: false,
+    text: 'أهلاً بك في Lindenstraße 14! (Willkommen im Haus!) إن التزمت بساعات الهدوء بعد 22:00 وفرز النفايات، سنكون جيراناً رائعين.',
+    choices: [
+      {
+        label: 'شكراً Herr Becker، رح ألتزم بالقواعد تماماً',
+        axes: { familiarity: 6, trust: 8, respect: 8, closeness: 4 },
+        circleDelta: 4,
+        memory: {
+          type: 'promise_house_rules',
+          sentiment: 'positive',
+          weight: 3,
+          summaryAr: 'طمأنت Herr Becker بأنك ستحترم قواعد البناية وهدوء الليل.',
+          summaryDe: 'Herr Becker versichert, die Hausordnung zu achten.',
+          tags: ['house_rules', 'polite']
+        },
+        replyText: '👍 هذا ما أتوقعه! إذا احتجت شيئاً بالبناية أنا بالطابق الأول.'
+      },
+      {
+        label: 'حاضر، بس خبرني لو صار أي صوت بالغلط',
+        axes: { familiarity: 8, trust: 4, respect: 3, closeness: 6 },
+        circleDelta: 2,
+        memory: {
+          type: 'friendly_boundary',
+          sentiment: 'neutral',
+          weight: 2,
+          summaryAr: 'اتفقت مع Herr Becker على التواصل بودّ إن حصل أي إزعاج غير مقصود.',
+          summaryDe: 'Mit Herr Becker auf offene Nachbarschaftskommunikation geeinigt.',
+          tags: ['communication']
+        },
+        replyText: '😊 اتفقنا! التواصل المباشر دائماً أفضل من الشكاوى.'
+      }
+    ]
+  });
+
+  threads.lukas.push({
+    id: 'msg_lukas_intro',
+    from: 'npc',
+    day: 1,
+    read: false,
+    answered: false,
+    text: 'هلا! أنا Lukas، زميلك بالـ Ausbildung في TechNova IT. أول أسبوع بألمانيا دايماً بيلخبط — إذا بدك مساعدة بالنظام أو قهوة بعد الدوام احكيلي!',
+    choices: [
+      {
+        label: 'يا ريت! خلينا نشرب قهوة قريباً',
+        axes: { familiarity: 10, trust: 6, respect: 4, closeness: 10 },
+        circleDelta: 5,
+        memory: {
+          type: 'friendship_spark',
+          sentiment: 'positive',
+          weight: 4,
+          summaryAr: 'بدأت صداقة دافئة مع Lukas واتفقتم على لقاء قريب بعد الدوام.',
+          summaryDe: 'Guter Start in die Freundschaft mit Lukas.',
+          tags: ['friendship', 'coffee']
+        },
+        replyText: '🔥 تمام! بنشوف حالنا بشارع Lindenstraße بعد الشغل.'
+      },
+      {
+        label: 'شكراً، أهم شي أفهم شغل المكتب أول شي',
+        axes: { familiarity: 5, trust: 6, respect: 8, closeness: 2 },
+        circleDelta: 2,
+        memory: {
+          type: 'professional_focus',
+          sentiment: 'neutral',
+          weight: 2,
+          summaryAr: 'فضّلت التركيز على التأقلم المهني مع Lukas في البداية.',
+          summaryDe: 'Mit Lukas zuerst auf den Ausbildungsstart fokussiert.',
+          tags: ['work_focus']
+        },
+        replyText: '👍 مفهوم تماماً، إذا علقت بأي تذكرة ابعتلي.'
+      }
+    ]
+  });
+
+  return {
+    contacts,
+    threads,
+    seq: 10,
+    lastLukasCheckDay: 1,
+    lastAnnaCheckDay: 0
+  };
+}
+
+class SocialGraphSystem {
+  constructor() {
+    this._bound = false;
+    this.init();
+  }
+
+  init() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('state:loaded', () => this.ensure());
+    eventBus.on('state:reset', () => this.ensure());
+
+    // Real existing & lightweight hooked gameplay events
+    eventBus.on('economy:ruhezeitNoise', (payload) => this._onRuhezeitNoise(payload));
+    eventBus.on('economy:billPaid', (payload) => this._onBillPaid(payload));
+    eventBus.on('economy:mahnung', (payload) => this._onMahnung(payload));
+    eventBus.on('career:shiftCompleted', (payload) => this._onShiftCompleted(payload));
+    eventBus.on('career:shiftSkipped', (payload) => this._onShiftSkipped(payload));
+    eventBus.on('career:berichtsheftSubmitted', (payload) => this._onBerichtsheft(payload));
+    eventBus.on('career:freelanceCompleted', (payload) => this._onFreelance(payload));
+    eventBus.on('world:trashSorted', () => this._onTrashSorted());
+    eventBus.on('world:doenerBought', () => this._onDoenerBought());
+    eventBus.on('world:bakeryBought', () => this._onBakeryBought());
+
+    eventBus.on('time:newDay', ({ day }) => {
+      this._syncDeliveriesFromMeta();
+      this._maybeSendLivingPulse(day);
+    });
+
+    eventBus.on('hud:refresh', () => {
+      this._syncDeliveriesFromMeta();
     });
   }
 
-  _inGameplay() {
-    return Boolean(document.getElementById('hud-interact-btn'));
+  ensure() {
+    const st = gameState.state;
+    const base = createDefaultSocialGraph();
+
+    if (!st.socialGraph || typeof st.socialGraph !== 'object') {
+      st.socialGraph = base;
+    }
+
+    const sg = st.socialGraph;
+    if (!sg.contacts || typeof sg.contacts !== 'object') sg.contacts = {};
+    if (!sg.threads || typeof sg.threads !== 'object') sg.threads = {};
+    if (!Number.isFinite(Number(sg.seq)) || sg.seq < 1) sg.seq = 10;
+    if (!Number.isFinite(Number(sg.lastLukasCheckDay))) sg.lastLukasCheckDay = 1;
+    if (!Number.isFinite(Number(sg.lastAnnaCheckDay))) sg.lastAnnaCheckDay = 0;
+
+    for (const c of SOCIAL_CAST) {
+      const existing = sg.contacts[c.id];
+      if (!existing || typeof existing !== 'object') {
+        sg.contacts[c.id] = { ...base.contacts[c.id] };
+      } else {
+        existing.familiarity = Number.isFinite(Number(existing.familiarity))
+          ? clamp(Number(existing.familiarity))
+          : c.baseAxes.familiarity;
+        existing.trust = Number.isFinite(Number(existing.trust))
+          ? clamp(Number(existing.trust))
+          : c.baseAxes.trust;
+        existing.respect = Number.isFinite(Number(existing.respect))
+          ? clamp(Number(existing.respect))
+          : c.baseAxes.respect;
+        existing.closeness = Number.isFinite(Number(existing.closeness))
+          ? clamp(Number(existing.closeness))
+          : c.baseAxes.closeness;
+        existing.currentGoal = existing.currentGoal || c.defaultGoal;
+        existing.mood = existing.mood || c.defaultMood;
+        existing.lastContactDay = Number(existing.lastContactDay) || 0;
+      }
+
+      if (!Array.isArray(sg.threads[c.id])) {
+        sg.threads[c.id] = base.threads[c.id] ? [...base.threads[c.id]] : [];
+      }
+    }
+
+    return sg;
   }
 
-  async save(silent = false) {
-    if (this._busy || !this._inGameplay()) return;
-    this._busy = true;
-    try {
-      const slot = gameState.state?.meta?.saveSlot || 1;
-      await saveSystem.save(slot);
-      if (!silent) this._showIcon();
-    } catch (err) {
-      console.error('[AutoSave] failed:', err);
-    } finally {
-      this._busy = false;
+  getCast() {
+    return SOCIAL_CAST;
+  }
+
+  getContactMeta(actorId) {
+    return CAST_BY_ID[actorId] || null;
+  }
+
+  getContactState(actorId) {
+    const sg = this.ensure();
+    return sg.contacts[actorId] || null;
+  }
+
+  getThread(actorId) {
+    const sg = this.ensure();
+    return sg.threads[actorId] || [];
+  }
+
+  getUnreadCount(actorId = null) {
+    const sg = this.ensure();
+    if (actorId) {
+      const list = sg.threads[actorId] || [];
+      return list.filter((m) => m.from === 'npc' && (!m.read || (m.choices?.length && !m.answered))).length;
+    }
+    let total = 0;
+    for (const c of SOCIAL_CAST) {
+      const list = sg.threads[c.id] || [];
+      total += list.filter((m) => m.from === 'npc' && (!m.read || (m.choices?.length && !m.answered))).length;
+    }
+    return total;
+  }
+
+  markThreadRead(actorId) {
+    const sg = this.ensure();
+    const list = sg.threads[actorId];
+    if (!list) return;
+    let changed = false;
+    for (const m of list) {
+      if (m.from === 'npc' && !m.read) {
+        m.read = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      eventBus.emit('phone:badge');
     }
   }
 
-  _injectStyle() {
-    if (document.getElementById('autosave-style')) return;
-    const st = document.createElement('style');
-    st.id = 'autosave-style';
-    st.textContent = `
-      @keyframes as-fade {
-        0% { opacity: 0; transform: translateY(-6px); }
-        15% { opacity: 1; transform: translateY(0); }
-        80% { opacity: 1; }
-        100% { opacity: 0; }
-      }
-      .as-icon {
-        position: fixed; top: 20px; left: 50%;
-        transform: translateX(-50%);
-        margin-top: 44px;
-        padding: 4px 10px; border-radius: 999px;
-        font-size: 0.78rem; font-weight: 700;
-        color: #bae6fd;
-        background: rgba(15, 23, 42, 0.85);
-        border: 1px solid rgba(56, 189, 248, 0.4);
-        z-index: 55; pointer-events: none;
-        animation: as-fade 1.6s ease-out forwards;
-      }
-    `;
-    document.head.appendChild(st);
+  adjustAxes(actorId, deltas = {}, mood = null) {
+    const sg = this.ensure();
+    const st = sg.contacts[actorId];
+    if (!st) return null;
+
+    if (deltas.familiarity) st.familiarity = clamp(st.familiarity + deltas.familiarity);
+    if (deltas.trust) st.trust = clamp(st.trust + deltas.trust);
+    if (deltas.respect) st.respect = clamp(st.respect + deltas.respect);
+    if (deltas.closeness) st.closeness = clamp(st.closeness + deltas.closeness);
+    if (mood) st.mood = mood;
+    st.lastContactDay = Number(gameState.state.time?.day) || 1;
+    return st;
   }
 
-  _showIcon() {
-    document.querySelectorAll('.as-icon').forEach((n) => n.remove());
-    clearTimeout(this._iconTimer);
-    const el = document.createElement('div');
-    el.className = 'as-icon';
-    el.textContent = '💾';
-    document.body.appendChild(el);
-    this._iconTimer = setTimeout(() => el.remove(), 1700);
+  getRelationshipLabel(actorId) {
+    const st = this.getContactState(actorId);
+    if (!st) return { labelAr: 'شخص عابر', labelDe: 'Unbekannt', color: '#94a3b8' };
+
+    const { familiarity: f, trust: t, respect: r, closeness: cl } = st;
+    if (t < 36 || r < 34) {
+      return { labelAr: 'علاقة متوترة وحذرة', labelDe: 'Angespannt', color: '#f87171' };
+    }
+    if (cl >= 70 && t >= 66) {
+      return { labelAr: 'صديق قريب وموثوق جداً', labelDe: 'Enge Vertrauensperson', color: '#fbbf24' };
+    }
+    if (r >= 72 && t >= 68 && cl < 45) {
+      return { labelAr: 'ثقة مهنية عالية بمسافة شخصية', labelDe: 'Professioneller Respekt', color: '#4ade80' };
+    }
+    if (t >= 68 && f >= 58) {
+      return { labelAr: 'علاقة دافئة وموثوقة', labelDe: 'Vertrauenswürdig', color: '#4ade80' };
+    }
+    if (f >= 52) {
+      return { labelAr: 'وجه مألوف ومعرفة طيبة', labelDe: 'Guter Bekannter', color: '#38bdf8' };
+    }
+    return { labelAr: 'معرفة أولية في بدايتها', labelDe: 'Lockerer Kontakt', color: '#94a3b8' };
+  }
+
+  getContextualGreeting(actorId) {
+    const meta = this.getContactMeta(actorId);
+    const st = this.getContactState(actorId);
+    if (!meta || !st) return '';
+
+    const memories = worldMemorySystem.getMemoriesForActor(actorId, 1);
+    const topMem = memories[0] || null;
+    if (topMem) {
+      worldMemorySystem.markRecalled(topMem.id);
+      if (topMem.sentiment === 'negative') {
+        return `${meta.name}: ما زلت أتذكر (${topMem.summaryAr}) — أتمنى أن تكون الأمور أهدأ الآن.`;
+      }
+      if (topMem.sentiment === 'positive') {
+        return `${meta.name}: أهلاً! أتذكر موقفك الطيب (${topMem.summaryAr}).`;
+      }
+    }
+
+    if (st.trust >= 70) {
+      return `${meta.name}: أهلاً بك دائماً! يسعدني التعامل مع شخص مثلك يُعتمد عليه.`;
+    }
+    if (st.familiarity >= 50) {
+      return `${meta.name}: مرحباً مجدداً! كيف تسير أمورك هذا الأسبوع؟`;
+    }
+    return `${meta.name}: Hallo! أهلاً بك.`;
+  }
+
+  pushMessage(actorId, { text, choices = [], memoryId = null, mood = null, silent = false } = {}) {
+    const sg = this.ensure();
+    const meta = this.getContactMeta(actorId);
+    if (!meta || !text) return null;
+
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const thread = sg.threads[actorId] || (sg.threads[actorId] = []);
+    const msg = {
+      id: `smsg_${sg.seq++}_${curDay}`,
+      from: 'npc',
+      text: String(text),
+      day: curDay,
+      memoryId,
+      read: false,
+      answered: false,
+      choices: Array.isArray(choices) ? choices : [],
+      chosenLabel: null
+    };
+
+    thread.push(msg);
+    if (thread.length > MAX_THREAD_LEN) {
+      thread.splice(0, thread.length - MAX_THREAD_LEN);
+    }
+
+    if (sg.contacts[actorId]) {
+      sg.contacts[actorId].lastContactDay = curDay;
+      if (mood) sg.contacts[actorId].mood = mood;
+    }
+
+    if (!silent) {
+      const preview = text.length > 52 ? `${text.slice(0, 50)}…` : text;
+      eventBus.emit('ui:toast', `📩 رسالة من ${meta.name}: ${preview}`);
+    }
+    eventBus.emit('social:messageReceived', { actorId, msg });
+    eventBus.emit('phone:badge');
+    return msg;
+  }
+
+  answerMessage(actorId, msgId, choiceIndex) {
+    const sg = this.ensure();
+    const meta = this.getContactMeta(actorId);
+    const thread = sg.threads[actorId];
+    if (!meta || !thread) return null;
+
+    const msg = thread.find((m) => m.id === msgId);
+    if (!msg || msg.answered) return null;
+
+    const choice = msg.choices?.[choiceIndex];
+    if (!choice) return null;
+
+    msg.answered = true;
+    msg.read = true;
+    msg.chosenLabel = choice.label;
+
+    const curDay = Number(gameState.state.time?.day) || 1;
+    thread.push({
+      id: `smsg_${sg.seq++}_${curDay}`,
+      from: 'player',
+      text: choice.label,
+      day: curDay,
+      read: true,
+      answered: true,
+      choices: []
+    });
+
+    if (choice.axes) {
+      this.adjustAxes(actorId, choice.axes, choice.nextMood || null);
+    }
+    if (choice.circleDelta) {
+      worldMemorySystem.shiftCircle(meta.circle, choice.circleDelta, `reply:${actorId}`);
+    }
+
+    let memId = null;
+    if (choice.memory) {
+      const mem = worldMemorySystem.recordMemory({
+        actorId,
+        circle: meta.circle,
+        type: choice.memory.type || 'conversation',
+        day: curDay,
+        location: 'Phone Chat',
+        sentiment: choice.memory.sentiment || 'neutral',
+        weight: choice.memory.weight || 3,
+        summaryAr: choice.memory.summaryAr || '',
+        summaryDe: choice.memory.summaryDe || '',
+        tags: choice.memory.tags || ['chat_reply']
+      });
+      memId = mem?.id || null;
+    }
+
+    if (choice.replyText) {
+      thread.push({
+        id: `smsg_${sg.seq++}_${curDay}`,
+        from: 'npc',
+        text: choice.replyText,
+        day: curDay,
+        memoryId: memId,
+        read: true,
+        answered: true,
+        choices: []
+      });
+    }
+
+    if (thread.length > MAX_THREAD_LEN) {
+      thread.splice(0, thread.length - MAX_THREAD_LEN);
+    }
+
+    eventBus.emit('social:replied', { actorId, msgId, choice });
+    eventBus.emit('phone:badge');
+    eventBus.emit('hud:refresh');
+    return choice;
+  }
+
+  /* ---------------- Event-Driven Memory & Reactive Message Hooks ---------------- */
+
+  _onRuhezeitNoise({ source = 'general', day } = {}) {
+    const curDay = day || Number(gameState.state.time?.day) || 1;
+    const mem = worldMemorySystem.recordMemory({
+      actorId: 'herr_becker',
+      circle: 'neighborhood',
+      type: 'ruhezeit_complaint',
+      day: curDay,
+      location: 'Lindenstraße 14',
+      sentiment: 'negative',
+      weight: 6,
+      summaryAr: 'طرق Herr Becker على الجدار بسبب الضجة أثناء ساعات الهدوء (Ruhezeit).',
+      summaryDe: 'Lärmbeschwerde von Herr Becker während der Ruhezeit.',
+      tags: ['ruhezeit', 'noise', 'complaint', source],
+      dedupeKey: `ruhezeit_d${curDay}`
+    });
+
+    this.adjustAxes('herr_becker', { familiarity: 3, trust: -8, respect: -9, closeness: -6 }, 'متضايق');
+    worldMemorySystem.shiftCircle('neighborhood', -6, 'ruhezeit_noise');
+
+    this.pushMessage('herr_becker', {
+      text: 'مساء الخير... هذا ليس لطيفاً. الآن وقت Ruhezeit بعد العاشرة ليلاً والضجة تصلني من شقتك.',
+      memoryId: mem.id,
+      mood: 'متضايق',
+      choices: [
+        {
+          label: 'أعتذر بصدق، سأخفّض الصوت فوراً',
+          axes: { trust: 6, respect: 7, closeness: 3 },
+          circleDelta: 3,
+          nextMood: 'أهدأ',
+          memory: {
+            type: 'ruhezeit_apology',
+            sentiment: 'positive',
+            weight: 3,
+            summaryAr: 'اعتذرت لـ Herr Becker باحترام بعد ضجة الليل ووعدته بالهدوء.',
+            summaryDe: 'Bei Herr Becker für den nächtlichen Lärm entschuldigt.',
+            tags: ['apology', 'ruhezeit']
+          },
+          replyText: 'شكراً لتفهمك. ليلة هادئة!'
+        },
+        {
+          label: 'لم أنتبه للوقت، سأستخدم سماعات',
+          axes: { familiarity: 4, trust: 3, respect: 3, closeness: 1 },
+          circleDelta: 1,
+          nextMood: 'حذر',
+          replyText: 'فكرة جيدة. القواعد هنا تريح الجميع.'
+        },
+        {
+          label: 'كنت فقط أتحرّك في شقتي، أعتقد الصوت بسيط',
+          axes: { trust: -6, respect: -7, closeness: -6 },
+          circleDelta: -4,
+          nextMood: 'منزعج',
+          memory: {
+            type: 'ruhezeit_argument',
+            sentiment: 'negative',
+            weight: 5,
+            summaryAr: 'دافعت عن نفسك ببرود أمام Herr Becker بخصوص صوت الليل.',
+            summaryDe: 'Abweisend auf die Lärmbeschwerde reagiert.',
+            tags: ['conflict', 'ruhezeit']
+          },
+          replyText: 'آمل ألا تتكرر، وإلا سأضطر لإبلاغ إدارة البناية.'
+        }
+      ]
+    });
+  }
+
+  _onBillPaid({ bill, schufaGain } = {}) {
+    if (!bill) return;
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const onTime = (bill.mahnstufe || 0) === 0;
+    const isRent = bill.category === 'rent';
+
+    const mem = worldMemorySystem.recordMemory({
+      actorId: isRent ? 'herr_becker' : 'world',
+      circle: isRent ? 'neighborhood' : 'market',
+      type: onTime ? 'bill_paid_on_time' : 'bill_paid_late',
+      day: curDay,
+      location: 'Sparkasse SEPA',
+      sentiment: onTime ? 'positive' : 'neutral',
+      weight: isRent ? 6 : 3,
+      summaryAr: onTime
+        ? `سدّدت ${bill.titleAr} في موعدها وعززت سمعتك المالية لدى SCHUFA.`
+        : `سدّدت ${bill.titleAr} بعد إنذار تأخير (Mahnung).`,
+      summaryDe: onTime
+        ? `${bill.titleDe} pünktlich per SEPA bezahlt.`
+        : `${bill.titleDe} nach Mahnung beglichen.`,
+      tags: onTime ? ['sepa', 'on_time', bill.category] : ['sepa', 'late_settled', bill.category],
+      dedupeKey: `bill_paid_${bill.id}`
+    });
+
+    worldMemorySystem.shiftCircle(isRent ? 'neighborhood' : 'market', onTime ? 4 : 1, 'bill_paid');
+
+    if (isRent) {
+      this.adjustAxes('herr_becker', onTime ? { trust: 5, respect: 6 } : { trust: 1, respect: 1 }, onTime ? 'مرتاح' : 'حذر');
+      if (onTime) {
+        this.pushMessage('herr_becker', {
+          text: 'سمعت من إدارة البناية أن إيجارك وصل بموعده تماماً بدون أي تأخير. أناس ملتزمون مثلك يريحون الجميع!',
+          memoryId: mem.id,
+          mood: 'مرتاح',
+          choices: [
+            {
+              label: 'الالتزام بالمواعيد أولوية عندي',
+              axes: { trust: 4, respect: 5, familiarity: 3 },
+              circleDelta: 2,
+              replyText: 'رائع! هكذا تُبنى الثقة الحقيقية هنا.'
+            },
+            {
+              label: 'شكراً، بصراحة تعوّدت على نظام SEPA',
+              axes: { familiarity: 6, closeness: 4, trust: 2 },
+              circleDelta: 1,
+              replyText: '😊 بعد فترة يصير كل شيء أسهل وأوضح.'
+            }
+          ]
+        });
+      }
+    }
+  }
+
+  _onMahnung({ bill, level } = {}) {
+    if (!bill) return;
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const mem = worldMemorySystem.recordMemory({
+      actorId: bill.category === 'rent' ? 'herr_becker' : 'world',
+      circle: 'neighborhood',
+      type: `mahnung_${level || 1}`,
+      day: curDay,
+      location: 'Briefkasten Nr. 14',
+      sentiment: 'negative',
+      weight: level >= 3 ? 8 : 5,
+      summaryAr: `وصل إنذار تأخير (Mahnung ${level || 1}) بخصوص ${bill.titleAr}.`,
+      summaryDe: `Mahnung (${level || 1}) für ${bill.titleDe} erhalten.`,
+      tags: ['mahnung', 'debt', bill.category],
+      dedupeKey: `mahnung_${level}_${bill.id}`
+    });
+
+    if (bill.category === 'rent') {
+      this.adjustAxes('herr_becker', { trust: -6, respect: -5 }, 'قلق');
+      this.pushMessage('herr_becker', {
+        text: 'يا جار، رأيت ظرفاً رسمياً من إدارة البناية لك بالصندوق... أتمنى أن تحلّ موضوع الإيجار قريباً قبل أن تتعقّد الأمور.',
+        memoryId: mem.id,
+        mood: 'قلق',
+        choices: [
+          {
+            label: 'شكراً على التنبيه، رح أسدّده من Sparkasse',
+            axes: { trust: 3, respect: 3, closeness: 2 },
+            circleDelta: 1,
+            replyText: 'جيد جداً، لا تؤجّل هذه الظروف أبداً.'
+          }
+        ]
+      });
+    }
+  }
+
+  _onShiftCompleted({ destination, score, earnedMoney } = {}) {
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const isWork = destination === 'work';
+    const good = (score || 0) >= 2;
+
+    const mem = worldMemorySystem.recordMemory({
+      actorId: 'herr_schneider',
+      circle: 'work',
+      type: isWork ? (good ? 'work_shift_strong' : 'work_shift_rough') : 'school_day',
+      day: curDay,
+      location: isWork ? 'TechNova IT' : 'Berufsschule',
+      sentiment: good ? 'positive' : 'negative',
+      weight: good ? 5 : 4,
+      summaryAr: isWork
+        ? (good ? `قدّمت دواماً متميزاً في TechNova IT (+${earnedMoney || 0} €).` : 'مررت بيوم عمل صعب في TechNova IT وتراجع التركيز.')
+        : 'حضرت حصة الـ Berufsschule وتقدّمت في مسار التدريب.',
+      summaryDe: isWork
+        ? (good ? 'Starke Leistung im Betrieb TechNova IT.' : 'Schwieriger Arbeitstag bei TechNova IT.')
+        : 'Berufsschule besucht.',
+      tags: isWork ? (good ? ['work', 'reliable'] : ['work', 'mistake']) : ['school', 'learning'],
+      dedupeKey: `shift_${destination}_d${curDay}`
+    });
+
+    this.adjustAxes(
+      'herr_schneider',
+      good ? { familiarity: 4, trust: 5, respect: 6 } : { familiarity: 2, trust: -4, respect: -5 },
+      good ? 'راضٍ' : 'متحفّظ'
+    );
+    worldMemorySystem.shiftCircle('work', good ? 5 : -3, 'shift_completed');
+
+    if (isWork && good) {
+      this.adjustAxes('frau_weber', { familiarity: 4, trust: 4, respect: 4 }, 'ممتنة');
+      if ((Number(gameState.state.career?.totalShifts) || 0) % 2 === 1) {
+        this.pushMessage('frau_weber', {
+          text: 'لاحظت كيف رتّبت أمور المكتب اليوم بهدوء وتركيز. وجود متدرب يُعتمد عليه يفرّق معنا فعلاً!',
+          memoryId: mem.id,
+          mood: 'ممتنة',
+          choices: [
+            {
+              label: 'شكراً Frau Weber، هذا يسعدني',
+              axes: { familiarity: 5, trust: 4, respect: 5, closeness: 3 },
+              circleDelta: 2,
+              replyText: 'بكل صراحة تستحقها. واصل بنفس الأسلوب!'
+            },
+            {
+              label: 'إذا احتجتِ أي مساعدة بالشبكة أنا جاهز',
+              axes: { trust: 6, respect: 6, familiarity: 3 },
+              circleDelta: 3,
+              replyText: 'ممتاز، سأضع اسمك ببالي عند المهمة القادمة.'
+            }
+          ]
+        });
+      }
+    }
+  }
+
+  _onShiftSkipped({ day, dayNameAr } = {}) {
+    const curDay = day || Number(gameState.state.time?.day) || 1;
+    worldMemorySystem.recordMemory({
+      actorId: 'herr_schneider',
+      circle: 'work',
+      type: 'shift_skipped',
+      day: curDay,
+      location: 'TechNova IT',
+      sentiment: 'negative',
+      weight: 7,
+      summaryAr: `تغيّبت عن دوام ${dayNameAr || 'اليوم'} بدون مبرّر رسمي.`,
+      summaryDe: 'Unentschuldigtes Fehlen im Betrieb.',
+      tags: ['absence', 'warning'],
+      dedupeKey: `skip_d${curDay}`
+    });
+    this.adjustAxes('herr_schneider', { trust: -9, respect: -8, closeness: -4 }, 'منزعج');
+    worldMemorySystem.shiftCircle('work', -7, 'shift_skipped');
+  }
+
+  _onBerichtsheft({ week } = {}) {
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const mem = worldMemorySystem.recordMemory({
+      actorId: 'herr_schneider',
+      circle: 'work',
+      type: 'berichtsheft_done',
+      day: curDay,
+      location: 'TechNova IT',
+      sentiment: 'positive',
+      weight: 4,
+      summaryAr: `سلّمت تقرير Berichtsheft للأسبوع ${week || ''} بانتظام.`,
+      summaryDe: `Berichtsheft für Woche ${week || ''} fristgerecht abgegeben.`,
+      tags: ['berichtsheft', 'organized'],
+      dedupeKey: `berichtsheft_w${week || curDay}`
+    });
+    this.adjustAxes('herr_schneider', { trust: 5, respect: 6, familiarity: 2 }, 'راضٍ');
+    worldMemorySystem.shiftCircle('work', 4, 'berichtsheft');
+    this.pushMessage('herr_schneider', {
+      text: 'وصلني الـ Berichtsheft مرتباً وواضحاً. الالتزام بهذه التفاصيل هو ما يميّز المتدرب الناجح.',
+      memoryId: mem.id,
+      mood: 'راضٍ',
+      choices: [
+        {
+          label: 'شكراً، سأحافظ على نفس الدقة',
+          axes: { trust: 3, respect: 4 },
+          circleDelta: 2,
+          replyText: 'ممتاز، استمر!'
+        }
+      ]
+    });
+  }
+
+  _onFreelance({ pay } = {}) {
+    const curDay = Number(gameState.state.time?.day) || 1;
+    worldMemorySystem.recordMemory({
+      actorId: 'lukas',
+      circle: 'market',
+      type: 'freelance_gig',
+      day: curDay,
+      location: 'Berlin / Remote',
+      sentiment: 'positive',
+      weight: 4,
+      summaryAr: `أنجزت مهمة تقنية جانبية (Freelance) وربحت +${pay || 0} €.`,
+      summaryDe: `Kleinen IT-Nebenjob erfolgreich abgeschlossen (+${pay || 0} €).`,
+      tags: ['freelance', 'side_income', 'tech'],
+      dedupeKey: `freelance_d${curDay}`
+    });
+    worldMemorySystem.shiftCircle('market', 5, 'freelance');
+  }
+
+  _onTrashSorted() {
+    const curDay = Number(gameState.state.time?.day) || 1;
+    worldMemorySystem.recordMemory({
+      actorId: 'herr_becker',
+      circle: 'neighborhood',
+      type: 'muelltrennung',
+      day: curDay,
+      location: 'Lindenstraße 14',
+      sentiment: 'positive',
+      weight: 3,
+      summaryAr: 'التزمت بفرز النفايات (Mülltrennung) في البناية.',
+      summaryDe: 'Mülltrennung sauber erledigt.',
+      tags: ['muelltrennung', 'responsible'],
+      dedupeKey: `trash_d${curDay}`
+    });
+    this.adjustAxes('herr_becker', { trust: 3, respect: 4, familiarity: 2 }, 'راضٍ');
+    worldMemorySystem.shiftCircle('neighborhood', 3, 'muelltrennung');
+  }
+
+  _onDoenerBought() {
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const isFirst = !worldMemorySystem.hasMemoryTag('doener_regular', 'doener_meister');
+    const mem = worldMemorySystem.recordMemory({
+      actorId: 'doener_meister',
+      circle: 'market',
+      type: 'doener_visit',
+      day: curDay,
+      location: 'Döner & Imbiss · Lindenstraße',
+      sentiment: 'positive',
+      weight: isFirst ? 3 : 2,
+      summaryAr: isFirst ? 'تعرّفت على Usta Mehmet وجربت أطيب دونر بالحي.' : 'زيارة معتادة لمحل الدونر عند Usta Mehmet.',
+      summaryDe: 'Bei Usta Mehmet einen Döner geholt.',
+      tags: ['doener_regular', 'food'],
+      dedupeKey: `doener_d${curDay}`
+    });
+    this.adjustAxes('doener_meister', { familiarity: 7, closeness: 5, trust: 2 }, 'مرح ومضياف');
+    worldMemorySystem.shiftCircle('market', 2, 'doener_visit');
+
+    if (isFirst) {
+      this.pushMessage('doener_meister', {
+        text: 'أهلاً بك يا بطل في المحل! المرة الجاية قلّي "بلا بصل" أو "زيادة صوص"، صرت من زبائن الحارة!',
+        memoryId: mem.id,
+        mood: 'مرح ومضياف',
+        choices: [
+          {
+            label: 'الدونر خرافي! رح أرجع أكيد',
+            axes: { familiarity: 6, closeness: 6, respect: 3 },
+            circleDelta: 2,
+            replyText: '😄 أهلاً وسهلاً فيك بأي وقت!'
+          }
+        ]
+      });
+    }
+  }
+
+  _onBakeryBought() {
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const isFirst = !worldMemorySystem.hasMemoryTag('bakery_visit', 'frau_mueller');
+    worldMemorySystem.recordMemory({
+      actorId: 'frau_mueller',
+      circle: 'neighborhood',
+      type: 'bakery_visit',
+      day: curDay,
+      location: 'Bäckerei Müller',
+      sentiment: 'positive',
+      weight: isFirst ? 3 : 2,
+      summaryAr: 'اشتريت خبزاً طازجاً من مخبز Frau Müller بالحي.',
+      summaryDe: 'Frische Brötchen bei Bäckerei Müller gekauft.',
+      tags: ['bakery_visit', 'neighborhood'],
+      dedupeKey: `bakery_d${curDay}`
+    });
+    this.adjustAxes('frau_mueller', { familiarity: 6, closeness: 4, trust: 2 }, 'ودودة');
+    worldMemorySystem.shiftCircle('neighborhood', 2, 'bakery_visit');
+  }
+
+  _syncDeliveriesFromMeta() {
+    const wm = worldMemorySystem.ensure();
+    const curCount = Math.max(0, Number(gameState.state.meta?.deliveriesCompleted) || 0);
+    if (curCount <= wm.lastObservedDeliveries) return;
+
+    const delta = curCount - wm.lastObservedDeliveries;
+    wm.lastObservedDeliveries = curCount;
+    const curDay = Number(gameState.state.time?.day) || 1;
+
+    const mem = worldMemorySystem.recordMemory({
+      actorId: 'doener_meister',
+      circle: 'market',
+      type: 'delivery_completed',
+      day: curDay,
+      location: 'Lindenstraße · Liefer-Blitz',
+      sentiment: 'positive',
+      weight: curCount >= 3 ? 5 : 4,
+      summaryAr: `أنجزت توصيل Liefer-Blitz بنجاح (الإجمالي: ${curCount}).`,
+      summaryDe: `Liefer-Blitz Bestellung abgeschlossen (${curCount} gesamt).`,
+      tags: ['delivery', 'side_income', 'market'],
+      dedupeKey: `delivery_total_${curCount}`
+    });
+
+    this.adjustAxes('doener_meister', { familiarity: 4 * Math.min(3, delta), trust: 4, respect: 4 }, 'مُعجب بنشاطك');
+    worldMemorySystem.shiftCircle('market', Math.min(10, 4 * delta), 'delivery_completed');
+
+    if (curCount === 1 || curCount === 3 || curCount === 5) {
+      this.pushMessage('doener_meister', {
+        text: curCount === 1
+          ? 'شفتك عم توصّل طلبات بسرعة! شغّل حالك صح، أهل الشارع بيقدّروا الناس النشيطة.'
+          : `ما شاء الله، وصلت لـ ${curCount} توصيلات! الكل صار يعرفك بشارع Lindenstraße.`,
+        memoryId: mem.id,
+        mood: 'مُعجب بنشاطك',
+        choices: [
+          {
+            label: 'أكيد، عم ابنِي دخل جانبي ثابت',
+            axes: { respect: 5, trust: 4, familiarity: 3 },
+            circleDelta: 3,
+            replyText: 'بالتوفيق! إذا زاد الشغل بخبّرك.'
+          },
+          {
+            label: 'يعطيك العافية يا معلم، الشارع صار لعبتي',
+            axes: { closeness: 6, familiarity: 5 },
+            circleDelta: 2,
+            replyText: '😂 يا عيني عليك، دير بالك بالسواقة بس!'
+          }
+        ]
+      });
+    }
+  }
+
+  _maybeSendLivingPulse(day) {
+    const sg = this.ensure();
+    const curDay = Number(day) || Number(gameState.state.time?.day) || 1;
+
+    // Anna reaches out organically around Day 2+ once the player starts settling in
+    if (curDay >= 2 && sg.lastAnnaCheckDay === 0 && this.getUnreadCount('anna') === 0) {
+      sg.lastAnnaCheckDay = curDay;
+      this.pushMessage('anna', {
+        text: 'مرحباً! أعتقد أننا نسكن بنفس الشارع. كنت أجلس قرب المقهى أمس ورأيتك — كيف تشعر بأولى أيامك في Berlin؟',
+        mood: 'فضولية وودودة',
+        choices: [
+          {
+            label: 'حلوة بس لسا عم أتأقلم مع القوانين والأوراق',
+            axes: { familiarity: 8, trust: 5, closeness: 8 },
+            circleDelta: 4,
+            memory: {
+              type: 'anna_first_chat',
+              sentiment: 'positive',
+              weight: 4,
+              summaryAr: 'فتحت حديثاً صادقاً مع Anna عن بدايتك وتحديات التأقلم في برلين.',
+              summaryDe: 'Ehrliches erstes Gespräch mit Anna über den Start in Berlin.',
+              tags: ['anna', 'friendship', 'honest']
+            },
+            replyText: 'أعرف هذا الشعور تماماً! الأوراق بالبداية متعبة بس المدينة جميلة.'
+          },
+          {
+            label: 'الحمد لله ماشي تمام، شو أحلى مقهى بالحي؟',
+            axes: { familiarity: 7, respect: 3, closeness: 6 },
+            circleDelta: 3,
+            memory: {
+              type: 'anna_cafe_tip',
+              sentiment: 'positive',
+              weight: 3,
+              summaryAr: 'سألت Anna عن أجمل مقهى في شارع Lindenstraße.',
+              summaryDe: 'Anna nach einem guten Café in der Nähe gefragt.',
+              tags: ['anna', 'cafe']
+            },
+            replyText: 'المقهى الزاوي عند المحطة قهوته طيبة جداً — لازم تجرّبه!'
+          }
+        ]
+      });
+      return;
+    }
+
+    // Lukas checks in every 3 days referencing real memory if available
+    if (curDay - (sg.lastLukasCheckDay || 1) >= 3 && this.getUnreadCount('lukas') === 0) {
+      sg.lastLukasCheckDay = curDay;
+      const recentWork = worldMemorySystem.getMemoriesForActor('herr_schneider', 1)[0];
+      const text = recentWork
+        ? `كيفك اليوم؟ سمعت عن (${recentWork.summaryAr}) — بدك نلتقي ونروق شوي بعد الدوام؟`
+        : 'كيفك؟ صار كم يوم ما حكينا، شو أخبار الـ Ausbildung والحياة في Berlin؟';
+
+      this.pushMessage('lukas', {
+        text,
+        memoryId: recentWork?.id || null,
+        choices: [
+          {
+            label: 'أكيد، فضفضة مع صديق بتريح البال',
+            axes: { familiarity: 6, trust: 5, closeness: 8 },
+            circleDelta: 3,
+            replyText: 'هذا الحكي الصح! خلّينا دائماً على تواصل.'
+          },
+          {
+            label: 'مضغوط هالأسبوع شوي، خلّيها للعطلة',
+            axes: { familiarity: 2, trust: 3, respect: 4 },
+            circleDelta: 1,
+            replyText: 'ولا يهمك، العطلة أحلى وأهدأ.'
+          }
+        ]
+      });
+    }
   }
 }
 
-export const autoSave = new AutoSave();
+export const socialGraphSystem = new SocialGraphSystem();
+
+==========================================
+=== FILE: src/systems/TimeSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+
+const BEAT_MS = 100;
+
+class TimeSystem {
+  constructor() {
+    this._timer = null;
+    this._tickMs = 1000;
+    this._acc = 0;
+    this._last = performance.now();
+    this.start();
+  }
+
+  start() {
+    if (this._timer) return;
+    this._last = performance.now();
+    this._timer = setInterval(() => this._beat(), BEAT_MS);
+  }
+
+  stop() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
+  // الوقت بيمشي أثناء أي مشهد لعب: الشقة، الدرج، الشارع، الباص، أو الشركة/المدرسة
+  _gameplayActive() {
+    return Boolean(
+      document.getElementById('hud-interact-btn') ||
+      document.querySelector('.gs-root') ||
+      document.querySelector('.st-root') ||
+      document.querySelector('.wi-root')
+    );
+  }
+
+  _beat() {
+    const now = performance.now();
+    const dt = Math.min((now - this._last) / 1000, 1);
+    this._last = now;
+
+    if (!this._gameplayActive()) return;
+    if (gameState.state.meta?.paused) return;
+
+    const speed = Number(gameState.state.meta?.timeSpeed) || 1;
+    this._acc += dt * speed;
+    const mins = Math.floor(this._acc);
+    if (mins >= 1) {
+      this._acc -= mins;
+      this.advanceMinutes(mins);
+    }
+  }
+
+  _normalize(t) {
+    if (!t) return null;
+    const hasHour = Number.isFinite(Number(t.hour)) && t.hour !== null && t.hour !== undefined;
+    const hasMin = Number.isFinite(Number(t.minute)) && t.minute !== null && t.minute !== undefined;
+    if (!hasHour || !hasMin) {
+      const total = Number.isFinite(Number(t.minutes)) ? Number(t.minutes) : 480;
+      const w = ((Math.floor(total) % 1440) + 1440) % 1440;
+      t.hour = Math.floor(w / 60);
+      t.minute = w % 60;
+    }
+    return t;
+  }
+
+  advanceMinutes(mins) {
+    const t = this._normalize(gameState.state.time);
+    if (!t) return;
+
+    const add = Number.isFinite(mins) ? Math.floor(mins) : 0;
+    const total = (Number(t.hour) || 0) * 60 + (Number(t.minute) || 0) + add;
+
+    const prevDay = Number(t.day) || 1;
+    const dayRoll = Math.floor(total / 1440);
+    const wrapped = ((total % 1440) + 1440) % 1440;
+
+    t.day = prevDay + dayRoll;
+    t.hour = Math.floor(wrapped / 60);
+    t.minute = wrapped % 60;
+    t.minutes = wrapped;
+
+    eventBus.emit('time:tick', { day: t.day, hour: t.hour, minute: t.minute });
+    if (dayRoll > 0) {
+      eventBus.emit('time:newDay', { prevDay, day: t.day, dayRoll });
+    }
+  }
+
+  advanceHours(hours) {
+    const h = Number(hours);
+    if (!Number.isFinite(h) || h <= 0) return;
+    this.advanceMinutes(Math.round(h * 60));
+  }
+
+  getNormalizedDayTime() {
+    this.start();
+    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
+    const h = Number(t.hour) || 0;
+    const m = Number(t.minute) || 0;
+    return ((((h * 60 + m) % 1440) + 1440) % 1440) / 1440;
+  }
+
+  getFormattedTime() {
+    this.start();
+    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
+    const hh = String(Math.max(0, Math.min(23, Math.floor(Number(t.hour) || 0)))).padStart(2, '0');
+    const mm = String(Math.max(0, Math.min(59, Math.floor(Number(t.minute) || 0)))).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  _currentDate(dayOverride = null) {
+    const t = gameState.state.time || {};
+    const y = Number(t.year) || 2026;
+    const mo = Number(t.month) || 9;
+    const d = Number.isFinite(dayOverride) ? dayOverride : (Number(t.day) || 1);
+    return new Date(Date.UTC(y, mo - 1, d));
+  }
+
+  getFormattedDate(dayOverride = null) {
+    const cur = this._currentDate(dayOverride);
+    const dd = String(cur.getUTCDate()).padStart(2, '0');
+    const mo = String(cur.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = cur.getUTCFullYear();
+    return `${dd}.${mo}.${yyyy}`;
+  }
+
+  // 0 = الأحد ... 6 = السبت
+  getDayOfWeek(dayOverride = null) {
+    return this._currentDate(dayOverride).getUTCDay();
+  }
+
+  getWeekdayInfo(dayOverride = null) {
+    const dow = this.getDayOfWeek(dayOverride);
+    const AR_NAMES = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+    const DE_FULL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+    return {
+      index: dow,
+      nameAr: AR_NAMES[dow] || 'اليوم',
+      nameDeShort: DE_SHORT[dow] || 'So',
+      nameDeFull: DE_FULL[dow] || 'Sonntag',
+      isSunday: dow === 0,
+      isSaturday: dow === 6,
+      isWeekend: dow === 0 || dow === 6
+    };
+  }
+}
+
+export const timeSystem = new TimeSystem();
 

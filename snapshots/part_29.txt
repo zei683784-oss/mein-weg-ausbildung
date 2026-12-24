@@ -1,227 +1,90 @@
 ==========================================
-=== FILE: src/systems/ServerPatchBench.js ===
+=== FILE: src/systems/RoomLifestyleSystem.js ===
 ==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 
 /* ============================================================================
- * ServerPatchBench.js
- * Tactile 19" Server Rack, RJ45 Patch Panel Cabling & Firewall Workbench:
- *  - Tap a Switch Port -> Tap its matching Patch Panel Socket to snap a
- *    curved animated SVG RJ45 patch cable between them (live data pulses!)
- *  - Configure real Linux Firewall (UFW) ports: ALLOW required services and
- *    BLOCK insecure ports (like Telnet 23 / exposed DB)
- *  - Run live Terminal Diagnostics (ping / traceroute / ufw status)
- *  - 4 escalating German IT Network Contracts (+85 € up to +185 € & XP!)
- * Zero edits to existing scene files.
+ * RoomLifestyleSystem.js
+ * Transforms the player's plain WG room into a sleek German IT Developer Studio
+ * in real-time 3D (ZERO edits to ApartmentModule.js or BedroomScene.js!):
+ *  1. RGB Backlit Desk LED Strip + Real Dynamic Wall Wash Light + Color Picker
+ *  2. Tempered-Glass RGB Gaming/Dev PC Tower with 3 Animated Spinning Fans
+ *  3. Studio Monitor Speakers + Framed Berlin Skyline & Dev Wall Art
+ *  4. Modern Geometric Floor Rug + Warm Ambient Scandinavian Corner Floor Lamp
  * ============================================================================ */
 
-let activePatchEl = null;
-let patchAudio = null;
-
-function playPatchSfx(type) {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!patchAudio) patchAudio = new Ctx();
-    if (patchAudio.state === 'suspended') patchAudio.resume();
-    const ctx = patchAudio;
-    const now = ctx.currentTime;
-
-    const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = wave;
-      osc.frequency.setValueAtTime(freq, now + delay);
-      if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-      g.gain.setValueAtTime(0.0001, now + delay);
-      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-      osc.connect(g).connect(ctx.destination);
-      osc.start(now + delay);
-      osc.stop(now + delay + dur + 0.02);
-    };
-
-    if (type === 'pick') {
-      tone(520, 0.05, 0.06, 'triangle', 0, 720);
-    } else if (type === 'plug') {
-      // Crisp RJ45 clip snap!
-      tone(340, 0.04, 0.09, 'square', 0, 820);
-      tone(1260, 0.06, 0.07, 'triangle', 0.03, 1540);
-    } else if (type === 'unplug') {
-      tone(420, 0.06, 0.07, 'triangle', 0, 210);
-    } else if (type === 'toggle') {
-      tone(680, 0.04, 0.06, 'square', 0, 520);
-    } else if (type === 'fail') {
-      tone(220, 0.14, 0.09, 'sawtooth', 0, 155);
-      tone(175, 0.18, 0.08, 'sawtooth', 0.13, 130);
-    } else if (type === 'success') {
-      tone(523.25, 0.09, 0.08, 'triangle', 0);
-      tone(659.25, 0.09, 0.08, 'triangle', 0.09);
-      tone(783.99, 0.11, 0.09, 'triangle', 0.18);
-      tone(1046.5, 0.22, 0.10, 'triangle', 0.28);
-    }
-  } catch {
-    // Ignore audio errors
-  }
-}
-
-const NETWORK_CONTRACTS = [
+export const STUDIO_DECOR_CATALOG = [
   {
-    id: 'technova_lan',
-    code: '#NET-101',
-    client: 'TechNova IT — طابق المبرمجين',
-    tierAr: 'مبتدئ',
-    minDone: 0,
-    pay: 85,
-    xp: 35,
-    trust: 5,
-    briefAr: 'وصّل كابلات السويتش بمخارج الـ Patch Panel المطابقة، وافتح منفذي HTTPS و DNS بالـ Firewall.',
-    topPorts: [
-      { id: 'wan',  label: 'WAN-IN',  vlan: 'UPLINK', color: '#38bdf8' },
-      { id: 'dev',  label: 'VLAN-10', vlan: 'DEV-PC', color: '#4ade80' },
-      { id: 'voip', label: 'VLAN-20', vlan: 'PHONE',  color: '#fbbf24' },
-      { id: 'nas',  label: 'VLAN-30', vlan: 'BACKUP', color: '#c084fc' }
-    ],
-    // Shuffled bottom wall jacks (matches topPorts via targetId)
-    bottomJacks: [
-      { id: 'j0', targetId: 'voip', label: 'VOIP-TEL',  hint: 'VLAN-20' },
-      { id: 'j1', targetId: 'wan',  label: 'GLASFASER', hint: 'UPLINK'  },
-      { id: 'j2', targetId: 'nas',  label: 'NAS-RAID',  hint: 'VLAN-30' },
-      { id: 'j3', targetId: 'dev',  label: 'AZUBI-DEV', hint: 'VLAN-10' }
-    ],
-    firewallRules: [
-      { port: '443', name: 'HTTPS (Web)',   required: true,  initial: false },
-      { port: '53',  name: 'DNS (Resolve)', required: true,  initial: false },
-      { port: '23',  name: 'TELNET (خطر!)', required: false, initial: true  },
-      { port: '22',  name: 'SSH (Admin)',   required: true,  initial: true  }
-    ],
-    pingHost: 'gateway.technova.de'
+    id: 'rgb_desk',
+    icon: '🌈',
+    nameAr: 'شريط إضاءة RGB خلف المكتب',
+    descAr: 'إضاءة LED حقيقية تنعكس على جدار المكتب مع 4 ألوان قابلة للتبديل (+5 مزاج).',
+    price: 65
   },
   {
-    id: 'kanzlei_vlan',
-    code: '#NET-204',
-    client: 'Kanzlei Weber — عزل شبكة المحاسبة',
-    tierAr: 'متوسط',
-    minDone: 0,
-    pay: 115,
-    xp: 48,
-    trust: 6,
-    briefAr: 'عزل شبكة المحاسبة وتوصيل الـ VPN! وصّل جميع الكابلات، فعّل HTTPS/VPN/DNS وأغلق Telnet و SMB المكشوف.',
-    topPorts: [
-      { id: 'fw',   label: 'DMZ-FW',  vlan: 'ISP',    color: '#38bdf8' },
-      { id: 'acc',  label: 'VLAN-40', vlan: 'DATEV',  color: '#f97316' },
-      { id: 'vpn',  label: 'WG-VPN',  vlan: 'REMOTE', color: '#4ade80' },
-      { id: 'prt',  label: 'VLAN-50', vlan: 'DRUCK',  color: '#facc15' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'prt', label: 'PRINTER',   hint: 'VLAN-50' },
-      { id: 'j1', targetId: 'acc', label: 'BUCHHALT',  hint: 'VLAN-40' },
-      { id: 'j2', targetId: 'fw',  label: 'TELEKOM',   hint: 'ISP'     },
-      { id: 'j3', targetId: 'vpn', label: 'WIREGUARD', hint: 'REMOTE'  }
-    ],
-    firewallRules: [
-      { port: '443',   name: 'HTTPS (DATEV)', required: true,  initial: false },
-      { port: '51820', name: 'WireGuard VPN', required: true,  initial: false },
-      { port: '445',   name: 'SMB WAN (خطر)', required: false, initial: true  },
-      { port: '23',    name: 'TELNET (خطر)',  required: false, initial: true  }
-    ],
-    pingHost: 'datev-vpn.weber-kanzlei.de'
+    id: 'studio_audio',
+    icon: '🔊',
+    nameAr: 'سبيكرات استوديو + لوحات برلين',
+    descAr: 'سماعتين استوديو عَالمكتب + لوحتين مؤطّرتين لبرج برلين والبرمجة (+8 مزاج).',
+    price: 95
   },
   {
-    id: 'cloud_cluster',
-    code: '#NET-308',
-    client: 'Berlin Cloud GmbH — ربط سيرفر قواعد البيانات',
-    tierAr: 'متقدم',
-    minDone: 1,
-    pay: 145,
-    xp: 60,
-    trust: 7,
-    briefAr: 'ربط Load Balancer بسيرفر API وقاعدة PostgreSQL الداخلية مع إغلاق بورت FTP غير المشفّر.',
-    topPorts: [
-      { id: 'lb',  label: 'NGINX-LB', vlan: 'EDGE',    color: '#38bdf8' },
-      { id: 'api', label: 'NODE-API', vlan: 'APP',     color: '#4ade80' },
-      { id: 'db',  label: 'PG-SQL',   vlan: 'DB-PRIV', color: '#c084fc' },
-      { id: 'mon', label: 'GRAFANA',  vlan: 'METRICS', color: '#fbbf24' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'db',  label: 'DB-NODE-1', hint: 'DB-PRIV' },
-      { id: 'j1', targetId: 'mon', label: 'PROMETH',   hint: 'METRICS' },
-      { id: 'j2', targetId: 'api', label: 'K8S-POD',   hint: 'APP'     },
-      { id: 'j3', targetId: 'lb',  label: 'CF-EDGE',   hint: 'EDGE'    }
-    ],
-    firewallRules: [
-      { port: '443',  name: 'HTTPS TLS 1.3',  required: true,  initial: false },
-      { port: '5432', name: 'PostgreSQL LAN', required: true,  initial: false },
-      { port: '21',   name: 'FTP Plain (خطر)',required: false, initial: true  },
-      { port: '22',   name: 'SSH Key-Only',   required: true,  initial: false }
-    ],
-    pingHost: 'api-prod.berlin-cloud.de'
+    id: 'cozy_studio',
+    icon: '🛋️',
+    nameAr: 'سجادة عصرية + مصباح أرضي دافئ',
+    descAr: 'سجادة حديثة بنص الغرفة مع مصباح زاوية ذهبي يعطي أجواء شقة ألمانية راقية (+10 مزاج).',
+    price: 120
   },
   {
-    id: 'ddos_failover',
-    code: '#NET-412',
-    client: '🚨 طوارئ: Rechenzentrum Frankfurt Failover',
-    tierAr: 'خبير IT',
-    minDone: 2,
-    pay: 185,
-    xp: 75,
-    trust: 9,
-    briefAr: 'سيرفر الإنتاج وقع! حوّل كابلات المسار الاحتياطي فوراً، فعّل BGP/HTTPS/SSH واحظر هجوم RDP و Telnet!',
-    topPorts: [
-      { id: 'bgp', label: 'BGP-CORE', vlan: 'DE-CIX',  color: '#ef4444' },
-      { id: 'ha',  label: 'HA-SYNC',  vlan: 'CLUSTER', color: '#38bdf8' },
-      { id: 'sec', label: 'SIEM-LOG', vlan: 'SOC',     color: '#4ade80' },
-      { id: 'san', label: 'SAN-10G',  vlan: 'STORAGE', color: '#facc15' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'san', label: 'NVME-SAN',  hint: 'STORAGE' },
-      { id: 'j1', targetId: 'bgp', label: 'DE-CIX-FF', hint: 'DE-CIX'  },
-      { id: 'j2', targetId: 'sec', label: 'WAZUH-SOC', hint: 'SOC'     },
-      { id: 'j3', targetId: 'ha',  label: 'FAILOVER',  hint: 'CLUSTER' }
-    ],
-    firewallRules: [
-      { port: '443',  name: 'HTTPS Failover', required: true,  initial: false },
-      { port: '179',  name: 'BGP Routing',    required: true,  initial: false },
-      { port: '3389', name: 'RDP WAN (هجوم!)',required: false, initial: true  },
-      { port: '23',   name: 'TELNET (خطر)',   required: false, initial: true  }
-    ],
-    pingHost: 'core-ffm.de-cix.net'
+    id: 'gaming_pc',
+    icon: '🖥️',
+    nameAr: 'تجميعة PC زجاجية بمراوح RGB',
+    descAr: 'كيس احترافي زجاجي على مكتبك بـ 3 مراوح مضيئة دوّارة (+15 XP فوري +12 مزاج).',
+    price: 180
   }
 ];
 
-function getNetDailyState() {
-  const today = Number(gameState.state.time?.day) || 1;
+const RGB_THEMES = [
+  { id: 'cyan',   nameAr: 'سماوي',   hex: '#38bdf8', light: '#0ea5e9' },
+  { id: 'matrix', nameAr: 'ماتريكس', hex: '#4ade80', light: '#22c55e' },
+  { id: 'purple', nameAr: 'بنفسجي',  hex: '#c084fc', light: '#a855f7' },
+  { id: 'amber',  nameAr: 'ذهبي',    hex: '#fbbf24', light: '#f59e0b' }
+];
+
+let activeDecorModal = null;
+
+function ensureLifestyleState() {
   const meta = (gameState.state.meta = gameState.state.meta || {});
-  if (meta.netBenchDay !== today) {
-    meta.netBenchDay = today;
-    meta.netBenchCount = 0;
-  }
-  return {
-    today,
-    count: Number(meta.netBenchCount) || 0,
-    maxPaid: 3,
-    totalDone: Number(meta.netContractsDone) || 0
-  };
+  if (!Array.isArray(meta.roomDecor)) meta.roomDecor = [];
+  if (!meta.rgbTheme) meta.rgbTheme = 'cyan';
+  return meta;
 }
 
-function injectPatchStyles() {
-  if (document.getElementById('azubi-patchbench-styles')) return;
+function hasDecor(id) {
+  return ensureLifestyleState().roomDecor.includes(id);
+}
+
+function injectDecorStyles() {
+  if (document.getElementById('azubi-roomdecor-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-patchbench-styles';
+  s.id = 'azubi-roomdecor-styles';
   s.textContent = `
-    .spb-launch-btn {
+    .rd-launch-btn {
       position: fixed;
+      left: 14px;
+      top: 158px;
       z-index: 44;
       height: 34px;
       padding: 0 11px;
       border-radius: 11px;
-      border: 1px solid rgba(56, 189, 248, 0.56);
-      background: rgba(15, 23, 42, 0.84);
+      border: 1px solid rgba(192, 132, 252, 0.55);
+      background: rgba(15, 23, 42, 0.82);
       backdrop-filter: blur(8px);
-      color: #bae6fd;
+      color: #f3e8ff;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       font-size: 0.73rem;
       font-weight: 800;
@@ -232,1649 +95,1473 @@ function injectPatchStyles() {
       pointer-events: auto !important;
       touch-action: manipulation;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-      white-space: nowrap;
     }
-    body.azubi-clean-hud .spb-launch-btn {
+    body.azubi-clean-hud .rd-launch-btn {
       opacity: 0.08 !important;
       pointer-events: none !important;
     }
 
-    .spb-backdrop {
-      position: fixed; inset: 0; z-index: 9730;
-      background: rgba(2, 6, 23, 0.89);
-      backdrop-filter: blur(10px);
+    .rd-backdrop {
+      position: fixed; inset: 0; z-index: 9710;
+      background: rgba(2, 6, 23, 0.78);
+      backdrop-filter: blur(8px);
       display: flex; align-items: center; justify-content: center;
-      padding: 8px;
+      padding: 12px;
       pointer-events: auto !important;
       user-select: none; -webkit-user-select: none;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc;
     }
-    .spb-backdrop * { box-sizing: border-box; }
-    .spb-shell {
-      width: min(820px, 98vw);
-      max-height: 94dvh;
-      display: flex; flex-direction: column;
-      background: linear-gradient(155deg, #070d19 0%, #111c33 100%);
-      border: 1.5px solid rgba(56, 189, 248, 0.48);
+    .rd-backdrop * { box-sizing: border-box; }
+    .rd-card {
+      width: min(520px, 96vw);
+      max-height: 89dvh;
+      overflow-y: auto;
+      background: linear-gradient(155deg, #0b1220 0%, #17233f 100%);
+      border: 1.5px solid rgba(192, 132, 252, 0.48);
       border-radius: 18px;
-      overflow: hidden;
-      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.85);
+      padding: 14px 16px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.78);
     }
-    .spb-head {
+    .rd-head {
       display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      padding: 8px 14px;
-      background: #040811;
+      padding-bottom: 9px; margin-bottom: 10px;
       border-bottom: 1px solid rgba(148, 163, 184, 0.22);
     }
-    .spb-close {
-      background: rgba(239, 68, 68, 0.24); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.48);
-      border-radius: 8px; padding: 3px 10px; font-weight: 800; cursor: pointer;
+    .rd-item {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 12px; padding: 9px 11px; margin-bottom: 8px;
     }
-
-    /* Contract Selector Pills */
-    .spb-contracts {
-      display: flex; gap: 6px; padding: 7px 12px;
-      background: rgba(15, 23, 42, 0.72);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.15);
-      overflow-x: auto;
-    }
-    .spb-ct-btn {
-      border: 1px solid #334155; background: #162032; color: #cbd5e1;
-      border-radius: 9px; padding: 5px 10px;
-      font-size: 0.71rem; font-weight: 800; white-space: nowrap;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .spb-ct-btn.active {
-      background: rgba(2, 132, 199, 0.34);
-      border-color: #38bdf8; color: #fff;
-    }
-    .spb-ct-btn:disabled { opacity: 0.42; cursor: default; }
-
-    .spb-main {
-      display: grid;
-      grid-template-columns: 1.18fr 0.82fr;
-      gap: 10px;
-      padding: 10px 12px;
-      overflow-y: auto;
-      flex: 1;
-    }
-    @media (max-width: 640px) {
-      .spb-main { grid-template-columns: 1fr; }
-    }
-
-    /* 19-inch Metal Server Rack Chassis */
-    .spb-rack {
-      background: #090e18;
-      border: 2.5px solid #334155;
-      border-radius: 13px;
-      padding: 9px;
-      display: flex; flex-direction: column;
-      box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.85);
-    }
-    .spb-unit {
-      background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
-      border: 1.5px solid #475569;
-      border-radius: 9px;
-      padding: 6px;
-    }
-    .spb-unit-lbl {
-      display: flex; justify-content: space-between; align-items: center;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.62rem; font-weight: 800; color: #94a3b8;
-      margin-bottom: 5px; padding: 0 3px;
-      direction: ltr;
-    }
-    .spb-ports-row {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
-      direction: ltr;
-    }
-    .spb-port {
-      position: relative;
-      background: #060b14;
-      border: 1.5px solid #334155;
-      border-radius: 8px;
-      padding: 6px 3px;
-      color: #e2e8f0;
-      text-align: center;
-      cursor: pointer; touch-action: manipulation;
-      transition: transform 0.1s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-    .spb-port:active { transform: scale(0.95); }
-    .spb-port.selected {
-      border-color: #ffffff;
-      box-shadow: 0 0 14px var(--pcol, #38bdf8);
-      background: rgba(56, 189, 248, 0.18);
-    }
-    .spb-port.linked {
-      border-color: var(--pcol, #4ade80);
+    .rd-item.owned {
+      border-color: rgba(74, 222, 128, 0.5);
       background: rgba(20, 83, 45, 0.22);
     }
-    .spb-rj45 {
-      width: 24px; height: 18px; margin: 3px auto 0;
-      background: #020617;
-      border: 1.5px solid #475569;
-      border-radius: 3px;
-      position: relative;
-    }
-    .spb-rj45::after {
-      content: ''; position: absolute; bottom: 2px; left: 4px; right: 4px; height: 4px;
-      background: repeating-linear-gradient(90deg, #eab308 0 2px, transparent 2px 3.5px);
-    }
-    .spb-led {
-      position: absolute; top: 4px; right: 4px;
-      width: 6px; height: 6px; border-radius: 50%;
-      background: #334155;
-    }
-    .spb-led.on {
-      background: #22c55e;
-      box-shadow: 0 0 7px #22c55e;
-    }
-    .spb-led.err {
-      background: #ef4444;
-      box-shadow: 0 0 7px #ef4444;
-    }
-
-    /* SVG Curved Cable Bay */
-    .spb-cable-bay {
-      position: relative;
-      height: 82px;
-      width: 100%;
-      overflow: visible;
-    }
-    .spb-cable-svg {
-      width: 100%; height: 100%;
-      display: block;
-      overflow: visible;
-    }
-    .spb-pulse-line {
-      stroke-dasharray: 8 14;
-      animation: spbFlow 0.85s linear infinite;
-    }
-    @keyframes spbFlow {
-      from { stroke-dashoffset: 22; }
-      to { stroke-dashoffset: 0; }
-    }
-
-    /* Right Side: Firewall & Diagnostics Terminal */
-    .spb-side {
-      display: flex; flex-direction: column; gap: 7px;
-    }
-    .spb-fw-box {
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid #334155;
-      border-radius: 11px; padding: 8px 9px;
-    }
-    .spb-fw-row {
-      display: flex; justify-content: space-between; align-items: center; gap: 6px;
-      padding: 4px 0;
-      border-bottom: 1px dashed rgba(148, 163, 184, 0.16);
-      font-size: 0.72rem;
-    }
-    .spb-fw-row:last-child { border-bottom: none; }
-    .spb-fw-toggle {
-      border: none; border-radius: 7px; padding: 4px 9px;
-      font-size: 0.68rem; font-weight: 900; cursor: pointer;
-      min-width: 68px; touch-action: manipulation;
-    }
-    .spb-fw-toggle.allow { background: rgba(22, 163, 74, 0.28); color: #86efac; border: 1px solid #22c55e; }
-    .spb-fw-toggle.block { background: rgba(220, 38, 38, 0.28); color: #fecaca; border: 1px solid #ef4444; }
-
-    .spb-term {
-      background: #030711;
-      border: 1.5px solid #1e293b;
-      border-radius: 10px;
-      padding: 7px 9px;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.67rem;
-      line-height: 1.48;
-      color: #94a3b8;
-      min-height: 76px;
-      direction: ltr;
-      text-align: left;
-    }
-    .spb-term.ok { border-color: #22c55e; color: #86efac; background: #031912; }
-    .spb-term.err { border-color: #ef4444; color: #fca5a5; }
-
-    .spb-run-btn {
-      width: 100%; border: none; border-radius: 11px;
-      padding: 10px 12px; font-weight: 900; font-size: 0.81rem;
+    .rd-buy-btn {
+      border: none; border-radius: 9px; padding: 7px 12px;
+      font-weight: 800; font-size: 0.76rem; white-space: nowrap;
       cursor: pointer; touch-action: manipulation;
-      background: linear-gradient(135deg, #38bdf8, #0284c7);
-      color: #020617;
-      box-shadow: 0 6px 20px rgba(56, 189, 248, 0.36);
     }
-    .spb-run-btn.done {
-      background: linear-gradient(135deg, #4ade80, #16a34a);
-      color: #022c22;
+    .rd-buy-btn:disabled { opacity: 0.55; cursor: default; }
+    .rd-rgb-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 11px; padding: 8px 10px; margin-bottom: 10px;
     }
+    .rd-swatch {
+      border: 2px solid transparent; border-radius: 999px;
+      padding: 4px 9px; font-size: 0.7rem; font-weight: 800;
+      color: #020617; cursor: pointer;
+    }
+    .rd-swatch.on { border-color: #ffffff; box-shadow: 0 0 12px currentColor; }
   `;
   document.head.appendChild(s);
 }
 
-export function closeServerPatchModal() {
-  if (activePatchEl) {
-    activePatchEl.remove();
-    activePatchEl = null;
+function closeDecorModal() {
+  if (activeDecorModal) {
+    activeDecorModal.remove();
+    activeDecorModal = null;
   }
 }
 
-export function openServerPatchModal({ onComplete = () => {}, onClose = () => {} } = {}) {
-  closeServerPatchModal();
-  injectPatchStyles();
-  ausbildungSystem.ensure();
+export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || preset !== 'interior') return { dispose() {} };
 
-  let contractIdx = 0;
-  let selectedTopIdx = null;
-  let links = {}; // topIdx -> bottomIdx
-  let fwState = {};
-  let termState = 'idle'; // 'idle' | 'err' | 'ok'
-  let termLines = [];
-  let completed = false;
+  injectDecorStyles();
+  ensureLifestyleState();
 
-  const loadContract = (idx) => {
-    contractIdx = idx;
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    selectedTopIdx = null;
-    links = {};
-    fwState = {};
-    ct.firewallRules.forEach((r) => {
-      fwState[r.port] = Boolean(r.initial);
-    });
-    termState = 'idle';
-    completed = false;
-    termLines = [
-      `$ ssh admin@${ct.pingHost}`,
-      `> Waiting for 4/4 Patch Panel RJ45 links & UFW policy...`
-    ];
+  let disposed = false;
+  let rafId = null;
+  let lastNow = performance.now();
+
+  const geos = [];
+  const mats = [];
+  const texs = [];
+  const fans = [];
+
+  const gTrack = (g) => { geos.push(g); return g; };
+  const mTrack = (opts) => { const m = new THREE.MeshStandardMaterial(opts); mats.push(m); return m; };
+  const bTrack = (opts) => { const m = new THREE.MeshBasicMaterial(opts); mats.push(m); return m; };
+  const canvasTex = (w, h, draw) => {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    texs.push(t);
+    return t;
+  };
+  const put = (geo, mat, x, y, z, parent, rot = null) => {
+    const m = new THREE.Mesh(gTrack(geo), mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(m);
+    return m;
   };
 
-  loadContract(0);
+  const root = new THREE.Group();
+  root.name = 'azubi-studio-lifestyle-3d';
+  scene.add(root);
 
-  const finishClose = () => {
-    closeServerPatchModal();
-    onClose();
-  };
+  // Matches ApartmentModule desk transform: pos (2.75, 0, -1.15), ry = -PI/2
+  const deskSpace = new THREE.Group();
+  deskSpace.position.set(2.75, 0, -1.15);
+  deskSpace.rotation.y = -Math.PI / 2;
+  root.add(deskSpace);
 
-  const backdrop = document.createElement('div');
-  backdrop.className = 'spb-backdrop';
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) finishClose();
+  /* ---------------- 1. RGB Desk LED Backlight Strip ---------------- */
+  const rgbGroup = new THREE.Group();
+  deskSpace.add(rgbGroup);
+
+  const rgbStripMat = mTrack({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 2.2 });
+  put(new THREE.BoxGeometry(1.56, 0.024, 0.024), rgbStripMat, 0.05, 0.77, -0.44, rgbGroup);
+  put(new THREE.BoxGeometry(0.024, 0.024, 0.62), rgbStripMat, -0.73, 0.77, -0.14, rgbGroup);
+
+  const rgbLight = new THREE.PointLight('#0ea5e9', 1.35, 3.8, 1.8);
+  rgbLight.position.set(0.05, 1.05, -0.32);
+  rgbGroup.add(rgbLight);
+
+  /* ---------------- 2. Tempered-Glass RGB Gaming/Dev PC Tower ---------------- */
+  const pcGroup = new THREE.Group();
+  pcGroup.position.set(-0.78, 0.76, -0.06);
+  deskSpace.add(pcGroup);
+
+  const mCase = mTrack({ color: '#0f172a', roughness: 0.35, metalness: 0.6 });
+  const mGlass = mTrack({ color: '#93c5fd', transparent: true, opacity: 0.24, roughness: 0.08, metalness: 0.3 });
+  const mFanBlade = mTrack({ color: '#e2e8f0', emissive: '#38bdf8', emissiveIntensity: 1.3 });
+
+  // Mid-tower chassis + side glass pane
+  put(new RoundedBoxGeometry(0.22, 0.44, 0.42, 2, 0.012), mCase, 0, 0.22, 0, pcGroup);
+  put(new THREE.PlaneGeometry(0.36, 0.38), mGlass, 0.112, 0.22, 0, pcGroup, [0, Math.PI / 2, 0]);
+  // Internal glowing GPU bar
+  put(new THREE.BoxGeometry(0.14, 0.025, 0.25), rgbStripMat, 0.02, 0.18, 0.02, pcGroup);
+
+  // 3 Front Spinning RGB Intake Fans
+  [0.11, 0.22, 0.33].forEach((fy) => {
+    const ring = put(new THREE.TorusGeometry(0.044, 0.008, 8, 18), rgbStripMat, 0, fy, 0.212, pcGroup);
+    const hub = new THREE.Group();
+    hub.position.set(0, fy, 0.21);
+    put(new THREE.BoxGeometry(0.072, 0.014, 0.006), mFanBlade, 0, 0, 0, hub);
+    put(new THREE.BoxGeometry(0.014, 0.072, 0.006), mFanBlade, 0, 0, 0, hub);
+    pcGroup.add(hub);
+    fans.push({ hub, ring });
   });
 
-  const shell = document.createElement('div');
-  shell.className = 'spb-shell';
-  shell.dir = 'rtl';
-  backdrop.appendChild(shell);
-  document.body.appendChild(backdrop);
-  activePatchEl = backdrop;
+  /* ---------------- 3. Studio Monitor Speakers & Berlin Wall Art ---------------- */
+  const audioArtGroup = new THREE.Group();
+  root.add(audioArtGroup);
 
-  const verifyAndFinish = () => {
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    const linkedCount = Object.keys(links).length;
-    if (linkedCount < ct.topPorts.length) {
-      playPatchSfx('fail');
-      termState = 'err';
-      termLines = [
-        `$ ping -c 2 ${ct.pingHost}`,
-        `! ERROR: Only ${linkedCount}/4 RJ45 cables plugged in.`,
-        `> Connect all 4 Switch ports to matching Patch Panel jacks!`
-      ];
-      render();
-      return;
+  const deskAudio = new THREE.Group();
+  deskAudio.position.set(2.75, 0, -1.15);
+  deskAudio.rotation.y = -Math.PI / 2;
+  audioArtGroup.add(deskAudio);
+
+  const mSpk = mTrack({ color: '#18181b', roughness: 0.48, metalness: 0.25 });
+  const mKevlar = mTrack({ color: '#eab308', roughness: 0.42, metalness: 0.2 });
+  const mTweeter = mTrack({ color: '#94a3b8', roughness: 0.3, metalness: 0.7 });
+
+  [-0.58, 0.56].forEach((sx) => {
+    const sg = new THREE.Group();
+    sg.position.set(sx, 0.76, -0.32);
+    sg.rotation.y = sx < 0 ? 0.22 : -0.22;
+    put(new RoundedBoxGeometry(0.15, 0.24, 0.17, 2, 0.012), mSpk, 0, 0.12, 0, sg);
+    put(new THREE.CylinderGeometry(0.046, 0.036, 0.014, 16), mKevlar, 0, 0.085, 0.084, sg, [Math.PI / 2, 0, 0]);
+    put(new THREE.CylinderGeometry(0.022, 0.022, 0.012, 12), mTweeter, 0, 0.178, 0.084, sg, [Math.PI / 2, 0, 0]);
+    deskAudio.add(sg);
+  });
+
+  // Framed Berlin Fernsehturm Skyline Art on North Wall (z ≈ -3.35)
+  const mFrame = mTrack({ color: '#1e293b', roughness: 0.4, metalness: 0.5 });
+  const berlinTex = canvasTex(320, 224, (g, w, h) => {
+    const sky = g.createLinearGradient(0, 0, 0, h);
+    sky.addColorStop(0, '#0f172a');
+    sky.addColorStop(0.55, '#1d4ed8');
+    sky.addColorStop(1, '#f97316');
+    g.fillStyle = sky;
+    g.fillRect(0, 0, w, h);
+
+    // Fernsehturm (Berlin TV Tower) silhouette
+    g.fillStyle = '#0b1120';
+    g.fillRect(156, 30, 8, 150);
+    g.beginPath();
+    g.arc(160, 78, 18, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = '#38bdf8';
+    g.fillRect(145, 76, 30, 4);
+
+    // City skyline blocks
+    g.fillStyle = '#090e1a';
+    const heights = [44, 62, 38, 72, 48, 56, 40, 68, 52];
+    heights.forEach((bh, i) => g.fillRect(i * 36, h - bh, 34, bh));
+
+    g.fillStyle = '#f8fafc';
+    g.font = 'bold 24px sans-serif';
+    g.textAlign = 'center';
+    g.fillText('BERLIN · MEIN WEG', w / 2, h - 14);
+  });
+  put(new THREE.BoxGeometry(0.92, 0.66, 0.03), mFrame, -0.55, 1.72, -3.38, audioArtGroup);
+  put(new THREE.PlaneGeometry(0.84, 0.58), bTrack({ map: berlinTex }), -0.55, 1.72, -3.362, audioArtGroup);
+
+  // Framed Minimalist Developer Poster on West Wall (x ≈ -3.36)
+  const devTex = canvasTex(256, 320, (g, w, h) => {
+    g.fillStyle = '#0b1120';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#38bdf8';
+    g.lineWidth = 8;
+    g.strokeRect(10, 10, w - 20, h - 20);
+    g.fillStyle = '#4ade80';
+    g.font = 'bold 26px monospace';
+    g.textAlign = 'center';
+    g.fillText('while(alive) {', w / 2, 76);
+    g.fillStyle = '#38bdf8';
+    g.fillText('  learn();', w / 2, 128);
+    g.fillStyle = '#facc15';
+    g.fillText('  code();', w / 2, 174);
+    g.fillStyle = '#c084fc';
+    g.fillText('  succeed();', w / 2, 220);
+    g.fillStyle = '#4ade80';
+    g.fillText('}', w / 2, 272);
+  });
+  put(new THREE.BoxGeometry(0.03, 0.78, 0.62), mFrame, -3.38, 1.66, 0.6, audioArtGroup);
+  put(new THREE.PlaneGeometry(0.54, 0.7), bTrack({ map: devTex }), -3.362, 1.66, 0.6, audioArtGroup, [0, Math.PI / 2, 0]);
+
+  /* ---------------- 4. Cozy Modern Rug & Warm Ambient Floor Lamp ---------------- */
+  const cozyGroup = new THREE.Group();
+  root.add(cozyGroup);
+
+  const rugTex = canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#1e293b';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#38bdf8';
+    g.lineWidth = 8;
+    g.strokeRect(14, 14, w - 28, h - 28);
+    g.strokeStyle = 'rgba(248, 250, 252, 0.18)';
+    g.lineWidth = 4;
+    for (let i = -w; i < w * 2; i += 32) {
+      g.beginPath();
+      g.moveTo(i, 0);
+      g.lineTo(i + w, h);
+      g.stroke();
     }
+  });
+  put(
+    new THREE.PlaneGeometry(2.15, 1.65),
+    mTrack({ map: rugTex, roughness: 0.94 }),
+    0.15, 0.014, 0.25, cozyGroup, [-Math.PI / 2, 0, 0]
+  );
 
-    // Check every cable routing match
-    const wrongCables = [];
-    ct.topPorts.forEach((tp, ti) => {
-      const bi = links[ti];
-      const bj = ct.bottomJacks[bi];
-      if (!bj || bj.targetId !== tp.id) {
-        wrongCables.push(`${tp.label} ≠ ${bj?.label || '?'}`);
-      }
+  // Tall Warm Scandinavian Standing Lamp tucked cleanly in NW corner (-2.95, -2.95)
+  const lampGroup = new THREE.Group();
+  lampGroup.position.set(-2.95, 0, -2.95);
+  cozyGroup.add(lampGroup);
+
+  const mBrass = mTrack({ color: '#b48a3c', roughness: 0.3, metalness: 0.78 });
+  const mShade = mTrack({ color: '#fef3c7', emissive: '#f59e0b', emissiveIntensity: 0.9, roughness: 0.8 });
+  put(new THREE.CylinderGeometry(0.18, 0.2, 0.03, 18), mBrass, 0, 0.015, 0, lampGroup);
+  put(new THREE.CylinderGeometry(0.018, 0.022, 1.56, 10), mBrass, 0, 0.79, 0, lampGroup);
+  put(new THREE.CylinderGeometry(0.14, 0.21, 0.28, 18, 1, true), mShade, 0, 1.62, 0, lampGroup);
+
+  const warmLampLight = new THREE.PointLight('#fbbf24', 1.25, 5.8, 1.6);
+  warmLampLight.position.set(0, 1.58, 0);
+  lampGroup.add(warmLampLight);
+
+  /* ---------------- Sync Visibility & RGB Theme ---------------- */
+
+  const sync3D = () => {
+    const meta = ensureLifestyleState();
+    const theme = RGB_THEMES.find((t) => t.id === meta.rgbTheme) || RGB_THEMES[0];
+
+    rgbGroup.visible = hasDecor('rgb_desk');
+    pcGroup.visible = hasDecor('gaming_pc');
+    audioArtGroup.visible = hasDecor('studio_audio');
+    cozyGroup.visible = hasDecor('cozy_studio');
+
+    rgbStripMat.color.set(theme.hex);
+    rgbStripMat.emissive.set(theme.hex);
+    mFanBlade.emissive.set(theme.hex);
+    rgbLight.color.set(theme.light);
+  };
+
+  /* ---------------- Studio Decorator Modal ---------------- */
+
+  const openDecorModal = () => {
+    closeDecorModal();
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rd-backdrop';
+    backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+    backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) closeDecorModal();
     });
 
-    if (wrongCables.length > 0) {
-      playPatchSfx('fail');
-      termState = 'err';
-      termLines = [
-        `$ traceroute ${ct.pingHost}`,
-        `! VLAN MISMATCH: ${wrongCables.slice(0, 2).join(' | ')}`,
-        `> Tap a wrong port to unplug & match the VLAN tag!`
-      ];
-      render();
-      return;
-    }
+    const card = document.createElement('div');
+    card.className = 'rd-card';
+    card.dir = 'rtl';
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    activeDecorModal = backdrop;
 
-    // Check Firewall rules
-    const badRules = ct.firewallRules.filter((r) => Boolean(fwState[r.port]) !== Boolean(r.required));
-    if (badRules.length > 0) {
-      playPatchSfx('fail');
-      termState = 'err';
-      const first = badRules[0];
-      termLines = [
-        `$ ufw status verbose`,
-        `! SECURITY AUDIT FAILED on Port ${first.port} (${first.name})`,
-        first.required
-          ? `> Port ${first.port} MUST be ALLOWED for service to reach host.`
-          : `> Port ${first.port} is a security vulnerability — BLOCK it!`
-      ];
-      render();
-      return;
-    }
+    const render = () => {
+      const meta = ensureLifestyleState();
+      const money = Number(gameState.state.player?.money || 0);
+      const moneyStr = money.toFixed(2).replace('.00', '');
+      const ownedCount = STUDIO_DECOR_CATALOG.filter((d) => hasDecor(d.id)).length;
+      const hasAnyRgb = hasDecor('rgb_desk') || hasDecor('gaming_pc');
 
-    // SUCCESS!
-    completed = true;
-    termState = 'ok';
-    playPatchSfx('success');
+      const rgbPickerHtml = hasAnyRgb
+        ? `
+          <div class="rd-rgb-row">
+            <span style="font-size:0.74rem; font-weight:800; color:#e2e8f0;">🎨 لون إضاءة الـ RGB:</span>
+            <div style="display:flex; gap:5px; flex-wrap:wrap;">
+              ${RGB_THEMES.map(
+                (t) => `
+                  <button type="button" class="rd-swatch ${meta.rgbTheme === t.id ? 'on' : ''}"
+                    data-rgb="${t.id}" style="background:${t.hex}; color:#020617;">
+                    ${t.nameAr}
+                  </button>
+                `
+              ).join('')}
+            </div>
+          </div>
+        `
+        : '';
 
-    const daily = getNetDailyState();
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-    meta.netContractsDone = (Number(meta.netContractsDone) || 0) + 1;
+      const itemsHtml = STUDIO_DECOR_CATALOG.map((d) => {
+        const owned = hasDecor(d.id);
+        const canAfford = money >= d.price;
+        return `
+          <div class="rd-item ${owned ? 'owned' : ''}">
+            <div>
+              <div style="font-size:0.83rem; font-weight:800;">${d.icon} ${d.nameAr}</div>
+              <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px; line-height:1.4;">${d.descAr}</div>
+            </div>
+            <button type="button" class="rd-buy-btn" data-buydecor="${d.id}" ${owned ? 'disabled' : ''} style="
+              background:${owned ? '#14532d' : canAfford ? 'linear-gradient(135deg,#c084fc,#9333ea)' : '#334155'};
+              color:${owned ? '#86efac' : '#fff'};
+            ">
+              ${owned ? '✓ مُركَّب' : `${d.price} €`}
+            </button>
+          </div>
+        `;
+      }).join('');
 
-    const c = ausbildungSystem.ensure();
-    const p = gameState.state.player;
-    const paidAvailable = daily.count < daily.maxPaid;
+      card.innerHTML = `
+        <div class="rd-head">
+          <div>
+            <strong style="font-size:0.94rem; color:#e9d5ff;">🛋️ تحويل غرفتك لاستوديو IT (${ownedCount}/${STUDIO_DECOR_CATALOG.length})</strong>
+            <div style="font-size:0.71rem; color:#94a3b8; margin-top:2px;">كل قطعة تشتريها بتنزل بغرفتك فوراً · رصيدك: <strong style="color:#4ade80;">${moneyStr} €</strong></div>
+          </div>
+          <button type="button" id="rd-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+        </div>
+        ${rgbPickerHtml}
+        ${itemsHtml}
+      `;
 
-    if (paidAvailable) {
-      meta.netBenchCount = (Number(meta.netBenchCount) || 0) + 1;
-      const bonusMult = ausbildungSystem.hasUpgrade('thinkpad') ? 1.15 : 1.0;
-      const earnedPay = Math.round(ct.pay * bonusMult);
-      const earnedXp = Math.round(ct.xp * (ausbildungSystem.hasUpgrade('dual_monitor') ? 1.15 : 1));
+      card.querySelector('#rd-close')?.addEventListener('click', closeDecorModal);
 
-      p.money = Math.round(((p.money || 0) + earnedPay) * 100) / 100;
-      c.xp += earnedXp;
-      c.trust = Math.min(100, c.trust + ct.trust);
-      meta.ausbildungXp = c.xp;
-      ausbildungSystem.addTransaction(`🌐 عقد شبكة ${ct.code}`, earnedPay);
+      card.querySelectorAll('[data-rgb]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          ensureLifestyleState().rgbTheme = btn.dataset.rgb;
+          sync3D();
+          render();
+        });
+      });
 
-      if (p.needs) {
-        p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 10);
-        p.needs.focus = Math.min(100, (p.needs.focus ?? 70) + 6);
-        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 8);
-      }
-      timeSystem.advanceMinutes(35);
+      card.querySelectorAll('[data-buydecor]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const item = STUDIO_DECOR_CATALOG.find((x) => x.id === btn.dataset.buydecor);
+          if (!item || hasDecor(item.id)) return;
+          const p = gameState.state.player;
+          if ((p.money || 0) < item.price) {
+            eventBus.emit('ui:toast', `💸 تحتاج ${item.price} € لشراء ${item.nameAr}`);
+            return;
+          }
+          p.money = Math.round(((p.money || 0) - item.price) * 100) / 100;
+          ensureLifestyleState().roomDecor.push(item.id);
+          ausbildungSystem.addTransaction(`🛋️ ديكور الغرفة: ${item.nameAr}`, -item.price);
 
-      termLines = [
-        `$ ping -c 3 ${ct.pingHost}`,
-        `64 bytes from ${ct.pingHost}: icmp_seq=1 ttl=64 time=9.4 ms`,
-        `✓ 0% packet loss · UFW ACTIVE · Earned +${earnedPay} € & +${earnedXp} XP!`
-      ];
-      eventBus.emit('ui:toast', `🌐 عقد ${ct.code} ناجح! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
-    } else {
-      c.xp += 10;
-      meta.ausbildungXp = c.xp;
-      termLines = [
-        `$ ping -c 3 ${ct.pingHost}`,
-        `✓ 0% packet loss · UFW ACTIVE · Lab Practice (+10 XP)`
-      ];
-      eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
-    }
+          if (p.needs) {
+            p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 12);
+            p.needs.focus = Math.min(100, (p.needs.focus ?? 70) + 8);
+          }
+          if (item.id === 'gaming_pc') {
+            const c = ausbildungSystem.ensure();
+            c.xp += 15;
+            gameState.state.meta.ausbildungXp = c.xp;
+          }
 
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    onComplete({ contract: ct });
+          sync3D();
+          eventBus.emit('hud:refresh');
+          eventBus.emit('ui:toast', `✨ تم تركيب ${item.icon} ${item.nameAr} في غرفتك!`);
+          render();
+        });
+      });
+    };
+
     render();
   };
 
-  const renderCablesSvg = (ct) => {
-    const paths = [];
-    Object.entries(links).forEach(([tiStr, bi]) => {
-      const ti = Number(tiStr);
-      const tp = ct.topPorts[ti];
-      const bj = ct.bottomJacks[bi];
-      if (!tp || !bj) return;
-      const x1 = 50 + ti * 100;
-      const x2 = 50 + bi * 100;
-      const col = tp.color || '#38bdf8';
-      const d = `M ${x1} 2 C ${x1} 48, ${x2} 34, ${x2} 80`;
+  /* ---------------- Launch Button & Animation Loop ---------------- */
 
-      paths.push(`
-        <path d="${d}" fill="none" stroke="rgba(0,0,0,0.55)" stroke-width="8" stroke-linecap="round"/>
-        <path d="${d}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round"/>
-        <path d="${d}" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.8" class="spb-pulse-line"/>
-        <circle cx="${x1}" cy="3" r="4.5" fill="${col}" stroke="#0f172a" stroke-width="1.5"/>
-        <circle cx="${x2}" cy="79" r="4.5" fill="${col}" stroke="#0f172a" stroke-width="1.5"/>
-      `);
-    });
-    return `<svg class="spb-cable-svg" viewBox="0 0 400 82" preserveAspectRatio="none">${paths.join('')}</svg>`;
-  };
-
-  const render = () => {
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    const daily = getNetDailyState();
-    const linkedBottomToTop = {};
-    Object.entries(links).forEach(([ti, bi]) => {
-      linkedBottomToTop[bi] = Number(ti);
-    });
-
-    shell.innerHTML = `
-      <div class="spb-head">
-        <div>
-          <strong style="font-size:0.88rem; color:#38bdf8;">🌐 معمل الشبكات والسيرفرات (Patch Panel & Firewall)</strong>
-          <span style="font-size:0.69rem; color:#94a3b8; margin-right:8px;">عقود اليوم: ${daily.count}/${daily.maxPaid} · منجز: ${daily.totalDone}</span>
-        </div>
-        <button type="button" class="spb-close" id="spb-close">✕</button>
-      </div>
-
-      <div class="spb-contracts">
-        ${NETWORK_CONTRACTS.map((c, i) => {
-          const locked = daily.totalDone < c.minDone;
-          return `
-            <button type="button" class="spb-ct-btn ${i === contractIdx ? 'active' : ''}" data-ct="${i}" ${locked ? 'disabled' : ''}>
-              ${locked ? '🔒' : '⚡'} ${c.code} (${c.tierAr} · +${c.pay}€)
-            </button>
-          `;
-        }).join('')}
-      </div>
-
-      <div class="spb-main">
-        <!-- LEFT: 19" Switch + SVG Patch Cables + Wall Patch Panel -->
-        <div class="spb-rack">
-          <div style="font-size:0.74rem; color:#e2e8f0; background:rgba(2,132,199,0.16); border:1px solid rgba(56,189,248,0.32); border-radius:8px; padding:6px 9px; margin-bottom:8px; line-height:1.4;">
-            <strong style="color:#7dd3fc;">${ct.client}:</strong> ${ct.briefAr}
-          </div>
-
-          <div class="spb-unit">
-            <div class="spb-unit-lbl">
-              <span>CISCO CATALYST 24P · CORE SWITCH [1U]</span>
-              <span style="color:#4ade80;">● PWR OK</span>
-            </div>
-            <div class="spb-ports-row">
-              ${ct.topPorts
-                .map((tp, ti) => {
-                  const isSel = selectedTopIdx === ti;
-                  const isLinked = links[ti] !== undefined;
-                  return `
-                    <button type="button" class="spb-port ${isSel ? 'selected' : ''} ${isLinked ? 'linked' : ''}"
-                      data-top="${ti}" style="--pcol:${tp.color};">
-                      <span class="spb-led ${isLinked ? 'on' : ''}"></span>
-                      <div style="font-size:0.66rem; font-weight:900; color:${tp.color};">${tp.label}</div>
-                      <div style="font-size:0.59rem; color:#94a3b8;">${tp.vlan}</div>
-                      <div class="spb-rj45"></div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
-
-          <div class="spb-cable-bay">
-            ${renderCablesSvg(ct)}
-          </div>
-
-          <div class="spb-unit">
-            <div class="spb-unit-lbl">
-              <span>CAT6A PATCH PANEL · RACK JACKS [1U]</span>
-              <span>TAP PORT → TAP JACK</span>
-            </div>
-            <div class="spb-ports-row">
-              ${ct.bottomJacks
-                .map((bj, bi) => {
-                  const linkedTi = linkedBottomToTop[bi];
-                  const isLinked = linkedTi !== undefined;
-                  const cableCol = isLinked ? ct.topPorts[linkedTi].color : '#64748b';
-                  const isMatch = isLinked && ct.topPorts[linkedTi].id === bj.targetId;
-                  return `
-                    <button type="button" class="spb-port ${isLinked ? 'linked' : ''}"
-                      data-bot="${bi}" style="--pcol:${cableCol};">
-                      <span class="spb-led ${isLinked ? (isMatch ? 'on' : 'err') : ''}"></span>
-                      <div class="spb-rj45" style="margin:0 auto 3px;"></div>
-                      <div style="font-size:0.64rem; font-weight:900;">${bj.label}</div>
-                      <div style="font-size:0.58rem; color:#94a3b8;">${bj.hint}</div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
-        </div>
-
-        <!-- RIGHT: UFW Firewall Rules & Live Ping Terminal -->
-        <div class="spb-side">
-          <div class="spb-fw-box">
-            <div style="font-size:0.75rem; font-weight:900; color:#fbbf24; margin-bottom:5px;">
-              🛡️ جدار الحماية (Linux UFW Firewall)
-            </div>
-            ${ct.firewallRules
-              .map((r) => {
-                const allowed = Boolean(fwState[r.port]);
-                return `
-                  <div class="spb-fw-row">
-                    <div>
-                      <strong style="color:#f8fafc; direction:ltr; display:inline-block;">:${r.port}</strong>
-                      <span style="color:#cbd5e1; margin-right:4px;">${r.name}</span>
-                    </div>
-                    <button type="button" class="spb-fw-toggle ${allowed ? 'allow' : 'block'}" data-fw="${r.port}">
-                      ${allowed ? '✓ ALLOW' : '✕ BLOCK'}
-                    </button>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-
-          <div class="spb-term ${termState === 'ok' ? 'ok' : termState === 'err' ? 'err' : ''}">
-            ${termLines.map((l) => `<div>${l}</div>`).join('')}
-          </div>
-
-          ${
-            completed
-              ? `<button type="button" class="spb-run-btn done" id="spb-done">✅ تسليم العقد بنجاح (إغلاق)</button>`
-              : `<button type="button" class="spb-run-btn" id="spb-verify">▶ تشغيل فحص الشبكة (Ping & Verify)</button>`
-          }
-        </div>
-      </div>
-    `;
-
-    shell.querySelector('#spb-close')?.addEventListener('click', finishClose);
-    shell.querySelector('#spb-done')?.addEventListener('click', finishClose);
-
-    shell.querySelectorAll('[data-ct]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        playPatchSfx('pick');
-        loadContract(Number(btn.dataset.ct));
-        render();
-      });
-    });
-
-    shell.querySelectorAll('[data-top]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const ti = Number(btn.dataset.top);
-        if (links[ti] !== undefined) {
-          delete links[ti];
-          selectedTopIdx = ti;
-          playPatchSfx('unplug');
-        } else {
-          selectedTopIdx = selectedTopIdx === ti ? null : ti;
-          playPatchSfx('pick');
-        }
-        render();
-      });
-    });
-
-    shell.querySelectorAll('[data-bot]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const bi = Number(btn.dataset.bot);
-        const existingTop = linkedBottomToTop[bi];
-
-        if (selectedTopIdx !== null) {
-          // Disconnect any cable currently occupying this bottom jack
-          if (existingTop !== undefined) delete links[existingTop];
-          links[selectedTopIdx] = bi;
-          selectedTopIdx = null;
-          playPatchSfx('plug');
-          render();
-        } else if (existingTop !== undefined) {
-          delete links[existingTop];
-          playPatchSfx('unplug');
-          render();
-        }
-      });
-    });
-
-    shell.querySelectorAll('[data-fw]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const port = btn.dataset.fw;
-        fwState[port] = !fwState[port];
-        playPatchSfx('toggle');
-        render();
-      });
-    });
-
-    shell.querySelector('#spb-verify')?.addEventListener('click', () => {
-      if (!completed) verifyAndFinish();
-    });
-  };
-
-  render();
-}
-
-export function attachServerPatchHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene || (preset !== 'interior' && preset !== 'office')) {
-    return { dispose() {} };
-  }
-
-  injectPatchStyles();
   const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'spb-launch-btn';
-  btn.dir = 'rtl';
-  btn.textContent = '🌐 شبكة وسيرفر';
-
-  if (preset === 'interior') {
-    btn.style.left = '234px';
-    btn.style.top = '158px';
-  } else {
-    // Sits cleanly right above CameraFeel buttons in TechNova / Berufsschule
-    btn.style.left = '146px';
-    btn.style.bottom = 'calc(64px + env(safe-area-inset-bottom, 0px))';
-  }
-
-  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  btn.addEventListener('click', (e) => {
+  const launchBtn = document.createElement('button');
+  launchBtn.type = 'button';
+  launchBtn.className = 'rd-launch-btn';
+  launchBtn.dir = 'rtl';
+  launchBtn.textContent = '🛋️ ديكور الاستوديو';
+  launchBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  launchBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    openServerPatchModal();
+    openDecorModal();
   });
-  hostParent.appendChild(btn);
+  hostParent.appendChild(launchBtn);
+
+  const unsub = eventBus.on('hud:refresh', sync3D);
+  sync3D();
+
+  const tick = (now) => {
+    if (disposed) return;
+    rafId = requestAnimationFrame(tick);
+    const dt = Math.min((now - lastNow) / 1000, 0.05);
+    lastNow = now;
+
+    if (pcGroup.visible) {
+      for (let i = 0; i < fans.length; i++) {
+        fans[i].hub.rotation.z -= dt * (9.5 + i * 0.8);
+      }
+    }
+    if (rgbGroup.visible) {
+      rgbLight.intensity = 1.2 + Math.sin(now * 0.0025) * 0.18;
+    }
+  };
+  rafId = requestAnimationFrame(tick);
 
   return {
+    sync3D,
     dispose() {
-      closeServerPatchModal();
-      btn.remove();
+      if (disposed) return;
+      disposed = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      unsub?.();
+      closeDecorModal();
+      launchBtn.remove();
+      root.parent?.remove(root);
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+      texs.forEach((t) => t.dispose());
     }
   };
 }
 
 ==========================================
-=== FILE: src/systems/SettingsSystem.js ===
+=== FILE: src/systems/SaveSystem.js ===
 ==========================================
 import { Preferences } from '@capacitor/preferences';
+import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 
-const SETTINGS_KEY = 'mein_weg_settings_v1';
+const SAVE_PREFIX = 'mein_weg_save_slot_';
+const MAX_SLOTS = 3;
 
-export const FPS_OPTIONS = [30, 60, 90, 120];
-
-export function normalizeFpsLimit(val) {
-  const n = Number(val);
-  return FPS_OPTIONS.includes(n) ? n : 60;
-}
-
-export const DEFAULT_SETTINGS = {
-  language: 'de', // 'de' | 'ar' | 'en'
-  graphicsQuality: 'medium', // 'low' | 'medium' | 'high'
-  fpsLimit: 60, // 30 | 60 | 90 | 120
-  showFps: false,
-  masterVolume: 0.8,
-  musicVolume: 0.6,
-  sfxVolume: 0.8,
-  vibration: true
-};
-
-class SettingsSystem {
-  constructor() {
-    this._settings = { ...DEFAULT_SETTINGS };
+class SaveSystem {
+  _getKey(slot) {
+    return `${SAVE_PREFIX}${slot}`;
   }
 
-  get all() {
-    return { ...this._settings };
-  }
+  async save(slot = 1) {
+    const data = gameState.serialize();
+    data.meta.saveSlot = slot;
+    const raw = JSON.stringify(data);
+    const key = this._getKey(slot);
 
-  get settings() {
-    return this._settings;
-  }
-
-  get(key) {
-    return this._settings[key];
-  }
-
-  async load() {
     try {
-      let raw = null;
-      try {
-        const res = await Preferences.get({ key: SETTINGS_KEY });
-        raw = res?.value || null;
-      } catch {
-        raw = localStorage.getItem(SETTINGS_KEY);
-      }
-
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        this._settings = { ...DEFAULT_SETTINGS, ...parsed };
-        this._settings.fpsLimit = normalizeFpsLimit(this._settings.fpsLimit);
-      }
-    } catch (err) {
-      console.warn('[SettingsSystem] Failed to load settings, using defaults:', err);
-      this._settings = { ...DEFAULT_SETTINGS };
-    }
-
-    eventBus.emit('settings:changed', this.all);
-    return this.all;
-  }
-
-  async set(key, value) {
-    if (!(key in DEFAULT_SETTINGS)) return;
-    this._settings[key] = key === 'fpsLimit' ? normalizeFpsLimit(value) : value;
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-
-  async update(partial) {
-    const next = { ...this._settings, ...partial };
-    next.fpsLimit = normalizeFpsLimit(next.fpsLimit);
-    this._settings = next;
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-
-  async save() {
-    const raw = JSON.stringify(this._settings);
-    try {
-      await Preferences.set({ key: SETTINGS_KEY, value: raw });
+      await Preferences.set({ key, value: raw });
     } catch {
       // Fallback for web browser
     }
     try {
-      localStorage.setItem(SETTINGS_KEY, raw);
+      localStorage.setItem(key, raw);
     } catch {
       // Ignore storage quota errors
     }
+
+    eventBus.emit('game:saved', { slot, updatedAt: data.meta.updatedAt });
+    return true;
   }
 
-  async reset() {
-    this._settings = { ...DEFAULT_SETTINGS };
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-}
+  async load(slot = 1) {
+    const raw = await this._readRaw(slot);
+    if (!raw) return false;
 
-export const settingsSystem = new SettingsSystem();
-
-==========================================
-=== FILE: src/systems/SimulatorCameraFeel.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * SimulatorCameraFeel.js
- * AAA First-Person Simulator Camera Physics & Controls (Zero edits to scenes):
- *  - Velocity-driven camera banking / strafe roll (critically damped spring)
- *  - Subtle yaw-turn roll + organic micro-breathing sway when idle
- *  - Dynamic motion FOV boost + smooth Inspect Telephoto Zoom (🔍 button / Z)
- *  - One-tap Cinema / Clean HUD toggle (👁️) for pure simulator immersion
- * ============================================================================ */
-
-const _pos = new THREE.Vector3();
-const _prevPos = new THREE.Vector3();
-const _vel = new THREE.Vector3();
-const _forward = new THREE.Vector3();
-const _right = new THREE.Vector3();
-const _up = new THREE.Vector3(0, 1, 0);
-
-function injectCameraFeelStyles() {
-  if (document.getElementById('azubi-camfeel-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-camfeel-styles';
-  s.textContent = `
-    .cf-dock {
-      position: fixed;
-      z-index: 44;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      pointer-events: none;
+    try {
+      const parsed = JSON.parse(raw);
+      gameState.loadFromObject(parsed);
+      eventBus.emit('game:loaded', { slot });
+      return true;
+    } catch (err) {
+      console.error(`[SaveSystem] Failed to parse save slot ${slot}:`, err);
+      return false;
     }
-    .cf-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 11px;
-      border: 1px solid rgba(148, 163, 184, 0.36);
-      background: rgba(15, 23, 42, 0.74);
-      backdrop-filter: blur(8px);
-      color: #f8fafc;
-      font-size: 0.92rem;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-    }
-    .cf-btn:active { transform: scale(0.92); }
-    .cf-btn.active {
-      background: rgba(2, 132, 199, 0.85);
-      border-color: #7dd3fc;
-      box-shadow: 0 0 14px rgba(56, 189, 248, 0.55);
-    }
-
-    /* Subtle telephoto ring overlay when Inspect Zoom is active */
-    .cf-zoom-veil {
-      position: fixed;
-      inset: 0;
-      z-index: 3;
-      pointer-events: none;
-      opacity: 0;
-      background: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0) 46%, rgba(2, 6, 23, 0.48) 100%);
-      transition: opacity 0.2s ease;
-    }
-    .cf-zoom-veil.on { opacity: 1; }
-
-    /* Clean HUD Cinema Mode — keeps crosshair, joystick & interact button usable */
-    body.azubi-clean-hud #azubi-routine-box,
-    body.azubi-clean-hud #azubi-phone-btn,
-    body.azubi-clean-hud .wi-hud-top,
-    body.azubi-clean-hud .ed-hud-top,
-    body.azubi-clean-hud .gs-hud-top {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-      transition: opacity 0.2s ease;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  injectCameraFeelStyles();
-
-  let disposed = false;
-  let camera = null;
-  let baseFov = null;
-  let hasPrev = false;
-  let prevYaw = 0;
-
-  // Smoothed physics states
-  let curRoll = 0;
-  let curFov = 64;
-  let zoomActive = false;
-  let cleanHud = false;
-  let elapsed = 0;
-  let lastNow = performance.now();
-  let rafId = null;
-
-  const findCamera = () => {
-    if (camera) return camera;
-    scene.traverse((obj) => {
-      if (!camera && obj && obj.isCamera && obj.isPerspectiveCamera) {
-        camera = obj;
-      }
-    });
-    if (camera && baseFov === null) {
-      baseFov = Number(camera.fov) || 64;
-      curFov = baseFov;
-    }
-    return camera;
-  };
-
-  // Mount unobtrusive simulator utility buttons (Inspect Zoom + Clean HUD)
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const dock = document.createElement('div');
-  dock.className = 'cf-dock';
-  dock.id = `cf-dock-${preset}`;
-
-  if (preset === 'interior') {
-    // Sits cleanly right beneath the top-left Phone button in Apartment
-    dock.style.left = '14px';
-    dock.style.top = '116px';
-  } else {
-    // Sits neatly beside the left joystick with zero overlap
-    dock.style.left = '146px';
-    dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
   }
 
-  const zoomBtn = document.createElement('button');
-  zoomBtn.type = 'button';
-  zoomBtn.className = 'cf-btn';
-  zoomBtn.title = 'تركيز / زوم (Z)';
-  zoomBtn.textContent = '🔍';
-
-  const hudBtn = document.createElement('button');
-  hudBtn.type = 'button';
-  hudBtn.className = 'cf-btn';
-  hudBtn.title = 'إخفاء/إظهار الواجهة';
-  hudBtn.textContent = '👁️';
-
-  dock.append(zoomBtn, hudBtn);
-  hostParent.appendChild(dock);
-
-  const zoomVeil = document.createElement('div');
-  zoomVeil.className = 'cf-zoom-veil';
-  hostParent.appendChild(zoomVeil);
-
-  const setZoom = (on) => {
-    zoomActive = Boolean(on);
-    zoomBtn.classList.toggle('active', zoomActive);
-    zoomVeil.classList.toggle('on', zoomActive);
-  };
-
-  const setCleanHud = (on) => {
-    cleanHud = Boolean(on);
-    hudBtn.classList.toggle('active', cleanHud);
-    document.body.classList.toggle('azubi-clean-hud', cleanHud);
-  };
-
-  const stopProp = (e) => e.stopPropagation();
-  zoomBtn.addEventListener('pointerdown', stopProp);
-  hudBtn.addEventListener('pointerdown', stopProp);
-
-  zoomBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setZoom(!zoomActive);
-  });
-
-  hudBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setCleanHud(!cleanHud);
-  });
-
-  const onKeyDown = (e) => {
-    if (e.code === 'KeyZ' && !e.repeat) setZoom(true);
-  };
-  const onKeyUp = (e) => {
-    if (e.code === 'KeyZ') setZoom(false);
-  };
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-
-    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
-    lastNow = now;
-    elapsed += dt;
-
-    const cam = findCamera();
-    if (!cam) return;
-
-    cam.getWorldPosition(_pos);
-    cam.getWorldDirection(_forward);
-
-    // Compute planar right vector & current heading
-    _right.crossVectors(_forward, _up);
-    if (_right.lengthSq() > 0.0001) _right.normalize();
-    const curYaw = Math.atan2(_forward.x, -_forward.z);
-
-    let lateralSpeed = 0;
-    let forwardSpeed = 0;
-    let yawRate = 0;
-
-    if (hasPrev) {
-      _vel.subVectors(_pos, _prevPos).divideScalar(dt);
-      // Ignore teleports / scene transitions (>12 m/s)
-      const planarSpeed = Math.hypot(_vel.x, _vel.z);
-      if (planarSpeed < 12) {
-        lateralSpeed = _vel.x * _right.x + _vel.z * _right.z;
-        forwardSpeed = _vel.x * _forward.x + _vel.z * _forward.z;
-      }
-
-      const dyaw = Math.atan2(Math.sin(curYaw - prevYaw), Math.cos(curYaw - prevYaw));
-      if (Math.abs(dyaw) < 0.7) {
-        yawRate = dyaw / dt;
-      }
+  async delete(slot) {
+    const key = this._getKey(slot);
+    try {
+      await Preferences.remove({ key });
+    } catch {
+      // Fallback for web browser
     }
-
-    _prevPos.copy(_pos);
-    prevYaw = curYaw;
-    hasPrev = true;
-
-    // 1. Weighty strafe & turn camera roll (clamped to subtle realistic ±0.032 rad ≈ ±1.8°)
-    const strafeRoll = THREE.MathUtils.clamp(-lateralSpeed * 0.0095, -0.024, 0.024);
-    const turnRoll = THREE.MathUtils.clamp(-yawRate * 0.0042, -0.014, 0.014);
-    const idleBreathRoll = Math.sin(elapsed * 1.45) * 0.0022;
-    const targetRoll = (zoomActive ? 0.25 : 1.0) * (strafeRoll + turnRoll + idleBreathRoll);
-
-    const rollSmooth = 1 - Math.exp(-10 * dt);
-    curRoll = THREE.MathUtils.lerp(curRoll, targetRoll, rollSmooth);
-    cam.rotation.z = curRoll;
-
-    // 2. Dynamic FOV: crisp inspect zoom (40°) OR subtle speed expansion while walking forward
-    const moveFovBoost = !zoomActive && forwardSpeed > 0.4
-      ? Math.min(3.4, forwardSpeed * 0.95)
-      : 0;
-    const targetFov = zoomActive ? Math.max(36, baseFov - 24) : baseFov + moveFovBoost;
-    const fovSmooth = 1 - Math.exp(-11 * dt);
-    const nextFov = THREE.MathUtils.lerp(curFov, targetFov, fovSmooth);
-
-    if (Math.abs(nextFov - curFov) > 0.015) {
-      curFov = nextFov;
-      cam.fov = curFov;
-      cam.updateProjectionMatrix();
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore
     }
-  };
+    eventBus.emit('game:deleted', { slot });
+  }
 
-  findCamera();
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    setZoom,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      if (cleanHud) document.body.classList.remove('azubi-clean-hud');
-      dock.remove();
-      zoomVeil.remove();
-
-      if (camera) {
-        camera.rotation.z = 0;
-        if (baseFov !== null && Math.abs(camera.fov - baseFov) > 0.05) {
-          camera.fov = baseFov;
-          camera.updateProjectionMatrix();
+  async listSlots() {
+    const slots = [];
+    for (let i = 1; i <= MAX_SLOTS; i++) {
+      const raw = await this._readRaw(i);
+      if (raw) {
+        try {
+          const data = JSON.parse(raw);
+          slots.push({
+            slot: i,
+            empty: false,
+            playerName: data.player?.name || 'Azubi',
+            day: data.time?.day || 1,
+            month: data.time?.month || 9,
+            year: data.time?.year || 2026,
+            money: data.player?.money ?? 0,
+            updatedAt: data.meta?.updatedAt || null
+          });
+          continue;
+        } catch {
+          // Corrupted slot treated as empty
         }
       }
+      slots.push({ slot: i, empty: true });
     }
-  };
+    return slots;
+  }
+
+  async hasAnySave() {
+    const slots = await this.listSlots();
+    return slots.some((s) => !s.empty);
+  }
+
+  async getLatestSlot() {
+    const slots = await this.listSlots();
+    const filled = slots.filter((s) => !s.empty);
+    if (filled.length === 0) return null;
+    filled.sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+    return filled[0].slot;
+  }
+
+  async _readRaw(slot) {
+    const key = this._getKey(slot);
+    try {
+      const res = await Preferences.get({ key });
+      if (res?.value) return res.value;
+    } catch {
+      // Fallback
+    }
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
 }
 
+export const saveSystem = new SaveSystem();
+
 ==========================================
-=== FILE: src/systems/SimulatorCleanHUD.js ===
+=== FILE: src/systems/ScooterRideSystem.js ===
 ==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { isUIBlocking, ensureGlobalUILayers } from '../core/SceneRegistry.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
 
-const NEEDS_SPEC = [
-  { key: 'hunger',  icon: '🍔', label: 'الجوع',   invert: false },
-  { key: 'energy',  icon: '⚡', label: 'الطاقة',  invert: false },
-  { key: 'hygiene', icon: '🧼', label: 'النظافة', invert: false },
-  { key: 'stress',  icon: '🧠', label: 'التوتر',  invert: true  },
-  { key: 'focus',   icon: '🎯', label: 'التركيز', invert: false }
-];
+/**
+ * ScooterRideSystem.js
+ * Seamless in-world 3D first-person E-Scooter riding inside GermanStreetScene.js.
+ * - Zero scene switching, zero per-frame allocations, shared cached geometries/materials.
+ * - Sleek handlebar + stem + mini glowing LED speed bar + mountable Liefer-Blitz thermal bag.
+ * - Smooth acceleration up to ~22 km/h, steering bank/tilt, road vibration, dynamic FOV widen.
+ * - Procedural Web Audio electric motor hum + crisp bike-bell chime.
+ */
 
-const RING_R = 16;
-const RING_CIRC = 2 * Math.PI * RING_R;
+export const SCOOTER_RENT_FEE = 1.0;
+export const SCOOTER_BUY_PRICE = 180;
+export const SCOOTER_BASE_FOV = 62;
+export const SCOOTER_MAX_FOV = 70;
+export const SCOOTER_MAX_SPEED_MPS = 6.2; // ~22.3 km/h in street scale
 
-function injectCleanHudStyles() {
-  if (document.getElementById('azubi-cleanhud-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-cleanhud-styles';
-  s.textContent = `
-    .sch-legacy-hidden {
-      display: none !important;
-      pointer-events: none !important;
-    }
+// Shared module-level asset cache (skipped during per-scene dispose)
+let _sharedCache = null;
 
-    .sch-dock {
-      position: fixed;
-      left: 50%;
-      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      z-index: 16;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      background: rgba(8, 13, 24, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-      pointer-events: none;
-      user-select: none;
-      -webkit-user-select: none;
-      transition: opacity 0.18s ease, transform 0.18s ease;
-    }
-    .sch-dock.sch-hidden {
-      opacity: 0 !important;
-      visibility: hidden !important;
-      transform: translateX(-50%) translateY(10px);
-    }
-
-    .sch-gauge {
-      position: relative;
-      width: 38px;
-      height: 38px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .sch-gauge svg {
-      width: 38px;
-      height: 38px;
-      transform: rotate(-90deg);
-      overflow: visible;
-    }
-    .sch-track {
-      fill: rgba(15, 23, 42, 0.65);
-      stroke: rgba(148, 163, 184, 0.22);
-      stroke-width: 3.2;
-    }
-    .sch-prog {
-      fill: none;
-      stroke-width: 3.2;
-      stroke-linecap: round;
-      transition: stroke-dashoffset 0.28s ease, stroke 0.25s ease;
-    }
-    .sch-icon {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 0.88rem;
-      line-height: 1;
-      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.65));
-    }
-    .sch-gauge.warn {
-      animation: schPulseWarn 1.1s ease-in-out infinite;
-    }
-    @keyframes schPulseWarn {
-      0%, 100% { transform: scale(1); }
-      50% { transform: scale(1.1); }
-    }
-
-    .sch-reticle-ring {
-      position: fixed;
-      left: 50%;
-      top: 50%;
-      width: 24px;
-      height: 24px;
-      transform: translate(-50%, -50%) scale(0.7);
-      border-radius: 50%;
-      border: 2px solid rgba(56, 189, 248, 0.88);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
-      opacity: 0;
-      pointer-events: none;
-      z-index: 15;
-      transition: opacity 0.14s ease, transform 0.14s ease, border-color 0.14s ease;
-    }
-    .sch-reticle-ring.grab {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1);
-      border-color: #38bdf8;
-    }
-    .sch-reticle-ring.place {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1.12);
-      border-color: #4ade80;
-      box-shadow: 0 0 14px rgba(74, 222, 128, 0.65);
-    }
-  `;
-  document.head.appendChild(s);
+function _markShared(obj) {
+  if (obj && obj.userData) obj.userData._sharedCache = true;
+  return obj;
 }
 
-export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-  ensureGlobalUILayers();
-  injectCleanHudStyles();
+function getSharedScooterAssets() {
+  if (_sharedCache) return _sharedCache;
 
-  let disposed = false;
-  const hiddenLegacyNodes = [];
+  const deckGeo = _markShared(new RoundedBoxGeometry(0.24, 0.055, 0.92, 2, 0.02));
+  const gripGeo = _markShared(new THREE.BoxGeometry(0.18, 0.008, 0.68));
+  const stemGeo = _markShared(new THREE.CylinderGeometry(0.022, 0.027, 1.0, 10));
+  const barGeo = _markShared(new THREE.CylinderGeometry(0.017, 0.017, 0.52, 10));
+  const handGripGeo = _markShared(new THREE.CylinderGeometry(0.023, 0.023, 0.125, 10));
+  const lampGeo = _markShared(new THREE.SphereGeometry(0.032, 8, 6));
+  const wheelGeo = _markShared(new THREE.CylinderGeometry(0.118, 0.118, 0.058, 14));
+  const rimGeo = _markShared(new THREE.CylinderGeometry(0.068, 0.068, 0.064, 10));
+  const dashGeo = _markShared(new RoundedBoxGeometry(0.13, 0.032, 0.072, 2, 0.008));
+  const bellCapGeo = _markShared(new THREE.CylinderGeometry(0.02, 0.022, 0.018, 12));
+  const leverGeo = _markShared(new THREE.BoxGeometry(0.095, 0.012, 0.022));
+  const ringGeo = _markShared(new THREE.RingGeometry(0.46, 0.58, 28));
+  const bagBodyGeo = _markShared(new RoundedBoxGeometry(0.32, 0.28, 0.24, 2, 0.03));
+  const bagLidGeo = _markShared(new RoundedBoxGeometry(0.335, 0.06, 0.255, 2, 0.02));
+  const bagStripeGeo = _markShared(new THREE.BoxGeometry(0.326, 0.04, 0.014));
+  const ledBarGeo = _markShared(new THREE.PlaneGeometry(0.096, 0.012));
+  const fpStemGeo = _markShared(new THREE.CylinderGeometry(0.022, 0.028, 0.62, 10));
+  const fpBarGeo = _markShared(new THREE.CylinderGeometry(0.018, 0.018, 0.56, 12));
+  const fpGripGeo = _markShared(new THREE.CylinderGeometry(0.026, 0.026, 0.135, 10));
+  const fpDashGeo = _markShared(new RoundedBoxGeometry(0.145, 0.034, 0.085, 2, 0.01));
 
-  const reticleRing = document.createElement('div');
-  reticleRing.className = 'sch-reticle-ring';
-  reticleRing.dataset.schOwn = '1';
-  document.body.appendChild(reticleRing);
+  const mDark = _markShared(new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.42, metalness: 0.58 }));
+  const mGrip = _markShared(new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.9, metalness: 0.08 }));
+  const mTeal = _markShared(new THREE.MeshStandardMaterial({ color: '#0d9488', roughness: 0.3, metalness: 0.48 }));
+  const mOwned = _markShared(new THREE.MeshStandardMaterial({ color: '#0284c7', roughness: 0.26, metalness: 0.55 }));
+  const mChrome = _markShared(new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 }));
+  const mLamp = _markShared(new THREE.MeshStandardMaterial({ color: '#fef08a', emissive: '#fde047', emissiveIntensity: 1.7 }));
+  const mTail = _markShared(new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.4 }));
+  const mRing = _markShared(new THREE.MeshBasicMaterial({ color: '#2dd4bf', transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }));
+  const mBagOrange = _markShared(new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.58, metalness: 0.06 }));
+  const mBagLid = _markShared(new THREE.MeshStandardMaterial({ color: '#c2410c', roughness: 0.52, metalness: 0.08 }));
+  const mBagStripe = _markShared(new THREE.MeshStandardMaterial({ color: '#e2e8f0', emissive: '#fef9c3', emissiveIntensity: 0.35, roughness: 0.35 }));
+  const mLedBg = _markShared(new THREE.MeshBasicMaterial({ color: '#020617' }));
+  const mLedGreen = _markShared(new THREE.MeshBasicMaterial({ color: '#22c55e' }));
 
-  const onReticleMode = (mode) => {
-    reticleRing.classList.remove('grab', 'place');
-    if (mode === 'grab') reticleRing.classList.add('grab');
-    else if (mode === 'place') reticleRing.classList.add('place');
+  _sharedCache = {
+    geo: {
+      deckGeo, gripGeo, stemGeo, barGeo, handGripGeo, lampGeo, wheelGeo, rimGeo,
+      dashGeo, bellCapGeo, leverGeo, ringGeo, bagBodyGeo, bagLidGeo, bagStripeGeo,
+      ledBarGeo, fpStemGeo, fpBarGeo, fpGripGeo, fpDashGeo
+    },
+    mat: {
+      mDark, mGrip, mTeal, mOwned, mChrome, mLamp, mTail, mRing,
+      mBagOrange, mBagLid, mBagStripe, mLedBg, mLedGreen
+    }
   };
-  const unsubReticle = eventBus.on('reticle:mode', onReticleMode);
+  return _sharedCache;
+}
 
-  if (preset !== 'interior') {
-    return {
-      dispose() {
-        disposed = true;
-        unsubReticle?.();
-        reticleRing.remove();
-      }
-    };
+export function ownsPersonalScooter() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  return Boolean(meta.ownsScooter);
+}
+
+export function buyPersonalScooter() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (meta.ownsScooter) {
+    eventBus.emit('ui:toast', '🛴 أنت تمتلك السكوتر الخاص بالفعل — ركوب مجاني دائماً!');
+    return { ok: true, alreadyOwned: true };
+  }
+  const p = gameState.state.player;
+  if ((p.money || 0) < SCOOTER_BUY_PRICE) {
+    eventBus.emit('ui:toast', `💸 تحتاج ${SCOOTER_BUY_PRICE} € لشراء سكوتر خاص`);
+    return { ok: false };
+  }
+  p.money = Math.round(((p.money || 0) - SCOOTER_BUY_PRICE) * 100) / 100;
+  meta.ownsScooter = true;
+  germanEconomySystem.addTransaction('🛴 شراء E-Scooter خاص', -SCOOTER_BUY_PRICE);
+  eventBus.emit('hud:refresh');
+  eventBus.emit('ui:toast', '🎉 مبروك! اشتريت E-Scooter خاص (180 €) — اركبه مجاناً دائماً!');
+  return { ok: true };
+}
+
+function buildParkedScooterMesh(assets, accentMat) {
+  const g = new THREE.Group();
+  const { geo, mat } = assets;
+
+  const deck = new THREE.Mesh(geo.deckGeo, mat.mDark);
+  deck.position.set(0, 0.145, 0);
+  g.add(deck);
+
+  const grip = new THREE.Mesh(geo.gripGeo, mat.mGrip);
+  grip.position.set(0, 0.174, 0.02);
+  g.add(grip);
+
+  const stem = new THREE.Mesh(geo.stemGeo, accentMat);
+  stem.position.set(0, 0.65, -0.35);
+  stem.rotation.x = -0.14;
+  stem.userData._accent = true;
+  g.add(stem);
+
+  const bar = new THREE.Mesh(geo.barGeo, mat.mDark);
+  bar.position.set(0, 1.13, -0.42);
+  bar.rotation.z = Math.PI / 2;
+  g.add(bar);
+
+  const gripL = new THREE.Mesh(geo.handGripGeo, mat.mGrip);
+  gripL.position.set(-0.22, 1.13, -0.42);
+  gripL.rotation.z = Math.PI / 2;
+  g.add(gripL);
+
+  const gripR = new THREE.Mesh(geo.handGripGeo, mat.mGrip);
+  gripR.position.set(0.22, 1.13, -0.42);
+  gripR.rotation.z = Math.PI / 2;
+  g.add(gripR);
+
+  const dash = new THREE.Mesh(geo.dashGeo, mat.mDark);
+  dash.position.set(0, 1.155, -0.415);
+  dash.rotation.x = -0.35;
+  g.add(dash);
+
+  const lamp = new THREE.Mesh(geo.lampGeo, mat.mLamp);
+  lamp.position.set(0, 1.05, -0.45);
+  g.add(lamp);
+
+  const tail = new THREE.Mesh(geo.lampGeo, mat.mTail);
+  tail.scale.set(0.6, 0.45, 0.5);
+  tail.position.set(0, 0.17, 0.45);
+  g.add(tail);
+
+  for (let i = 0; i < 2; i++) {
+    const wz = i === 0 ? -0.37 : 0.37;
+    const wheel = new THREE.Mesh(geo.wheelGeo, mat.mDark);
+    wheel.position.set(0, 0.118, wz);
+    wheel.rotation.z = Math.PI / 2;
+    g.add(wheel);
+
+    const rim = new THREE.Mesh(geo.rimGeo, mat.mChrome);
+    rim.position.set(0, 0.118, wz);
+    rim.rotation.z = Math.PI / 2;
+    g.add(rim);
   }
 
-  const dock = document.createElement('div');
-  dock.className = 'sch-dock sch-hidden';
-  dock.dataset.schOwn = '1';
-  dock.dir = 'rtl';
+  const ring = new THREE.Mesh(geo.ringGeo, mat.mRing);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.set(0, 0.015, 0);
+  g.add(ring);
 
-  const gaugeRefs = {};
-  for (const spec of NEEDS_SPEC) {
-    const g = document.createElement('div');
-    g.className = 'sch-gauge';
-    g.title = spec.label;
-    g.innerHTML = `
-      <svg viewBox="0 0 40 40">
-        <circle class="sch-track" cx="20" cy="20" r="${RING_R}"></circle>
-        <circle class="sch-prog" cx="20" cy="20" r="${RING_R}"
-          stroke-dasharray="${RING_CIRC.toFixed(2)}"
-          stroke-dashoffset="0" stroke="#38bdf8"></circle>
-      </svg>
-      <span class="sch-icon">${spec.icon}</span>
-    `;
-    dock.appendChild(g);
-    gaugeRefs[spec.key] = {
-      wrap: g,
-      prog: g.querySelector('.sch-prog'),
-      invert: spec.invert
-    };
-  }
-  document.body.appendChild(dock);
-
-  const ownEls = new Set([dock, reticleRing]);
-
-  const hideLegacyNeedsBar = () => {
-    const legacy = document.querySelector('#ui-root .hud-bottom');
-    if (legacy && !legacy.classList.contains('sch-legacy-hidden')) {
-      legacy.classList.add('sch-legacy-hidden');
-      hiddenLegacyNodes.push(legacy);
-    }
-  };
-
-  const syncGauges = () => {
-    if (disposed) return;
-    const needs = gameState.state?.player?.needs || {};
-
-    for (const spec of NEEDS_SPEC) {
-      const ref = gaugeRefs[spec.key];
-      const raw = Number(needs[spec.key]);
-      const val = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : (spec.invert ? 15 : 80);
-
-      const offset = RING_CIRC * (1 - val / 100);
-      ref.prog.style.strokeDashoffset = offset.toFixed(2);
-
-      let strokeCol = '#38bdf8';
-      let isWarn = false;
-      if (spec.invert) {
-        if (val >= 72) { strokeCol = '#ef4444'; isWarn = true; }
-        else if (val >= 45) { strokeCol = '#f59e0b'; }
-        else { strokeCol = '#4ade80'; }
-      } else {
-        if (val <= 24) { strokeCol = '#ef4444'; isWarn = true; }
-        else if (val <= 50) { strokeCol = '#facc15'; }
-        else { strokeCol = '#38bdf8'; }
-      }
-      ref.prog.style.stroke = strokeCol;
-      ref.wrap.classList.toggle('warn', isWarn);
-    }
-  };
-
-  const syncVisibility = () => {
-    if (disposed) return;
-    hideLegacyNeedsBar();
-    const blocked = isUIBlocking('interior', document.body, ownEls);
-    dock.classList.toggle('sch-hidden', blocked);
-    if (blocked) reticleRing.classList.remove('grab', 'place');
-    else syncGauges();
-  };
-
-  const unsubHud = eventBus.on('hud:refresh', syncVisibility);
-  const unsubNav = eventBus.on('ui:navigate', syncVisibility);
-  syncVisibility();
-  const pollId = setInterval(syncVisibility, 220);
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      clearInterval(pollId);
-      unsubHud?.();
-      unsubNav?.();
-      unsubReticle?.();
-      dock.remove();
-      reticleRing.remove();
-      hiddenLegacyNodes.forEach((n) => n?.classList?.remove('sch-legacy-hidden'));
-      hiddenLegacyNodes.length = 0;
-    }
-  };
+  g.userData._ring = ring;
+  g.userData._stem = stem;
+  return g;
 }
 
-==========================================
-=== FILE: src/systems/SimulatorCompassHUD.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * SimulatorCompassHUD.js
- * AAA Open-World Top Compass Ribbon (N/NE/E/SE/S/SW/W/NW) with live 3D
- * landmark markers & real-time distances in meters (m).
- *  - EDEKA ('shop'): Kasse 1, Pfand, Produce, Backshop, Drinks, Exit
- *  - TechNova / Berufsschule ('office'): auto-locks onto active task beacon!
- *  - German Street ('street'): cardinal tape + Pfandautomat + glowing beacons
- * Zero edits to scene files — pure 3D camera & scene-graph tracking.
- * ============================================================================ */
-
-const CARDINALS = [
-  { deg: 0,   lbl: 'N',  major: true },
-  { deg: 45,  lbl: 'NE', major: false },
-  { deg: 90,  lbl: 'E',  major: true },
-  { deg: 135, lbl: 'SE', major: false },
-  { deg: 180, lbl: 'S',  major: true },
-  { deg: 225, lbl: 'SW', major: false },
-  { deg: 270, lbl: 'W',  major: true },
-  { deg: 315, lbl: 'NW', major: false }
-];
-
-const EDEKA_WAYPOINTS = [
-  { id: 'kasse',    icon: '💳', label: 'Kasse',   x: 3.45,  z: 2.55,  color: '#4ade80', clamp: false },
-  { id: 'pfand',    icon: '♻️', label: 'Pfand',   x: -5.78, z: 3.15,  color: '#38bdf8', clamp: false },
-  { id: 'produce',  icon: '🥘', label: 'طبخ',     x: -2.2,  z: -1.1,  color: '#facc15', clamp: false },
-  { id: 'backshop', icon: '🥪', label: 'مخبز',    x: 0.0,   z: -6.1,  color: '#fb923c', clamp: false },
-  { id: 'drinks',   icon: '🥤', label: 'مشروبات', x: 2.1,   z: -1.1,  color: '#60a5fa', clamp: false },
-  { id: 'exit',     icon: '🚪', label: 'خروج',    x: 0.0,   z: 5.75,  color: '#86efac', clamp: false }
-];
-
-const STREET_STATIC_WAYPOINTS = [
-  { id: 'pfand', icon: '♻️', label: 'Pfand', x: -1.0, z: 5.5, color: '#4ade80', clamp: false }
-];
-
-const HALF_FOV_RAD = (76 * Math.PI) / 180;
-const _camPos = new THREE.Vector3();
-const _camDir = new THREE.Vector3();
-const _tmpPos = new THREE.Vector3();
-
-function injectCompassStyles() {
-  if (document.getElementById('azubi-compass-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-compass-styles';
-  s.textContent = `
-    .sim-compass {
-      position: fixed;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 9;
-      height: 32px;
-      border-radius: 999px;
-      background: linear-gradient(180deg, rgba(15, 23, 42, 0.84) 0%, rgba(15, 23, 42, 0.62) 100%);
-      border: 1px solid rgba(148, 163, 184, 0.34);
-      backdrop-filter: blur(10px);
-      overflow: hidden;
-      pointer-events: none;
-      user-select: none;
-      -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
-    }
-    .sim-compass-mask {
-      position: relative;
-      width: 100%;
-      height: 100%;
-      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
-      mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
-    }
-    .sim-compass-center {
-      position: absolute;
-      top: 0;
-      left: 50%;
-      transform: translateX(-50%);
-      width: 0;
-      height: 0;
-      border-left: 4px solid transparent;
-      border-right: 4px solid transparent;
-      border-top: 5px solid #38bdf8;
-      z-index: 4;
-    }
-    .sim-c-card {
-      position: absolute;
-      top: 5px;
-      transform: translateX(-50%);
-      font-size: 0.65rem;
-      font-weight: 800;
-      color: rgba(148, 163, 184, 0.78);
-      letter-spacing: 0.5px;
-      white-space: nowrap;
-      will-change: left;
-    }
-    .sim-c-card.major {
-      color: #e2e8f0;
-      font-size: 0.72rem;
-    }
-    .sim-c-card.north {
-      color: #f87171;
-    }
-    .sim-c-wp {
-      position: absolute;
-      top: 50%;
-      transform: translate(-50%, -50%);
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: rgba(2, 6, 23, 0.78);
-      border: 1px solid var(--wp-col, #38bdf8);
-      color: #f8fafc;
-      font-size: 0.65rem;
-      font-weight: 800;
-      white-space: nowrap;
-      z-index: 3;
-      will-change: left;
-    }
-    .sim-c-wp.primary {
-      box-shadow: 0 0 10px var(--wp-col, #38bdf8);
-    }
-    .sim-c-dist {
-      color: var(--wp-col, #7dd3fc);
-      font-size: 0.61rem;
-      direction: ltr;
-    }
-  `;
-  document.head.appendChild(s);
+function buildThermalBagMesh(assets) {
+  const bag = new THREE.Group();
+  const { geo, mat } = assets;
+  const body = new THREE.Mesh(geo.bagBodyGeo, mat.mBagOrange);
+  bag.add(body);
+  const lid = new THREE.Mesh(geo.bagLidGeo, mat.mBagLid);
+  lid.position.y = 0.135;
+  bag.add(lid);
+  const stripeF = new THREE.Mesh(geo.bagStripeGeo, mat.mBagStripe);
+  stripeF.position.set(0, 0.01, -0.122);
+  bag.add(stripeF);
+  const stripeB = new THREE.Mesh(geo.bagStripeGeo, mat.mBagStripe);
+  stripeB.position.set(0, 0.01, 0.122);
+  bag.add(stripeB);
+  return bag;
 }
 
-function wrapAngleRad(a) {
-  return Math.atan2(Math.sin(a), Math.cos(a));
-}
+export class ScooterRideSystem {
+  constructor(opts = {}) {
+    this._scene = opts.scene;
+    this._streetGroup = opts.streetGroup || opts.scene;
+    this._camera = opts.camera;
+    this._rootEl = opts.rootEl;
+    this._tr = opts.tr || ((ar) => ar);
+    this._toast = opts.toast || ((m) => eventBus.emit('ui:toast', m));
+    this._onHudRefresh = opts.onHudRefresh || (() => {});
+    this._setHandsVisible = opts.setHandsVisible || (() => {});
+    this._canMoveTo = opts.canMoveTo || (() => true);
+    this._getTraffic = opts.getTraffic || (() => null);
+    this._getPedestrians = opts.getPedestrians || (() => null);
+    this._onSfx = opts.onSfx || (() => {});
 
-export function attachSimulatorCompass(scene, renderer = null, { preset = 'street' } = {}) {
-  // Keep bedroom uncluttered; compass shines in Street, EDEKA & Work/School
-  if (!scene || preset === 'interior') return { dispose() {} };
+    this._assets = getSharedScooterAssets();
+    this._riding = false;
+    this._activeScooterIndex = -1;
+    this._speed = 0; // m/s signed (+ forward, - reverse)
+    this._steer = 0; // smoothed -1..1
+    this._roll = 0; // camera roll rad
+    this._vibTime = 0;
+    this._hornCooldown = 0;
+    this._bellCooldown = 0;
+    this._hasBag = false;
+    this._lastKmhShown = -1;
 
-  injectCompassStyles();
+    // Audio nodes for electric motor hum
+    this._audioCtx = null;
+    this._motorOsc = null;
+    this._motorGain = null;
 
-  let disposed = false;
-  let camera = null;
-  let rafId = null;
-  let beaconMesh = null;
-  let lastScanAt = 0;
+    // Color reuse for LED speed bar (zero per-frame allocations)
+    this._colGreen = new THREE.Color('#22c55e');
+    this._colAmber = new THREE.Color('#f59e0b');
+    this._colRed = new THREE.Color('#ef4444');
+    this._ledMat = new THREE.MeshBasicMaterial({ color: '#22c55e' });
 
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const bar = document.createElement('div');
-  bar.className = 'sim-compass';
+    // Two street scooters: Nr. 14 home & Bus Stop 42 / EDEKA area
+    const initialSpots = [
+      { id: 'scooter_home', x: -11.2, y: 0.14, z: 4.95, yaw: -Math.PI * 0.5 },
+      { id: 'scooter_edeka', x: 13.8, y: 0.14, z: -6.95, yaw: Math.PI * 0.5 }
+    ];
+    this._scooters = initialSpots.map((sp) => {
+      const mesh = buildParkedScooterMesh(
+        this._assets,
+        ownsPersonalScooter() ? this._assets.mat.mOwned : this._assets.mat.mTeal
+      );
+      mesh.position.set(sp.x, sp.y, sp.z);
+      mesh.rotation.y = sp.yaw;
+      this._streetGroup.add(mesh);
+      return { ...sp, mesh, parked: true };
+    });
 
-  if (preset === 'office') {
-    // Sits neatly right below WorkdayInteriorScene's objective bar with zero overlap
-    bar.style.top = 'calc(48px + env(safe-area-inset-top, 0px))';
-    bar.style.width = 'min(238px, 42vw)';
-    bar.style.height = '28px';
-  } else {
-    bar.style.top = 'calc(10px + env(safe-area-inset-top, 0px))';
-    bar.style.width = 'min(266px, 40vw)';
+    // First-person camera-attached handlebar rig
+    this._fpRig = this._buildFirstPersonRig();
+    this._fpRig.visible = false;
+    this._camera.add(this._fpRig);
+
+    // Compact riding overlay UI (speedometer pill + Dismount + Bell)
+    this._buildUI();
   }
 
-  const mask = document.createElement('div');
-  mask.className = 'sim-compass-mask';
-  const caret = document.createElement('div');
-  caret.className = 'sim-compass-center';
-  bar.append(caret, mask);
-  hostParent.appendChild(bar);
+  _buildFirstPersonRig() {
+    const rig = new THREE.Group();
+    const { geo, mat } = this._assets;
 
-  // Pre-create cardinal direction nodes (zero DOM thrashing per frame)
-  const cardNodes = CARDINALS.map((c) => {
-    const el = document.createElement('span');
-    el.className = `sim-c-card${c.major ? ' major' : ''}${c.deg === 0 ? ' north' : ''}`;
-    el.textContent = c.lbl;
-    mask.appendChild(el);
-    return { rad: (c.deg * Math.PI) / 180, el };
-  });
+    // Positioned cleanly in lower view
+    rig.position.set(0, -0.44, -0.58);
 
-  // Dynamic waypoint element pool
-  const wpPool = new Map();
-  const getWpNode = (id) => {
-    let node = wpPool.get(id);
-    if (!node) {
-      const el = document.createElement('div');
-      el.className = 'sim-c-wp';
-      const iconSpan = document.createElement('span');
-      const distSpan = document.createElement('span');
-      distSpan.className = 'sim-c-dist';
-      el.append(iconSpan, distSpan);
-      mask.appendChild(el);
-      node = { el, iconSpan, distSpan };
-      wpPool.set(id, node);
-    }
-    return node;
-  };
+    // Stem descending from dashboard
+    const stem = new THREE.Mesh(geo.fpStemGeo, ownsPersonalScooter() ? mat.mOwned : mat.mTeal);
+    stem.position.set(0, -0.25, -0.02);
+    stem.rotation.x = 0.24;
+    rig.add(stem);
+    this._fpStem = stem;
 
-  const scanDynamicTargets = (now) => {
-    if (now - lastScanAt < 500) return;
-    lastScanAt = now;
+    // Handlebar pivot (rotates slightly with steering)
+    const pivot = new THREE.Group();
+    rig.add(pivot);
+    this._fpBarPivot = pivot;
 
-    if (!camera) {
-      scene.traverse((o) => {
-        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
-      });
-    }
+    const bar = new THREE.Mesh(geo.fpBarGeo, mat.mDark);
+    bar.rotation.z = Math.PI / 2;
+    pivot.add(bar);
 
-    // Auto-locate glowing RingGeometry target beacon (active task / checkout / destination)
-    if (!beaconMesh || !beaconMesh.parent) {
-      beaconMesh = null;
-      scene.traverse((o) => {
-        if (beaconMesh || !o.isMesh || !o.geometry) return;
-        if (o.geometry.type === 'RingGeometry') {
-          beaconMesh = o;
+    const gripL = new THREE.Mesh(geo.fpGripGeo, mat.mGrip);
+    gripL.position.set(-0.23, 0, 0);
+    gripL.rotation.z = Math.PI / 2;
+    pivot.add(gripL);
+
+    const gripR = new THREE.Mesh(geo.fpGripGeo, mat.mGrip);
+    gripR.position.set(0.23, 0, 0);
+    gripR.rotation.z = Math.PI / 2;
+    pivot.add(gripR);
+
+    // Brake lever (left) & throttle lever (right)
+    const leverL = new THREE.Mesh(geo.leverGeo, mat.mChrome);
+    leverL.position.set(-0.15, -0.008, -0.036);
+    leverL.rotation.y = 0.14;
+    pivot.add(leverL);
+
+    const bell = new THREE.Mesh(geo.bellCapGeo, mat.mChrome);
+    bell.position.set(-0.125, 0.026, -0.005);
+    pivot.add(bell);
+    this._fpBell = bell;
+
+    const dash = new THREE.Mesh(geo.fpDashGeo, mat.mDark);
+    dash.position.set(0, 0.024, 0.008);
+    dash.rotation.x = -0.52;
+    pivot.add(dash);
+
+    // Mini LED speed bar background + dynamic fill bar
+    const ledBg = new THREE.Mesh(geo.ledBarGeo, mat.mLedBg);
+    ledBg.position.set(0, 0.041, 0.022);
+    ledBg.rotation.x = -0.52;
+    pivot.add(ledBg);
+
+    const ledFill = new THREE.Mesh(geo.ledBarGeo, this._ledMat);
+    ledFill.position.set(-0.048, 0.042, 0.023);
+    ledFill.rotation.x = -0.52;
+    ledFill.scale.set(0.05, 1, 1);
+    pivot.add(ledFill);
+    this._fpLedFill = ledFill;
+
+    // Mountable Liefer-Blitz thermal bag on front of stem
+    this._fpBag = buildThermalBagMesh(this._assets);
+    this._fpBag.scale.set(0.76, 0.72, 0.72);
+    this._fpBag.position.set(0.14, -0.19, -0.09);
+    this._fpBag.rotation.set(0.08, -0.25, -0.04);
+    this._fpBag.visible = false;
+    pivot.add(this._fpBag);
+
+    return rig;
+  }
+
+  _buildUI() {
+    if (!document.getElementById('gs-scooter-styles')) {
+      const st = document.createElement('style');
+      st.id = 'gs-scooter-styles';
+      st.textContent = `
+        .sc-ride-hud {
+          position: absolute;
+          left: 50%;
+          bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+          transform: translateX(-50%);
+          z-index: 9;
+          display: none;
+          align-items: center;
+          gap: 8px;
+          padding: 6px 12px;
+          border-radius: 999px;
+          background: rgba(15, 23, 42, 0.86);
+          border: 1px solid rgba(45, 212, 191, 0.55);
+          box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+          pointer-events: none;
+          white-space: nowrap;
         }
-      });
+        .sc-ride-hud.visible { display: inline-flex; }
+        .sc-speed-num {
+          font-size: 0.96rem;
+          font-weight: 900;
+          color: #2dd4bf;
+          font-variant-numeric: tabular-nums;
+          min-width: 34px;
+          text-align: center;
+        }
+        .sc-speed-unit {
+          font-size: 0.66rem;
+          color: #94a3b8;
+          font-weight: 700;
+        }
+        .sc-ride-btns {
+          position: absolute;
+          right: 16px;
+          bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+          z-index: 9;
+          display: none;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 8px;
+          pointer-events: none;
+        }
+        .sc-ride-btns.visible { display: flex; }
+        .sc-btn {
+          pointer-events: auto !important;
+          border: 1.5px solid rgba(255, 255, 255, 0.45);
+          border-radius: 13px;
+          padding: 9px 14px;
+          font-size: 0.8rem;
+          font-weight: 800;
+          cursor: pointer;
+          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .sc-btn-bell {
+          background: linear-gradient(135deg, #facc15, #eab308);
+          color: #1e293b;
+        }
+        .sc-btn-exit {
+          background: rgba(15, 23, 42, 0.9);
+          color: #f8fafc;
+          border-color: rgba(248, 113, 113, 0.6);
+        }
+        .sc-buy-btn {
+          display: none;
+          background: linear-gradient(135deg, #0ea5e9, #0369a1);
+          color: #f8fafc;
+          border: 1.5px solid rgba(255, 255, 255, 0.55);
+          padding: 8px 14px;
+          border-radius: 12px;
+          font-size: 0.78rem;
+          font-weight: 800;
+          cursor: pointer;
+          pointer-events: auto !important;
+          box-shadow: 0 6px 18px rgba(2, 132, 199, 0.4);
+        }
+        .sc-buy-btn.visible { display: inline-flex; align-items: center; gap: 6px; }
+      `;
+      document.head.appendChild(st);
     }
-  };
 
-  const collectWaypoints = () => {
-    const list = [];
+    const hud = document.createElement('div');
+    hud.className = 'sc-ride-hud';
+    hud.id = 'sc-ride-hud';
+    hud.innerHTML = `<span>🛴</span><span class="sc-speed-num" id="sc-speed-num">0</span><span class="sc-speed-unit">km/h</span>`;
+    this._rootEl.appendChild(hud);
+    this._hudEl = hud;
+    this._speedEl = hud.querySelector('#sc-speed-num');
 
-    if (preset === 'shop') {
-      for (const wp of EDEKA_WAYPOINTS) {
-        const isCheckoutActive =
-          wp.id === 'kasse' &&
-          beaconMesh &&
-          beaconMesh.parent &&
-          beaconMesh.parent.visible;
-        list.push({
-          ...wp,
-          clamp: isCheckoutActive,
-          primary: isCheckoutActive
-        });
+    const btns = document.createElement('div');
+    btns.className = 'sc-ride-btns';
+    btns.id = 'sc-ride-btns';
+    btns.innerHTML = `
+      <button type="button" class="sc-btn sc-btn-bell" id="sc-btn-bell">🔔 ${this._tr('جرس', 'Klingel', 'Bell')}</button>
+      <button type="button" class="sc-btn sc-btn-exit" id="sc-btn-exit">↙ ${this._tr('نزول', 'Absteigen', 'Dismount')}</button>
+    `;
+    this._rootEl.appendChild(btns);
+    this._btnsEl = btns;
+
+    this._onBellClick = () => this.ringBell();
+    this._onExitClick = () => this.dismount({ silent: false });
+    btns.querySelector('#sc-btn-bell').addEventListener('click', this._onBellClick);
+    btns.querySelector('#sc-btn-exit').addEventListener('click', this._onExitClick);
+
+    const actionWrap = this._rootEl.querySelector('.gs-action-wrap');
+    if (actionWrap) {
+      const buyBtn = document.createElement('button');
+      buyBtn.type = 'button';
+      buyBtn.className = 'sc-buy-btn';
+      buyBtn.id = 'sc-buy-btn';
+      buyBtn.textContent = this._tr('🛒 شراء سكوتر خاص — €180', '🛒 E-Scooter kaufen — €180', '🛒 Buy E-Scooter — €180');
+      this._onBuyClick = () => this.tryBuyFromPrompt();
+      buyBtn.addEventListener('click', this._onBuyClick);
+      actionWrap.appendChild(buyBtn);
+      this._buyBtn = buyBtn;
+    }
+  }
+
+  isRiding() {
+    return this._riding;
+  }
+
+  getSpeedKmh() {
+    return Math.round(Math.abs(this._speed) * 3.6);
+  }
+
+  setThermalBagVisible(visible) {
+    this._hasBag = Boolean(visible);
+    if (this._fpBag) this._fpBag.visible = this._riding && this._hasBag;
+  }
+
+  refreshOwnedAppearance() {
+    const targetMat = ownsPersonalScooter() ? this._assets.mat.mOwned : this._assets.mat.mTeal;
+    for (let i = 0; i < this._scooters.length; i++) {
+      const stem = this._scooters[i].mesh?.userData?._stem;
+      if (stem) stem.material = targetMat;
+    }
+    if (this._fpStem) this._fpStem.material = targetMat;
+  }
+
+  getNearbyScooterSpot(playerPos) {
+    if (this._riding || !playerPos) return null;
+    for (let i = 0; i < this._scooters.length; i++) {
+      const sc = this._scooters[i];
+      if (!sc.parked) continue;
+      if (Math.hypot(playerPos.x - sc.x, playerPos.z - sc.z) <= 2.65) {
+        const owned = ownsPersonalScooter();
+        return {
+          id: 'mountScooter',
+          scooterIndex: i,
+          style: 'success',
+          label: owned
+            ? this._tr('🛴 ركوب السكوتر (خاص — مجاني)', '🛴 E-Scooter fahren (Eigen — frei)', '🛴 Ride E-Scooter (Owned — Free)')
+            : this._tr('🛴 ركوب السكوتر (€1.00)', '🛴 E-Scooter mieten (€1,00)', '🛴 Rent E-Scooter (€1.00)')
+        };
       }
-      return list;
     }
+    return null;
+  }
 
-    if (preset === 'office') {
-      if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
-        beaconMesh.getWorldPosition(_tmpPos);
-        const col = beaconMesh.material?.color;
-        const isExitGreen = Boolean(col && col.g > 0.65 && col.b < 0.55);
-        list.push({
-          id: 'active_beacon',
-          icon: isExitGreen ? '🚪' : '🎯',
-          label: isExitGreen ? 'خروج' : 'المهمة',
-          x: _tmpPos.x,
-          z: _tmpPos.z,
-          color: isExitGreen ? '#4ade80' : '#38bdf8',
-          clamp: true,
-          primary: true
-        });
+  setBuyPromptVisible(visible) {
+    if (!this._buyBtn) return;
+    const show = Boolean(visible) && !this._riding && !ownsPersonalScooter();
+    this._buyBtn.classList.toggle('visible', show);
+    if (show) {
+      const canAfford = (gameState.state.player.money || 0) >= SCOOTER_BUY_PRICE;
+      this._buyBtn.style.opacity = canAfford ? '1' : '0.72';
+    }
+  }
+
+  tryBuyFromPrompt() {
+    const res = buyPersonalScooter();
+    if (res.ok) {
+      this._onSfx('buy');
+      this.refreshOwnedAppearance();
+      this.setBuyPromptVisible(false);
+      this._onHudRefresh();
+    } else {
+      this._onSfx('warn');
+    }
+  }
+
+  _ensureAudio() {
+    if (this._audioCtx) return this._audioCtx;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      this._audioCtx = new AC();
+    } catch {
+      return null;
+    }
+    return this._audioCtx;
+  }
+
+  _setMotorSound(active, speedRatio) {
+    if (!active) {
+      if (this._motorGain && this._audioCtx) {
+        this._motorGain.gain.setTargetAtTime(0.0, this._audioCtx.currentTime, 0.08);
       }
-      return list;
+      return;
+    }
+    const ctx = this._ensureAudio();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (!this._motorOsc) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = 110;
+      gain.gain.value = 0.0;
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      this._motorOsc = osc;
+      this._motorGain = gain;
+    }
+    const r = Math.min(1, Math.max(0, speedRatio));
+    this._motorOsc.frequency.setTargetAtTime(95 + r * 240, ctx.currentTime, 0.06);
+    this._motorGain.gain.setTargetAtTime(r > 0.04 ? 0.014 + r * 0.022 : 0.0, ctx.currentTime, 0.06);
+  }
+
+  ringBell(playerPos = null) {
+    if (this._bellCooldown > 0) return;
+    this._bellCooldown = 0.55;
+
+    // Crisp bike-bell double chime (harmonic sine pair)
+    const ctx = this._ensureAudio();
+    if (ctx) {
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const now = ctx.currentTime;
+      const ping = (offset, freq, dur, vol) => {
+        const osc = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        overtone.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + offset);
+        overtone.frequency.setValueAtTime(freq * 2.02, now + offset);
+        g.gain.setValueAtTime(0.0001, now + offset);
+        g.gain.exponentialRampToValueAtTime(vol, now + offset + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
+        osc.connect(g);
+        overtone.connect(g);
+        g.connect(ctx.destination);
+        osc.start(now + offset);
+        overtone.start(now + offset);
+        osc.stop(now + offset + dur + 0.02);
+        overtone.stop(now + offset + dur + 0.02);
+      };
+      ping(0, 1568, 0.28, 0.09);
+      ping(0.11, 2093, 0.34, 0.08);
     }
 
-    // Street mode
-    for (const wp of STREET_STATIC_WAYPOINTS) list.push(wp);
-    if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
-      beaconMesh.getWorldPosition(_tmpPos);
-      list.push({
-        id: 'street_beacon',
-        icon: '📍',
-        label: 'الهدف',
-        x: _tmpPos.x,
-        z: _tmpPos.z,
-        color: '#38bdf8',
-        clamp: true,
-        primary: true
-      });
+    // Small visual bell bounce on handlebar
+    if (this._fpBell) this._fpBell.position.y = 0.036;
+
+    // Nudge nearby pedestrians aside gently
+    const peds = this._getPedestrians();
+    const pos = playerPos || this._camera.position;
+    if (peds && Array.isArray(peds._npcs)) {
+      let reacted = null;
+      for (let i = 0; i < peds._npcs.length; i++) {
+        const npc = peds._npcs[i];
+        if (!npc || npc.boarded) continue;
+        const dx = npc.x - pos.x;
+        const dz = npc.z - pos.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 5.5) {
+          const pushDir = dz >= 0 ? 1 : -1;
+          const newZ = THREE.MathUtils.clamp(npc.z + pushDir * 0.65, -9.2, 5.15);
+          npc.z = newZ;
+          if (npc.group) npc.group.position.z = newZ;
+          if (!reacted) reacted = npc;
+        }
+      }
+      if (reacted) {
+        this._toast(this._tr(
+          `🔔 ترن ترن! ${reacted.name} أفسح لك الطريق`,
+          `🔔 Klingeling! ${reacted.name} macht Platz!`,
+          `🔔 Ding-ding! ${reacted.name} stepped aside!`
+        ));
+        return;
+      }
     }
-    return list;
-  };
+    this._toast(this._tr('🔔 ترن ترن!', '🔔 Klingeling!', '🔔 Ding-ding!'));
+  }
 
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
+  mount(scooterIndex, playerPos) {
+    if (this._riding) return true;
+    const sc = this._scooters[scooterIndex];
+    if (!sc) return false;
 
-    scanDynamicTargets(now);
-    if (!camera) return;
+    const owned = ownsPersonalScooter();
+    if (!owned) {
+      const p = gameState.state.player;
+      if ((p.money || 0) < SCOOTER_RENT_FEE) {
+        this._onSfx('warn');
+        this._toast(this._tr('💸 تحتاج €1.00 لاستئجار السكوتر', '💸 Du brauchst €1,00 zum Mieten', '💸 Need €1.00 to unlock scooter'));
+        return false;
+      }
+      p.money = Math.round(((p.money || 0) - SCOOTER_RENT_FEE) * 100) / 100;
+      germanEconomySystem.addTransaction('🛴 فتح واستئجار E-Scooter', -SCOOTER_RENT_FEE);
+      this._onHudRefresh();
+    }
 
-    camera.getWorldPosition(_camPos);
-    camera.getWorldDirection(_camDir);
-    const camYaw = Math.atan2(_camDir.x, -_camDir.z);
+    this._riding = true;
+    this._activeScooterIndex = scooterIndex;
+    this._speed = 0;
+    this._steer = 0;
+    this._roll = 0;
+    this._lastKmhShown = -1;
 
-    // 1. Update scrolling cardinal letters
-    for (let i = 0; i < cardNodes.length; i++) {
-      const c = cardNodes[i];
-      const delta = wrapAngleRad(c.rad - camYaw);
-      if (Math.abs(delta) > HALF_FOV_RAD * 1.15) {
-        c.el.style.display = 'none';
-      } else {
-        const pct = 50 + (delta / HALF_FOV_RAD) * 50;
-        c.el.style.display = '';
-        c.el.style.left = `${pct.toFixed(2)}%`;
+    sc.parked = false;
+    sc.mesh.visible = false;
+
+    this._fpRig.visible = true;
+    if (this._fpBag) this._fpBag.visible = this._hasBag;
+    this._setHandsVisible(false);
+    this._hudEl?.classList.add('visible');
+    this._btnsEl?.classList.add('visible');
+    this.setBuyPromptVisible(false);
+
+    this.ringBell(playerPos);
+    this._toast(owned
+      ? this._tr('🛴 انطلق بسكوتك الخاص! (جرس لتنبيه المشاة)', '🛴 Los geht\'s mit deinem E-Scooter!', '🛴 Riding your E-Scooter!')
+      : this._tr('🛴 تم فتح السكوتر (-€1.00) — انطلق!', '🛴 E-Scooter entsperrt (-€1,00)!', '🛴 Scooter unlocked (-€1.00)!')
+    );
+    return true;
+  }
+
+  dismount(opts = {}) {
+    if (!this._riding) return;
+    const { playerPos, yaw = 0, silent = false } = opts;
+
+    this._riding = false;
+    this._speed = 0;
+    this._steer = 0;
+    this._roll = 0;
+    this._setMotorSound(false, 0);
+
+    // Park the scooter cleanly right beside the player
+    const sc = this._scooters[this._activeScooterIndex];
+    if (sc) {
+      let px = playerPos ? playerPos.x : this._camera.position.x;
+      let pz = playerPos ? playerPos.z : this._camera.position.z;
+      px = THREE.MathUtils.clamp(px - Math.sin(yaw) * 0.9, -27.2, 23.2);
+      pz = THREE.MathUtils.clamp(pz - Math.cos(yaw) * 0.9, -9.1, 5.1);
+      const onWalk = pz > 2.02 || pz < -6.22;
+      sc.x = px;
+      sc.z = pz;
+      sc.y = onWalk ? 0.14 : 0.0;
+      sc.yaw = yaw;
+      sc.parked = true;
+      sc.mesh.position.set(sc.x, sc.y, sc.z);
+      sc.mesh.rotation.y = sc.yaw;
+      sc.mesh.visible = true;
+    }
+    this._activeScooterIndex = -1;
+
+    // Restore camera, FOV, hands, HUD
+    this._fpRig.visible = false;
+    this._camera.rotation.z = 0;
+    if (this._camera.fov !== SCOOTER_BASE_FOV) {
+      this._camera.fov = SCOOTER_BASE_FOV;
+      this._camera.updateProjectionMatrix();
+    }
+    this._setHandsVisible(true);
+    this._hudEl?.classList.remove('visible');
+    this._btnsEl?.classList.remove('visible');
+
+    if (!silent) {
+      this._toast(this._tr('🛴 تم ركن السكوتر والنزول', '🛴 E-Scooter abgestellt', '🛴 Scooter parked'));
+    }
+  }
+
+  /**
+   * Per-frame riding physics & camera feel (zero object allocations).
+   * Returns { yaw, vibY, roll, moving, speed }
+   */
+  update(dt, { moveZ, moveX, yaw, playerPos, onGroundY }) {
+    if (this._bellCooldown > 0) this._bellCooldown = Math.max(0, this._bellCooldown - dt);
+    if (this._hornCooldown > 0) this._hornCooldown = Math.max(0, this._hornCooldown - dt);
+
+    // Gentle pulse on parked scooter ground rings
+    const t = performance.now() * 0.003;
+    for (let i = 0; i < this._scooters.length; i++) {
+      const sc = this._scooters[i];
+      if (!sc.parked) continue;
+      const ring = sc.mesh?.userData?._ring;
+      if (ring) {
+        const s = 1 + Math.sin(t + i * 1.7) * 0.06;
+        ring.scale.set(s, s, 1);
       }
     }
 
-    // 2. Update 3D waypoints with live meter distances
-    const wps = collectWaypoints();
-    const activeIds = new Set();
+    if (!this._riding) return { yaw, vibY: 0, roll: 0, moving: false, speed: 0 };
 
-    for (let i = 0; i < wps.length; i++) {
-      const wp = wps[i];
-      activeIds.add(wp.id);
-      const node = getWpNode(wp.id);
-
-      const dx = wp.x - _camPos.x;
-      const dz = wp.z - _camPos.z;
-      const dist = Math.hypot(dx, dz);
-
-      // Hide non-primary markers once player is standing right on top of them
-      if (!wp.primary && dist < 1.1) {
-        node.el.style.display = 'none';
-        continue;
-      }
-
-      const targetYaw = Math.atan2(dx, -dz);
-      const delta = wrapAngleRad(targetYaw - camYaw);
-      const outOfView = Math.abs(delta) > HALF_FOV_RAD;
-
-      if (outOfView && !wp.clamp) {
-        node.el.style.display = 'none';
-        continue;
-      }
-
-      const clampedDelta = Math.max(-HALF_FOV_RAD * 0.9, Math.min(HALF_FOV_RAD * 0.9, delta));
-      const pct = 50 + (clampedDelta / HALF_FOV_RAD) * 50;
-      const arrow = outOfView ? (delta > 0 ? '›' : '‹') : '';
-
-      node.el.style.display = 'inline-flex';
-      node.el.style.left = `${pct.toFixed(2)}%`;
-      node.el.style.setProperty('--wp-col', wp.color || '#38bdf8');
-      node.el.classList.toggle('primary', Boolean(wp.primary));
-      node.iconSpan.textContent = arrow ? `${arrow}${wp.icon}` : wp.icon;
-      node.distSpan.textContent = `${Math.max(1, Math.round(dist))}m`;
+    // Smooth bell cap return
+    if (this._fpBell && this._fpBell.position.y > 0.0265) {
+      this._fpBell.position.y += (0.026 - this._fpBell.position.y) * Math.min(1, dt * 16);
     }
 
-    // Hide stale pooled nodes
-    for (const [id, node] of wpPool.entries()) {
-      if (!activeIds.has(id)) node.el.style.display = 'none';
+    // Throttle: forward is negative moveZ (joystick up / W)
+    const throttle = -moveZ;
+    let targetSpeed = 0;
+    if (throttle > 0.08) {
+      targetSpeed = Math.min(1, throttle) * SCOOTER_MAX_SPEED_MPS;
+    } else if (throttle < -0.08) {
+      // Brake strongly when moving forward, else gentle reverse
+      targetSpeed = this._speed > 0.6 ? 0 : Math.max(-1, throttle) * 2.0;
     }
-  };
 
-  scanDynamicTargets(performance.now());
-  rafId = requestAnimationFrame(tick);
+    const accelRate = targetSpeed > this._speed ? 4.2 : (Math.abs(targetSpeed) < 0.05 ? 3.2 : 6.4);
+    this._speed += (targetSpeed - this._speed) * Math.min(1, dt * accelRate);
+    if (Math.abs(this._speed) < 0.03 && Math.abs(throttle) < 0.05) this._speed = 0;
 
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
+    // Smooth steering (turn rate scales subtly with speed so it's nimble yet stable)
+    const steerInput = Math.abs(moveX) > 0.06 ? -moveX : 0;
+    this._steer += (steerInput - this._steer) * Math.min(1, dt * 10);
+    const speedFactor = Math.min(1, 0.45 + Math.abs(this._speed) / SCOOTER_MAX_SPEED_MPS);
+    const nextYaw = yaw + this._steer * 2.15 * speedFactor * dt;
+
+    // Move along forward vector (-sin(yaw), -cos(yaw))
+    const dx = -Math.sin(nextYaw) * this._speed * dt;
+    const dz = -Math.cos(nextYaw) * this._speed * dt;
+    const tryX = playerPos.x + dx;
+    const tryZ = playerPos.z + dz;
+
+    let hitObstacle = false;
+    if (this._canMoveTo(tryX, playerPos.z, 0.34)) {
+      playerPos.x = tryX;
+    } else if (Math.abs(dx) > 0.002) {
+      hitObstacle = true;
+    }
+    if (this._canMoveTo(playerPos.x, tryZ, 0.34)) {
+      playerPos.z = tryZ;
+    } else if (Math.abs(dz) > 0.002) {
+      hitObstacle = true;
+    }
+
+    if (hitObstacle) {
+      const traffic = this._getTraffic();
+      const clippedCar = traffic?.isBlocked?.(tryX, tryZ, 0.72);
+      if (clippedCar && this._hornCooldown <= 0) {
+        this._hornCooldown = 1.8;
+        this._onSfx('horn');
+        this._toast(this._tr('🚗 بيب! انتبه من السيارات على الشارع!', '🚗 Hup! Vorsicht im Verkehr!', '🚗 Honk! Watch out for cars!'));
       }
-      bar.remove();
-      wpPool.clear();
+      // Gentle bounce back to prevent sticking or clipping
+      this._speed *= -0.28;
     }
-  };
+
+    const absRatio = Math.min(1, Math.abs(this._speed) / SCOOTER_MAX_SPEED_MPS);
+
+    // Subtle camera roll/bank on turns
+    const targetRoll = this._steer * 0.055 * (0.25 + absRatio * 0.75);
+    this._roll += (targetRoll - this._roll) * Math.min(1, dt * 10);
+
+    // Subtle road vibration while moving
+    this._vibTime += dt * (12 + absRatio * 20);
+    const vibY = absRatio > 0.05 ? Math.sin(this._vibTime) * 0.011 * absRatio : 0;
+
+    // Dynamic FOV widen at speed
+    const targetFov = SCOOTER_BASE_FOV + absRatio * (SCOOTER_MAX_FOV - SCOOTER_BASE_FOV);
+    if (Math.abs(this._camera.fov - targetFov) > 0.08) {
+      this._camera.fov += (targetFov - this._camera.fov) * Math.min(1, dt * 6.5);
+      this._camera.updateProjectionMatrix();
+    }
+
+    // Handlebar steering animation & mini LED speed bar
+    if (this._fpBarPivot) {
+      this._fpBarPivot.rotation.y = this._steer * 0.14;
+      this._fpBarPivot.rotation.z = -this._roll * 0.55;
+      this._fpBarPivot.position.y = vibY * 0.55;
+    }
+    if (this._fpLedFill) {
+      const fill = Math.max(0.06, absRatio);
+      this._fpLedFill.scale.x = fill;
+      this._fpLedFill.position.x = -0.048 + 0.048 * fill;
+      if (absRatio > 0.78) this._ledMat.color.copy(this._colRed);
+      else if (absRatio > 0.45) this._ledMat.color.copy(this._colAmber);
+      else this._ledMat.color.copy(this._colGreen);
+    }
+
+    // Update numeric km/h display only when changed
+    const kmh = Math.round(Math.abs(this._speed) * 3.6);
+    if (kmh !== this._lastKmhShown && this._speedEl) {
+      this._lastKmhShown = kmh;
+      this._speedEl.textContent = String(kmh);
+    }
+
+    // Update ground height target callback (slightly taller stance on scooter deck)
+    if (onGroundY) onGroundY(absRatio);
+
+    this._setMotorSound(true, absRatio);
+
+    return { yaw: nextYaw, vibY, roll: this._roll, moving: absRatio > 0.05, speed: Math.abs(this._speed) };
+  }
+
+  dispose() {
+    this._riding = false;
+    this._setMotorSound(false, 0);
+    if (this._motorOsc) {
+      try { this._motorOsc.stop(); } catch {}
+      try { this._motorOsc.disconnect(); } catch {}
+      this._motorOsc = null;
+    }
+    if (this._motorGain) {
+      try { this._motorGain.disconnect(); } catch {}
+      this._motorGain = null;
+    }
+    if (this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
+    if (this._btnsEl) {
+      this._btnsEl.querySelector('#sc-btn-bell')?.removeEventListener('click', this._onBellClick);
+      this._btnsEl.querySelector('#sc-btn-exit')?.removeEventListener('click', this._onExitClick);
+      this._btnsEl.remove();
+      this._btnsEl = null;
+    }
+    if (this._buyBtn) {
+      this._buyBtn.removeEventListener('click', this._onBuyClick);
+      this._buyBtn.remove();
+      this._buyBtn = null;
+    }
+    this._hudEl?.remove();
+    this._hudEl = null;
+    if (this._fpRig) {
+      this._camera?.remove(this._fpRig);
+      this._fpRig = null;
+    }
+    for (let i = 0; i < this._scooters.length; i++) {
+      this._streetGroup?.remove(this._scooters[i].mesh);
+    }
+    this._scooters = [];
+    this._ledMat?.dispose();
+    this._ledMat = null;
+    document.getElementById('gs-scooter-styles')?.remove();
+  }
 }
 

@@ -1,765 +1,999 @@
 ==========================================
-=== FILE: src/world/StreetPedestrians.js ===
+=== FILE: src/world/GermanWorldTextures.js ===
 ==========================================
 import * as THREE from 'three';
-import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { buildStylizedNPC } from './StylizedNPCBuilder.js';
-import { loadModelAsset } from '../core/ModelAssetManager.js';
-import { markShared, safeDisposeGeo, safeDisposeMat } from '../core/GraphicsCache.js';
+import { markShared } from '../core/GraphicsCache.js';
 
-const NPC_NAMES = [
-  'Frau Müller',
-  'Herr Becker',
-  'Lukas (Azubi)',
-  'Anna',
-  'Herr Weber',
-  'Jonas',
-  'Frau Klein',
-  'Markus',
-  'Sofia',
-  'Herr Hoffmann'
-];
+const _worldCanvasCache = new Map();
+const _worldTexCache = new Map();
 
-const PED_GLB_SPECS = {
-  female: {
-    file: 'street/ped_female.glb',
-    height: 1.68,
-    naturalWalkSpeed: 1.21,
-    bodyMatName: 'f001_body',
-    tints: [null, '#5c6e58', '#3e5166', '#9e8368', '#6e3440']
-  },
-  male: {
-    file: 'street/ped_male.glb',
-    height: 1.77,
-    naturalWalkSpeed: 1.01,
-    bodyMatName: 'm001_body',
-    tints: [null, '#424852', '#2f4159', '#4f6780', '#736355']
-  }
-};
-
-// Module-level cached recolored clothing materials (shared across sessions, zero VRAM bloat)
-const _clothingMatCache = new Map();
-
-// Reusable scratch math objects (used strictly during one-time load normalization, never in update())
-const _normBox = new THREE.Box3();
-const _normSize = new THREE.Vector3();
-const _normCenter = new THREE.Vector3();
-
-function getRecoloredClothingMaterial(gender, baseMat, targetHex) {
-  if (!targetHex || !baseMat?.map?.image || typeof document === 'undefined') {
-    return baseMat;
-  }
-  const key = `${gender}|${targetHex.toLowerCase()}`;
-  const cached = _clothingMatCache.get(key);
-  if (cached) return cached;
-
-  const img = baseMat.map.image;
-  const w = Math.min(512, img.width || 512);
-  const h = Math.min(512, img.height || 512);
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  ctx.drawImage(img, 0, 0, w, h);
-
-  const imgData = ctx.getImageData(0, 0, w, h);
-  const d = imgData.data;
-  const cleanHex = targetHex.replace('#', '');
-  const tr = parseInt(cleanHex.slice(0, 2), 16);
-  const tg = parseInt(cleanHex.slice(2, 4), 16);
-  const tb = parseInt(cleanHex.slice(4, 6), 16);
-
-  for (let py = 0; py < h; py++) {
-    const v = py / h;
-    for (let px = 0; px < w; px++) {
-      const u = px / w;
-      const idx = (py * w + px) * 4;
-      const r = d[idx];
-      const g = d[idx + 1];
-      const b = d[idx + 2];
-
-      // Skip pure black UV gutter
-      if (r < 12 && g < 12 && b < 12) continue;
-
-      let isShirt = false;
-      if (gender === 'female') {
-        // Female atlas: rose blouse sits in torso, bottom hem & sleeve cuffs; skip jeans (v > 0.55 & blue) & skin/shoes
-        const isJeansBlue = b > r + 18 && b > g + 8 && v > 0.55;
-        const isSkin = r > 155 && g > 108 && b > 82 && (r - b) > 32 && (r - g) < 55;
-        const isPinkBlouse = r > g + 16 && r > b + 6 && v > 0.04 && v < 0.99;
-        isShirt = (!isJeansBlue && !isSkin && isPinkBlouse);
-      } else {
-        // Male atlas: dark olive button-down shirt sits in center column & sleeve band; skip jeans (top corners) & skin (bottom corners)
-        const inCenterShirt = u > 0.29 && u < 0.71 && v > 0.03 && v < 0.92;
-        const inSleeves = v > 0.42 && v < 0.62 && (u <= 0.30 || u >= 0.70);
-        const isDarkOlive = r < 115 && g < 115 && b < 105 && Math.abs(r - g) < 22 && (g - b) >= -6;
-        isShirt = (inCenterShirt || inSleeves) && isDarkOlive;
-      }
-
-      if (isShirt) {
-        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-        // Preserve fabric fold shading, stitching, buttons, and AO shadows
-        const refLum = gender === 'female' ? 0.55 : 0.23;
-        const shade = Math.max(0.25, Math.min(1.55, lum / refLum));
-        d[idx] = Math.min(255, Math.round(tr * shade));
-        d[idx + 1] = Math.min(255, Math.round(tg * shade));
-        d[idx + 2] = Math.min(255, Math.round(tb * shade));
-      }
-    }
-  }
-  ctx.putImageData(imgData, 0, 0);
-
-  const tex = markShared(new THREE.CanvasTexture(canvas));
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.flipY = baseMat.map.flipY;
-  tex.anisotropy = 2;
-  tex.needsUpdate = true;
-
-  const mat = baseMat.clone();
-  mat.map = tex;
-  mat.envMapIntensity = 0.42;
-  mat.userData = { ...(mat.userData || {}), _sharedCache: true, _pbrUpgraded: true };
-  mat.needsUpdate = true;
-  _clothingMatCache.set(key, mat);
-  return mat;
+function makeRng(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
 }
 
-export class StreetPedestrians {
-  constructor(parentGroup) {
-    this._parent = parentGroup;
-    this._root = new THREE.Group();
-    this._root.name = 'german-pedestrians';
-    this._root.userData._newTree = true;
-    parentGroup.add(this._root);
-
-    this._npcs = [];
-    this._umbrellaScale = 0;
-
-    this._spawnAll();
+export function createCanvasTexture(w, h, draw, repeatX = 1, repeatY = 1, sink = null) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 2;
+  if (repeatX !== 1 || repeatY !== 1) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
   }
+  if (sink) sink.push(t);
+  return t;
+}
 
-  _createNpcMesh(idx, opts = {}) {
-    return buildStylizedNPC({
-      idx,
-      hasBackpack: opts.hasBackpack,
-      hasLaptopBag: opts.hasLaptopBag,
-      hasBag: opts.hasBag,
-      hasPhone: opts.hasPhone,
-      glasses: idx % 3 === 0,
-      hairStyle: idx,
-      withUmbrella: true,
-      includeShadow: true
-    });
+function getCachedWorldTex(baseKey, w, h, draw, repeatX = 1, repeatY = 1) {
+  const fullKey = `${baseKey}|${repeatX}|${repeatY}`;
+  const found = _worldTexCache.get(fullKey);
+  if (found) return found;
+
+  let c = _worldCanvasCache.get(baseKey);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    _worldCanvasCache.set(baseKey, c);
   }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 2;
+  if (repeatX !== 1 || repeatY !== 1) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
+  }
+  markShared(t);
+  _worldTexCache.set(fullKey, t);
+  return t;
+}
 
-  _attachRealisticHuman(npc, idx) {
-    const gender = npc.gender || (idx % 2 === 0 ? 'female' : 'male');
-    const spec = PED_GLB_SPECS[gender];
-    if (!spec) return;
+export function createAsphaltTexture(repeatX = 1, repeatY = 10) {
+  return getCachedWorldTex('asphalt', 256, 256, (g, w, h) => {
+    // Realistic medium-dark German asphalt so grain reads clearly in daylight
+    g.fillStyle = '#474c55';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(101);
+    for (let i = 0; i < 7000; i++) {
+      const v = 56 + Math.floor(rnd() * 38);
+      g.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+      g.fillRect(rnd() * w, rnd() * h, 1.8, 1.8);
+    }
+    // Subtle lighter tire-wear bands
+    g.fillStyle = 'rgba(255,255,255,0.04)';
+    g.fillRect(0, h * 0.18, w, h * 0.18);
+    g.fillRect(0, h * 0.64, w, h * 0.18);
+    // Fine tar cracks
+    g.strokeStyle = 'rgba(20,22,26,0.32)';
+    g.lineWidth = 1.2;
+    for (let i = 0; i < 8; i++) {
+      g.beginPath();
+      let x = rnd() * w;
+      let y = rnd() * h;
+      g.moveTo(x, y);
+      for (let k = 0; k < 4; k++) {
+        x += (rnd() - 0.5) * 42;
+        y += (rnd() - 0.5) * 42;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }, repeatX, repeatY);
+}
 
-    loadModelAsset(spec.file).then((asset) => {
-      if (!asset || !asset.scene || this._root.userData._disposed || npc.boarded) return;
+export function createSidewalkTexture(repeatX = 3, repeatY = 24) {
+  return getCachedWorldTex('sidewalk', 256, 256, (g, w, h) => {
+    g.fillStyle = '#8b8780';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(202);
+    const rows = 4;
+    const cols = 2;
+    const rh = h / rows;
+    const cw = w / cols;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const base = 168 + Math.floor((rnd() - 0.5) * 14);
+        g.fillStyle = `rgb(${base},${base - 3},${base - 9})`;
+        g.fillRect(c * cw + 3, r * rh + 3, cw - 6, rh - 6);
+        for (let k = 0; k < 35; k++) {
+          const v = base - 12 - Math.floor(rnd() * 18);
+          g.fillStyle = `rgba(${v},${v},${v},0.45)`;
+          g.fillRect(c * cw + 4 + rnd() * (cw - 8), r * rh + 4 + rnd() * (rh - 8), 2, 2);
+        }
+      }
+    }
+    g.strokeStyle = 'rgba(55,52,48,0.55)';
+    g.lineWidth = 3;
+    for (let r = 0; r <= rows; r++) {
+      g.beginPath();
+      g.moveTo(0, r * rh);
+      g.lineTo(w, r * rh);
+      g.stroke();
+    }
+    for (let c = 0; c <= cols; c++) {
+      g.beginPath();
+      g.moveTo(c * cw, 0);
+      g.lineTo(c * cw, h);
+      g.stroke();
+    }
+  }, repeatX, repeatY);
+}
 
-      // Clone rigged human cleanly with independent skeleton binding
-      const clone = SkeletonUtils.clone(asset.scene);
+export function createBikeLaneTexture(repeatX = 1, repeatY = 28) {
+  return getCachedWorldTex('bikelane', 128, 256, (g, w, h) => {
+    g.fillStyle = '#8c2626';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(303);
+    for (let i = 0; i < 2200; i++) {
+      const r = 112 + Math.floor(rnd() * 45);
+      g.fillStyle = `rgba(${r},${30 + Math.floor(rnd() * 18)},${30},0.55)`;
+      g.fillRect(rnd() * w, rnd() * h, 2, 2);
+    }
+    g.fillStyle = '#e5e7eb';
+    g.fillRect(2, 0, 4, h);
+    g.fillRect(w - 6, 0, 4, h);
+  }, repeatX, repeatY);
+}
 
-      // Measure & normalize to real-world European human height (~1.68m female / ~1.77m male)
-      clone.updateMatrixWorld(true);
-      _normBox.setFromObject(clone);
-      _normBox.getSize(_normSize);
-      const scale = _normSize.y > 1e-4 ? spec.height / _normSize.y : 1;
-      clone.scale.multiplyScalar(scale);
-      clone.updateMatrixWorld(true);
+export function createCurbTexture(repeatX = 1, repeatY = 18) {
+  return getCachedWorldTex('curb', 128, 128, (g, w, h) => {
+    g.fillStyle = '#9ca3af';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#4b5563';
+    g.lineWidth = 4;
+    g.strokeRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.25)';
+    g.fillRect(4, 4, w - 8, 10);
+  }, repeatX, repeatY);
+}
 
-      _normBox.setFromObject(clone);
-      _normBox.getCenter(_normCenter);
-      clone.position.x -= _normCenter.x;
-      clone.position.z -= _normCenter.z;
-      clone.position.y -= _normBox.min.y;
+export function createPutzTexture(baseHex = '#d8c8a8', repeatX = 4, repeatY = 4) {
+  return getCachedWorldTex(`putz|${baseHex}`, 256, 256, (g, w, h) => {
+    g.fillStyle = baseHex;
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(404);
+    for (let i = 0; i < 3200; i++) {
+      const a = 0.04 + rnd() * 0.06;
+      g.fillStyle = rnd() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(0,0,0,${a})`;
+      g.fillRect(rnd() * w, rnd() * h, 2 + rnd() * 3, 2 + rnd() * 3);
+    }
+    for (let i = 0; i < 6; i++) {
+      const x = rnd() * w;
+      const gr = g.createLinearGradient(x, 0, x, h);
+      gr.addColorStop(0, 'rgba(40,35,30,0.08)');
+      gr.addColorStop(1, 'rgba(40,35,30,0)');
+      g.fillStyle = gr;
+      g.fillRect(x, 0, 6 + rnd() * 10, h);
+    }
+  }, repeatX, repeatY);
+}
 
-      const tintHex = spec.tints[Math.floor(idx / 2) % spec.tints.length];
-      clone.traverse((obj) => {
-        if (!obj || !obj.isMesh) return;
-        obj.frustumCulled = true;
-        obj.castShadow = false;
-        obj.receiveShadow = true;
-        const m = obj.material;
-        if (!m) return;
-        if (m.name === spec.bodyMatName && tintHex) {
-          obj.material = getRecoloredClothingMaterial(gender, m, tintHex);
-        } else if (m.isMeshStandardMaterial) {
-          m.envMapIntensity = 0.42;
-          if (m.name && m.name.toLowerCase().includes('opacity')) {
-            m.alphaTest = 0.4;
-            m.transparent = false;
-            m.depthWrite = true;
-            m.side = THREE.DoubleSide;
+export function createRoofTileTexture(repeatX = 6, repeatY = 3) {
+  return getCachedWorldTex('rooftile', 256, 256, (g, w, h) => {
+    g.fillStyle = '#7c2d12';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(505);
+    const rows = 8;
+    const cols = 8;
+    const rh = h / rows;
+    const cw = w / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (cw / 2);
+      for (let c = -1; c <= cols; c++) {
+        const shade = 110 + Math.floor(rnd() * 35);
+        g.fillStyle = `rgb(${shade + 28},${shade - 35},${shade - 62})`;
+        g.fillRect(c * cw + off + 1, r * rh + 1, cw - 2, rh - 2);
+        g.fillStyle = 'rgba(0,0,0,0.22)';
+        g.fillRect(c * cw + off, r * rh + rh - 3, cw, 3);
+      }
+    }
+  }, repeatX, repeatY);
+}
+
+export function createStoneBaseTexture(repeatX = 4, repeatY = 1) {
+  return getCachedWorldTex('stonebase', 256, 128, (g, w, h) => {
+    g.fillStyle = '#6b665e';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(606);
+    const rows = 4;
+    const cols = 4;
+    const rh = h / rows;
+    const cw = w / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (cw / 2);
+      for (let c = -1; c <= cols; c++) {
+        const v = 105 + Math.floor(rnd() * 25);
+        g.fillStyle = `rgb(${v},${v - 4},${v - 10})`;
+        g.fillRect(c * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
+      }
+    }
+  }, repeatX, repeatY);
+}
+
+export function createShopSignTexture(title, subtitle, bg = '#1e293b', fg = '#f8fafc', accent = '#38bdf8') {
+  return createCanvasTexture(512, 128, (g, w, h) => {
+    g.fillStyle = bg;
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = accent;
+    g.fillRect(0, h - 12, w, 12);
+    g.strokeStyle = 'rgba(255,255,255,0.25)';
+    g.lineWidth = 4;
+    g.strokeRect(4, 4, w - 8, h - 20);
+    g.fillStyle = fg;
+    g.textAlign = 'center';
+    g.font = 'bold 46px sans-serif';
+    g.fillText(title, w / 2, 62);
+    if (subtitle) {
+      g.font = 'bold 22px sans-serif';
+      g.fillStyle = accent;
+      g.fillText(subtitle, w / 2, 96);
+    }
+  });
+}
+
+/**
+ * Rich procedural storefront interior window + glass reflection + entrance door.
+ * Types: 'bakery' | 'spaeti' | 'apotheke' | 'doener' | 'sparkasse' | 'cafe' | 'edeka'
+ */
+export function createStorefrontWindowTexture(type = 'bakery') {
+  return createCanvasTexture(512, 256, (g, w, h) => {
+    // Warm or cool interior backdrop
+    const bgGr = g.createLinearGradient(0, 0, 0, h);
+    if (type === 'apotheke') {
+      bgGr.addColorStop(0, '#ecfdf5');
+      bgGr.addColorStop(1, '#bbf7d0');
+    } else if (type === 'sparkasse') {
+      bgGr.addColorStop(0, '#1e293b');
+      bgGr.addColorStop(1, '#334155');
+    } else if (type === 'edeka') {
+      bgGr.addColorStop(0, '#fefce8');
+      bgGr.addColorStop(1, '#e0f2fe');
+    } else if (type === 'spaeti') {
+      bgGr.addColorStop(0, '#1e3a5f');
+      bgGr.addColorStop(1, '#2d4b73');
+    } else {
+      // bakery, doener, cafe
+      bgGr.addColorStop(0, '#5a3418');
+      bgGr.addColorStop(0.55, '#8c5325');
+      bgGr.addColorStop(1, '#3b210e');
+    }
+    g.fillStyle = bgGr;
+    g.fillRect(0, 0, w, h);
+
+    // Ceiling hanging pendant lights inside the shop
+    for (let lx = 68; lx < 360; lx += 96) {
+      const glow = g.createRadialGradient(lx, 36, 4, lx, 36, 62);
+      glow.addColorStop(0, 'rgba(255, 245, 200, 0.95)');
+      glow.addColorStop(0.5, 'rgba(255, 215, 130, 0.32)');
+      glow.addColorStop(1, 'rgba(255, 215, 130, 0)');
+      g.fillStyle = glow;
+      g.fillRect(lx - 64, 0, 128, 105);
+      g.fillStyle = '#1f2937';
+      g.fillRect(lx - 2, 0, 4, 24);
+      g.fillStyle = '#fef3c7';
+      g.beginPath();
+      g.arc(lx, 28, 9, 0, Math.PI * 2);
+      g.fill();
+    }
+
+    // Shop-specific interior shelves & counters (left 72% = display window, right 28% = glass door)
+    const dispW = Math.floor(w * 0.72);
+
+    if (type === 'bakery') {
+      // Wooden bread shelves + pastry counter
+      for (let sy = 64; sy <= 144; sy += 40) {
+        g.fillStyle = '#5c3317';
+        g.fillRect(14, sy, dispW - 28, 7);
+        for (let bx = 26; bx < dispW - 36; bx += 38) {
+          g.fillStyle = bx % 76 === 26 ? '#d97706' : '#b45309';
+          g.beginPath();
+          g.ellipse(bx + 14, sy - 9, 15, 9, 0, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      g.fillStyle = '#fef3c7';
+      g.fillRect(12, 174, dispW - 24, 72);
+      g.fillStyle = '#92400e';
+      g.fillRect(12, 174, dispW - 24, 12);
+    } else if (type === 'spaeti') {
+      // Lit drink fridges with colorful bottles
+      const drinkCols = ['#ef4444', '#22c55e', '#facc15', '#38bdf8', '#f97316', '#a855f7'];
+      for (let f = 0; f < 3; f++) {
+        const fx = 16 + f * 114;
+        g.fillStyle = '#e0f2fe';
+        g.fillRect(fx, 44, 102, 194);
+        g.strokeStyle = '#0f172a';
+        g.lineWidth = 4;
+        g.strokeRect(fx, 44, 102, 194);
+        for (let row = 0; row < 4; row++) {
+          const ry = 80 + row * 40;
+          g.fillStyle = '#94a3b8';
+          g.fillRect(fx + 4, ry, 94, 4);
+          for (let b = 0; b < 6; b++) {
+            g.fillStyle = drinkCols[(row + b + f) % drinkCols.length];
+            g.fillRect(fx + 10 + b * 14, ry - 22, 9, 22);
           }
-          m.needsUpdate = true;
-        }
-      });
-
-      // Independent AnimationMixer synced to movement speed
-      const mixer = new THREE.AnimationMixer(clone);
-      const clips = asset.animations || [];
-      const idleClip = clips.find((c) => c.name === 'Idle') || null;
-      const walkClip = clips.find((c) => c.name === 'Walk') || null;
-      const phoneClip = clips.find((c) => c.name === 'Phone') || null;
-
-      const actions = {
-        idle: idleClip ? mixer.clipAction(idleClip) : null,
-        walk: walkClip ? mixer.clipAction(walkClip) : null,
-        phone: phoneClip ? mixer.clipAction(phoneClip) : null
-      };
-
-      const startKey =
-        npc.role === 'walk' && actions.walk ? 'walk'
-          : npc.hasPhone && actions.phone ? 'phone'
-            : actions.idle ? 'idle'
-              : actions.walk ? 'walk'
-                : null;
-
-      if (actions.walk) {
-        const speedRatio = (npc.speed || 1.25) / (asset.extras?.walkNaturalSpeed || spec.naturalWalkSpeed);
-        actions.walk.timeScale = Math.max(0.75, Math.min(1.45, speedRatio));
-      }
-
-      if (startKey && actions[startKey]) {
-        const act = actions[startKey];
-        act.play();
-        if (act.getClip().duration > 0) {
-          act.time = Math.random() * act.getClip().duration;
         }
       }
-
-      // Hide fallback procedural NPC meshes while keeping the grounded contact shadow decal
-      for (let i = 0; i < npc.group.children.length; i++) {
-        const ch = npc.group.children[i];
-        if (ch !== npc.shadow) ch.visible = false;
-      }
-
-      npc.group.add(clone);
-      npc.glbRoot = clone;
-      npc.mixer = mixer;
-      npc.actions = actions;
-      npc.activeActionKey = startKey;
-    });
-  }
-
-  _spawnAll() {
-    const configs = [
-      // Near sidewalk walkers (clear of Radweg z=2.58, signs z=3.2, clutter z=5.5)
-      { role: 'walk',      gender: 'female', x: -21, z: 3.95,  dir: 1,  speed: 1.35, hasBackpack: true },
-      { role: 'walk',      gender: 'male',   x: -2,  z: 4.45,  dir: -1, speed: 1.22, hasBag: true },
-      { role: 'walk',      gender: 'male',   x: 16,  z: 3.95,  dir: -1, speed: 1.42, hasLaptopBag: true },
-      // Far sidewalk walkers (outside Sparkasse, Café, EDEKA)
-      { role: 'walk',      gender: 'female', x: -16, z: -8.1,  dir: 1,  speed: 1.28, hasBag: true },
-      { role: 'walk',      gender: 'male',   x: 8,   z: -8.75, dir: -1, speed: 1.38, hasBackpack: true },
-      { role: 'walk',      gender: 'male',   x: 24,  z: -8.1,  dir: -1, speed: 1.20 },
-      // Crosswalk NPCs (obey German Ampel strictly!)
-      { role: 'crosswalk', gender: 'female', x: 1.6, z: 3.45,  targetSide: -1, speed: 1.32, hasBackpack: true },
-      { role: 'crosswalk', gender: 'male',   x: 2.4, z: -7.1,  targetSide: 1,  speed: 1.26, hasBag: true },
-      // Bus Stop (Haltestelle 42) commuters
-      { role: 'busWait',   gender: 'female', x: 10.2, z: 4.55, yaw: Math.PI, hasPhone: true },
-      { role: 'busWait',   gender: 'male',   x: 12.1, z: 4.45, yaw: Math.PI - 0.22, hasBackpack: true, boardsBus: true }
-    ];
-
-    let femaleIdx = 0;
-    let maleIdx = 0;
-    configs.forEach((cfg, idx) => {
-      const gender = cfg.gender === 'female' ? 'female' : 'male';
-      const npcName = gender === 'female'
-        ? FEMALE_NPC_NAMES[femaleIdx++ % FEMALE_NPC_NAMES.length]
-        : MALE_NPC_NAMES[maleIdx++ % MALE_NPC_NAMES.length];
-
-      const rig = this._createNpcMesh(idx, cfg);
-      const y = 0.14;
-      rig.group.position.set(cfg.x, y, cfg.z);
-      if (cfg.role === 'walk') {
-        rig.group.rotation.y = cfg.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-      } else if (cfg.role === 'busWait') {
-        rig.group.rotation.y = cfg.yaw;
-      } else if (cfg.role === 'crosswalk') {
-        rig.group.rotation.y = cfg.targetSide < 0 ? Math.PI : 0;
-      }
-      this._root.add(rig.group);
-
-      const npc = {
-        ...rig,
-        ...cfg,
-        gender,
-        name: npcName,
-        y,
-        phase: Math.random() * Math.PI * 2,
-        idleTimer: Math.random() * 5,
-        greeted: false,
-        boarded: false,
-        crossing: false,
-        glbRoot: null,
-        mixer: null,
-        actions: null,
-        activeActionKey: null
-      };
-      this._npcs.push(npc);
-      this._attachRealisticHuman(npc, idx);
-    });
-  }
-
-  _switchAction(npc, targetKey) {
-    if (!npc.actions || !targetKey || npc.activeActionKey === targetKey) return;
-    const next = npc.actions[targetKey];
-    if (!next) return;
-    const prev = npc.activeActionKey ? npc.actions[npc.activeActionKey] : null;
-    if (prev && prev !== next) prev.fadeOut(0.22);
-    next.reset().fadeIn(0.22).play();
-    npc.activeActionKey = targetKey;
-  }
-
-  getNearbyNpc(playerPos, maxDist = 2.45) {
-    if (!playerPos) return null;
-    let closest = null;
-    let bestD = maxDist;
-    for (let i = 0; i < this._npcs.length; i++) {
-      const npc = this._npcs[i];
-      if (npc.boarded) continue;
-      const d = Math.hypot(playerPos.x - npc.x, playerPos.z - npc.z);
-      if (d < bestD) {
-        bestD = d;
-        closest = npc;
-      }
-    }
-    return closest;
-  }
-
-  getGreetingLine(npc, { hour = 9, rain = 0, lang = 'ar' } = {}) {
-    const isMorning = hour >= 5 && hour < 11.5;
-    const isEvening = hour >= 18 || hour < 5;
-
-    if (npc.role === 'busWait') {
-      if (lang === 'de') return `${npc.name}: "Linie 42 hat heute wieder 2 Minuten Verspätung, typisch!"`;
-      if (lang === 'en') return `${npc.name}: "Bus 42 is 2 minutes late again, classic!"`;
-      return `${npc.name}: "الباص 42 متأخر دقيقتين كالعادة — Morgen!"`;
-    }
-    if (rain > 0.3) {
-      if (lang === 'de') return `${npc.name}: "Typisches deutsches Wetter heute! Bleib trocken!"`;
-      if (lang === 'en') return `${npc.name}: "Classic German rain today! Stay dry!"`;
-      return `${npc.name}: "طقس ألماني بامتياز اليوم! دير بالك من المطر"`;
-    }
-    if (isMorning) {
-      if (lang === 'de') return `${npc.name}: "Guten Morgen! Viel Erfolg bei der Ausbildung!"`;
-      if (lang === 'en') return `${npc.name}: "Guten Morgen! Good luck with your Ausbildung!"`;
-      return `${npc.name}: "Guten Morgen! بالتوفيق بالأوسبيلدونغ اليوم!"`;
-    }
-    if (isEvening) {
-      if (lang === 'de') return `${npc.name}: "Guten Abend! Schönen Feierabend noch!"`;
-      if (lang === 'en') return `${npc.name}: "Good evening! Enjoy your Feierabend!"`;
-      return `${npc.name}: "Guten Abend! مساء الخير وFeierabend سعيد!"`;
-    }
-    if (lang === 'de') return `${npc.name}: "Hallo! Alles gut? Die Brötchen bei Müller sind super!"`;
-    if (lang === 'en') return `${npc.name}: "Hallo! The Brötchen at Bäckerei Müller are fresh today!"`;
-    return `${npc.name}: "Hallo! الصمون بمخبز Müller اليوم طازة وممتاز!"`;
-  }
-
-  update(dt, { pedGreen = true, rain = 0, busState = 'hidden', playerPos = null } = {}) {
-    for (let i = 0; i < this._npcs.length; i++) {
-      const npc = this._npcs[i];
-      if (npc.boarded) continue;
-
-      let moving = false;
-
-      if (npc.role === 'walk') {
-        // Pause politely if right in front of the player
-        let blockedByPlayer = false;
-        if (playerPos && Math.abs(playerPos.z - npc.z) < 0.75) {
-          const ahead = npc.dir > 0 ? playerPos.x - npc.x : npc.x - playerPos.x;
-          if (ahead > 0 && ahead < 1.35) blockedByPlayer = true;
-        }
-        if (!blockedByPlayer) {
-          npc.x += npc.dir * npc.speed * dt;
-          if (npc.x > 34) {
-            npc.dir = -1;
-            npc.group.rotation.y = -Math.PI / 2;
-          } else if (npc.x < -34) {
-            npc.dir = 1;
-            npc.group.rotation.y = Math.PI / 2;
-          }
-          moving = true;
-        }
-      } else if (npc.role === 'crosswalk') {
-        const nearZ = 3.45;
-        const farZ = -7.1;
-        const destZ = npc.targetSide < 0 ? farZ : nearZ;
-
-        // Start crossing only on pedestrian GREEN; once on the asphalt, finish safely
-        if (!npc.crossing && pedGreen) {
-          npc.crossing = true;
-        }
-        if (npc.crossing) {
-          const step = Math.sign(destZ - npc.z) * npc.speed * dt;
-          if (Math.abs(destZ - npc.z) <= Math.abs(step) + 0.04) {
-            npc.z = destZ;
-            npc.crossing = false;
-            npc.targetSide *= -1;
-            npc.group.rotation.y = npc.targetSide < 0 ? Math.PI : 0;
-          } else {
-            npc.z += step;
-            moving = true;
-          }
-        } else {
-          npc.idleTimer += dt;
-          if (!npc.glbRoot && npc.head) {
-            npc.head.rotation.y = Math.sin(npc.idleTimer * 1.1) * 0.35;
-          }
-        }
-        const onSidewalk = npc.z > 2.02 || npc.z < -6.22;
-        const targetY = onSidewalk ? 0.14 : 0.0;
-        npc.y += (targetY - npc.y) * Math.min(1, dt * 12);
-      } else if (npc.role === 'busWait') {
-        npc.idleTimer += dt;
-        if (npc.boardsBus && busState === 'boarding') {
-          // Walk toward Bus 42 front door (x ≈ 14.6, z ≈ 1.65) and board!
-          const tx = 14.6;
-          const tz = 1.65;
-          const dx = tx - npc.x;
-          const dz = tz - npc.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist < 0.45) {
-            npc.boarded = true;
-            npc.group.visible = false;
-            if (npc.mixer) npc.mixer.stopAllAction();
-            continue;
-          }
-          npc.x += (dx / dist) * 1.4 * dt;
-          npc.z += (dz / dist) * 1.4 * dt;
-          npc.group.rotation.y = Math.atan2(dx, dz);
-          moving = true;
-        } else if (!npc.glbRoot && npc.head) {
-          npc.head.rotation.y = Math.sin(npc.idleTimer * 0.8) * 0.22;
+    } else if (type === 'apotheke') {
+      // Clean white shelves + iconic German red/green pharmacy cross
+      for (let sy = 76; sy <= 186; sy += 36) {
+        g.fillStyle = '#94a3b8';
+        g.fillRect(14, sy, dispW - 28, 5);
+        for (let bx = 22; bx < dispW - 34; bx += 28) {
+          g.fillStyle = bx % 56 === 22 ? '#ffffff' : '#38bdf8';
+          g.fillRect(bx, sy - 20, 18, 20);
         }
       }
-
-      if (npc.mixer) {
-        // Real motion-captured GLB animation cross-fade (natural hip bob already inside clip)
-        const targetKey = moving ? 'walk' : (npc.hasPhone && npc.actions?.phone ? 'phone' : 'idle');
-        this._switchAction(npc, targetKey);
-        npc.mixer.update(dt);
-        npc.group.position.set(npc.x, npc.y, npc.z);
-        if (npc.shadow) npc.shadow.position.y = 0.012;
-      } else if (moving) {
-        // Fallback limb swing while GLB loads
-        npc.phase += dt * 7.8;
-        const sw = Math.sin(npc.phase) * 0.52;
-        const bob = Math.abs(Math.sin(npc.phase)) * 0.03;
-        npc.legL.rotation.x = sw;
-        npc.legR.rotation.x = -sw;
-        npc.armL.rotation.x = -sw * 0.62;
-        if (!npc.hasPhone) npc.armR.rotation.x = sw * 0.62;
-        npc.group.position.set(npc.x, npc.y + bob, npc.z);
-        if (npc.shadow) npc.shadow.position.y = 0.012 - bob;
-      } else {
-        npc.legL.rotation.x *= 0.85;
-        npc.legR.rotation.x *= 0.85;
-        npc.armL.rotation.x *= 0.85;
-        if (!npc.hasPhone) npc.armR.rotation.x *= 0.85;
-        npc.group.position.set(npc.x, npc.y, npc.z);
-        if (npc.shadow) npc.shadow.position.y = 0.012;
+      // Glowing green pharmacy cross decal on glass
+      g.fillStyle = '#16a34a';
+      g.fillRect(dispW / 2 - 14, 72, 28, 92);
+      g.fillRect(dispW / 2 - 46, 104, 92, 28);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 4;
+      g.strokeRect(dispW / 2 - 14, 72, 28, 92);
+      g.strokeRect(dispW / 2 - 46, 104, 92, 28);
+    } else if (type === 'doener') {
+      // Menu board + warm counter + vertical spit silhouette
+      g.fillStyle = '#111827';
+      g.fillRect(22, 46, 210, 56);
+      g.fillStyle = '#fde047';
+      g.font = 'bold 20px sans-serif';
+      g.fillText('DÖNER 6€ · DÜRÜM 7€', 32, 80);
+      // Warm spit glow
+      g.fillStyle = '#f97316';
+      g.fillRect(256, 56, 78, 110);
+      g.fillStyle = '#7c2d12';
+      g.beginPath();
+      g.ellipse(295, 112, 24, 44, 0, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#d4d4d8';
+      g.fillRect(14, 174, dispW - 28, 72);
+    } else if (type === 'sparkasse') {
+      // Red Sparkasse accent wall + 2 glowing blue ATM screens
+      g.fillStyle = '#dc2626';
+      g.fillRect(0, 0, dispW, 56);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 24px sans-serif';
+      g.fillText('Geldautomat · 24h', 24, 38);
+      for (let a = 0; a < 2; a++) {
+        const ax = 40 + a * 155;
+        g.fillStyle = '#cbd5e1';
+        g.fillRect(ax, 78, 116, 166);
+        g.fillStyle = '#0ea5e9';
+        g.fillRect(ax + 16, 98, 84, 54);
+        g.fillStyle = '#334155';
+        g.fillRect(ax + 24, 166, 68, 22);
       }
-
-      if (npc.umbrella) npc.umbrella.visible = false;
+    } else if (type === 'cafe') {
+      // Cozy warm wall + round café tables + espresso bar
+      g.fillStyle = '#78350f';
+      g.fillRect(18, 138, dispW - 36, 18);
+      for (let tx = 65; tx < dispW - 40; tx += 115) {
+        g.fillStyle = '#fef3c7';
+        g.fillRect(tx - 32, 168, 64, 10);
+        g.fillStyle = '#1f2937';
+        g.fillRect(tx - 4, 178, 8, 68);
+        // Coffee cup on table
+        g.fillStyle = '#ffffff';
+        g.fillRect(tx - 8, 156, 14, 12);
+      }
+    } else {
+      // EDEKA supermarket aisles & produce crates
+      const prodCols = ['#ef4444', '#22c55e', '#facc15', '#fb923c', '#3b82f6'];
+      for (let a = 0; a < 3; a++) {
+        const ax = 18 + a * 112;
+        g.fillStyle = '#e2e8f0';
+        g.fillRect(ax, 54, 98, 188);
+        for (let r = 0; r < 4; r++) {
+          g.fillStyle = prodCols[(a + r) % prodCols.length];
+          g.fillRect(ax + 8, 68 + r * 42, 82, 24);
+        }
+      }
     }
-  }
 
-  dispose() {
-    this._root.userData._disposed = true;
-    for (let i = 0; i < this._npcs.length; i++) {
-      const npc = this._npcs[i];
-      if (npc.mixer) {
-        npc.mixer.stopAllAction();
-        if (npc.glbRoot) npc.mixer.uncacheRoot(npc.glbRoot);
-        npc.mixer = null;
-      }
+    // Entrance glass door on right side (x = dispW .. w)
+    g.fillStyle = '#0f172a';
+    g.fillRect(dispW, 0, w - dispW, h);
+    g.fillStyle = 'rgba(148, 197, 255, 0.24)';
+    g.fillRect(dispW + 12, 14, w - dispW - 24, h - 42);
+    // Vertical steel push handle
+    g.fillStyle = '#e2e8f0';
+    g.fillRect(dispW + 22, 112, 7, 54);
+    // Small "OPEN / OFFEN" sign on door
+    g.fillStyle = '#16a34a';
+    g.fillRect(dispW + 44, 96, 56, 22);
+    g.fillStyle = '#ffffff';
+    g.font = 'bold 13px sans-serif';
+    g.fillText('OFFEN', dispW + 51, 112);
+
+    // Subtle diagonal glass reflections across entire storefront
+    g.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    g.beginPath();
+    g.moveTo(40, 0); g.lineTo(95, 0); g.lineTo(25, h); g.lineTo(-20, h);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.moveTo(220, 0); g.lineTo(260, 0); g.lineTo(190, h); g.lineTo(155, h);
+    g.closePath();
+    g.fill();
+
+    // Dark outer window border
+    g.strokeStyle = '#111827';
+    g.lineWidth = 10;
+    g.strokeRect(5, 5, w - 10, h - 10);
+  });
+}
+
+/**
+ * Classic German transit blue patterned upholstery texture (BVG/DB style).
+ */
+export function createBusSeatTexture() {
+  return createCanvasTexture(256, 256, (g, w, h) => {
+    g.fillStyle = '#1b3a7a';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(808);
+    const flecks = ['#2563eb', '#38bdf8', '#facc15', '#e2e8f0', '#0f2352'];
+    for (let i = 0; i < 650; i++) {
+      g.fillStyle = flecks[Math.floor(rnd() * flecks.length)];
+      g.globalAlpha = 0.45 + rnd() * 0.4;
+      const x = rnd() * w;
+      const y = rnd() * h;
+      const rw = 4 + rnd() * 10;
+      const rh = 2 + rnd() * 6;
+      g.fillRect(x, y, rw, rh);
     }
-    this._root.traverse((o) => {
-      safeDisposeGeo(o.geometry);
-      if (o.material) {
-        if (Array.isArray(o.material)) o.material.forEach((m) => safeDisposeMat(m));
-        else safeDisposeMat(o.material);
-      }
-    });
-    this._parent?.remove(this._root);
-    this._npcs = [];
-  }
+    g.globalAlpha = 1;
+  }, 2, 2);
+}
+
+/**
+ * Anti-slip speckled grey German city bus flooring.
+ */
+export function createBusFloorTexture() {
+  return createCanvasTexture(256, 256, (g, w, h) => {
+    g.fillStyle = '#334155';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(909);
+    for (let i = 0; i < 2400; i++) {
+      g.fillStyle = rnd() > 0.65 ? '#94a3b8' : rnd() > 0.3 ? '#1e293b' : '#cbd5e1';
+      g.fillRect(rnd() * w, rnd() * h, 2, 2);
+    }
+  }, 2, 6);
+}
+
+export function createStreetSignTexture(text, bg = '#1d4ed8', fg = '#ffffff') {
+  return createCanvasTexture(256, 128, (g, w, h) => {
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = bg;
+    g.fillRect(6, 6, w - 12, h - 12);
+    g.fillStyle = fg;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = 'bold 34px sans-serif';
+    g.fillText(text, w / 2, h / 2);
+  });
+}
+
+export function createFloorPlaqueTexture(label) {
+  return createCanvasTexture(256, 128, (g, w, h) => {
+    g.fillStyle = '#e2e8f0';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#334155';
+    g.lineWidth = 6;
+    g.strokeRect(3, 3, w - 6, h - 6);
+    g.fillStyle = '#0f172a';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = 'bold 64px monospace';
+    g.fillText(label, w / 2, h / 2);
+  });
 }
 
 ==========================================
-=== FILE: src/world/StreetProps.js ===
+=== FILE: src/world/StairwellModule.js ===
 ==========================================
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { createCanvasTexture } from './GermanWorldTextures.js';
+import {
+  createPutzTexture,
+  createStoneBaseTexture,
+  createFloorPlaqueTexture,
+  createCanvasTexture
+} from './GermanWorldTextures.js';
 
 const PI = Math.PI;
 
-export function createStreetLamp() {
-  const g = new THREE.Group();
-  const matMetal = new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.4, metalness: 0.7 });
-  const matLamp = new THREE.MeshStandardMaterial({
-    color: '#fef9c3',
-    emissive: '#fde047',
-    emissiveIntensity: 0.35
-  });
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const rbox = (w, h, d, r = 0.02) => new RoundedBoxGeometry(w, h, d, 2, r);
+const cyl = (rt, rb, h, s = 16) => new THREE.CylinderGeometry(rt, rb, h, s);
 
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 5.4, 10), matMetal);
-  pole.position.y = 2.7;
-  pole.castShadow = true;
-  g.add(pole);
+/**
+ * German Altbau Treppenhaus:
+ * 1. OG landing (y=0) outside Apartment 14 -> Flight 1 down (+Z) -> Podest (y=-1.4)
+ * -> Flight 2 down (-Z) -> EG Lobby (y=-2.8) -> Building exit door.
+ */
+export class StairwellModule {
+  constructor(scene, texturesSink = []) {
+    this.scene = scene;
+    this._textures = texturesSink;
+    this.group = new THREE.Group();
+    this.group.visible = false;
+    this.scene.add(this.group);
 
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), matMetal);
-  arm.position.set(0, 5.35, 0.4);
-  g.add(arm);
+    this.obstacles = [];
+    this.interactables = [];
+    this._lights = [];
+    this._motionLightsOn = false;
 
-  const head = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.14, 0.55, 2, 0.04), matMetal);
-  head.position.set(0, 5.3, 0.78);
-  g.add(head);
+    this._mats = {};
+    this._buildMaterials();
+    this._buildStructure();
+    this._buildStairsAndRailings();
+    this._buildDetails();
+    this._buildLights();
+    this._registerInteractables();
+  }
 
-  const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, 0.44), matLamp);
-  bulb.position.set(0, 5.22, 0.78);
-  g.add(bulb);
+  _track(t) {
+    if (t && Array.isArray(this._textures)) this._textures.push(t);
+    return t;
+  }
 
-  return { group: g, lampMat: matLamp };
-}
+  _buildMaterials() {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
+    const putz = this._track(createPutzTexture('#d5cfc2', 3, 4));
+    const base = this._track(createStoneBaseTexture(3, 1));
+    const pla14 = this._track(createFloorPlaqueTexture('Nr. 14'));
+    const pla15 = this._track(createFloorPlaqueTexture('Nr. 15'));
+    const pla1OG = this._track(createFloorPlaqueTexture('1. OG'));
+    const plaEG = this._track(createFloorPlaqueTexture('EG'));
 
-export function createTrafficLight() {
-  const g = new THREE.Group();
-  const matMetal = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45, metalness: 0.5 });
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 3.8, 10), matMetal);
-  pole.position.y = 1.9;
-  g.add(pole);
+    const exitSignTex = this._track(createCanvasTexture(256, 96, (g, w, h) => {
+      g.fillStyle = '#15803d';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#ffffff';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = 'bold 34px sans-serif';
+      g.fillText('NOTAUSGANG →', w / 2, h / 2);
+    }));
 
-  const box = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.92, 0.26, 2, 0.03), matMetal);
-  box.position.set(0, 3.55, 0);
-  g.add(box);
+    const mailboxTex = this._track(createCanvasTexture(256, 256, (g, w, h) => {
+      g.fillStyle = '#94a3b8';
+      g.fillRect(0, 0, w, h);
+      const cols = 2, rows = 4;
+      const cw = w / cols, rh = h / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          g.fillStyle = '#cbd5e1';
+          g.fillRect(c * cw + 4, r * rh + 4, cw - 8, rh - 8);
+          g.fillStyle = '#1e293b';
+          g.fillRect(c * cw + 12, r * rh + 18, cw - 24, 8);
+          g.fillStyle = '#f59e0b';
+          g.fillRect(c * cw + 14, r * rh + 30, 14, 6);
+        }
+      }
+    }));
 
-  const mk = (color, emissive, y, active) => {
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      emissive,
-      emissiveIntensity: active ? 1.6 : 0.08,
-      roughness: 0.25
+    this._mats = {
+      wall: S({ map: putz, roughness: 0.92 }),
+      base: S({ map: base, roughness: 0.88 }),
+      concrete: S({ color: '#9ca3af', roughness: 0.85 }),
+      stepTop: S({ color: '#b8b2a6', roughness: 0.72 }),
+      ceiling: S({ color: '#e7e3da', roughness: 0.95 }),
+      woodDoor: S({ color: '#8b5a2b', roughness: 0.62 }),
+      woodDark: S({ color: '#5c3a1e', roughness: 0.7 }),
+      frame: S({ color: '#f1f5f9', roughness: 0.55 }),
+      metal: S({ color: '#334155', roughness: 0.35, metalness: 0.75 }),
+      chrome: S({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 }),
+      glass: S({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.08 }),
+      lampOff: S({ color: '#fef9c3', emissive: '#facc15', emissiveIntensity: 0.15 }),
+      lampOn: S({ color: '#fef9c3', emissive: '#fde047', emissiveIntensity: 1.4 }),
+      exitSign: new THREE.MeshBasicMaterial({ map: exitSignTex }),
+      mailbox: S({ map: mailboxTex, roughness: 0.45, metalness: 0.35 }),
+      pla14: new THREE.MeshBasicMaterial({ map: pla14 }),
+      pla15: new THREE.MeshBasicMaterial({ map: pla15 }),
+      pla1OG: new THREE.MeshBasicMaterial({ map: pla1OG }),
+      plaEG: new THREE.MeshBasicMaterial({ map: plaEG })
+    };
+  }
+
+  _put(geo, mat, x, y, z, rot = null, cast = true, receive = true, parent = this.group) {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    m.castShadow = cast;
+    m.receiveShadow = receive;
+    parent.add(m);
+    return m;
+  }
+
+  _obs(minX, maxX, minZ, maxZ) {
+    this.obstacles.push({ minX, maxX, minZ, maxZ });
+  }
+
+  _buildStructure() {
+    const M = this._mats;
+    // Bounds: x in [-1.45, 1.15] (width 2.6), z in [3.65, 8.65]
+    // Top ceiling height: y=2.8 (at 1.OG), lower extends to y=-5.6? EG floor -2.8 + 2.8 = 0.0 (under 1.OG!)
+    // Actually each floor H=2.8: 1.OG floor 0, ceiling 2.8; Podest floor -1.4, ceiling 1.4; EG floor -2.8, ceiling 0.
+
+    // Side walls (full height from -2.8 to +2.8)
+    this._put(box(0.14, 5.6, 5.0), M.wall, -1.52, 0, 6.15);
+    this._put(box(0.14, 5.6, 5.0), M.wall, 1.22, 0, 6.15);
+    // Stone base strips
+    this._put(box(0.16, 1.1, 5.0), M.base, -1.52, -2.25, 6.15);
+    this._put(box(0.16, 1.1, 5.0), M.base, 1.22, -2.25, 6.15);
+
+    // Front wall (z=3.65, separating from apartment/outside)
+    this._put(box(2.8, 2.8, 0.16), M.wall, -0.15, 1.4, 3.58);
+    this._put(box(2.8, 2.8, 0.16), M.wall, -0.15, -1.4, 3.58);
+    this._put(box(2.8, 0.8, 0.16), M.wall, -0.15, 2.4, 3.58);
+    this._put(box(2.8, 0.4, 0.16), M.wall, -0.15, -0.2, 3.58);
+
+    // Back wall (z=8.65) with tall stairwell window on Podest
+    this._put(box(1.0, 5.6, 0.18), M.wall, -0.95, 0, 8.65);
+    this._put(box(1.0, 5.6, 0.18), M.wall, 0.65, 0, 8.65);
+    this._put(box(0.6, 2.2, 0.18), M.wall, -0.15, -2.3, 8.65);
+    this._put(box(0.6, 1.2, 0.18), M.wall, -0.15, 1.1, 8.65);
+
+    // Window on Podest back wall
+    this._put(box(0.75, 1.35, 0.12), M.frame, -0.15, -0.5, 8.65);
+    this._put(box(0.62, 1.22, 0.04), M.glass, -0.15, -0.5, 8.65, null, false, false);
+    this._put(box(0.04, 1.22, 0.06), M.frame, -0.15, -0.5, 8.64);
+    this._put(box(0.62, 0.04, 0.06), M.frame, -0.15, -0.5, 8.64);
+
+    // Ceilings
+    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, 2.8, 6.15, null, false, true);
+    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, 0.0, 6.15, null, false, true);
+    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, -2.8, 6.15, null, false, true);
+
+    // Floor slabs
+    // 1. OG landing (z 3.65 -> 5.35, y=0)
+    this._put(box(2.76, 0.12, 1.7), M.concrete, -0.15, -0.06, 4.5);
+    // Podest (z 7.45 -> 8.65, y=-1.4)
+    this._put(box(2.76, 0.12, 1.2), M.concrete, -0.15, -1.46, 8.05);
+    // EG Lobby (z 3.65 -> 5.35, y=-2.8)
+    this._put(box(2.76, 0.12, 1.7), M.concrete, -0.15, -2.86, 4.5);
+
+    // Collision outer bounds (within stairwell)
+    this._obs(-1.8, -1.38, 3.3, 8.9);
+    this._obs(1.08, 1.5, 3.3, 8.9);
+    this._obs(-1.8, 1.5, 8.55, 9.0);
+
+    // Apartment 14 door on 1. OG (z=3.66)
+    this._put(box(0.98, 0.06, 0.1), M.frame, -0.15, 2.13, 3.67);
+    [-0.62, 0.32].forEach((x) => this._put(box(0.06, 2.1, 0.1), M.frame, x, 1.05, 3.67));
+    this._put(rbox(0.88, 2.06, 0.06), M.woodDoor, -0.15, 1.03, 3.67);
+    this._put(box(0.14, 0.2, 0.02), M.chrome, -0.15, 1.72, 3.64);
+    this._put(new THREE.PlaneGeometry(0.22, 0.12), M.pla14, -0.15, 1.72, 3.629, [0, PI, 0], false, false);
+    this._put(cyl(0.02, 0.02, 0.12, 10), M.chrome, 0.18, 1.0, 3.63, [PI / 2, 0, 0]);
+
+    // Neighbor door Nr. 15 on right wall (x=1.15)
+    this._put(rbox(0.06, 2.05, 0.9), M.woodDark, 1.14, 1.02, 4.6);
+    this._put(new THREE.PlaneGeometry(0.22, 0.12), M.pla15, 1.105, 1.7, 4.6, [0, -PI / 2, 0], false, false);
+
+    // Building exit door on EG (z=3.66, x=-0.15)
+    this._put(box(1.1, 0.08, 0.12), M.metal, -0.15, -1.74, 3.67);
+    [-0.65, 0.35].forEach((x) => this._put(box(0.07, 2.08, 0.12), M.metal, x, -0.75, 3.67));
+    this._put(rbox(0.96, 2.0, 0.06), M.woodDark, -0.15, -0.75, 3.67);
+    this._put(box(0.55, 0.9, 0.03), M.glass, -0.15, -0.55, 3.64, null, false, false);
+    this._put(box(0.03, 0.32, 0.08), M.chrome, 0.22, -0.8, 3.62);
+  }
+
+  _buildStairsAndRailings() {
+    const M = this._mats;
+    // Flight 1: from y=0 at z=5.35 down to y=-1.4 at z=7.45, width x in [-1.38, -0.02]
+    // 7 steps, rise=0.2, run=0.3
+    for (let i = 0; i < 7; i++) {
+      const stepY = -i * 0.2 - 0.1;
+      const stepZ = 5.35 + (i + 0.5) * 0.3;
+      this._put(box(1.36, 0.2, 0.32), M.concrete, -0.7, stepY, stepZ);
+      this._put(box(1.36, 0.04, 0.32), M.stepTop, -0.7, stepY + 0.1, stepZ, null, false, true);
+    }
+
+    // Flight 2: from Podest y=-1.4 at z=7.45 down to EG y=-2.8 at z=5.35, width x in [0.02, 1.08]
+    for (let i = 0; i < 7; i++) {
+      const stepY = -1.4 - i * 0.2 - 0.1;
+      const stepZ = 7.45 - (i + 0.5) * 0.3;
+      this._put(box(1.06, 0.2, 0.32), M.concrete, 0.55, stepY, stepZ);
+      this._put(box(1.06, 0.04, 0.32), M.stepTop, 0.55, stepY + 0.1, stepZ, null, false, true);
+    }
+
+    // Center divider / stringer wall between flights
+    this._put(box(0.12, 1.5, 2.1), M.wall, -0.15, -0.75, 6.4);
+
+    // Handrails (Geländer) - metallic posts + top rail
+    const addRail = (x, z1, y1, z2, y2) => {
+      const len = Math.hypot(z2 - z1, y2 - y1);
+      const midZ = (z1 + z2) / 2;
+      const midY = (y1 + y2) / 2;
+      const angle = Math.atan2(y2 - y1, z2 - z1);
+      // top rail at +0.95m above steps
+      this._put(cyl(0.025, 0.025, len, 10), M.metal, x, midY + 0.98, midZ, [PI / 2 - angle, 0, 0]);
+      for (let k = 0; k <= 4; k++) {
+        const t = k / 4;
+        const pz = z1 + (z2 - z1) * t;
+        const py = y1 + (y2 - y1) * t;
+        this._put(cyl(0.015, 0.015, 0.95, 8), M.metal, x, py + 0.475, pz);
+      }
+    };
+    addRail(-1.34, 5.35, 0, 7.45, -1.4);
+    addRail(1.04, 7.45, -1.4, 5.35, -2.8);
+    // Podest guard rail
+    this._put(cyl(0.025, 0.025, 2.3, 10), M.metal, -0.15, -0.45, 7.45, [0, 0, PI / 2]);
+    for (let k = 0; k <= 6; k++) {
+      this._put(cyl(0.014, 0.014, 0.95, 8), M.metal, -1.3 + k * 0.38, -0.925, 7.45);
+    }
+  }
+
+  _buildDetails() {
+    const M = this._mats;
+    // Mailboxes (Briefkästen) on 1. OG left wall
+    this._put(box(0.08, 0.85, 0.68), M.mailbox, -1.41, 1.35, 4.45);
+    // Intercom panel
+    this._put(box(0.03, 0.34, 0.22), M.metal, -1.41, 1.38, 5.05);
+    // 1. OG plaque
+    this._put(new THREE.PlaneGeometry(0.32, 0.16), M.pla1OG, -1.43, 2.25, 4.55, [0, PI / 2, 0], false, false);
+    // EG plaque
+    this._put(new THREE.PlaneGeometry(0.32, 0.16), M.plaEG, -1.43, -0.55, 4.55, [0, PI / 2, 0], false, false);
+    // Notausgang sign above EG exit
+    this._put(new THREE.PlaneGeometry(0.55, 0.2), M.exitSign, -0.15, -0.12, 3.72, [0, 0, 0], false, false);
+    // Doormat at EG
+    this._put(rbox(0.85, 0.018, 0.5, 0.006), M.metal, -0.15, -2.78, 4.15, null, false, true);
+  }
+
+  _buildLights() {
+    const positions = [
+      [-0.15, 2.72, 4.6, 0],      // 1. OG landing
+      [-0.15, 1.32, 8.0, -1.4],   // Podest
+      [-0.15, -0.08, 4.6, -2.8]   // EG
+    ];
+    positions.forEach(([x, y, z, floorY]) => {
+      this._put(cyl(0.16, 0.16, 0.04, 18), this._mats.lampOff, x, y, z, null, false, false);
+      const pl = new THREE.PointLight('#fef08a', 0.85, 5.5, 2);
+      pl.position.set(x, y - 0.15, z);
+      this.group.add(pl);
+      this._lights.push({ light: pl, meshY: y, z, floorY });
     });
-    const m = new THREE.Mesh(new THREE.CircleGeometry(0.095, 16), mat);
-    m.position.set(0, y, 0.135);
-    g.add(m);
-    return mat;
-  };
-  const red = mk('#ef4444', '#ef4444', 3.82, true);
-  const yellow = mk('#eab308', '#eab308', 3.55, false);
-  const green = mk('#22c55e', '#22c55e', 3.28, false);
+  }
 
-  return { group: g, red, yellow, green };
-}
+  _registerInteractables() {
+    this.interactables = [
+      { id: 'enter_apartment_14', icon: '🚪', key: 'interact.apt14', fallback: 'دخول شقة رقم 14', x: -0.15, z: 4.25, radius: 1.3 },
+      { id: 'building_exit', icon: '🏙️', key: 'interact.bldg_exit', fallback: 'الخروج إلى الشارع', x: -0.15, z: 4.25, radius: 1.4, yMax: -1.8, yMin: -3.2 }
+    ];
+  }
 
-export function createGermanBus42(texturesSink = []) {
-  const g = new THREE.Group();
-  const matYellow = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.38, metalness: 0.15 });
-  const matBlack = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.45 });
-  const matGlass = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.12, metalness: 0.35 });
-  const matInterior = new THREE.MeshStandardMaterial({
-    color: '#fef3c7',
-    emissive: '#fbbf24',
-    emissiveIntensity: 0.45,
-    roughness: 0.5
-  });
-  const matTire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
-  const matHead = new THREE.MeshStandardMaterial({ color: '#fff', emissive: '#fef08a', emissiveIntensity: 1.5 });
-  const matTail = new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 1.4 });
+  /**
+   * Smooth floor height & zone collision.
+   * Returns height for player position (x,z), and blocks moving off flights.
+   */
+  getHeight(x, z) {
+    // 1. OG landing
+    if (z <= 5.35) {
+      return x >= -1.38 && x <= 1.08 ? 0 : 0;
+    }
+    // Flight 1: z 5.35 -> 7.45, x in [-1.38, -0.02]
+    if (z > 5.35 && z <= 7.45) {
+      if (x <= -0.02) {
+        const t = (z - 5.35) / 2.1;
+        return -t * 1.4;
+      }
+      // Flight 2: z 7.45 -> 5.35, x in [0.02, 1.08]
+      if (x >= 0.02) {
+        const t = (7.45 - z) / 2.1;
+        return -1.4 - t * 1.4;
+      }
+      // Divider wall in middle: keep nearest flight height to avoid glitch
+      return z > 6.4 ? -1.4 : -2.8;
+    }
+    // Podest: z > 7.45
+    return -1.4;
+  }
 
-  // Dimensions: length 10.5m (along Z), width 2.5m (X), height 3.0m (Y)
-  const body = new THREE.Mesh(new RoundedBoxGeometry(2.5, 2.65, 10.4, 3, 0.16), matYellow);
-  body.position.y = 1.75;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
+  canMoveTo(x, z, radius = 0.3, currentY = 0) {
+    // Stairwell outer walls
+    if (x - radius < -1.38 || x + radius > 1.08) return false;
+    if (z + radius > 8.52) return false;
 
-  // Black window band
-  const band = new THREE.Mesh(new THREE.BoxGeometry(2.54, 1.15, 9.6), matBlack);
-  band.position.y = 2.05;
-  g.add(band);
+    // Block crossing between Flight 1 and Flight 2 (divider x in [-0.12, 0.12] for z in 5.35..7.45)
+    if (z > 5.35 && z < 7.45) {
+      if (x + radius > -0.12 && x - radius < 0.12) return false;
+    }
 
-  // Lit interior windows on sides
-  [-1.275, 1.275].forEach((sx) => {
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.95, 8.8), matInterior);
-    win.position.set(sx, 2.05, 0);
-    g.add(win);
-  });
-  // Windshield + rear window
-  const frontWin = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.15, 0.08), matGlass);
-  frontWin.position.set(0, 2.02, -5.19);
-  g.add(frontWin);
-  const rearWin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.95, 0.08), matGlass);
-  rearWin.position.set(0, 2.08, 5.19);
-  g.add(rearWin);
+    // At z near 5.35, prevent falling off edge between flights unless on matching height
+    if (z < 5.45) {
+      const expectedY = x < 0 ? 0 : -2.8;
+      if (Math.abs(currentY - expectedY) > 0.9) return false;
+    }
 
-  // Destination LED sign "42 Berufsschule"
-  const destTex = createCanvasTexture(512, 96, (ctx, w, h) => {
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#fbbf24';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = 'bold 44px monospace';
-    ctx.fillText('42  BERUFSSCHULE', w / 2, h / 2);
-  }, 1, 1, texturesSink);
-  const destSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.7, 0.34),
-    new THREE.MeshBasicMaterial({ map: destTex })
-  );
-  destSign.position.set(0, 2.68, -5.215);
-  destSign.rotation.y = PI;
-  g.add(destSign);
+    // At Podest (z > 7.35), allow U-turn between flights
+    return true;
+  }
 
-  // Side route sign
-  const sideTex = createCanvasTexture(256, 64, (ctx, w, h) => {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#facc15';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.fillText('LINIE 42', w / 2, h / 2);
-  }, 1, 1, texturesSink);
-  [-1.28, 1.28].forEach((sx, i) => {
-    const p = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.26), new THREE.MeshBasicMaterial({ map: sideTex }));
-    p.position.set(sx, 2.65, i === 0 ? -3.2 : 3.2);
-    p.rotation.y = i === 0 ? -PI / 2 : PI / 2;
-    g.add(p);
-  });
+  updateMotionLight(playerX, playerZ, playerY) {
+    let anyNear = false;
+    for (const item of this._lights) {
+      const d = Math.hypot(playerZ - item.z, playerY - item.floorY);
+      if (d < 3.4) {
+        anyNear = true;
+        break;
+      }
+    }
+    if (anyNear !== this._motionLightsOn) {
+      this._motionLightsOn = anyNear;
+      const mat = anyNear ? this._mats.lampOn : this._mats.lampOff;
+      this.group.traverse((o) => {
+        if (o.isMesh && o.geometry?.type === 'CylinderGeometry' && o.material === this._mats.lampOff) {
+          o.material = mat;
+        } else if (o.isMesh && o.geometry?.type === 'CylinderGeometry' && o.material === this._mats.lampOn) {
+          o.material = mat;
+        }
+      });
+      for (const item of this._lights) {
+        item.light.intensity = anyNear ? 1.15 : 0.22;
+      }
+    }
+  }
 
-  // Headlights & taillights
-  [-0.82, 0.82].forEach((hx) => {
-    const hl = new THREE.Mesh(new THREE.CircleGeometry(0.14, 14), matHead);
-    hl.position.set(hx, 0.95, -5.21);
-    hl.rotation.y = PI;
-    g.add(hl);
+  setVisible(v) {
+    this.group.visible = v;
+  }
 
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.06), matTail);
-    tl.position.set(hx, 1.15, 5.21);
-    g.add(tl);
-  });
-
-  // Wheels
-  [[-1.22, -3.3], [1.22, -3.3], [-1.22, 3.2], [1.22, 3.2]].forEach(([wx, wz]) => {
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.32, 16), matTire);
-    wheel.rotation.z = PI / 2;
-    wheel.position.set(wx, 0.52, wz);
-    wheel.castShadow = true;
-    g.add(wheel);
-  });
-
-  return g;
-}
-
-export function createParkedCar(color = '#334155') {
-  const g = new THREE.Group();
-  const matBody = new THREE.MeshStandardMaterial({ color, roughness: 0.32, metalness: 0.55 });
-  const matGlass = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.1, metalness: 0.4 });
-  const matTire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
-
-  const lower = new THREE.Mesh(new RoundedBoxGeometry(1.85, 0.68, 4.3, 3, 0.14), matBody);
-  lower.position.y = 0.68;
-  lower.castShadow = true;
-  lower.receiveShadow = true;
-  g.add(lower);
-
-  const cabin = new THREE.Mesh(new RoundedBoxGeometry(1.62, 0.58, 2.25, 2, 0.12), matGlass);
-  cabin.position.set(0, 1.24, -0.1);
-  g.add(cabin);
-
-  [[-0.88, -1.35], [0.88, -1.35], [-0.88, 1.35], [0.88, 1.35]].forEach(([x, z]) => {
-    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.22, 14), matTire);
-    w.rotation.z = PI / 2;
-    w.position.set(x, 0.34, z);
-    g.add(w);
-  });
-  return g;
-}
-
-export function createTree(seed = 1) {
-  const g = new THREE.Group();
-  const matTrunk = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.92 });
-  const matLeaf = new THREE.MeshStandardMaterial({ color: seed % 2 ? '#15803d' : '#166534', roughness: 0.85 });
-
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 2.4, 10), matTrunk);
-  trunk.position.y = 1.2;
-  trunk.castShadow = true;
-  g.add(trunk);
-
-  const c1 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.25, 1), matLeaf);
-  c1.position.set(0, 3.1, 0);
-  c1.scale.set(1.1, 0.95, 1.1);
-  c1.castShadow = true;
-  g.add(c1);
-
-  const c2 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.9, 1), matLeaf);
-  c2.position.set(0.45, 3.75, 0.25);
-  c2.castShadow = true;
-  g.add(c2);
-  return g;
-}
-
-export function createGermanWasteBins() {
-  const g = new THREE.Group();
-  const mk = (x, color, label) => {
-    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
-    const matDark = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.6 });
-    const bin = new THREE.Mesh(new RoundedBoxGeometry(0.58, 0.95, 0.62, 2, 0.04), mat);
-    bin.position.set(x, 0.48, 0);
-    bin.castShadow = true;
-    g.add(bin);
-    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.66), matDark);
-    lid.position.set(x, 0.98, 0);
-    g.add(lid);
-  };
-  mk(-0.68, '#eab308', 'Gelber Sack');
-  mk(0, '#16a34a', 'Altglas');
-  mk(0.68, '#334155', 'Restmüll');
-  return g;
+  dispose() {
+    this.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+    });
+    Object.values(this._mats).forEach((m) => m.dispose());
+    this.scene.remove(this.group);
+  }
 }
 
 ==========================================
-=== FILE: src/world/StylizedNPCBuilder.js ===
+=== FILE: src/world/StreetClutterModule.js ===
 ==========================================
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import {
-  markShared,
-  createContactShadowMesh
-} from '../core/GraphicsCache.js';
+import { markShared } from '../core/GraphicsCache.js';
 
-/* ============================================================================
- * StylizedNPCBuilder.js
- * Shared cached low-poly proportional human builder for Street, Classroom R204,
- * Office (TechNova IT), and roaming EDEKA/Office NPCs.
- *  - ALL geometries & palette materials are cached ONCE at module level and
- *    tagged `userData._sharedCache = true` for zero-leak scene disposal.
- *  - Tapered torso/jacket/hoodie, trousers, shoes, tapered limbs, distinct
- *    hairstyles/caps, backpack/laptop bag, and clean subtle eyes/brows.
- *  - Grounded soft contact shadow plane directly beneath every NPC.
- * ============================================================================ */
+/* ==================================================================== */
+/*  Helpers                                                              */
+/* ==================================================================== */
 
-const COAT_PALETTE = [
-  '#1e3a5f', '#3b4f6b', '#4a3728', '#334155', '#7f1d1d',
-  '#1f4d3a', '#4c3f54', '#57534e', '#0369a1', '#9d174d',
-  '#15803d', '#0f766e', '#9a3412', '#1e293b', '#374151'
-];
-const PANTS_PALETTE = ['#111827', '#1e293b', '#334155', '#292524', '#374151'];
-const SKIN_PALETTE = ['#f1c7a6', '#ebc3a1', '#e3b28e', '#d69f78', '#c68b59'];
-const HAIR_PALETTE = ['#1f1916', '#3b2416', '#4a3222', '#5c4033', '#78350f', '#8c6239', '#64748b'];
-const CAP_PALETTE = ['#1e293b', '#334155', '#1d4ed8', '#7f1d1d', '#1f4d3a'];
-const UMBRELLA_PALETTE = ['#dc2626', '#1d4ed8', '#0f172a', '#059669', '#d97706', '#6d28d9'];
+function canvasTex(w, h, draw, repeat = false) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+}
 
-function normalizeForMerge(rawGeo) {
+function makeRng(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
+}
+
+function fixDarkMaterials(scene) {
+  scene.traverse((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    mats.forEach((m) => {
+      if (!m.isMeshStandardMaterial) return;
+      if (m.metalness > 0.5) {
+        m.metalness = Math.min(m.metalness, 0.35);
+        m.roughness = Math.max(m.roughness || 0.5, 0.5);
+        if (m.color) {
+          const hsl = {};
+          m.color.getHSL(hsl);
+          if (hsl.l < 0.25) {
+            m.color.setHSL(hsl.h, hsl.s, Math.min(0.35, hsl.l + 0.12));
+          }
+        }
+        m.needsUpdate = true;
+      }
+    });
+  });
+}
+
+/* ==================================================================== */
+/*  Shared leaf + bark textures                                          */
+/* ==================================================================== */
+
+let _sharedLeafMat = null;
+let _sharedTrunkMat = null;
+
+function createLeafTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 512, 512);
+
+  const cx = 256;
+  const cy = 256;
+  const maxR = 235;
+
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR);
+  grad.addColorStop(0, 'rgba(50, 80, 35, 0.35)');
+  grad.addColorStop(0.7, 'rgba(50, 80, 35, 0.15)');
+  grad.addColorStop(1, 'rgba(50, 80, 35, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  for (let i = 0; i < 220; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const dist = Math.pow(Math.random(), 0.65) * maxR;
+    const lx = cx + Math.cos(angle) * dist;
+    const ly = cy + Math.sin(angle) * dist;
+
+    const leafSize = 10 + Math.random() * 14;
+    const leafAngle = Math.random() * Math.PI * 2;
+
+    const hue = 85 + Math.random() * 40;
+    const sat = 45 + Math.random() * 40;
+    const lig = 22 + Math.random() * 32;
+    ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
+
+    ctx.save();
+    ctx.translate(lx, ly);
+    ctx.rotate(leafAngle);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, leafSize * 0.55, leafSize * 0.28, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+
+function createBarkTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#4a3520';
+  ctx.fillRect(0, 0, 128, 256);
+
+  for (let i = 0; i < 45; i++) {
+    const x = Math.random() * 128;
+    ctx.strokeStyle = Math.random() > 0.5 ? '#2e1e10' : '#5f4630';
+    ctx.lineWidth = 1 + Math.random() * 2;
+    ctx.beginPath();
+    ctx.moveTo(x, Math.random() * 256);
+    ctx.lineTo(x + (Math.random() - 0.5) * 5, Math.random() * 256);
+    ctx.stroke();
+  }
+
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
+  return t;
+}
+
+function normalizeGeo(rawGeo) {
   const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
   if (!g.attributes.normal) g.computeVertexNormals();
   if (!g.attributes.uv) {
@@ -774,907 +1008,663 @@ function normalizeForMerge(rawGeo) {
   return g;
 }
 
-function mergeNormalized(parts) {
+function mergeNormalizedParts(parts) {
+  if (!parts.length) return null;
   const normalized = parts.map((p) => {
-    const n = normalizeForMerge(p);
+    const n = normalizeGeo(p);
     p.dispose();
     return n;
   });
-  const merged = mergeGeometries(normalized, false);
+  let merged = null;
+  try {
+    merged = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized, false);
+  } catch {
+    merged = null;
+  }
+  if (merged) {
+    if (merged !== normalized[0]) normalized.forEach((n) => n.dispose());
+    return merged;
+  }
   normalized.forEach((n) => n.dispose());
-  return markShared(merged);
+  return null;
 }
 
-let _sharedGeos = null;
-const _stdMatCache = new Map();
-
-function getStdMat(hex, roughness = 0.8, metalness = 0, extra = '') {
-  const key = `${hex}|${roughness}|${metalness}|${extra}`;
-  const found = _stdMatCache.get(key);
-  if (found) return found;
-  const opts = { color: hex, roughness, metalness };
-  if (extra === 'double') opts.side = THREE.DoubleSide;
-  if (extra === 'glass') {
-    opts.transparent = true;
-    opts.opacity = 0.28;
+function getSharedLeafMat() {
+  if (!_sharedLeafMat) {
+    const tex = markShared(createLeafTexture());
+    _sharedLeafMat = markShared(new THREE.MeshStandardMaterial({
+      map: tex,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+      roughness: 0.85,
+      color: '#ffffff'
+    }));
   }
-  const m = markShared(new THREE.MeshStandardMaterial(opts));
-  _stdMatCache.set(key, m);
-  return m;
+  return _sharedLeafMat;
 }
 
-function getSharedEmissiveMat(hex, emissive, intensity, key) {
-  const fullKey = `em:${key}`;
-  const found = _stdMatCache.get(fullKey);
-  if (found) return found;
-  const m = markShared(new THREE.MeshStandardMaterial({
-    color: hex,
-    emissive,
-    emissiveIntensity: intensity,
-    roughness: 0.35
-  }));
-  _stdMatCache.set(fullKey, m);
-  return m;
+function getSharedTrunkMat() {
+  if (!_sharedTrunkMat) {
+    const tex = markShared(createBarkTexture());
+    _sharedTrunkMat = markShared(new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.95
+    }));
+  }
+  return _sharedTrunkMat;
 }
 
-export function getSharedNPCGeometries() {
-  if (_sharedGeos) return _sharedGeos;
+/* ==================================================================== */
+/*  Proper Linden Tree (cross-plane foliage + merged geometry)           */
+/* ==================================================================== */
 
-  // Tapered jacket/hoodie torso (broader shoulders, narrower waist, scaled slightly front/back)
-  const chest = new THREE.CylinderGeometry(0.185, 0.145, 0.44, 10);
-  chest.scale(1.06, 1, 0.62);
-  chest.translate(0, 0.04, 0);
-  const hip = new THREE.CylinderGeometry(0.146, 0.156, 0.16, 10);
-  hip.scale(1.04, 1, 0.64);
-  hip.translate(0, -0.22, 0);
-  const torso = mergeNormalized([chest, hip]);
-
-  // Collar / hoodie neck trim
-  const collar = markShared(new THREE.TorusGeometry(0.088, 0.022, 6, 12));
-  collar.rotateX(Math.PI / 2);
-
-  // Neck
-  const neck = markShared(new THREE.CylinderGeometry(0.046, 0.056, 0.1, 8));
-
-  // Sculpted head (slightly ovoid)
-  const head = markShared(new THREE.SphereGeometry(0.125, 12, 10));
-  head.scale(0.95, 1.06, 0.98);
-
-  // Subtle face eyes + brows (merged into two tiny cached geos)
-  const eyeL = new THREE.SphereGeometry(0.013, 6, 5);
-  eyeL.translate(-0.042, 0.014, 0.114);
-  const eyeR = new THREE.SphereGeometry(0.013, 6, 5);
-  eyeR.translate(0.042, 0.014, 0.114);
-  const browL = new THREE.BoxGeometry(0.036, 0.008, 0.01);
-  browL.rotateZ(0.08);
-  browL.translate(-0.042, 0.036, 0.116);
-  const browR = new THREE.BoxGeometry(0.036, 0.008, 0.01);
-  browR.rotateZ(-0.08);
-  browR.translate(0.042, 0.036, 0.116);
-  const eyesAndBrows = mergeNormalized([eyeL, eyeR, browL, browR]);
-
-  // Hair / Cap variants (all cached & merged)
-  const hairCrop = markShared(
-    new THREE.SphereGeometry(0.132, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.56)
-  );
-  hairCrop.scale(0.97, 1.02, 1.01);
-
-  const partedTop = new THREE.SphereGeometry(0.135, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.6);
-  partedTop.scale(0.99, 1.03, 1.03);
-  const fringe = new THREE.BoxGeometry(0.19, 0.055, 0.08);
-  fringe.rotateZ(0.16);
-  fringe.translate(0.015, 0.072, 0.082);
-  const hairParted = mergeNormalized([partedTop, fringe]);
-
-  const bunBase = new THREE.SphereGeometry(0.132, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  const bunKnob = new THREE.SphereGeometry(0.056, 8, 6);
-  bunKnob.translate(0, 0.035, -0.135);
-  const hairBun = mergeNormalized([bunBase, bunKnob]);
-
-  const capDome = new THREE.SphereGeometry(0.136, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.52);
-  const capBrim = new THREE.BoxGeometry(0.18, 0.018, 0.11);
-  capBrim.rotateX(0.14);
-  capBrim.translate(0, 0.018, 0.132);
-  const cap = mergeNormalized([capDome, capBrim]);
-
-  const beanieTop = new THREE.SphereGeometry(0.137, 10, 7, 0, Math.PI * 2, 0, Math.PI * 0.58);
-  const beanieRim = new THREE.TorusGeometry(0.128, 0.022, 6, 14);
-  beanieRim.rotateX(Math.PI / 2);
-  beanieRim.translate(0, 0.012, 0);
-  const beanie = mergeNormalized([beanieTop, beanieRim]);
-
-  // Tapered arm sleeve + hand
-  const upperArm = new THREE.CylinderGeometry(0.052, 0.044, 0.25, 8);
-  upperArm.translate(0, -0.12, 0);
-  const lowerArm = new THREE.CylinderGeometry(0.043, 0.033, 0.23, 8);
-  lowerArm.translate(0, -0.34, 0);
-  const armSleeve = mergeNormalized([upperArm, lowerArm]);
-
-  const hand = markShared(new THREE.SphereGeometry(0.036, 8, 6));
-
-  // Tapered standing trouser leg (thigh + calf)
-  const thigh = new THREE.CylinderGeometry(0.072, 0.06, 0.34, 8);
-  thigh.translate(0, -0.17, 0);
-  const calf = new THREE.CylinderGeometry(0.058, 0.046, 0.34, 8);
-  calf.translate(0, -0.5, 0);
-  const legStanding = mergeNormalized([thigh, calf]);
-
-  // Seated thigh & shin
-  const seatedThigh = new THREE.CylinderGeometry(0.068, 0.058, 0.38, 8);
-  seatedThigh.rotateX(Math.PI / 2);
-  const seatedShin = new THREE.CylinderGeometry(0.056, 0.045, 0.38, 8);
-  const legSeatedThigh = markShared(seatedThigh);
-  const legSeatedShin = markShared(seatedShin);
-
-  // Sculpted shoe
-  const shoe = markShared(new RoundedBoxGeometry(0.115, 0.072, 0.21, 1, 0.02));
-
-  // Bags & accessories
-  const backpackBody = new RoundedBoxGeometry(0.25, 0.34, 0.12, 2, 0.035);
-  const backpackPocket = new RoundedBoxGeometry(0.19, 0.15, 0.04, 1, 0.015);
-  backpackPocket.translate(0, -0.06, -0.07);
-  const backpack = mergeNormalized([backpackBody, backpackPocket]);
-
-  const laptopBagBody = new RoundedBoxGeometry(0.08, 0.24, 0.31, 1, 0.018);
-  const laptopStrap = new THREE.BoxGeometry(0.025, 0.42, 0.025);
-  laptopStrap.rotateZ(0.28);
-  laptopStrap.translate(0.05, 0.22, 0);
-  const laptopBag = mergeNormalized([laptopBagBody, laptopStrap]);
-
-  const shopBag = markShared(new RoundedBoxGeometry(0.22, 0.26, 0.11, 1, 0.018));
-  const phone = markShared(new THREE.BoxGeometry(0.075, 0.13, 0.014));
-  const tablet = markShared(new RoundedBoxGeometry(0.21, 0.016, 0.27, 1, 0.005));
-
-  // Glasses (merged rim pair + bridge)
-  const gL = new THREE.TorusGeometry(0.028, 0.0042, 5, 12);
-  gL.translate(-0.042, 0.015, 0.126);
-  const gR = new THREE.TorusGeometry(0.028, 0.0042, 5, 12);
-  gR.translate(0.042, 0.015, 0.126);
-  const gB = new THREE.BoxGeometry(0.03, 0.0045, 0.0045);
-  gB.translate(0, 0.016, 0.128);
-  const glasses = mergeNormalized([gL, gR, gB]);
-
-  const smile = markShared(new THREE.BoxGeometry(0.044, 0.009, 0.01));
-
-  // Umbrella
-  const umbPole = markShared(new THREE.CylinderGeometry(0.013, 0.013, 0.85, 6));
-  const umbCanopy = markShared(new THREE.CylinderGeometry(0.03, 0.56, 0.22, 8));
-
-  _sharedGeos = {
-    torso,
-    collar,
-    neck,
-    head,
-    eyesAndBrows,
-    hairVariants: [hairCrop, hairParted, hairBun, cap, beanie],
-    armSleeve,
-    hand,
-    legStanding,
-    legSeatedThigh,
-    legSeatedShin,
-    shoe,
-    backpack,
-    laptopBag,
-    shopBag,
-    phone,
-    tablet,
-    glasses,
-    smile,
-    umbPole,
-    umbCanopy
-  };
-  return _sharedGeos;
-}
-
-/**
- * Builds a proportional stylized human using shared cached geometries and
- * shared palette materials. Always returns pivots suitable for walking/idle animation.
- */
-export function buildStylizedNPC(opts = {}) {
-  const G = getSharedNPCGeometries();
-  const idx = typeof opts.idx === 'number' ? opts.idx : 0;
-
-  const coatHex = opts.shirtCol || opts.coatCol || COAT_PALETTE[idx % COAT_PALETTE.length];
-  const pantsHex = opts.pantsCol || PANTS_PALETTE[idx % PANTS_PALETTE.length];
-  const skinHex = opts.skinCol || SKIN_PALETTE[idx % SKIN_PALETTE.length];
-  const hairHex = opts.hairCol || HAIR_PALETTE[idx % HAIR_PALETTE.length];
-  const capHex = opts.capCol || CAP_PALETTE[idx % CAP_PALETTE.length];
-
-  const coatMat = getStdMat(coatHex, 0.78);
-  const pantsMat = getStdMat(pantsHex, 0.86);
-  const skinMat = getStdMat(skinHex, 0.72);
-  const hairMat = getStdMat(hairHex, 0.84);
-  const capMat = getStdMat(capHex, 0.68);
-  const collarMat = getStdMat(opts.collarCol || '#e2e8f0', 0.82);
-  const shoeMat = getStdMat('#0f172a', 0.58);
-  const eyeMat = getStdMat('#111827', 0.35);
-  const smileMat = getStdMat('#a66454', 0.72);
-  const bagDarkMat = getStdMat('#1e293b', 0.82);
-  const bagAccentMat = getStdMat('#475569', 0.72);
-  const edekaBagMat = getStdMat('#facc15', 0.72);
-
+function createProperTree(seed = 1) {
   const g = new THREE.Group();
-  g.userData._newTree = true;
+  const rng = makeRng(seed);
 
-  const seated = Boolean(opts.seated);
-  const yOff = seated ? -0.34 : 0;
+  /* ---------- Trunk + branches (merged) ---------- */
+  const trunkParts = [];
 
-  // Grounded soft radial contact shadow plane directly beneath feet
-  const shadow = createContactShadowMesh(
-    seated ? 0.76 : 0.68,
-    seated ? 0.76 : 0.68,
-    0.46,
-    0,
-    0.012,
-    0
-  );
-  if (opts.includeShadow !== false) {
-    g.add(shadow);
+  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 2.6, 10, 2);
+  trunkGeo.translate(0, 1.3, 0);
+  trunkParts.push(trunkGeo);
+
+  for (let i = 0; i < 3; i++) {
+    const angle = (i / 3) * Math.PI * 2 + rng() * 0.4;
+    const branch = new THREE.CylinderGeometry(0.045, 0.09, 1.1, 7);
+    branch.translate(0, 0.55, 0);
+
+    const tilt = 0.6;
+    const rotX = Math.cos(angle) * tilt;
+    const rotZ = Math.sin(angle) * tilt;
+
+    branch.applyMatrix4(new THREE.Matrix4().makeRotationX(rotX));
+    branch.applyMatrix4(new THREE.Matrix4().makeRotationZ(rotZ));
+    branch.translate(0, 2.35, 0);
+
+    trunkParts.push(branch);
   }
 
-  // Torso (jacket/hoodie) + collar + neck
-  const baseTorsoY = 1.07 + yOff;
-  const torso = new THREE.Mesh(G.torso, coatMat);
-  torso.position.y = baseTorsoY;
-  torso.castShadow = false;
-  g.add(torso);
-
-  const collar = new THREE.Mesh(G.collar, collarMat);
-  collar.position.y = 1.335 + yOff;
-  const neck = new THREE.Mesh(G.neck, skinMat);
-  neck.position.y = 1.375 + yOff;
-  g.add(collar, neck);
-
-  // Head pivot (face features + distinct hairstyle or cap)
-  const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.505 + yOff, 0);
-
-  const head = new THREE.Mesh(G.head, skinMat);
-  const face = new THREE.Mesh(G.eyesAndBrows, eyeMat);
-  const mouth = new THREE.Mesh(G.smile, smileMat);
-  mouth.position.set(0, -0.044, 0.114);
-  headPivot.add(head, face, mouth);
-
-  const hairStyleIdx =
-    typeof opts.hairStyle === 'number'
-      ? Math.abs(opts.hairStyle) % G.hairVariants.length
-      : idx % G.hairVariants.length;
-  const isCapStyle = hairStyleIdx >= 3;
-  const hairMesh = new THREE.Mesh(
-    G.hairVariants[hairStyleIdx],
-    isCapStyle ? capMat : hairMat
-  );
-  hairMesh.position.set(0, isCapStyle ? 0.028 : 0.022, -0.008);
-  headPivot.add(hairMesh);
-
-  if (opts.glasses) {
-    const glassesMesh = new THREE.Mesh(G.glasses, getStdMat('#334155', 0.3, 0.65));
-    headPivot.add(glassesMesh);
-  }
-  g.add(headPivot);
-
-  // Optional commuter / student bags
-  if (opts.hasBackpack) {
-    const bp = new THREE.Mesh(G.backpack, bagDarkMat);
-    bp.position.set(0, 1.1 + yOff, -0.145);
-    g.add(bp);
-  } else if (opts.hasLaptopBag) {
-    const lb = new THREE.Mesh(G.laptopBag, bagAccentMat);
-    lb.position.set(-0.22, 0.86 + yOff, -0.02);
-    g.add(lb);
+  const mergedTrunk = mergeNormalizedParts(trunkParts);
+  if (mergedTrunk) {
+    const trunkMesh = new THREE.Mesh(mergedTrunk, getSharedTrunkMat());
+    trunkMesh.castShadow = false;
+    trunkMesh.receiveShadow = false;
+    g.add(trunkMesh);
   }
 
-  // Tapered articulated arms
-  const armL = new THREE.Group();
-  armL.position.set(-0.228, 1.285 + yOff, 0);
-  const armLMesh = new THREE.Mesh(G.armSleeve, coatMat);
-  const handL = new THREE.Mesh(G.hand, skinMat);
-  handL.position.y = -0.455;
-  armL.add(armLMesh, handL);
+  /* ---------- Foliage (merged cross-planes) ---------- */
+  const clusters = [
+    { x: 0,    y: 3.4, z: 0,     s: 2.0 },
+    { x: 0.8,  y: 3.0, z: 0.4,   s: 1.5 },
+    { x: -0.7, y: 3.1, z: -0.5,  s: 1.5 },
+    { x: 0.5,  y: 4.0, z: -0.5,  s: 1.4 },
+    { x: -0.5, y: 3.9, z: 0.6,   s: 1.3 },
+    { x: 0.9,  y: 3.5, z: -0.6,  s: 1.2 },
+    { x: -0.8, y: 3.3, z: 0.5,   s: 1.2 },
+    { x: 0.3,  y: 4.6, z: 0.3,   s: 1.3 }
+  ];
 
-  const armR = new THREE.Group();
-  armR.position.set(0.228, 1.285 + yOff, 0);
-  const armRMesh = new THREE.Mesh(G.armSleeve, coatMat);
-  const handR = new THREE.Mesh(G.hand, skinMat);
-  handR.position.y = -0.455;
-  armR.add(armRMesh, handR);
+  const leafPlanes = [];
 
-  if (seated) {
-    armL.rotation.x = -0.58;
-    armR.rotation.x = -0.58;
+  clusters.forEach(({ x, y, z, s }) => {
+    // 3 cross-planes rotated around Y
+    for (let p = 0; p < 3; p++) {
+      const size = s * 1.5;
+      const geo = new THREE.PlaneGeometry(size, size);
+
+      const rotY = (p / 3) * Math.PI + rng() * 0.35;
+      const tiltX = (rng() - 0.5) * 0.35;
+
+      const m = new THREE.Matrix4();
+      const rotM = new THREE.Matrix4()
+        .makeRotationY(rotY)
+        .multiply(new THREE.Matrix4().makeRotationX(tiltX));
+      m.copy(rotM);
+      m.setPosition(x, y, z);
+
+      geo.applyMatrix4(m);
+      leafPlanes.push(geo);
+    }
+
+    // horizontal plane
+    const hSize = s * 1.5;
+    const hGeo = new THREE.PlaneGeometry(hSize, hSize);
+    const hM = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+    hM.setPosition(x, y + 0.15, z);
+    hGeo.applyMatrix4(hM);
+    leafPlanes.push(hGeo);
+  });
+
+  const mergedLeaves = mergeNormalizedParts(leafPlanes);
+  if (mergedLeaves) {
+    const leafMesh = new THREE.Mesh(mergedLeaves, getSharedLeafMat());
+    leafMesh.castShadow = false;
+    leafMesh.receiveShadow = false;
+    g.add(leafMesh);
   }
 
-  if (opts.hasBag) {
-    const bag = new THREE.Mesh(G.shopBag, edekaBagMat);
-    bag.position.set(0, -0.56, 0.02);
-    armL.add(bag);
-  }
-
-  if (opts.hasPhone) {
-    const phoneMat = getSharedEmissiveMat('#bae6fd', '#38bdf8', 1.1, 'phoneScreen');
-    const phone = new THREE.Mesh(G.phone, phoneMat);
-    phone.position.set(-0.05, -0.42, 0.09);
-    phone.rotation.x = -0.65;
-    armR.add(phone);
-    armR.rotation.x = -0.92;
-  }
-
-  if (opts.hasTablet) {
-    const tabMat = getSharedEmissiveMat('#38bdf8', '#0284c7', 0.72, 'tabletScreen');
-    const tab = new THREE.Mesh(G.tablet, tabMat);
-    tab.position.set(0, -0.44, 0.14);
-    armR.add(tab);
-    armR.rotation.x = -0.55;
-  }
-
-  // Tapered legs + shoes
-  const legL = new THREE.Group();
-  const legR = new THREE.Group();
-
-  if (seated) {
-    legL.position.set(-0.092, 0.46, 0);
-    legR.position.set(0.092, 0.46, 0);
-    [-1, 1].forEach((s) => {
-      const leg = s < 0 ? legL : legR;
-      const th = new THREE.Mesh(G.legSeatedThigh, pantsMat);
-      th.position.set(0, 0, 0.14);
-      const sh = new THREE.Mesh(G.legSeatedShin, pantsMat);
-      sh.position.set(0, -0.22, 0.30);
-      const shoe = new THREE.Mesh(G.shoe, shoeMat);
-      shoe.position.set(0, -0.422, 0.34);
-      leg.add(th, sh, shoe);
-    });
-  } else {
-    legL.position.set(-0.092, 0.74, 0);
-    legR.position.set(0.092, 0.74, 0);
-    const legLMesh = new THREE.Mesh(G.legStanding, pantsMat);
-    const shoeL = new THREE.Mesh(G.shoe, shoeMat);
-    shoeL.position.set(0, -0.695, 0.045);
-    legL.add(legLMesh, shoeL);
-
-    const legRMesh = new THREE.Mesh(G.legStanding, pantsMat);
-    const shoeR = new THREE.Mesh(G.shoe, shoeMat);
-    shoeR.position.set(0, -0.695, 0.045);
-    legR.add(legRMesh, shoeR);
-  }
-
-  // Procedural floating cone umbrellas removed so pedestrians stay clean and grounded
-  const umbrella = null;
-
-  g.add(armL, armR, legL, legR);
-
-  return {
-    group: g,
-    torso,
-    head: headPivot,
-    headPivot,
-    armL,
-    armR,
-    legL,
-    legR,
-    umbrella,
-    shadow,
-    baseY: baseTorsoY
-  };
+  return g;
 }
 
-==========================================
-=== FILE: src/world/WeatherModule.js ===
-==========================================
-import * as THREE from 'three';
-import { timeSystem } from '../systems/TimeSystem.js';
-import { audioModule } from './AudioModule.js';
+/* ==================================================================== */
+/*  Replace old trees (spheres or my previous blobs)                     */
+/* ==================================================================== */
 
-const WEATHER_STATES = {
-  clear:    { rain: 0,    snow: 0,    fog: 0,    cloud: 0,    sunRed: 0    },
-  overcast: { rain: 0,    snow: 0,    fog: 0.15, cloud: 0.55, sunRed: 0.35 },
-  rain:     { rain: 0.75, snow: 0,    fog: 0.25, cloud: 0.7,  sunRed: 0.55 },
-  storm:    { rain: 1.0,  snow: 0,    fog: 0.4,  cloud: 0.9,  sunRed: 0.8  },
-  fog:      { rain: 0,    snow: 0,    fog: 0.85, cloud: 0.4,  sunRed: 0.55 },
-  snow:     { rain: 0,    snow: 0.85, fog: 0.2,  cloud: 0.6,  sunRed: 0.45 }
-};
+function replaceTrees(scene) {
+  const oldTrees = [];
 
-export class WeatherModule {
-  static tryAttach(scene) {
-    if (!scene || !scene.isScene) return null;
-    const prev = scene.userData?._weather;
-    if (prev && !prev._disposed) return prev;
-    try {
-      const w = new WeatherModule(scene);
-      scene.userData._weather = w;
-      return w;
-    } catch (e) {
-      console.warn('[Weather] init failed', e);
-      return null;
-    }
-  }
+  scene.traverse((obj) => {
+    if (!obj.isGroup) return;
+    if (obj.userData._newTree) return;
+    if (Math.abs(obj.position.y - 0.14) > 0.5) return;
+    if (obj.position.z > -5) return;
 
-  constructor(scene) {
-    this.scene = scene;
-    this._disposed = false;
-    this._rootEl = document.querySelector('.gs-root');
+    let hasSphere = false;
+    let hasCylinder = false;
 
-    this._cur = { rain: 0, snow: 0, fog: 0, cloud: 0, sunRed: 0 };
-    this._target = { rain: 0, snow: 0, fog: 0, cloud: 0, sunRed: 0 };
-    this._targetStateName = 'clear';
-
-    this._lastTick = performance.now();
-    this._lastMinute = -1;
-    this._nextWeatherAt = 0;
-    this._camera = null;
-
-    this._rainSys = null;
-    this._snowSys = null;
-    this._rainSound = null;
-    this._rainFilter = null;
-    this._rainSoundGain = null;
-
-    this._initRain();
-    this._initSnow();
-    this._publish();
-
-    this._tick = this._tick.bind(this);
-    this._rafId = requestAnimationFrame(this._tick);
-  }
-
-  _getBusBounds() {
-    return this.scene.userData?._busBounds || null;
-  }
-
-  _isInsideBusBox(x, y, z, pad = 0.25) {
-    const b = this._getBusBounds();
-    if (b) {
-      const maxY = b.maxY ?? 3.25;
-      return (
-        y < maxY &&
-        x > b.minX - pad &&
-        x < b.maxX + pad &&
-        z > b.minZ - pad &&
-        z < b.maxZ + pad
-      );
-    }
-    if (this.scene.userData?._insideBus) {
-      return y < 3.2 && Math.abs(x) < 2.2 && Math.abs(z) < 5.0;
-    }
-    return false;
-  }
-
-  _isCameraInsideBus() {
-    if (this.scene.userData?._insideBus) return true;
-    const b = this._getBusBounds();
-    if (!b || !this._camera) return false;
-    const p = this._camera.position;
-    return (
-      p.y < (b.maxY ?? 3.25) &&
-      p.x > b.minX &&
-      p.x < b.maxX &&
-      p.z > b.minZ &&
-      p.z < b.maxZ
-    );
-  }
-
-  _initRain() {
-    const count = 1000;
-    const geo = new THREE.BufferGeometry();
-    const positions = new Float32Array(count * 6);
-    const lengths = new Float32Array(count);
-
-    for (let i = 0; i < count; i++) {
-      const x = (Math.random() - 0.5) * 32;
-      const y = Math.random() * 16 + 1;
-      const z = (Math.random() - 0.5) * 32;
-      const len = 0.62 + Math.random() * 0.35;
-      lengths[i] = len;
-
-      positions[i * 6] = x;
-      positions[i * 6 + 1] = y;
-      positions[i * 6 + 2] = z;
-      positions[i * 6 + 3] = x;
-      positions[i * 6 + 4] = y - len;
-      positions[i * 6 + 5] = z;
-    }
-
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-
-    const mat = new THREE.LineBasicMaterial({
-      color: '#b8d4e8',
-      transparent: true,
-      opacity: 0
+    obj.traverse((child) => {
+      if (child.isMesh && child.geometry) {
+        const t = child.geometry.type;
+        if (t === 'SphereGeometry') hasSphere = true;
+        if (t === 'CylinderGeometry') hasCylinder = true;
+      }
     });
 
-    const lines = new THREE.LineSegments(geo, mat);
-    lines.frustumCulled = false;
-    lines.visible = false;
-    lines.renderOrder = 5;
-
-    this._rainSys = { lines, mat, positions, lengths, count, fallSpeed: 26 };
-    this.scene.add(lines);
-  }
-
-  _updateRain(dt) {
-    const sys = this._rainSys;
-    if (!sys) return;
-
-    const intensity = this._cur.rain;
-    if (intensity < 0.01) {
-      sys.lines.visible = false;
-      return;
+    if (hasSphere && hasCylinder) {
+      oldTrees.push(obj);
     }
+  });
 
-    sys.lines.visible = true;
-    sys.mat.opacity = 0.62 * Math.min(1, intensity * 1.3);
+  let seed = 1;
+  oldTrees.forEach((oldTree) => {
+    const pos = oldTree.position.clone();
+    const parent = oldTree.parent;
+    if (!parent) return;
 
-    this._ensureCamera();
-    const cx = this._camera ? this._camera.position.x : 0;
-    const cz = this._camera ? this._camera.position.z : 0;
-    const busBox = this._getBusBounds();
-    const legacyBus = Boolean(!busBox && this.scene.userData?._insideBus);
+    oldTree.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+    });
+    parent.remove(oldTree);
 
-    let windX = -2.5 * intensity;
-    let windZ = 0.4 * intensity;
-    if (busBox?.riding) {
-      // Rain streams diagonally past the bus windows along -X while driving
-      windX = -(busBox.speedX || 15) * 0.65;
-      windZ = 0.25 * intensity;
-    } else if (legacyBus) {
-      windX = 0;
-      windZ = 12.0;
-    }
+    const newTree = createProperTree(seed++);
+    newTree.position.copy(pos);
+    newTree.userData._newTree = true;
+    parent.add(newTree);
+  });
 
-    const fall = sys.fallSpeed * (0.7 + intensity * 0.5);
-    const ddx = windX * dt;
-    const ddy = fall * dt;
-    const ddz = windZ * dt;
-    const slantX = windX * 0.026;
-    const slantZ = windZ * 0.026;
+  return oldTrees.length;
+}
 
-    const pos = sys.positions;
-    const lens = sys.lengths;
+/* ==================================================================== */
+/*  Clutter items (same as before)                                       */
+/* ==================================================================== */
 
-    for (let i = 0; i < sys.count; i++) {
-      const idx = i * 6;
-      const len = lens[i];
+function createLitfasssaeule() {
+  const g = new THREE.Group();
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.45, 0.5, 0.3, 16),
+    new THREE.MeshStandardMaterial({ color: '#3a3f4a', roughness: 0.7, metalness: 0.3 })
+  );
+  base.position.y = 0.15;
+  g.add(base);
 
-      let x = pos[idx] + ddx;
-      let y = pos[idx + 1] - ddy;
-      let z = pos[idx + 2] + ddz;
+  const posterTex = canvasTex(512, 512, (ctx, w, h) => {
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(0, 0, w, h);
+    const posters = [
+      { x: 10, y: 10, w: 240, h: 340, bg: '#fef3c7', title: 'KONZERT', sub: 'Stadthalle · Samstag', color: '#dc2626' },
+      { x: 262, y: 10, w: 240, h: 340, bg: '#1e3a8a', title: 'KINO', sub: 'Neue Filme', color: '#ffffff' },
+      { x: 10, y: 362, w: 240, h: 140, bg: '#dcfce7', title: 'FLOHMARKT', sub: 'Sonntag 10-16 Uhr', color: '#166534' },
+      { x: 262, y: 362, w: 240, h: 140, bg: '#fef9c3', title: 'BAUARBEITEN', sub: 'Achtung!', color: '#a16207' }
+    ];
+    posters.forEach((p) => {
+      ctx.fillStyle = p.bg;
+      ctx.fillRect(p.x, p.y, p.w, p.h);
+      ctx.fillStyle = p.color;
+      ctx.font = 'bold 28px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(p.title, p.x + p.w / 2, p.y + 60);
+      ctx.font = '14px sans-serif';
+      ctx.fillText(p.sub, p.x + p.w / 2, p.y + p.h - 20);
+    });
+  }, true);
+  posterTex.repeat.set(2, 1);
 
-      // Wrap around camera volume
-      const dx = x - cx;
-      if (dx > 16) x -= 32;
-      else if (dx < -16) x += 32;
+  const column = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.5, 0.5, 2.4, 20),
+    new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.75 })
+  );
+  column.position.y = 1.5;
+  g.add(column);
 
-      const dz = z - cz;
-      if (dz > 16) z -= 32;
-      else if (dz < -16) z += 32;
+  const cap = new THREE.Mesh(
+    new THREE.ConeGeometry(0.62, 0.4, 20),
+    new THREE.MeshStandardMaterial({ color: '#2c3140', roughness: 0.6, metalness: 0.3 })
+  );
+  cap.position.y = 2.9;
+  g.add(cap);
+  return g;
+}
 
-      // Respawn drops that hit the ground OR hit the walkable bus roof/sides
-      if (y < 0 || this._isInsideBusBox(x, y, z, 0.3) || this._isInsideBusBox(x + slantX, y - len, z + slantZ, 0.3)) {
-        y = 15.5 + Math.random() * 4.5;
-        x = (Math.random() - 0.5) * 32 + cx;
-        z = (Math.random() - 0.5) * 32 + cz;
-      }
+function createStreetSign(text) {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.035, 2.6, 10),
+    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
+  );
+  pole.position.y = 1.3;
+  g.add(pole);
 
-      pos[idx] = x;
-      pos[idx + 1] = y;
-      pos[idx + 2] = z;
-      pos[idx + 3] = x + slantX;
-      pos[idx + 4] = y - len;
-      pos[idx + 5] = z + slantZ;
-    }
+  const signTex = canvasTex(512, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#1e40af';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 56px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, w / 2, h / 2 + 4);
+  });
 
-    sys.lines.geometry.attributes.position.needsUpdate = true;
-  }
+  const sign = new THREE.Mesh(
+    new THREE.BoxGeometry(0.9, 0.18, 0.02),
+    [
+      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
+      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
+      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
+      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
+    ]
+  );
+  sign.position.y = 2.4;
+  g.add(sign);
+  return g;
+}
 
-  _initSnow() {
-    const count = 800;
-    const geo = new THREE.BufferGeometry();
-    const positions = new Float32Array(count * 3);
-    const phases = new Float32Array(count);
+function createZone30Sign() {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.035, 2.4, 10),
+    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
+  );
+  pole.position.y = 1.2;
+  g.add(pole);
 
-    for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 32;
-      positions[i * 3 + 1] = Math.random() * 16 + 1;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 32;
-      phases[i] = Math.random() * Math.PI * 2;
-    }
+  const signTex = canvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 24;
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, w / 2 - 16, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 130px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('30', w / 2, h / 2 + 10);
+  });
 
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const sign = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.35, 0.35, 0.03, 20),
+    [
+      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
+    ]
+  );
+  sign.rotation.x = Math.PI / 2;
+  sign.position.y = 2.2;
+  g.add(sign);
+  return g;
+}
 
-    const c = document.createElement('canvas');
-    c.width = 64;
-    c.height = 64;
-    const ctx = c.getContext('2d');
-    const gr = ctx.createRadialGradient(32, 32, 0, 32, 32, 30);
-    gr.addColorStop(0, 'rgba(255,255,255,1)');
-    gr.addColorStop(0.5, 'rgba(255,255,255,0.7)');
-    gr.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = gr;
-    ctx.fillRect(0, 0, 64, 64);
-    const snowTex = new THREE.CanvasTexture(c);
-    snowTex.colorSpace = THREE.SRGBColorSpace;
+function createParkenVerbotenSign() {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.035, 0.035, 2.2, 10),
+    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
+  );
+  pole.position.y = 1.1;
+  g.add(pole);
 
-    const mat = new THREE.PointsMaterial({
-      color: '#ffffff',
-      size: 0.18,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      sizeAttenuation: true,
-      map: snowTex,
-      alphaTest: 0.1
+  const signTex = canvasTex(256, 256, (ctx, w, h) => {
+    ctx.fillStyle = '#1e40af';
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, w / 2 - 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 28;
+    ctx.beginPath();
+    ctx.arc(w / 2, h / 2, w / 2 - 22, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(40, 40);
+    ctx.lineTo(w - 40, h - 40);
+    ctx.stroke();
+  });
+
+  const sign = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.32, 0.03, 20),
+    [
+      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
+    ]
+  );
+  sign.rotation.x = Math.PI / 2;
+  sign.position.y = 2.0;
+  g.add(sign);
+  return g;
+}
+
+function createDeutschePostBriefkasten() {
+  const g = new THREE.Group();
+  const box = new THREE.Mesh(
+    new THREE.BoxGeometry(0.6, 0.9, 0.4),
+    new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.55, metalness: 0.15 })
+  );
+  box.position.y = 1.1;
+  g.add(box);
+
+  const slot = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.06, 0.06),
+    new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.6 })
+  );
+  slot.position.set(0, 1.35, 0.22);
+  g.add(slot);
+
+  const postTex = canvasTex(256, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#facc15';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#dc2626';
+    ctx.font = 'bold 56px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('POST', w / 2, h / 2);
+  });
+  const label = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.45, 0.22),
+    new THREE.MeshBasicMaterial({ map: postTex })
+  );
+  label.position.set(0, 1.1, 0.21);
+  g.add(label);
+
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.06, 0.07, 0.65, 12),
+    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
+  );
+  pole.position.y = 0.325;
+  g.add(pole);
+
+  const base = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.36, 0.1, 20),
+    new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.55, metalness: 0.3 })
+  );
+  base.position.y = 0.05;
+  g.add(base);
+  return g;
+}
+
+function createKundenstopper(text = 'FRISCH', bgColor = '#451a03', fg = '#fef3c7') {
+  const g = new THREE.Group();
+  const boardTex = canvasTex(512, 640, (ctx, w, h) => {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = fg;
+    ctx.lineWidth = 12;
+    ctx.strokeRect(16, 16, w - 32, h - 32);
+    ctx.fillStyle = fg;
+    ctx.font = 'bold 96px serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(text, w / 2, h * 0.35);
+    ctx.font = 'bold 48px serif';
+    ctx.fillText('TÄGLICH', w / 2, h * 0.6);
+    ctx.font = '36px serif';
+    ctx.fillText('FRISCH GEBACKEN', w / 2, h * 0.75);
+  });
+
+  const boardMat = new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.65 });
+  const board1 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.04), boardMat);
+  board1.position.set(0, 0.42, 0.15);
+  board1.rotation.x = 0.35;
+  g.add(board1);
+
+  const board2 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.04), boardMat);
+  board2.position.set(0, 0.42, -0.15);
+  board2.rotation.x = -0.35;
+  g.add(board2);
+  return g;
+}
+
+function createMuellereimer() {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.04, 1.1, 10),
+    new THREE.MeshStandardMaterial({ color: '#52525b', roughness: 0.5, metalness: 0.3 })
+  );
+  pole.position.y = 0.55;
+  g.add(pole);
+
+  const bin = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.16, 0.14, 0.36, 16),
+    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.7, metalness: 0.2 })
+  );
+  bin.position.y = 0.9;
+  g.add(bin);
+
+  const lid = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.17, 0.17, 0.04, 16),
+    new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.6, metalness: 0.3 })
+  );
+  lid.position.y = 1.1;
+  g.add(lid);
+  return g;
+}
+
+function createPoller() {
+  const g = new THREE.Group();
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.05, 0.05, 1.0, 12),
+    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.55, metalness: 0.3 })
+  );
+  pole.position.y = 0.5;
+  g.add(pole);
+
+  const stripe = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.052, 0.052, 0.14, 12),
+    new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 })
+  );
+  stripe.position.y = 0.8;
+  g.add(stripe);
+
+  const cap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.055, 10, 8),
+    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.5, metalness: 0.3 })
+  );
+  cap.position.y = 1.0;
+  g.add(cap);
+  return g;
+}
+
+function createFahrradbuegel() {
+  const g = new THREE.Group();
+  const metalMat = new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.5, metalness: 0.35 });
+  const v1 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
+  v1.position.set(-0.32, 0.45, 0);
+  g.add(v1);
+  const v2 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
+  v2.position.set(0.32, 0.45, 0);
+  g.add(v2);
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), metalMat);
+  top.rotation.z = Math.PI / 2;
+  top.position.set(0, 0.9, 0);
+  g.add(top);
+  return g;
+}
+
+function createZeitungskasten() {
+  const g = new THREE.Group();
+  const box = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.5, 0.3),
+    new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.6 })
+  );
+  box.position.y = 0.85;
+  g.add(box);
+
+  const win = new THREE.Mesh(
+    new THREE.BoxGeometry(0.38, 0.3, 0.02),
+    new THREE.MeshStandardMaterial({
+      color: '#fef3c7',
+      emissive: '#fef3c7',
+      emissiveIntensity: 0.2,
+      roughness: 0.4
+    })
+  );
+  win.position.set(0, 0.9, 0.16);
+  g.add(win);
+
+  const pole = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.04, 0.04, 0.6, 10),
+    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.5, metalness: 0.3 })
+  );
+  pole.position.y = 0.3;
+  g.add(pole);
+  return g;
+}
+
+function createBlumenkasten() {
+  const g = new THREE.Group();
+  const box = new THREE.Mesh(
+    new THREE.BoxGeometry(1.0, 0.16, 0.22),
+    new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 })
+  );
+  box.position.y = 0.08;
+  g.add(box);
+
+  const leafCluster = new THREE.Mesh(
+    new THREE.SphereGeometry(0.1, 10, 6),
+    new THREE.MeshStandardMaterial({ color: '#3f7a3f', roughness: 0.85 })
+  );
+  leafCluster.scale.set(4, 0.7, 0.9);
+  leafCluster.position.y = 0.22;
+  g.add(leafCluster);
+
+  const flowerMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.75 });
+  [-0.32, 0, 0.32].forEach((x) => {
+    const flower = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), flowerMat);
+    flower.position.set(x, 0.28, 0);
+    g.add(flower);
+  });
+  return g;
+}
+
+/* ==================================================================== */
+/*  Main attach                                                          */
+/* ==================================================================== */
+
+export class StreetClutterModule {
+  static attach(scene) {
+    if (!scene) return false;
+    if (scene.userData._streetClutter) return true;
+    scene.userData._streetClutter = true;
+
+    fixDarkMaterials(scene);
+    const replaced = replaceTrees(scene);
+    console.log(`[StreetClutter] Replaced ${replaced} trees`);
+
+    const clutterGroup = new THREE.Group();
+    clutterGroup.name = 'german-clutter';
+    scene.add(clutterGroup);
+
+    const Y = 0.14;
+
+    const litfass1 = createLitfasssaeule();
+    litfass1.position.set(-18.5, Y, 5.7);
+    clutterGroup.add(litfass1);
+
+    const litfass2 = createLitfasssaeule();
+    litfass2.position.set(22, Y, 5.7);
+    clutterGroup.add(litfass2);
+
+    const sign1 = createStreetSign('Lindenstraße');
+    sign1.position.set(-10.5, Y, 3.2);
+    clutterGroup.add(sign1);
+
+    const sign2 = createStreetSign('Bahnhofstraße');
+    sign2.position.set(15.5, Y, 3.2);
+    clutterGroup.add(sign2);
+
+    const zone30 = createZone30Sign();
+    zone30.position.set(-22, Y, 3.2);
+    clutterGroup.add(zone30);
+
+    const parken = createParkenVerbotenSign();
+    parken.position.set(8, Y, 3.2);
+    clutterGroup.add(parken);
+
+    const briefkasten = createDeutschePostBriefkasten();
+    briefkasten.position.set(-14.2, Y, 5.9);
+    clutterGroup.add(briefkasten);
+
+    const stopper1 = createKundenstopper('BROT', '#451a03', '#fef3c7');
+    stopper1.position.set(-4.5, Y, 5.5);
+    stopper1.rotation.y = Math.PI / 2;
+    clutterGroup.add(stopper1);
+
+    const stopper2 = createKundenstopper('KUCHEN', '#7c2d12', '#fef3c7');
+    stopper2.position.set(-6.0, Y, 5.5);
+    stopper2.rotation.y = -Math.PI / 2;
+    clutterGroup.add(stopper2);
+
+    const zk1 = createZeitungskasten();
+    zk1.position.set(-7.5, Y, 5.8);
+    clutterGroup.add(zk1);
+
+    const zk2 = createZeitungskasten();
+    zk2.position.set(-7.0, Y, 5.8);
+    clutterGroup.add(zk2);
+
+    [-14, 0, 18].forEach((x) => {
+      const bin = createMuellereimer();
+      bin.position.set(x, Y, 2.05);
+      clutterGroup.add(bin);
     });
 
-    const points = new THREE.Points(geo, mat);
-    points.frustumCulled = false;
-    points.visible = false;
-    points.renderOrder = 5;
-
-    this._snowSys = { points, mat, positions, phases, count, fallSpeed: 2.2 };
-    this.scene.add(points);
-  }
-
-  _updateSnow(dt) {
-    const sys = this._snowSys;
-    if (!sys) return;
-
-    const intensity = this._cur.snow;
-    if (intensity < 0.01) {
-      sys.points.visible = false;
-      return;
-    }
-
-    sys.points.visible = true;
-    sys.mat.opacity = 0.85 * Math.min(1, intensity * 1.3);
-
-    this._ensureCamera();
-    const cx = this._camera ? this._camera.position.x : 0;
-    const cz = this._camera ? this._camera.position.z : 0;
-    const busBox = this._getBusBounds();
-    const legacyBus = Boolean(!busBox && this.scene.userData?._insideBus);
-
-    const t = performance.now() / 1000;
-    const pos = sys.positions;
-    const phases = sys.phases;
-    const fall = sys.fallSpeed * (0.8 + intensity * 0.4);
-    const rideWindX = busBox?.riding ? -(busBox.speedX || 14) * 0.45 : 0;
-
-    for (let i = 0; i < sys.count; i++) {
-      const idx = i * 3;
-      const phase = phases[i];
-
-      let x = pos[idx] + (Math.sin(t * 1.5 + phase) * 0.6 + rideWindX) * dt;
-      let y = pos[idx + 1] - fall * dt;
-      let z = pos[idx + 2] + (legacyBus ? 9.0 : Math.cos(t * 1.2 + phase * 0.7) * 0.4) * dt;
-
-      const dx = x - cx;
-      if (dx > 16) x -= 32;
-      else if (dx < -16) x += 32;
-
-      const dz = z - cz;
-      if (dz > 16) z -= 32;
-      else if (dz < -16) z += 32;
-
-      if (y < 0 || this._isInsideBusBox(x, y, z, 0.3)) {
-        y = 15.5 + Math.random() * 4.5;
-        x = (Math.random() - 0.5) * 32 + cx;
-        z = (Math.random() - 0.5) * 32 + cz;
-      }
-
-      pos[idx] = x;
-      pos[idx + 1] = y;
-      pos[idx + 2] = z;
-    }
-
-    sys.points.geometry.attributes.position.needsUpdate = true;
-  }
-
-  _ensureRainSound() {
-    if (this._rainSound) return;
-    if (!audioModule.ctx) {
-      try { audioModule._ensureCtx(); } catch {}
-    }
-    const ctx = audioModule.ctx;
-    if (!ctx) return;
-    try { audioModule._resume(); } catch {}
-
-    const bufSize = ctx.sampleRate * 3;
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) data[i] = Math.random() * 2 - 1;
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 2400;
-    filter.Q.value = 0.5;
-
-    const gain = ctx.createGain();
-    gain.gain.value = 0;
-
-    src.connect(filter);
-    filter.connect(gain);
-    const master = audioModule.masterGain || ctx.destination;
-    gain.connect(master);
-    src.start();
-
-    this._rainSound = src;
-    this._rainFilter = filter;
-    this._rainSoundGain = gain;
-  }
-
-  _updateRainSound(dt) {
-    const intensity = this._cur.rain;
-    if (intensity < 0.05) {
-      if (this._rainSoundGain) this._rainSoundGain.gain.value = 0;
-      return;
-    }
-    if (!this._rainSound) this._ensureRainSound();
-    if (this._rainSoundGain) {
-      const inside = this._isCameraInsideBus();
-      const targetGain = 0.08 * intensity * (inside ? 0.38 : 1.0);
-      const targetFreq = inside ? 950 : 2400;
-      const k = Math.min(1, dt * 6);
-      this._rainSoundGain.gain.value += (targetGain - this._rainSoundGain.gain.value) * k;
-      if (this._rainFilter) {
-        this._rainFilter.frequency.value += (targetFreq - this._rainFilter.frequency.value) * k;
-      }
-    }
-  }
-
-  _getMonth() {
-    const d = timeSystem.getFormattedDate();
-    if (d) {
-      const parts = d.split('.');
-      if (parts.length === 3) return parseInt(parts[1], 10) || 9;
-    }
-    return 9;
-  }
-
-  _getHour() {
-    return timeSystem.getNormalizedDayTime() * 24;
-  }
-
-  _pickWeatherState() {
-    const month = this._getMonth();
-    const hour = this._getHour();
-    const isWinter = month === 12 || month <= 2;
-    const isAutumn = month >= 9 && month <= 11;
-    const isSpring = month >= 3 && month <= 5;
-    const isSummer = month >= 6 && month <= 8;
-    const isMorning = hour >= 5 && hour < 10;
-
-    let weights = { clear: 40, overcast: 25, rain: 15, fog: 5, storm: 5, snow: 0 };
-    if (isWinter) weights = { clear: 20, overcast: 25, rain: 5, fog: 10, storm: 0, snow: 40 };
-    else if (isAutumn) weights = { clear: 25, overcast: 30, rain: 25, fog: 15, storm: 5, snow: 0 };
-    else if (isSpring) weights = { clear: 40, overcast: 20, rain: 20, fog: 10, storm: 10, snow: 0 };
-    else if (isSummer) weights = { clear: 55, overcast: 15, rain: 15, fog: 5, storm: 10, snow: 0 };
-
-    if (isMorning) {
-      weights.fog += 15;
-      weights.clear = Math.max(0, weights.clear - 10);
-    }
-
-    if (this._targetStateName !== 'clear') {
-      weights[this._targetStateName] = Math.max(0, (weights[this._targetStateName] || 0) * 0.3);
-    }
-
-    const total = Object.values(weights).reduce((a, b) => a + b, 0);
-    const roll = Math.random() * total;
-    let acc = 0;
-    for (const [state, w] of Object.entries(weights)) {
-      acc += w;
-      if (roll <= acc) return state;
-    }
-    return 'clear';
-  }
-
-  _rollWeather() {
-    const state = this._pickWeatherState();
-    const params = WEATHER_STATES[state] || WEATHER_STATES.clear;
-    this._targetStateName = state;
-    this._target = { ...params };
-    this._nextWeatherAt = this._getHour() * 60 + 8 + Math.random() * 8;
-  }
-
-  _ensureCamera() {
-    if (this._camera) return;
-    this.scene.traverse((o) => {
-      if (o.isCamera && !this._camera) this._camera = o;
+    [-18, -12, -6, 0, 6, 12, 18].forEach((x) => {
+      const poller = createPoller();
+      poller.position.set(x, Y, 2.05);
+      clutterGroup.add(poller);
     });
-  }
 
-  _publish() {
-    if (!this.scene.userData) this.scene.userData = {};
-    this.scene.userData._weatherParams = {
-      rain: this._cur.rain,
-      snow: this._cur.snow,
-      fog: this._cur.fog,
-      cloud: this._cur.cloud,
-      sunRed: this._cur.sunRed
-    };
-  }
+    [-1.5, 0, 1.5].forEach((dx) => {
+      const rack = createFahrradbuegel();
+      rack.position.set(5 + dx, Y, 5.6);
+      clutterGroup.add(rack);
+    });
 
-  _tick() {
-    if (this._disposed) return;
+    const blumenPositions = [
+      { x: -16.55, y: 1.89 },
+      { x: -14.45, y: 4.74 },
+      { x: -8.08,  y: 1.89 },
+      { x: -6.16,  y: 4.74 },
+      { x: 3.5,    y: 1.89 },
+      { x: 5.6,    y: 4.74 },
+      { x: 16.48,  y: 1.89 },
+      { x: 18.52,  y: 4.74 }
+    ];
 
-    if (this._rootEl && !this._rootEl.isConnected) {
-      this.dispose();
-      return;
-    }
+    blumenPositions.forEach(({ x, y }) => {
+      const fbox = createBlumenkasten();
+      fbox.position.set(x, y, 6.3);
+      clutterGroup.add(fbox);
+    });
 
-    this._rafId = requestAnimationFrame(this._tick);
-
-    const now = performance.now();
-    if (document.hidden || document.querySelector('.ed-root')) {
-      this._lastTick = now;
-      return;
-    }
-
-    const dt = Math.min((now - this._lastTick) / 1000, 0.05);
-    this._lastTick = now;
-
-    const minute = this._getHour() * 60;
-    if (this._nextWeatherAt === 0) {
-      this._nextWeatherAt = minute + 5;
-      this._rollWeather();
-    } else if (minute >= this._nextWeatherAt || (this._lastMinute >= 0 && minute < this._lastMinute)) {
-      this._rollWeather();
-    }
-    this._lastMinute = minute;
-
-    const lerpSpeed = 1 - Math.exp(-dt * 0.28);
-    this._cur.rain += (this._target.rain - this._cur.rain) * lerpSpeed;
-    this._cur.snow += (this._target.snow - this._cur.snow) * lerpSpeed;
-    this._cur.fog += (this._target.fog - this._cur.fog) * lerpSpeed;
-    this._cur.cloud += (this._target.cloud - this._cur.cloud) * lerpSpeed;
-    this._cur.sunRed += (this._target.sunRed - this._cur.sunRed) * lerpSpeed;
-
-    this._publish();
-    this._updateRain(dt);
-    this._updateSnow(dt);
-    this._updateRainSound(dt);
-  }
-
-  dispose() {
-    if (this._disposed) return;
-    this._disposed = true;
-
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-
-    if (this._rainSound) {
-      try { this._rainSound.stop(); } catch {}
-      try { this._rainSound.disconnect(); } catch {}
-    }
-    if (this._rainFilter) {
-      try { this._rainFilter.disconnect(); } catch {}
-    }
-    if (this._rainSoundGain) {
-      try { this._rainSoundGain.disconnect(); } catch {}
-    }
-
-    if (this._rainSys) {
-      this.scene.remove(this._rainSys.lines);
-      this._rainSys.lines.geometry.dispose();
-      this._rainSys.mat.dispose();
-    }
-    if (this._snowSys) {
-      this.scene.remove(this._snowSys.points);
-      this._snowSys.points.geometry.dispose();
-      if (this._snowSys.mat.map) this._snowSys.mat.map.dispose();
-      this._snowSys.mat.dispose();
-    }
-
-    if (this.scene.userData?._weather === this) {
-      delete this.scene.userData._weather;
-      delete this.scene.userData._weatherParams;
-    }
+    return true;
   }
 }
 
