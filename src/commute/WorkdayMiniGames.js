@@ -1,823 +1,1292 @@
 /* ============================================================================
  * WorkdayMiniGames.js
- * Interactive IT Ausbildung mini-games for TechNova IT & Berufsschule IT.
- * Zero external deps — mobile touch-first UI + real IT & German skills.
+ * Strike 2 — Fun, fast, mobile-first IT Ausbildung gameplay modes:
+ *   Mode A: Fast IT Ticket Triage (Reigns / Papers Please swipe or 2-button)
+ *   Mode B: 25-Second Live Server / Network Incident (red pulse + 3 short picks)
+ *   Mode C: Visual Spot-the-Fault (inline SVG interactive hotspot boards)
+ * Zero dry textbook trivia, zero code walls, zero backdrop-filter: blur,
+ * zero requestAnimationFrame loops, clean timer/listener disposal.
  * ============================================================================ */
 
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
+import {
+  playSnap,
+  playSuccess,
+  playError,
+  playAlert,
+  playCash,
+  spawnFloatingPop
+} from '../systems/JuiceFeedbackSystem.js';
+
+let _activeCleanup = null;
+
+export function cleanupActiveMiniGame() {
+  if (typeof _activeCleanup === 'function') {
+    const fn = _activeCleanup;
+    _activeCleanup = null;
+    try { fn(); } catch { /* ignore */ }
+  }
+}
+
+function _registerCleanup(fn) {
+  cleanupActiveMiniGame();
+  _activeCleanup = fn;
+}
+
+function _clamp(v, min = 0, max = 100) {
+  return Math.max(min, Math.min(max, Math.round(Number(v) || 0)));
+}
+
+function _applyStakes({ xp = 0, mood = 0, debt = 0, rep = 0, money = 0, stress = 0 } = {}) {
+  try {
+    const st = gameState?.state;
+    if (!st) return;
+    const career = (st.career = st.career || {});
+    const meta = (st.meta = st.meta || {});
+    const player = (st.player = st.player || {});
+    const needs = (player.needs = player.needs || {});
+
+    if (xp) {
+      career.xp = Math.max(0, (Number(career.xp) || 0) + xp);
+      meta.ausbildungXp = career.xp;
+    }
+    if (rep) {
+      const curRep = Number.isFinite(Number(career.workReputation)) ? Number(career.workReputation) : 55;
+      career.workReputation = _clamp(curRep + rep);
+    }
+    if (money) {
+      player.money = Math.round(((Number(player.money) || 0) + money) * 100) / 100;
+    }
+    if (mood) {
+      needs.mood = _clamp((needs.mood ?? 70) + mood);
+    }
+    if (stress) {
+      needs.stress = _clamp((needs.stress ?? 20) + stress);
+    }
+    if (debt > 0) {
+      innerLifeSystem?.addCognitiveDebt?.(debt, 'workday_mode');
+    } else if (debt < 0) {
+      innerLifeSystem?.relieveCognitiveDebt?.(Math.abs(debt), 'workday_win');
+    }
+    eventBus?.emit?.('hud:refresh');
+  } catch {
+    /* keep gameplay resilient in headless or partial state */
+  }
+}
+
+function _emitPop(text, tone = 'ok') {
+  try {
+    spawnFloatingPop(text, { tone, y: 112 });
+  } catch { /* ignore */ }
+}
+
 function injectMiniGameStyles() {
-  if (document.getElementById('wi-minigame-styles')) return;
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById('wi-minigame-styles-v2')) return;
+  document.getElementById('wi-minigame-styles')?.remove();
   const s = document.createElement('style');
-  s.id = 'wi-minigame-styles';
+  s.id = 'wi-minigame-styles-v2';
   s.textContent = `
-    .mg-head {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      margin-bottom: 10px;
+    .mg2-wrap {
+      direction: rtl;
+      text-align: right;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
     }
-    .mg-title { font-size: 0.98rem; font-weight: 800; color: #f8fafc; }
-    .mg-badge {
-      font-size: 0.72rem; font-weight: 800; padding: 4px 10px; border-radius: 999px;
-      background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.42);
-      color: #7dd3fc; white-space: nowrap;
+    .mg2-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
     }
-    .mg-sub {
-      font-size: 0.79rem; color: #cbd5e1; margin-bottom: 10px; line-height: 1.45;
+    .mg2-title {
+      font-size: 0.94rem;
+      font-weight: 900;
+      color: #f8fafc;
+      margin: 0;
     }
-    .mg-box {
+    .mg2-badge {
+      font-size: 0.68rem;
+      font-weight: 800;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.18);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      color: #7dd3fc;
+      white-space: nowrap;
+    }
+    .mg2-meters {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .mg2-meter {
       background: rgba(2, 6, 23, 0.68);
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      border-radius: 13px; padding: 11px 12px; margin-bottom: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      border-radius: 10px;
+      padding: 5px 7px;
     }
-    .mg-term {
-      background: #050a14;
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      border-radius: 12px; padding: 10px 12px; margin-bottom: 10px;
-      font-family: ui-monospace, 'Cascadia Code', Consolas, monospace;
-      font-size: 0.76rem; line-height: 1.5; color: #e2e8f0;
-      direction: ltr; text-align: left;
-      max-height: 145px; overflow-y: auto;
+    .mg2-meter-lbl {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.64rem;
+      font-weight: 800;
+      color: #cbd5e1;
+      margin-bottom: 4px;
+      white-space: nowrap;
     }
-    .mg-term-err { color: #f87171; font-weight: 700; }
-    .mg-term-ok { color: #4ade80; font-weight: 700; }
-    .mg-term-cmd { color: #38bdf8; font-weight: 700; }
-    .mg-term-dim { color: #94a3b8; }
-
-    .mg-row {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      padding: 8px 10px; border-radius: 10px;
-      background: rgba(15, 23, 42, 0.8); border: 1px solid rgba(148, 163, 184, 0.2);
-      margin-bottom: 7px; font-size: 0.8rem;
+    .mg2-meter-bar {
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.95);
+      overflow: hidden;
     }
-    .mg-row.ok { border-color: #22c55e; background: rgba(20, 83, 45, 0.28); }
-    .mg-row.err { border-color: #ef4444; background: rgba(127, 29, 29, 0.26); }
-
-    .mg-btn-list { display: flex; flex-direction: column; gap: 7px; }
-    .mg-btn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .mg-btn-tri { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-
-    .mg-btn {
-      width: 100%; border-radius: 11px; padding: 10px 12px;
-      background: rgba(30, 41, 59, 0.88);
-      border: 1px solid rgba(148, 163, 184, 0.3);
-      color: #f8fafc; font-size: 0.82rem; font-weight: 700;
-      cursor: pointer; touch-action: manipulation;
+    .mg2-meter-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.28s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.25s ease;
+    }
+    .mg2-card {
+      background: linear-gradient(155deg, rgba(15, 23, 42, 0.96), rgba(30, 41, 59, 0.92));
+      border: 1.5px solid rgba(56, 189, 248, 0.35);
+      border-radius: 16px;
+      padding: 12px 13px;
+      touch-action: pan-y;
+      user-select: none;
+      -webkit-user-select: none;
+      transition: transform 0.16s ease, border-color 0.2s ease, opacity 0.18s ease;
+      position: relative;
+    }
+    .mg2-card.dragging { transition: none; }
+    .mg2-card-from {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      color: #7dd3fc;
+      background: rgba(2, 132, 199, 0.16);
+      border: 1px solid rgba(56, 189, 248, 0.32);
+      border-radius: 999px;
+      padding: 2px 9px;
+      margin-bottom: 6px;
+    }
+    .mg2-card-text {
+      font-size: 0.89rem;
+      font-weight: 800;
+      line-height: 1.4;
+      color: #f8fafc;
+      margin: 0;
+    }
+    .mg2-swipe-hint {
+      font-size: 0.65rem;
+      color: #94a3b8;
+      text-align: center;
+      margin-top: 6px;
+    }
+    .mg2-btn-duo {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .mg2-btn-tri {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+    }
+    .mg2-btn {
+      border: 1.5px solid rgba(148, 163, 184, 0.32);
+      border-radius: 13px;
+      padding: 11px 10px;
+      min-height: 48px;
+      background: rgba(30, 41, 59, 0.94);
+      color: #f8fafc;
+      font-size: 0.8rem;
+      font-weight: 900;
+      line-height: 1.25;
+      cursor: pointer;
+      touch-action: manipulation;
       pointer-events: auto !important;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      text-align: center;
       transition: transform 0.1s ease, background 0.15s ease, border-color 0.15s ease;
     }
-    .mg-btn:active { transform: scale(0.98); }
-    .mg-btn.mono { font-family: ui-monospace, Consolas, monospace; direction: ltr; text-align: left; font-size: 0.78rem; }
-    .mg-btn.primary {
-      background: linear-gradient(135deg, #38bdf8, #0284c7);
-      border-color: rgba(255, 255, 255, 0.5); color: #020617; font-weight: 800;
+    .mg2-btn:active { transform: scale(0.96); }
+    .mg2-btn.left {
+      background: linear-gradient(145deg, rgba(180, 83, 9, 0.34), rgba(120, 53, 15, 0.45));
+      border-color: rgba(251, 191, 36, 0.65);
+      color: #fef3c7;
     }
-    .mg-btn.safe { background: rgba(22, 163, 74, 0.28); border-color: #4ade80; color: #dcfce7; }
-    .mg-btn.danger { background: rgba(220, 38, 38, 0.28); border-color: #f87171; color: #fee2e2; }
-    .mg-btn.selected { background: rgba(14, 165, 233, 0.35); border-color: #38bdf8; color: #e0f2fe; }
-    .mg-btn.matched { background: rgba(22, 163, 74, 0.26); border-color: #22c55e; color: #86efac; opacity: 0.72; }
-    .mg-btn.wrong { background: rgba(220, 38, 38, 0.42); border-color: #f87171; }
-    .mg-btn:disabled { opacity: 0.6; cursor: default; }
+    .mg2-btn.right {
+      background: linear-gradient(145deg, rgba(2, 132, 199, 0.36), rgba(3, 105, 161, 0.48));
+      border-color: rgba(56, 189, 248, 0.72);
+      color: #e0f2fe;
+    }
+    .mg2-btn.tac {
+      min-height: 62px;
+      font-size: 0.75rem;
+      padding: 8px 6px;
+      background: rgba(15, 23, 42, 0.94);
+      border-color: rgba(248, 113, 113, 0.45);
+    }
+    .mg2-btn.tac-ico { font-size: 1.2rem; line-height: 1; }
+    .mg2-btn.ok {
+      border-color: #4ade80 !important;
+      background: rgba(20, 83, 45, 0.68) !important;
+      color: #dcfce7 !important;
+    }
+    .mg2-btn.err {
+      border-color: #f87171 !important;
+      background: rgba(127, 29, 29, 0.68) !important;
+      color: #fee2e2 !important;
+    }
+    .mg2-btn:disabled { opacity: 0.65; cursor: default; }
 
-    .mg-code-line {
-      display: flex; align-items: center; gap: 10px;
-      padding: 7px 10px; border-radius: 8px; margin-bottom: 4px;
-      background: rgba(15, 23, 42, 0.82); border: 1px solid transparent;
-      font-family: ui-monospace, Consolas, monospace; font-size: 0.78rem;
-      color: #e2e8f0; direction: ltr; text-align: left;
-      cursor: pointer; pointer-events: auto !important; touch-action: manipulation;
+    .mg2-quip {
+      min-height: 36px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 6px 10px;
+      border-radius: 11px;
+      background: rgba(2, 6, 23, 0.62);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 0.77rem;
+      font-weight: 800;
+      color: #cbd5e1;
+      line-height: 1.3;
     }
-    .mg-code-line:hover { border-color: rgba(56, 189, 248, 0.45); }
-    .mg-code-line.hit { background: rgba(22, 163, 74, 0.3); border-color: #4ade80; }
-    .mg-code-line.miss { background: rgba(220, 38, 38, 0.32); border-color: #f87171; }
-    .mg-ln { color: #64748b; width: 18px; user-select: none; }
+    .mg2-quip.ok { color: #86efac; border-color: rgba(74, 222, 128, 0.55); background: rgba(5, 46, 22, 0.55); }
+    .mg2-quip.err { color: #fca5a5; border-color: rgba(248, 113, 113, 0.55); background: rgba(69, 10, 10, 0.55); }
 
-    .mg-mail {
-      background: #0b1324; border: 1px solid rgba(148, 163, 184, 0.26);
-      border-radius: 12px; padding: 11px; margin-bottom: 10px;
+    /* Mode B: 25s Live Incident */
+    .mg2-incident {
+      border: 2px solid rgba(239, 68, 68, 0.85);
+      border-radius: 16px;
+      padding: 11px;
+      background: linear-gradient(155deg, rgba(42, 10, 16, 0.94), rgba(15, 23, 42, 0.96));
+      animation: mg2RedPulse 1.15s ease-in-out infinite;
     }
-    .mg-mail-from {
-      font-family: ui-monospace, Consolas, monospace; font-size: 0.75rem;
-      color: #7dd3fc; direction: ltr; text-align: left;
-      background: rgba(15, 23, 42, 0.9); padding: 4px 8px; border-radius: 6px;
-      margin-bottom: 6px; word-break: break-all;
+    @keyframes mg2RedPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.28); border-color: rgba(239, 68, 68, 0.9); }
+      50% { box-shadow: 0 0 18px 2px rgba(239, 68, 68, 0.45); border-color: rgba(252, 165, 165, 0.95); }
     }
-    .mg-mail-subj { font-weight: 800; font-size: 0.86rem; color: #f8fafc; margin-bottom: 4px; }
-    .mg-mail-body { font-size: 0.79rem; color: #cbd5e1; line-height: 1.45; }
-    .mg-mail-link {
-      margin-top: 6px; font-family: ui-monospace, Consolas, monospace; font-size: 0.73rem;
-      color: #fbbf24; direction: ltr; text-align: left; word-break: break-all;
+    .mg2-timer-track {
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.95);
+      overflow: hidden;
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      margin-bottom: 8px;
+    }
+    .mg2-timer-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #ef4444, #f59e0b, #22c55e);
+      transition: width 0.2s linear;
+    }
+    .mg2-inc-timer-lbl {
+      font-size: 0.72rem;
+      font-weight: 900;
+      color: #fecaca;
+      direction: ltr;
     }
 
-    .mg-feedback {
-      min-height: 22px; font-size: 0.79rem; font-weight: 700;
-      margin-top: 8px; text-align: center; color: #7dd3fc;
+    /* Mode C: Visual Spot-the-Fault SVG Board */
+    .mg2-svg-box {
+      background: #07101f;
+      border: 1.5px solid rgba(56, 189, 248, 0.35);
+      border-radius: 14px;
+      padding: 6px;
+      overflow: hidden;
     }
-    .mg-feedback.ok { color: #4ade80; }
-    .mg-feedback.err { color: #fca5a5; }
+    .mg2-svg-box svg {
+      width: 100%;
+      height: auto;
+      max-height: 170px;
+      display: block;
+    }
+    .mg2-hs { cursor: pointer; pointer-events: auto !important; }
+    .mg2-hs:active { opacity: 0.8; }
+    @keyframes mg2Blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.25; }
+    }
+    .mg2-blink { animation: mg2Blink 0.75s ease-in-out infinite; }
+
+    @media (max-height: 500px) {
+      .mg2-wrap { gap: 6px; }
+      .mg2-card { padding: 9px 11px; }
+      .mg2-card-text { font-size: 0.83rem; }
+      .mg2-btn { min-height: 42px; padding: 8px 8px; font-size: 0.76rem; }
+      .mg2-btn.tac { min-height: 52px; }
+      .mg2-svg-box svg { max-height: 138px; }
+    }
   `;
   document.head.appendChild(s);
 }
 
-const CODE_BUGS = [
+/* ============================================================================
+ * Mode A Deck — 14 Humorous Authentic German IT-Ausbildung & Berufsschule Cards
+ * ============================================================================ */
+export const TICKET_TRIAGE_DECK = [
+  // ---- Betrieb (TechNova IT) ----
   {
-    lang: 'C++',
-    desc: 'في خطأ بيوقف الـ Compile بحساب مجموع المصفوفة. اضغط عالسطر الغلط:',
-    lines: [
-      'int sum = 0;',
-      'for (int i = 0; i < n; i++) {',
-      '  sum + = arr[i];',
-      '}',
-      'cout << "Sum = " << sum << endl;'
-    ],
-    bugIdx: 2,
-    fixes: [
-      { txt: 'sum += arr[i];', ok: true },
-      { txt: 'sum == arr[i];', ok: false },
-      { txt: 'delete arr[i];', ok: false }
-    ],
-    note: 'المعامل += لازم يكون بدون مسافة بين + و ='
+    id: 'crack_software',
+    ctx: 'work',
+    speaker: '👔 Herr Schneider',
+    prompt: 'بدنا نوفر 90€ من ميزانية الأوفيس… نزّل نسخة مكركة للمحاسبة ومشيها!',
+    left: {
+      label: '🛡️ رفض (DSGVO خطر)',
+      ok: true,
+      quip: 'Herr Schneider: "معك حق… غرامة الترخيص أكبر بكتير!"',
+      m: { boss: -4, team: 12, sys: 16 },
+      s: { xp: 14, mood: 6, rep: 7, debt: -2 }
+    },
+    right: {
+      label: '😈 نزّلها بالسر',
+      ok: false,
+      quip: 'Frau Weber: "انتي فيروس طار! مين جاب هاد الفيروس؟"',
+      m: { boss: 6, team: -10, sys: -22 },
+      s: { xp: 4, mood: -8, rep: -8, debt: 5, stress: 10 }
+    }
   },
   {
-    lang: 'C++',
-    desc: 'البرنامج بيحجز ذاكرة ديناميكية بالـ Heap بس فيها تسريب ذاكرة (Memory Leak). اضغط عالسطر الناقص/الغلط:',
-    lines: [
-      'int* p = new int(42);',
-      'cout << *p << endl;',
-      'p = nullptr;',
-      'return 0;'
-    ],
-    bugIdx: 2,
-    fixes: [
-      { txt: 'delete p; p = nullptr;', ok: true },
-      { txt: 'new p;', ok: false },
-      { txt: 'cout << p;', ok: false }
-    ],
-    note: 'أي حجز بـ new لازم يتحرر بـ delete قبل ما نفرّغ المؤشر!'
+    id: 'caps_lock',
+    ctx: 'work',
+    speaker: '👩‍💼 Frau Weber',
+    prompt: 'النظام عم يرفض باسوردي 10 مرات! شكلنا تهكرنا… انقذني فوراً!!',
+    left: {
+      label: '🔠 افحص Caps Lock',
+      ok: true,
+      quip: 'Frau Weber: "أوه… طلع شغال! تسلملي يا منقذ."',
+      m: { boss: 10, team: 16, sys: 8 },
+      s: { xp: 12, mood: 8, rep: 6, money: 5 }
+    },
+    right: {
+      label: '🧹 فرمت الحساب',
+      ok: false,
+      quip: 'Lukas: "حذفت حسابها مشان Caps Lock؟ الله يسترنا!"',
+      m: { boss: -14, team: -12, sys: -16 },
+      s: { xp: 3, mood: -6, rep: -7, debt: 6, stress: 9 }
+    }
   },
   {
-    lang: 'JavaScript',
-    desc: 'شرط التحقق من صلاحية المدير عم يعطي دائماً true! اضغط عالسطر الغلط:',
-    lines: [
-      'function isAdmin(role) {',
-      '  if (role = "admin") {',
-      '    return true;',
-      '  }',
-      '  return false;',
-      '}'
-    ],
-    bugIdx: 1,
-    fixes: [
-      { txt: 'if (role === "admin") {', ok: true },
-      { txt: 'if (role + "admin") {', ok: false },
-      { txt: 'if (role != "admin") {', ok: false }
-    ],
-    note: 'إشارة = إسناد قيمة، أما المقارنة الصح هي ==='
+    id: 'friday_deploy',
+    ctx: 'work',
+    speaker: '👔 Herr Schneider',
+    prompt: 'الجمعة الساعة 16:55: "ارفع التحديث الكبير عالـ Production وروح عالبيت!"',
+    left: {
+      label: '⛔ أجّله للإثنين',
+      ok: true,
+      quip: 'Lukas: "أنقذت الويكند تبع الفريق كلو! Read-only Friday!"',
+      m: { boss: -2, team: 18, sys: 18 },
+      s: { xp: 15, mood: 9, rep: 6, debt: -3 }
+    },
+    right: {
+      label: '🚀 ارفع وتوكل',
+      ok: false,
+      quip: 'Herr Schneider: "الهاتف ما عم يوقف رنين… ارجع عالمكتب!"',
+      m: { boss: -18, team: -14, sys: -24 },
+      s: { xp: 4, mood: -10, rep: -6, debt: 8, stress: 12 }
+    }
+  },
+  {
+    id: 'blame_before_demo',
+    ctx: 'work',
+    speaker: '👨‍💻 زميل المبيعات',
+    prompt: 'قبل عرض العميل بدقيقتين: "الـ IT خربوا السلايدات… شو بدكم تقولوا؟"',
+    left: {
+      label: '🎥 صلّحها بهدوء + Log',
+      ok: true,
+      quip: 'Herr Schneider: "هدوء أعصاب ومهنية! العميل وافق."',
+      m: { boss: 16, team: 14, sys: 10 },
+      s: { xp: 14, mood: 6, rep: 8, money: 8 }
+    },
+    right: {
+      label: '😤 هوشة بالاجتماع',
+      ok: false,
+      quip: 'Frau Weber: "الصوت وصل للمطبخ… المبيعات زعلانين!"',
+      m: { boss: -14, team: -12, sys: 0 },
+      s: { xp: 3, mood: -8, rep: -7, debt: 5, stress: 8 }
+    }
+  },
+  {
+    id: 'printer_vs_patch',
+    ctx: 'work',
+    speaker: '👩‍💼 Frau Weber',
+    prompt: 'طابعة المطبخ معلّقة… وبنفس الوقت في ثغرة أمان حرجة بالسيرفر!',
+    left: {
+      label: '🛡️ الثغرة أولاً',
+      ok: true,
+      quip: 'Herr Schneider: "ترتيب أولويات مثالي! الطابعة بتستنى 10 دقايق."',
+      m: { boss: 12, team: 4, sys: 20 },
+      s: { xp: 15, mood: 5, rep: 7, debt: 1 }
+    },
+    right: {
+      label: '🖨️ الطابعة أولاً',
+      ok: false,
+      quip: 'Lukas: "خلصت الورق بس السيرفر صار يغنّي مع بوتات!"',
+      m: { boss: -10, team: 10, sys: -22 },
+      s: { xp: 4, mood: -4, rep: -6, debt: 6, stress: 10 }
+    }
+  },
+  {
+    id: 'coffee_on_laptop',
+    ctx: 'work',
+    speaker: '🧑‍🔧 Lukas',
+    prompt: 'دلق قهوة لاتيه على لابتوب الشركة وبده "ينشفه بالسشوار" بالسر!',
+    left: {
+      label: '⚡ افصل البطارية فوراً',
+      ok: true,
+      quip: 'Lukas: "يا كبير! أنقذت المذربورد وشكلي ما رح أندم عالقهوة!"',
+      m: { boss: 8, team: 16, sys: 12 },
+      s: { xp: 13, mood: 7, rep: 5 }
+    },
+    right: {
+      label: '🔥 سشوار سخن',
+      ok: false,
+      quip: 'Herr Schneider: "ليش الكيبورد صاير مثل بطاطس مقلية؟"',
+      m: { boss: -16, team: -6, sys: -14 },
+      s: { xp: 2, mood: -7, rep: -7, debt: 5, stress: 8 }
+    }
+  },
+  {
+    id: 'ceo_giftcard',
+    ctx: 'work',
+    speaker: '📧 إيميل "المدير"',
+    prompt: 'عنوان غريب: "أنا بالاجتماع، اشترِ 5 بطاقات Apple بـ 500€ بسرعة!"',
+    left: {
+      label: '🚫 بلّغ Phishing',
+      ok: true,
+      quip: 'Herr Schneider: "عيون صقر! هاد كان نصب CEO Fraud!"',
+      m: { boss: 16, team: 10, sys: 16 },
+      s: { xp: 15, mood: 7, rep: 8, money: 10 }
+    },
+    right: {
+      label: '💳 ادفع بسرعة',
+      ok: false,
+      quip: 'Frau Weber: "المدير قاعد قدامك وما بده بطاقات Apple!"',
+      m: { boss: -22, team: -8, sys: -12 },
+      s: { xp: 2, mood: -10, rep: -10, debt: 6, stress: 12 }
+    }
+  },
+  {
+    id: 'admin_password_sticky',
+    ctx: 'work',
+    speaker: '👩‍💼 Frau Weber',
+    prompt: 'ألصقت باسورد الـ Admin على الشاشة "مشان ما تنساه أبداً"!',
+    left: {
+      label: '🔐 Password Manager',
+      ok: true,
+      quip: 'Frau Weber: "آمن وسهل؟ تمام شلت الورقة الصفرا!"',
+      m: { boss: 12, team: 12, sys: 16 },
+      s: { xp: 13, mood: 6, rep: 6 }
+    },
+    right: {
+      label: '🤷 اتركها، عمليّة',
+      ok: false,
+      quip: 'Lukas: "الزائر صوّر الشاشة قبل شوي… يا ويلنا!"',
+      m: { boss: -12, team: 4, sys: -20 },
+      s: { xp: 3, mood: -5, rep: -6, debt: 4, stress: 7 }
+    }
+  },
+
+  // ---- Berufsschule (المعهد المهني) ----
+  {
+    id: 'group_slacker',
+    ctx: 'school',
+    speaker: '🧑‍🎓 زميل المشروع',
+    prompt: 'قبل التسليم بساعة: "اعمل السلايدات كلها وبقرأ اسمي بالبداية بس!"',
+    left: {
+      label: '🤝 قسّم المهمة بوضوح',
+      ok: true,
+      quip: 'Lukas: "شاطر! وزّعنا الشغل وما أكلت التعب لحالك!"',
+      m: { boss: 10, team: 14, sys: 12 },
+      s: { xp: 14, mood: 8, debt: -2 }
+    },
+    right: {
+      label: '😓 اعمل كل شي لحالك',
+      ok: false,
+      quip: 'Herr Schneider: "التنظيم جزء من الأوسبيلدونغ… ريّح أعصابك!"',
+      m: { boss: 4, team: -8, sys: 6 },
+      s: { xp: 8, mood: -6, debt: 7, stress: 8 }
+    }
+  },
+  {
+    id: 'school_wifi_down',
+    ctx: 'school',
+    speaker: '👨‍🏫 الأستاذ',
+    prompt: 'واي فاي القاعة فصل أثناء العرض… شو بتقترح بسرعة؟',
+    left: {
+      label: '📱 Hotspot + نسخة محلية',
+      ok: true,
+      quip: 'Herr Schneider: "خطة B جاهزة دايماً! علامة ممتازة!"',
+      m: { boss: 16, team: 12, sys: 14 },
+      s: { xp: 14, mood: 7, rep: 4 }
+    },
+    right: {
+      label: '😴 نلغي الحصة',
+      ok: false,
+      quip: 'Lukas: "الأستاذ عطانا واجب إضافي للبيت بسببك!"',
+      m: { boss: -14, team: -10, sys: -6 },
+      s: { xp: 3, mood: -6, debt: 4, stress: 6 }
+    }
+  },
+  {
+    id: 'usb_found_hall',
+    ctx: 'school',
+    speaker: '🧑‍🔧 Lukas',
+    prompt: 'لقط فلاشة USB مكتوب عليها "أسئلة الامتحان" بممر المعهد!',
+    left: {
+      label: '⛔ سلّمها للـ IT',
+      ok: true,
+      quip: 'Herr Schneider: "ذكي! غالباً فيروس Rubber Ducky!"',
+      m: { boss: 16, team: 8, sys: 18 },
+      s: { xp: 15, mood: 6, rep: 5 }
+    },
+    right: {
+      label: '🔌 حطها بجهازك',
+      ok: false,
+      quip: 'Frau Weber: "شاشة القاعة صارت تطلب بيتكوين!"',
+      m: { boss: -16, team: -12, sys: -24 },
+      s: { xp: 2, mood: -8, debt: 6, stress: 10 }
+    }
+  },
+  {
+    id: 'berichtsheft_late',
+    ctx: 'school',
+    speaker: '👩‍💼 Frau Weber',
+    prompt: 'بتذكرك: آخر موعد لدفتر Berichtsheft الأسبوعي اليوم قبل 16:00!',
+    left: {
+      label: '📝 اكتب ملخص 3 دقائق',
+      ok: true,
+      quip: 'Herr Schneider: "منظّم على الطريقة الألمانية! برافو."',
+      m: { boss: 16, team: 10, sys: 10 },
+      s: { xp: 13, mood: 6, rep: 6, debt: -2 }
+    },
+    right: {
+      label: '🙄 أجّلها للشهر الجاي',
+      ok: false,
+      quip: 'Herr Schneider: "تراكم الدفتر بيعمل صداع قبل امتحان IHK!"',
+      m: { boss: -14, team: -4, sys: -6 },
+      s: { xp: 3, mood: -5, rep: -5, debt: 5, stress: 7 }
+    }
+  },
+  {
+    id: 'german_acronym',
+    ctx: 'school',
+    speaker: '👨‍🏫 الأستاذ',
+    prompt: 'الزميل مش فاهم مصطلح "Datensicherung" ومستحي يسأل الأستاذ!',
+    left: {
+      label: '💬 اشرحله: Backup',
+      ok: true,
+      quip: 'Lukas: "يا ريت كل الفريق مثلك! صرت بطل الكلاس."',
+      m: { boss: 10, team: 18, sys: 10 },
+      s: { xp: 13, mood: 9, rep: 4 }
+    },
+    right: {
+      label: '😂 اضحك عليه',
+      ok: false,
+      quip: 'Frau Weber: "ما حدا خلق بيعرف كل شي… خليك فريق واحد."',
+      m: { boss: -10, team: -18, sys: 0 },
+      s: { xp: 2, mood: -7, rep: -5, debt: 3 }
+    }
+  },
+  {
+    id: 'no_backup_project',
+    ctx: 'school',
+    speaker: '🧑‍🎓 زميل المشروع',
+    prompt: 'مشروع العرض شغال على لابتوبه بس… وما في لا Git ولا Backup!',
+    left: {
+      label: '☁️ ارفعه فوراً على Git',
+      ok: true,
+      quip: 'Lukas: "بعد 5 دقايق جهازه هنّج… الحمد لله رفعناه!"',
+      m: { boss: 12, team: 16, sys: 18 },
+      s: { xp: 15, mood: 7, rep: 5 }
+    },
+    right: {
+      label: '🤞 اعتمد عالحظ',
+      ok: false,
+      quip: 'Herr Schneider: "ما حفظت؟ ابدأ من الصفر للأسف!"',
+      m: { boss: -12, team: -14, sys: -18 },
+      s: { xp: 3, mood: -9, debt: 7, stress: 9 }
+    }
   }
 ];
 
-const PHISHING_SETS = [
-  [
-    {
-      from: 'it-helpdesk@techn0va-verify.ru',
-      subj: 'DRINGEND: Passwort läuft in 10 Min ab!',
-      body: 'Bitte logge dich sofort über diesen Link ein, sonst wird dein Firmenkonto gelöscht.',
-      link: 'http://techn0va-login.ru/reset-pass',
-      isPhishing: true,
-      why: 'انتبه للدومين المزوّر techn0va بصفر ولاحقة .ru مع استعجال مشبوه!'
-    },
-    {
-      from: 'h.schneider@technova-it.de',
-      subj: 'Team-Standup um 10:30 Uhr',
-      body: 'Guten Morgen! Wir treffen uns kurz im Besprechungsraum für den Sprint-Plan.',
-      link: '',
-      isPhishing: false,
-      why: 'دومين الشركة الرسمي technova-it.de ورسالة عمل طبيعية بدون روابط مشبوهة.'
-    },
-    {
-      from: 'dhl-paket@track-express-pay.xyz',
-      subj: 'Paket blockiert — 2,99 € Gebühr zahlen',
-      body: 'Gib deine IBAN & Kreditkarte ein, damit wir dein Paket zustellen können.',
-      link: 'http://track-express-pay.xyz/iban',
-      isPhishing: true,
-      why: 'طلب بيانات بنكية على رابط .xyz غير رسمي — تصيّد واضح!'
+/* ============================================================================
+ * Mode B Incidents — 25-Second Live Server / Network Drills
+ * ============================================================================ */
+export const LIVE_INCIDENTS = [
+  {
+    id: 'db_spike',
+    title: '🚨 ارتفاع ضغط قاعدة البيانات 99%',
+    sub: 'الموقع عم يعلّق على كل المستخدمين! اختر قرارك خلال 25 ثانية:',
+    choices: [
+      { icon: '🔄', label: 'إعادة تشغيل ذكية', ok: true, quip: 'Herr Schneider: "الموقع رجع أخضر بـ 4 ثواني! بطل السيرفر!"', bonus: 15 },
+      { icon: '🔥', label: 'حذف سجلات العملاء', ok: false, quip: 'Herr Schneider: "شووو؟! استنى لحظة… جيب الـ Backup فوراً!"' },
+      { icon: '😴', label: 'انتظر للصبح', ok: false, quip: 'Frau Weber: "المبيعات عم يطرقوا الباب! خسرنا دقيقة غالية!"' }
+    ]
+  },
+  {
+    id: 'accounting_loop',
+    title: '🚨 Network Loop بقسم المحاسبة',
+    sub: 'الشبكة الداخلية عم تنهار وبروتوكول STP عم يصرخ!',
+    choices: [
+      { icon: '🛡️', label: 'عزل المحاسبة', ok: true, quip: 'Lukas: "عزل ممتاز! باقي الشركة شغالة بدون انقطاع!"', bonus: 14 },
+      { icon: '🔌', label: 'فصل السيرفر كامل', ok: false, quip: 'Herr Schneider: "فصلت الشركة كلها مشان كبل واحد؟"' },
+      { icon: '☕', label: 'اطلع استراحة قهوة', ok: false, quip: 'Frau Weber: "الرواتب واقفة والقهوة مو وقتها هلأ!"' }
+    ]
+  },
+  {
+    id: 'bad_update_live',
+    title: '🚨 تحديث v3.2 أوقف تسجيل الدخول',
+    sub: 'التذاكر عم تمطر! قرار تكتيكي واحد ينقذ الشفت:',
+    choices: [
+      { icon: '🤝', label: 'استدعاء Lukas + Rollback', ok: true, quip: 'Lukas: "رجعنا للنسخة المستقرة! شغل تيم أسطوري!"', bonus: 16 },
+      { icon: '🎲', label: 'عدّل لايف بدون تست', ok: false, quip: 'Herr Schneider: "صاروا خطأين بدل واحد! ارجع خطوة لورا!"' },
+      { icon: '🔇', label: 'سكّر تنبيهات المراقبة', ok: false, quip: 'Frau Weber: "إطفاء الإنذار ما بيطفي الحريق يا بطل!"' }
+    ]
+  },
+  {
+    id: 'ransom_ping',
+    title: '🚨 تنبيه حركة مشبوهة على منفذ 445',
+    sub: 'جهاز واحد عم يرسل آلاف الطلبات بالثانية بالشبكة!',
+    choices: [
+      { icon: '🔒', label: 'افصل الجهاز فوراً', ok: true, quip: 'Herr Schneider: "تدخّل سريع منع انتشار الهجوم! برافو!"', bonus: 18 },
+      { icon: '📨', label: 'ابعتله إيميل اسأله', ok: false, quip: 'Lukas: "الفايروس ما بيقرأ الإيميلات! كان لازم تعزله!"' },
+      { icon: '🔓', label: 'افتح باقي المنافذ', ok: false, quip: 'Herr Schneider: "فتحت الباب للزوار بالغلط! انتبه!"' }
+    ]
+  }
+];
+
+/* ============================================================================
+ * Mode C Boards — Visual Spot-the-Fault (Inline SVG Interactive Hotspots)
+ * ============================================================================ */
+export const SPOT_FAULT_BOARDS = [
+  {
+    id: 'switch_amber',
+    title: '🔍 اكشف العطل بلوحة السويتش',
+    sub: 'اضغط مباشرة على الجزء العطلان:',
+    faultId: 'port3',
+    speakerWin: '🧑‍🔧 Lukas: "لقطت المنفذ البرتقالي بثانية! عيونك 4K."',
+    speakerMiss: '💡 مو هاد — ركّز على الضوء المتقطّع الغريب!',
+    svg: `
+      <svg viewBox="0 0 360 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Network Switch">
+        <rect x="14" y="28" width="332" height="94" rx="14" fill="#1e293b" stroke="#475569" stroke-width="3"/>
+        <rect x="28" y="42" width="304" height="66" rx="8" fill="#0f172a"/>
+        <text x="32" y="22" fill="#94a3b8" font-size="11" font-family="monospace">TECHNOVA CORE-SW-01 (24G)</text>
+        <g class="mg2-hs" data-hs="port1"><rect x="44" y="58" width="42" height="36" rx="5" fill="#1e293b" stroke="#334155" stroke-width="2"/><circle cx="65" cy="50" r="6" fill="#22c55e"/><text x="65" y="103" text-anchor="middle" fill="#64748b" font-size="10">P1</text></g>
+        <g class="mg2-hs" data-hs="port2"><rect x="102" y="58" width="42" height="36" rx="5" fill="#1e293b" stroke="#334155" stroke-width="2"/><circle cx="123" cy="50" r="6" fill="#22c55e"/><text x="123" y="103" text-anchor="middle" fill="#64748b" font-size="10">P2</text></g>
+        <g class="mg2-hs" data-hs="port3"><rect x="160" y="58" width="42" height="36" rx="5" fill="#451a03" stroke="#f59e0b" stroke-width="2.5"/><circle class="mg2-blink" cx="181" cy="50" r="7.5" fill="#f59e0b"/><text x="181" y="81" text-anchor="middle" fill="#fde68a" font-size="13" font-weight="bold">!</text><text x="181" y="103" text-anchor="middle" fill="#fbbf24" font-size="10" font-weight="bold">P3</text></g>
+        <g class="mg2-hs" data-hs="port4"><rect x="218" y="58" width="42" height="36" rx="5" fill="#1e293b" stroke="#334155" stroke-width="2"/><circle cx="239" cy="50" r="6" fill="#22c55e"/><text x="239" y="103" text-anchor="middle" fill="#64748b" font-size="10">P4</text></g>
+        <g class="mg2-hs" data-hs="port5"><rect x="276" y="58" width="42" height="36" rx="5" fill="#1e293b" stroke="#334155" stroke-width="2"/><circle cx="297" cy="50" r="6" fill="#22c55e"/><text x="297" y="103" text-anchor="middle" fill="#64748b" font-size="10">P5</text></g>
+      </svg>
+    `
+  },
+  {
+    id: 'pc_rear_lan',
+    title: '🔍 اكشف العطل خلف كمبيوتر المحاسبة',
+    sub: 'Frau Weber بدون إنترنت — اضغط على المشكلة:',
+    faultId: 'lan',
+    speakerWin: '👩‍💼 Frau Weber: "الكبل كان طالع من مكانه؟ Danke!"',
+    speakerMiss: '💡 هاد الموصل سليم — شوف الكبل المفصول!',
+    svg: `
+      <svg viewBox="0 0 360 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PC Rear Panel">
+        <rect x="26" y="14" width="308" height="122" rx="14" fill="#1e293b" stroke="#475569" stroke-width="3"/>
+        <text x="42" y="34" fill="#94a3b8" font-size="11" font-family="monospace">PC REAR I/O PANEL</text>
+        <g class="mg2-hs" data-hs="psu"><rect x="44" y="50" width="66" height="58" rx="8" fill="#0f172a" stroke="#22c55e" stroke-width="2"/><circle cx="77" cy="79" r="14" fill="#1e293b" stroke="#22c55e" stroke-width="2"/><text x="77" y="122" text-anchor="middle" fill="#86efac" font-size="10">POWER OK</text></g>
+        <g class="mg2-hs" data-hs="hdmi"><rect x="128" y="56" width="54" height="32" rx="5" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/><text x="155" y="76" text-anchor="middle" fill="#7dd3fc" font-size="10" font-weight="bold">HDMI</text><text x="155" y="122" text-anchor="middle" fill="#94a3b8" font-size="10">Connected</text></g>
+        <g class="mg2-hs" data-hs="lan"><rect x="200" y="52" width="58" height="42" rx="6" fill="#3f1111" stroke="#ef4444" stroke-width="2.5"/><path class="mg2-blink" d="M229 94 C229 116, 250 118, 256 105" fill="none" stroke="#f87171" stroke-width="5" stroke-linecap="round"/><text x="229" y="77" text-anchor="middle" fill="#fecaca" font-size="10" font-weight="bold">LAN ✕</text><text x="229" y="126" text-anchor="middle" fill="#fca5a5" font-size="9.5" font-weight="bold">Unplugged!</text></g>
+        <g class="mg2-hs" data-hs="usb"><rect x="274" y="56" width="44" height="40" rx="5" fill="#0f172a" stroke="#22c55e" stroke-width="2"/><text x="296" y="80" text-anchor="middle" fill="#86efac" font-size="10">USB</text><text x="296" y="122" text-anchor="middle" fill="#94a3b8" font-size="10">OK</text></g>
+      </svg>
+    `
+  },
+  {
+    id: 'keyboard_caps',
+    title: '🔍 ليش كلمة السر مرفوضة 10 مرات؟',
+    sub: 'اضغط على السبب الغريب بلوحة المفاتيح:',
+    faultId: 'caps',
+    speakerWin: '👩‍💼 Frau Weber: "يا فضيحتي… CAPS LOCK كان شغال!"',
+    speakerMiss: '💡 هاد المفتاح بريء — شوف المفتاح المضيء!',
+    svg: `
+      <svg viewBox="0 0 360 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Office Keyboard">
+        <rect x="18" y="22" width="324" height="106" rx="14" fill="#1e293b" stroke="#475569" stroke-width="3"/>
+        <g class="mg2-hs" data-hs="esc"><rect x="34" y="38" width="52" height="32" rx="6" fill="#0f172a" stroke="#334155" stroke-width="2"/><text x="60" y="58" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="bold">ESC</text></g>
+        <g class="mg2-hs" data-hs="tab"><rect x="96" y="38" width="60" height="32" rx="6" fill="#0f172a" stroke="#334155" stroke-width="2"/><text x="126" y="58" text-anchor="middle" fill="#cbd5e1" font-size="11">TAB</text></g>
+        <g class="mg2-hs" data-hs="caps"><rect x="34" y="80" width="96" height="34" rx="7" fill="#78350f" stroke="#fbbf24" stroke-width="2.5"/><circle class="mg2-blink" cx="116" cy="91" r="5" fill="#facc15"/><text x="74" y="101" text-anchor="middle" fill="#fef08a" font-size="10.5" font-weight="bold">CAPS LOCK</text></g>
+        <g class="mg2-hs" data-hs="space"><rect x="142" y="80" width="122" height="34" rx="6" fill="#0f172a" stroke="#334155" stroke-width="2"/><text x="203" y="101" text-anchor="middle" fill="#94a3b8" font-size="10">SPACE</text></g>
+        <g class="mg2-hs" data-hs="enter"><rect x="274" y="38" width="54" height="76" rx="6" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/><text x="301" y="80" text-anchor="middle" fill="#7dd3fc" font-size="10.5" font-weight="bold">ENTER</text></g>
+      </svg>
+    `
+  },
+  {
+    id: 'hot_fan',
+    title: '🔍 جهاز الاختبار عم يطفي من الحرارة!',
+    sub: 'اضغط على القطعة اللي عم تسخن زيادة:',
+    faultId: 'fan',
+    speakerWin: '🧑‍🔧 Lukas: "مروحة المعالج محشورة غبرة! تنظيف 2 دقيقة."',
+    speakerMiss: '💡 حرارتها طبيعية — شوف القطعة الحمراء!',
+    svg: `
+      <svg viewBox="0 0 360 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="PC Internals">
+        <rect x="22" y="14" width="316" height="122" rx="14" fill="#0f172a" stroke="#475569" stroke-width="3"/>
+        <g class="mg2-hs" data-hs="ram"><rect x="44" y="36" width="24" height="78" rx="4" fill="#1e293b" stroke="#22c55e" stroke-width="2"/><text x="56" y="127" text-anchor="middle" fill="#86efac" font-size="9.5">RAM 34°</text></g>
+        <g class="mg2-hs" data-hs="ssd"><rect x="86" y="64" width="66" height="46" rx="6" fill="#1e293b" stroke="#22c55e" stroke-width="2"/><text x="119" y="91" text-anchor="middle" fill="#86efac" font-size="10">SSD 38°</text></g>
+        <g class="mg2-hs" data-hs="fan"><circle class="mg2-blink" cx="212" cy="74" r="38" fill="#450a0a" stroke="#ef4444" stroke-width="3.5"/><path d="M212 42 L222 74 L212 106 L202 74 Z M180 74 L212 64 L244 74 L212 84 Z" fill="#f87171"/><text x="212" y="127" text-anchor="middle" fill="#fca5a5" font-size="10" font-weight="bold">FAN 97°C 🔥</text></g>
+        <g class="mg2-hs" data-hs="gpu"><rect x="268" y="42" width="54" height="68" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="2"/><text x="295" y="80" text-anchor="middle" fill="#7dd3fc" font-size="10">GPU 46°</text></g>
+      </svg>
+    `
+  },
+  {
+    id: 'printer_jam',
+    title: '🔍 طابعة المكتب عم تصفر وما بتطبع!',
+    sub: 'اضغط على مصدر العطل مباشرة:',
+    faultId: 'tray',
+    speakerWin: '👩‍💼 Frau Weber: "ورقة عالقة بالدرج! دايماً منقذ المكتب."',
+    speakerMiss: '💡 هاد الجزء طبيعي — شوف الدرج المحشور!',
+    svg: `
+      <svg viewBox="0 0 360 150" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Office Printer">
+        <rect x="64" y="24" width="232" height="106" rx="14" fill="#1e293b" stroke="#475569" stroke-width="3"/>
+        <g class="mg2-hs" data-hs="top"><rect x="96" y="14" width="168" height="24" rx="5" fill="#334155" stroke="#64748b" stroke-width="2"/><text x="180" y="30" text-anchor="middle" fill="#cbd5e1" font-size="10">SCANNER OK</text></g>
+        <g class="mg2-hs" data-hs="lcd"><rect x="224" y="46" width="52" height="24" rx="4" fill="#0c4a6e" stroke="#38bdf8" stroke-width="1.5"/><text x="250" y="62" text-anchor="middle" fill="#e0f2fe" font-size="9">JAM!</text></g>
+        <g class="mg2-hs" data-hs="toner"><rect x="86" y="46" width="112" height="24" rx="5" fill="#0f172a" stroke="#22c55e" stroke-width="2"/><text x="142" y="62" text-anchor="middle" fill="#86efac" font-size="9.5">TONER 82%</text></g>
+        <g class="mg2-hs" data-hs="tray"><rect x="88" y="84" width="184" height="34" rx="6" fill="#451a03" stroke="#f59e0b" stroke-width="2.5"/><path class="mg2-blink" d="M118 98 L160 88 L194 106 L242 94" fill="none" stroke="#fef08a" stroke-width="5" stroke-linecap="round"/><text x="180" y="112" text-anchor="middle" fill="#fde68a" font-size="9.5" font-weight="bold">PAPER JAM</text></g>
+      </svg>
+    `
+  }
+];
+
+function _pickCards(destination, count = 2, seed = 0) {
+  const ctxKey = destination === 'school' ? 'school' : 'work';
+  const primary = TICKET_TRIAGE_DECK.filter((c) => c.ctx === ctxKey);
+  const fallback = TICKET_TRIAGE_DECK.filter((c) => c.ctx !== ctxKey);
+  const pool = [...primary, ...fallback];
+  const out = [];
+  const start = Math.abs(Number(seed) || 0) % pool.length;
+  for (let i = 0; i < Math.min(count, pool.length); i++) {
+    out.push(pool[(start + i) % pool.length]);
+  }
+  return out;
+}
+
+/* ============================================================================
+ * Mode A Runner — Fast IT Ticket Triage (Reigns / Papers Please style)
+ * ============================================================================ */
+export function runTicketTriageMode({
+  cardEl,
+  destination = 'work',
+  badge = '1 / 3',
+  cardCount = 2,
+  seed = 0,
+  onFinish = () => {}
+} = {}) {
+  const cards = _pickCards(destination, Math.max(1, cardCount), seed);
+  let idx = 0;
+  let wins = 0;
+  let locked = false;
+  let finished = false;
+  let nextTimer = null;
+  const meters = { boss: 60, team: 60, sys: 60 };
+
+  const safeFinish = (payload) => {
+    if (finished) return;
+    finished = true;
+    cleanupActiveMiniGame();
+    onFinish(payload);
+  };
+
+  _registerCleanup(() => {
+    if (nextTimer) {
+      clearTimeout(nextTimer);
+      nextTimer = null;
     }
-  ],
-  [
-    {
-      from: 'buchhaltung@technova-it.de',
-      subj: 'Gehaltsabrechnung September bereit',
-      body: 'Hallo! Deine Abrechnung liegt wie immer im internen Mitarbeiter-Portal bereit.',
-      link: '',
-      isPhishing: false,
-      why: 'إيميل داخلي رسمي وما طلب منك كلمة سر أو رابط خارجي.'
-    },
-    {
-      from: 'admin-office365@micros0ft-check.net',
-      subj: 'Konto-Verifizierung erforderlich',
-      body: 'Klicke hier und bestätige dein Windows-Passwort für das Sicherheitsupdate.',
-      link: 'http://micros0ft-check.net/login',
-      isPhishing: true,
-      why: 'كلمة micros0ft فيها رقم 0 ورابط غير مشفّر HTTP!'
-    },
-    {
-      from: 'chef-privat@gmail-urgent-wire.com',
-      subj: 'Kauf bitte sofort 5 Apple-Gutscheine',
-      body: 'Ich bin im Meeting, kauf bitte 500 € Gutscheine und schick mir die Codes per Mail!',
-      link: '',
-      isPhishing: true,
-      why: 'احتيال انتحال المدير (CEO Fraud) — المدير ما بيطلب بطاقات هدايا بالإيميل!'
+  });
+
+  if (!cardEl || typeof document === 'undefined') {
+    safeFinish({ ok: true, wins: cards.length, total: cards.length, mode: 'triage', meters });
+    return { finishNow: () => safeFinish({ ok: true, wins, total: cards.length, mode: 'triage', meters }) };
+  }
+
+  injectMiniGameStyles();
+
+  const meterColor = (v) => (v >= 65 ? '#22c55e' : v >= 40 ? '#f59e0b' : '#ef4444');
+
+  const render = (quip = '', qCls = '') => {
+    const c = cards[idx] || cards[0];
+    cardEl.innerHTML = `
+      <div class="mg2-wrap">
+        <div class="mg2-head">
+          <h3 class="mg2-title">⚡ فرز التذاكر السريع</h3>
+          <span class="mg2-badge">${idx + 1}/${cards.length} · ${badge}</span>
+        </div>
+
+        <div class="mg2-meters">
+          <div class="mg2-meter">
+            <div class="mg2-meter-lbl"><span>أعصاب المدير</span><span>${meters.boss}%</span></div>
+            <div class="mg2-meter-bar"><div class="mg2-meter-fill" style="width:${meters.boss}%;background:${meterColor(meters.boss)};"></div></div>
+          </div>
+          <div class="mg2-meter">
+            <div class="mg2-meter-lbl"><span>سمعة الفريق</span><span>${meters.team}%</span></div>
+            <div class="mg2-meter-bar"><div class="mg2-meter-fill" style="width:${meters.team}%;background:${meterColor(meters.team)};"></div></div>
+          </div>
+          <div class="mg2-meter">
+            <div class="mg2-meter-lbl"><span>استقرار النظام</span><span>${meters.sys}%</span></div>
+            <div class="mg2-meter-bar"><div class="mg2-meter-fill" style="width:${meters.sys}%;background:${meterColor(meters.sys)};"></div></div>
+          </div>
+        </div>
+
+        <div class="mg2-card" id="mg2-swipe-card">
+          <div class="mg2-card-from">${c.speaker}</div>
+          <p class="mg2-card-text">${c.prompt}</p>
+          <div class="mg2-swipe-hint">اسحب يمين/يسار أو اضغط زر 👇</div>
+        </div>
+
+        <div class="mg2-btn-duo">
+          <button type="button" class="mg2-btn right" id="mg2-opt-left">${c.left.label}</button>
+          <button type="button" class="mg2-btn left" id="mg2-opt-right">${c.right.label}</button>
+        </div>
+
+        <div class="mg2-quip ${qCls}">${quip || '🎯 قرار سريع (~8 ثوانٍ) — راقب المؤشرات!'}</div>
+      </div>
+    `;
+
+    const choose = (side) => {
+      if (locked || finished) return;
+      locked = true;
+      const pick = side === 'left' ? c.left : c.right;
+      const m = pick?.m || {};
+      meters.boss = _clamp(meters.boss + (m.boss || 0));
+      meters.team = _clamp(meters.team + (m.team || 0));
+      meters.sys = _clamp(meters.sys + (m.sys || 0));
+      _applyStakes(pick?.s || {});
+
+      const btn = cardEl.querySelector(side === 'left' ? '#mg2-opt-left' : '#mg2-opt-right');
+      const other = cardEl.querySelector(side === 'left' ? '#mg2-opt-right' : '#mg2-opt-left');
+      if (btn) btn.classList.add(pick.ok ? 'ok' : 'err');
+      if (btn) btn.disabled = true;
+      if (other) other.disabled = true;
+
+      if (pick.ok) {
+        wins++;
+        if (pick.s?.money) {
+          playCash();
+          _emitPop(`+${pick.s.money} € · +${pick.s?.xp || 10} XP`, 'cash');
+        } else {
+          playSuccess();
+          _emitPop(`+${pick.s?.xp || 12} XP`, 'ok');
+        }
+      } else {
+        playError();
+        _emitPop('⚠️ +إرهاق / ضغط', 'err');
+      }
+
+      const qEl = cardEl.querySelector('.mg2-quip');
+      if (qEl) {
+        qEl.className = `mg2-quip ${pick.ok ? 'ok' : 'err'}`;
+        qEl.textContent = pick.quip || '';
+      }
+
+      const fills = cardEl.querySelectorAll('.mg2-meter-fill');
+      const vals = [meters.boss, meters.team, meters.sys];
+      fills.forEach((f, i) => {
+        f.style.width = `${vals[i]}%`;
+        f.style.background = meterColor(vals[i]);
+      });
+
+      nextTimer = setTimeout(() => {
+        idx++;
+        locked = false;
+        if (idx >= cards.length) {
+          safeFinish({
+            ok: wins >= Math.ceil(cards.length / 2),
+            wins,
+            total: cards.length,
+            mode: 'triage',
+            meters: { ...meters }
+          });
+        } else {
+          render();
+        }
+      }, 980);
+    };
+
+    cardEl.querySelector('#mg2-opt-left')?.addEventListener('click', () => choose('left'));
+    cardEl.querySelector('#mg2-opt-right')?.addEventListener('click', () => choose('right'));
+
+    // Optional horizontal touch swipe
+    const sw = cardEl.querySelector('#mg2-swipe-card');
+    if (sw) {
+      let sx = 0;
+      let active = false;
+      sw.addEventListener('pointerdown', (e) => {
+        if (locked) return;
+        active = true;
+        sx = e.clientX || 0;
+        sw.classList.add('dragging');
+      });
+      sw.addEventListener('pointermove', (e) => {
+        if (!active || locked) return;
+        const dx = (e.clientX || 0) - sx;
+        sw.style.transform = `translateX(${Math.max(-90, Math.min(90, dx))}px) rotate(${dx * 0.04}deg)`;
+      });
+      const endSwipe = (e) => {
+        if (!active) return;
+        active = false;
+        sw.classList.remove('dragging');
+        const dx = (e.clientX || sx) - sx;
+        sw.style.transform = '';
+        if (locked) return;
+        if (dx > 52) choose('left');
+        else if (dx < -52) choose('right');
+      };
+      sw.addEventListener('pointerup', endSwipe);
+      sw.addEventListener('pointercancel', endSwipe);
     }
-  ]
-];
+  };
 
-const NETLAB_SETS = [
-  [
-    { left: 'DNS (Port 53)', right: 'تحويل اسم الموقع إلى IP' },
-    { left: 'HTTPS (Port 443)', right: 'تصفّح ويب مشفّر وآمن' },
-    { left: 'SSH (Port 22)', right: 'إدارة السيرفر عن بُعد بتشفير' }
-  ],
-  [
-    { left: 'DHCP (Port 67)', right: 'توزيع عناوين IP تلقائياً' },
-    { left: 'SMTP (Port 25)', right: 'إرسال رسائل البريد الإلكتروني' },
-    { left: 'HTTP 404', right: 'الصفحة غير موجودة (Not Found)' }
-  ]
-];
+  render();
+  return {
+    meters,
+    cards,
+    chooseForTest: (side) => {
+      const btn = cardEl.querySelector(side === 'left' ? '#mg2-opt-left' : '#mg2-opt-right');
+      btn?.click?.();
+    }
+  };
+}
 
-const GERMAN_IT_VOCAB_SETS = [
-  [
-    { left: 'Schnittstelle', right: 'واجهة برمجية / ربط (API)' },
-    { left: 'Datensicherung', right: 'نسخ احتياطي للبيانات (Backup)' },
-    { left: 'Zugriffsrechte', right: 'صلاحيات الوصول والأمان' }
-  ],
-  [
-    { left: 'Verschlüsselung', right: 'التشفير لحماية البيانات' },
-    { left: 'Fehlermeldung', right: 'رسالة خطأ في النظام' },
-    { left: 'Wartung', right: 'صيانة وتحديث السيرفرات' }
-  ],
-  [
-    { left: 'Datenbank', right: 'قاعدة البيانات (Database)' },
-    { left: 'Benutzerkonto', right: 'حساب مستخدم بالنظام' },
-    { left: 'Schleife', right: 'حلقة تكرار بالبرمجة (Loop)' }
-  ]
-];
+/* ============================================================================
+ * Mode B Runner — 25-Second Live Server / Network Incident
+ * ============================================================================ */
+export function runLiveIncidentMode({
+  cardEl,
+  badge = 'LIVE',
+  durationSec = 25,
+  seed = 0,
+  onStationVisualUpdate = () => {},
+  onFinish = () => {}
+} = {}) {
+  const inc = LIVE_INCIDENTS[Math.abs(Number(seed) || 0) % LIVE_INCIDENTS.length];
+  const totalSec = Math.max(5, Number(durationSec) || 25);
+  let remaining = totalSec;
+  let finished = false;
+  let locked = false;
+  let tickTimer = null;
+  let endTimer = null;
+  let alertStep = 0;
 
+  const stopTimers = () => {
+    if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+    if (endTimer) { clearTimeout(endTimer); endTimer = null; }
+  };
+
+  const safeFinish = (payload) => {
+    if (finished) return;
+    finished = true;
+    stopTimers();
+    cleanupActiveMiniGame();
+    onFinish(payload);
+  };
+
+  _registerCleanup(stopTimers);
+
+  if (!cardEl || typeof document === 'undefined') {
+    safeFinish({ ok: true, timedOut: false, mode: 'incident', incidentId: inc.id });
+    return { triggerTimeout: () => safeFinish({ ok: false, timedOut: true, mode: 'incident', incidentId: inc.id }) };
+  }
+
+  injectMiniGameStyles();
+  playAlert();
+
+  // Rotate order subtly while keeping 3 ultra-short options
+  const opts = [...inc.choices];
+  const rot = Math.abs(Number(seed) || 0) % opts.length;
+  const ordered = [...opts.slice(rot), ...opts.slice(0, rot)];
+
+  cardEl.innerHTML = `
+    <div class="mg2-wrap mg2-incident">
+      <div class="mg2-head">
+        <h3 class="mg2-title">${inc.title}</h3>
+        <span class="mg2-inc-timer-lbl" id="mg2-inc-sec">${remaining}s · ${badge}</span>
+      </div>
+
+      <div class="mg2-timer-track">
+        <div class="mg2-timer-fill" id="mg2-inc-bar" style="width:100%;"></div>
+      </div>
+
+      <div class="mg2-card" style="border-color:rgba(248,113,113,0.45);">
+        <p class="mg2-card-text">${inc.sub}</p>
+      </div>
+
+      <div class="mg2-btn-tri">
+        ${ordered.map((o, i) => `
+          <button type="button" class="mg2-btn tac" data-inc="${i}">
+            <span class="mg2-tac-ico">${o.icon}</span>
+            <span>${o.label}</span>
+          </button>
+        `).join('')}
+      </div>
+
+      <div class="mg2-quip" id="mg2-inc-quip">⚡ تصرّف قبل انتهاء الوقت!</div>
+    </div>
+  `;
+
+  const secEl = cardEl.querySelector('#mg2-inc-sec');
+  const barEl = cardEl.querySelector('#mg2-inc-bar');
+  const qEl = cardEl.querySelector('#mg2-inc-quip');
+
+  const resolve = (chosen, timedOut = false) => {
+    if (locked || finished) return;
+    locked = true;
+    stopTimers();
+
+    cardEl.querySelectorAll('[data-inc]').forEach((b) => { b.disabled = true; });
+
+    if (timedOut) {
+      playError();
+      _applyStakes({ xp: 4, mood: -6, rep: -4, debt: 5, stress: 10 });
+      _emitPop('⏱️ انتهى الوقت!', 'err');
+      if (qEl) {
+        qEl.className = 'mg2-quip err';
+        qEl.textContent = 'Herr Schneider: "انتهى الوقت! Lukas تدخّل وأنقذنا هالمرة."';
+      }
+      endTimer = setTimeout(() => safeFinish({ ok: false, timedOut: true, mode: 'incident', incidentId: inc.id }), 1050);
+      return;
+    }
+
+    if (chosen?.ok) {
+      playCash();
+      const bonus = Number(chosen.bonus) || 12;
+      _applyStakes({ xp: 20, mood: 10, rep: 8, money: bonus, debt: -3 });
+      onStationVisualUpdate?.('server', 'fixed');
+      _emitPop(`⚡ بطل السيرفر! +${bonus} €`, 'gold');
+      if (qEl) {
+        qEl.className = 'mg2-quip ok';
+        qEl.textContent = chosen.quip;
+      }
+      endTimer = setTimeout(() => safeFinish({ ok: true, timedOut: false, bonusMoney: bonus, mode: 'incident', incidentId: inc.id }), 1000);
+    } else {
+      playError();
+      _applyStakes({ xp: 5, mood: -6, rep: -5, debt: 6, stress: 9 });
+      _emitPop('💥 +إرهاق ذهني', 'err');
+      if (qEl) {
+        qEl.className = 'mg2-quip err';
+        qEl.textContent = chosen?.quip || 'Herr Schneider: "خطأ متسرّع — ركّز أكتر!"';
+      }
+      endTimer = setTimeout(() => safeFinish({ ok: false, timedOut: false, mode: 'incident', incidentId: inc.id }), 1050);
+    }
+  };
+
+  cardEl.querySelectorAll('[data-inc]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const i = Number(btn.dataset.inc);
+      const chosen = ordered[i];
+      btn.classList.add(chosen?.ok ? 'ok' : 'err');
+      resolve(chosen, false);
+    });
+  });
+
+  tickTimer = setInterval(() => {
+    if (finished || locked) return;
+    remaining = Math.max(0, remaining - 1);
+    alertStep++;
+    if (secEl) secEl.textContent = `${remaining}s · ${badge}`;
+    if (barEl) barEl.style.width = `${Math.max(0, (remaining / totalSec) * 100)}%`;
+    if (remaining > 0 && remaining <= 10 && alertStep % 3 === 0) playAlert();
+    else if (remaining > 10 && alertStep % 6 === 0) playAlert();
+    if (remaining <= 0) resolve(null, true);
+  }, 1000);
+
+  return {
+    incident: inc,
+    cancel: stopTimers
+  };
+}
+
+/* ============================================================================
+ * Mode C Runner — Visual Spot-the-Fault (Interactive Inline SVG Board)
+ * ============================================================================ */
+export function runSpotTheFaultMode({
+  cardEl,
+  badge = '1 / 3',
+  seed = 0,
+  onStationVisualUpdate = () => {},
+  onFinish = () => {}
+} = {}) {
+  const board = SPOT_FAULT_BOARDS[Math.abs(Number(seed) || 0) % SPOT_FAULT_BOARDS.length];
+  let mistakes = 0;
+  let solved = false;
+  let finished = false;
+  let endTimer = null;
+
+  const safeFinish = (payload) => {
+    if (finished) return;
+    finished = true;
+    cleanupActiveMiniGame();
+    onFinish(payload);
+  };
+
+  _registerCleanup(() => {
+    if (endTimer) { clearTimeout(endTimer); endTimer = null; }
+  });
+
+  if (!cardEl || typeof document === 'undefined') {
+    safeFinish({ ok: true, mistakes: 0, mode: 'spot', boardId: board.id });
+    return { board };
+  }
+
+  injectMiniGameStyles();
+
+  cardEl.innerHTML = `
+    <div class="mg2-wrap">
+      <div class="mg2-head">
+        <h3 class="mg2-title">${board.title}</h3>
+        <span class="mg2-badge">${badge}</span>
+      </div>
+      <div class="mg2-svg-box">${board.svg}</div>
+      <div class="mg2-quip" id="mg2-spot-quip">${board.sub}</div>
+    </div>
+  `;
+
+  const qEl = cardEl.querySelector('#mg2-spot-quip');
+
+  cardEl.querySelectorAll('[data-hs]').forEach((hs) => {
+    hs.addEventListener('click', () => {
+      if (solved || finished) return;
+      const id = hs.getAttribute('data-hs');
+      if (id === board.faultId) {
+        solved = true;
+        playSnap();
+        playSuccess();
+        const xpGain = mistakes === 0 ? 18 : 11;
+        _applyStakes({ xp: xpGain, mood: 7, rep: mistakes === 0 ? 6 : 2 });
+        _emitPop(`🔧 +${xpGain} XP`, 'ok');
+        onStationVisualUpdate?.('weber', 'fixed');
+        if (qEl) {
+          qEl.className = 'mg2-quip ok';
+          qEl.textContent = board.speakerWin;
+        }
+        endTimer = setTimeout(() => {
+          safeFinish({ ok: mistakes <= 1, mistakes, mode: 'spot', boardId: board.id });
+        }, 900);
+      } else {
+        mistakes++;
+        playError();
+        _applyStakes({ debt: 1 });
+        _emitPop('❌ جرّب جزء تاني', 'err');
+        if (qEl) {
+          qEl.className = 'mg2-quip err';
+          qEl.textContent = board.speakerMiss;
+        }
+      }
+    });
+  });
+
+  return { board };
+}
+
+/* ============================================================================
+ * Public API (Backwards Compatible with WorkdayInteriorScene.js)
+ * ============================================================================ */
 export function getStationTaskMeta(destination, stationId, day = 1) {
+  const d = Number(day) || 1;
   if (destination === 'work') {
     if (stationId === 'weber') {
       return {
-        titleAr: 'إصلاح شبكة جهاز Frau Weber',
-        titleDe: 'Netzwerk-Diagnose: Frau Weber',
-        btnAr: '🔌 تشخيص وإصلاح شبكة Frau Weber'
+        titleAr: 'فحص بصري لمكتب Frau Weber',
+        titleDe: 'Sichtprüfung: Frau Weber',
+        btnAr: '🔍 اكشف العطل البصري (Frau Weber)'
       };
     }
     if (stationId === 'server') {
       return {
-        titleAr: 'إنعاش السيرفر عبر Linux Terminal',
-        titleDe: 'Server-Notfall (Terminal)',
-        btnAr: '🖥️ فتح Terminal غرفة السيرفرات'
+        titleAr: 'طارئ سيرفر حي (25 ثانية)',
+        titleDe: 'Live Server-Notfall (25s)',
+        btnAr: '🚨 معالجة الطارئ الحي (25 ث)'
       };
     }
     if (stationId === 'azubi') {
-      const isPhish = day % 2 === 1;
       return {
-        titleAr: isPhish ? 'فلترة إيميلات التصيّد (Phishing)' : 'اكتشاف وإصلاح خطأ برمجي (Bug Fix)',
-        titleDe: isPhish ? 'IT-Sicherheit: Phishing-Filter' : 'Code-Debugging am Azubi-PC',
-        btnAr: isPhish ? '🛡️ فحص بريد الشركة (Azubi PC)' : '💻 تصحيح الكود على جهازك'
+        titleAr: d % 2 === 1 ? 'فرز تذاكر IT السريع' : 'كشف العطل البصري بالجهاز',
+        titleDe: d % 2 === 1 ? 'IT-Ticket Triage' : 'Hardware-Check',
+        btnAr: d % 2 === 1 ? '⚡ فرز تذاكر الفريق السريع' : '🔍 اكشف العطل البصري'
       };
     }
     return {
-      titleAr: 'فرز تذاكر IT وتوقيع Herr Schneider',
-      titleDe: 'Sprint-Tickets & Berichtsheft',
-      btnAr: '📋 مراجعة التذاكر مع Herr Schneider'
+      titleAr: 'تذاكر Herr Schneider السريعة',
+      titleDe: 'Chef-Tickets (Triage)',
+      btnAr: '⚡ قرارات التذاكر مع Herr Schneider'
     };
   }
 
-  // Berufsschule IT
+  // Berufsschule IT (Zero boring trivia/code quizzes!)
   if (stationId === 'netLab') {
     return {
-      titleAr: 'معمل الشبكات: ربط البروتوكولات والبورتات',
-      titleDe: 'Netzwerk-Labor: Protokolle',
-      btnAr: '🌐 فتح لوحة معمل الشبكات'
+      titleAr: 'تحدي بصري: اكشف العطل بالشبكة',
+      titleDe: 'Fehler-Check: Netzwerk-Labor',
+      btnAr: '🔍 اكشف العطل باللوحة'
     };
   }
   if (stationId === 'studentDesk') {
     return {
-      titleAr: 'مختبر البرمجة: اكتشاف وإصلاح خطأ كود',
-      titleDe: 'Programmierung: Bug-Suche',
-      btnAr: '💻 فتح تمرين الكود على جهازك'
+      titleAr: 'مواقف المعهد السريعة (Triage)',
+      titleDe: 'Berufsschule: Ticket-Triage',
+      btnAr: '⚡ فرز مواقف المعهد السريع'
     };
   }
   return {
-    titleAr: 'السبورة الذكية: مصطلحات IT الألمانية',
-    titleDe: 'IT-Fachbegriffe (Smartboard)',
-    btnAr: '👨‍🏫 حل تمرين السبورة مع الأستاذ'
+    titleAr: 'محاكاة طارئ IT حي (25 ثانية)',
+    titleDe: 'Praxis-Notfallübung (25s)',
+    btnAr: '🚨 طارئ عملي (25 ث)'
   };
 }
 
 export function openWorkdayMiniGame({
   cardEl,
-  destination,
-  stationId,
+  destination = 'work',
+  stationId = 'manager',
   day = 1,
   stepIndex = 0,
   totalSteps = 3,
-  sfx = () => {},
   onStationVisualUpdate = () => {},
   onFinish = () => {}
-}) {
-  injectMiniGameStyles();
+} = {}) {
   const badge = `${stepIndex + 1} / ${totalSteps}`;
+  const seed = (Number(day) || 1) + Number(stepIndex || 0) * 3;
 
   if (destination === 'work') {
     if (stationId === 'weber') {
-      runWeberNetworkGame(cardEl, badge, sfx, onStationVisualUpdate, onFinish);
-      return;
+      return runSpotTheFaultMode({ cardEl, badge, seed: seed + 1, onStationVisualUpdate, onFinish });
     }
     if (stationId === 'server') {
-      runServerTerminalGame(cardEl, badge, sfx, onStationVisualUpdate, onFinish);
-      return;
+      return runLiveIncidentMode({ cardEl, badge, durationSec: 25, seed, onStationVisualUpdate, onFinish });
     }
     if (stationId === 'azubi') {
       if (day % 2 === 1) {
-        runPhishingGame(cardEl, badge, day, sfx, onFinish);
-      } else {
-        runCodeBugGame(cardEl, badge, day, sfx, onFinish);
+        return runTicketTriageMode({ cardEl, destination: 'work', badge, cardCount: 2, seed, onFinish });
       }
-      return;
+      return runSpotTheFaultMode({ cardEl, badge, seed: seed + 3, onStationVisualUpdate, onFinish });
     }
-    runManagerTicketsGame(cardEl, badge, sfx, onFinish);
-    return;
+    return runTicketTriageMode({ cardEl, destination: 'work', badge, cardCount: 2, seed: seed + 2, onFinish });
   }
 
-  // Berufsschule IT
+  // Berufsschule IT — 3 distinct fun modes across the 3 stations!
   if (stationId === 'netLab') {
-    const pairs = NETLAB_SETS[(day - 1) % NETLAB_SETS.length];
-    runPairMatchingGame({
-      cardEl,
-      badge,
-      title: '🌐 معمل الشبكات — ربط البروتوكولات',
-      sub: 'اضغط على البروتوكول أولاً ثم اضغط على وظيفته الصحيحة لربطهم:',
-      pairs,
-      sfx,
-      onFinish
-    });
-    return;
+    return runSpotTheFaultMode({ cardEl, badge, seed, onStationVisualUpdate, onFinish });
   }
   if (stationId === 'studentDesk') {
-    runCodeBugGame(cardEl, badge, day + 1, sfx, onFinish);
-    return;
+    return runTicketTriageMode({ cardEl, destination: 'school', badge, cardCount: 2, seed, onFinish });
   }
-  const vocabPairs = GERMAN_IT_VOCAB_SETS[(day - 1) % GERMAN_IT_VOCAB_SETS.length];
-  runPairMatchingGame({
-    cardEl,
-    badge,
-    title: '👨‍🏫 مصطلحات الـ IT الألمانية (Fachbegriffe)',
-    sub: 'اربط كل مصطلح ألماني تسمعه بالشركة والمدرسة بمعناه الصحيح:',
-    pairs: vocabPairs,
-    sfx,
-    onFinish
-  });
-}
-
-/* ---------------- 1. Frau Weber Network Diagnostics ---------------- */
-function runWeberNetworkGame(cardEl, badge, sfx, onVisual, onFinish) {
-  let cableFixed = false;
-  let dnsFixed = false;
-  let pingDone = false;
-  let mistakes = 0;
-
-  const render = (fb = '', fbCls = '') => {
-    cardEl.innerHTML = `
-      <div class="mg-head">
-        <span class="mg-title">🔌 تشخيص شبكة Frau Weber</span>
-        <span class="mg-badge">${badge}</span>
-      </div>
-      <div class="mg-sub">الإنترنت فاصل على كمبيوتر المحاسبة. أصلح العطل خطوة بخطوة:</div>
-
-      <div class="mg-row ${cableFixed ? 'ok' : 'err'}">
-        <span>1. كبل الشبكة (LAN RJ45)</span>
-        <strong>${cableFixed ? '✅ موصول (1 Gbps)' : '❌ مفصول'}</strong>
-      </div>
-      <div class="mg-row ${dnsFixed ? 'ok' : 'err'}">
-        <span>2. خادم DNS</span>
-        <strong style="direction:ltr;">${dnsFixed ? '✅ 1.1.1.1' : '❌ 0.0.0.0'}</strong>
-      </div>
-      <div class="mg-row ${pingDone ? 'ok' : ''}">
-        <span>3. فحص الاتصال (Ping)</span>
-        <strong>${pingDone ? '✅ 11ms OK' : '⏳ بانتظار الإصلاح'}</strong>
-      </div>
-
-      ${
-        !cableFixed
-          ? `<button type="button" class="mg-btn primary" id="mg-plug">🔌 توصيل كبل الشبكة (RJ45) بالمنفذ</button>`
-          : !dnsFixed
-            ? `
-              <div class="mg-sub" style="margin-top:6px;">اختر عنوان DNS صالح لإعادة تصفح المواقع:</div>
-              <div class="mg-btn-tri">
-                <button type="button" class="mg-btn mono" data-dns="bad1">999.0.0.1</button>
-                <button type="button" class="mg-btn mono" data-dns="ok">1.1.1.1</button>
-                <button type="button" class="mg-btn mono" data-dns="bad2">0.0.0.0</button>
-              </div>
-            `
-            : !pingDone
-              ? `<button type="button" class="mg-btn primary" id="mg-ping">▶ تشغيل اختبار ping technova-it.de</button>`
-              : `<div class="mg-term"><span class="mg-term-ok">✓ Reply from 192.168.10.1: bytes=32 time=11ms TTL=64<br>✓ الشبكة عادت للعمل 100%!</span></div>`
-      }
-      <div class="mg-feedback ${fbCls}">${fb}</div>
-    `;
-
-    cardEl.querySelector('#mg-plug')?.addEventListener('click', () => {
-      cableFixed = true;
-      sfx('ok');
-      render('✅ تمام! الكبل انوصل — الآن اضبط عنوان DNS.', 'ok');
-    });
-
-    cardEl.querySelectorAll('[data-dns]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.dns === 'ok') {
-          dnsFixed = true;
-          sfx('ok');
-          render('✅ ممتاز! DNS 1.1.1.1 مضبوط — اعمل اختبار Ping للتأكيد.', 'ok');
-        } else {
-          mistakes++;
-          btn.classList.add('wrong');
-          sfx('wrong');
-          render('❌ عنوان IP غير صالح (كل خانة لازم تكون بين 0 و255 ومو أصفار).', 'err');
-        }
-      });
-    });
-
-    cardEl.querySelector('#mg-ping')?.addEventListener('click', () => {
-      pingDone = true;
-      sfx('ok');
-      onVisual('weber', 'fixed');
-      render('✅ Frau Weber: "Vielen Dank! الإنترنت رجع تمام!"', 'ok');
-      setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 900);
-    });
-  };
-
-  render();
-}
-
-/* ---------------- 2. Server Room Linux Terminal ---------------- */
-function runServerTerminalGame(cardEl, badge, sfx, onVisual, onFinish) {
-  const stages = [
-    {
-      prompt: 'الخطوة 1: افحص آخر سجل أخطاء (Logs) لتعرف سبب توقف السيرفر:',
-      opts: [
-        { cmd: 'tail -n 20 /var/log/app.log', ok: true, out: '<span class="mg-term-err">ERROR [v2.4.1]: Unhandled NullPointer at auth.js:84</span>' },
-        { cmd: 'rm -rf /var/log/*', ok: false, out: '<span class="mg-term-err">⚠ تحذير: حذف الـ Logs يمسح دليل العطل!</span>' },
-        { cmd: 'shutdown -h now', ok: false, out: '<span class="mg-term-err">⚠ إطفاء السيرفر سيقطع الخدمة عن كل العملاء!</span>' }
-      ]
-    },
-    {
-      prompt: 'الخطوة 2: العطل من تحديث v2.4.1 — ارجع للنسخة المستقرة v2.4.0:',
-      opts: [
-        { cmd: 'git checkout v2.4.0', ok: true, out: '<span class="mg-term-ok">HEAD is now at v2.4.0 (Stable Release)</span>' },
-        { cmd: 'git reset --hard && rm -rf src', ok: false, out: '<span class="mg-term-err">⚠ خطأ: لا تحذف مجلد الكود!</span>' },
-        { cmd: 'ping localhost', ok: false, out: '<span class="mg-term-dim">64 bytes from 127.0.0.1 (ما بيحل عطل النسخة)</span>' }
-      ]
-    },
-    {
-      prompt: 'الخطوة 3: أعد تشغيل خدمة الـ API لتعود الخدمة للعمل:',
-      opts: [
-        { cmd: 'systemctl restart technova-api', ok: true, out: '<span class="mg-term-ok">● technova-api.service — active (running) [HTTP 200 OK]</span>' },
-        { cmd: 'chmod 000 /etc/nginx', ok: false, out: '<span class="mg-term-err">⚠ خطأ: هاد بيسحب كل الصلاحيات ويقفل السيرفر!</span>' },
-        { cmd: 'exit', ok: false, out: '<span class="mg-term-err">⚠ الخدمة لسا متوقفة! أعد تشغيلها أولاً.</span>' }
-      ]
-    }
-  ];
-
-  let idx = 0;
-  let mistakes = 0;
-  const logs = [
-    '<span class="mg-term-dim">Connected to root@technova-prod01 (Ubuntu 24.04 LTS)</span>',
-    '<span class="mg-term-err">ALERT: HTTP 502 Bad Gateway — technova-api.service failed</span>'
-  ];
-
-  const render = (fb = '', fbCls = '') => {
-    const st = stages[idx];
-    const shuffled = st ? [...st.opts].sort((a, b) => a.cmd.length - b.cmd.length) : [];
-
-    cardEl.innerHTML = `
-      <div class="mg-head">
-        <span class="mg-title">🗄️ إنعاش السيرفر — Linux Terminal</span>
-        <span class="mg-badge">${badge}</span>
-      </div>
-      <div class="mg-term" id="mg-term-box">${logs.join('<br>')}</div>
-      ${
-        st
-          ? `
-            <div class="mg-sub">${st.prompt}</div>
-            <div class="mg-btn-list">
-              ${shuffled.map((o, i) => `<button type="button" class="mg-btn mono" data-i="${i}">$ ${o.cmd}</button>`).join('')}
-            </div>
-          `
-          : ''
-      }
-      <div class="mg-feedback ${fbCls}">${fb}</div>
-    `;
-
-    const termBox = cardEl.querySelector('#mg-term-box');
-    if (termBox) termBox.scrollTop = termBox.scrollHeight;
-
-    cardEl.querySelectorAll('[data-i]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const chosen = shuffled[Number(btn.dataset.i)];
-        logs.push(`<span class="mg-term-cmd">root@prod01:~# ${chosen.cmd}</span>`);
-        logs.push(chosen.out);
-
-        if (chosen.ok) {
-          sfx('ok');
-          idx++;
-          if (idx >= stages.length) {
-            onVisual('server', 'fixed');
-            render('✅ السيرفر رجع Online والإنذار الأحمر طفى!', 'ok');
-            setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 950);
-          } else {
-            render('✅ أمر صحيح — انتقل للخطوة التالية!', 'ok');
-          }
-        } else {
-          mistakes++;
-          sfx('wrong');
-          render('❌ أمر خطأ — جرّب الأمر الآمن الصحيح.', 'err');
-        }
-      });
-    });
-  };
-
-  render();
-}
-
-/* ---------------- 3. Phishing Inbox Filter ---------------- */
-function runPhishingGame(cardEl, badge, day, sfx, onFinish) {
-  const list = PHISHING_SETS[Math.floor((day - 1) / 2) % PHISHING_SETS.length];
-  let idx = 0;
-  let mistakes = 0;
-  let locked = false;
-
-  const render = (fb = '', fbCls = '') => {
-    const m = list[idx];
-    cardEl.innerHTML = `
-      <div class="mg-head">
-        <span class="mg-title">🛡️ فحص البريد (Phishing Filter)</span>
-        <span class="mg-badge">${badge}</span>
-      </div>
-      <div class="mg-sub">رسالة ${idx + 1} من ${list.length}: افحص عنوان المُرسِل والرابط وحدّد إذا كانت آمنة أم تصيّد:</div>
-
-      <div class="mg-mail">
-        <div class="mg-mail-from">From: ${m.from}</div>
-        <div class="mg-mail-subj">${m.subj}</div>
-        <div class="mg-mail-body">${m.body}</div>
-        ${m.link ? `<div class="mg-mail-link">🔗 ${m.link}</div>` : ''}
-      </div>
-
-      <div class="mg-btn-grid">
-        <button type="button" class="mg-btn safe" id="mg-safe">✅ آمن (Sicher)</button>
-        <button type="button" class="mg-btn danger" id="mg-phish">🚫 تصيّد (Phishing)</button>
-      </div>
-      <div class="mg-feedback ${fbCls}">${fb}</div>
-    `;
-
-    const handle = (markedPhish) => {
-      if (locked) return;
-      locked = true;
-      const right = markedPhish === m.isPhishing;
-      if (right) {
-        sfx('ok');
-      } else {
-        mistakes++;
-        sfx('wrong');
-      }
-      const fbEl = cardEl.querySelector('.mg-feedback');
-      if (fbEl) {
-        fbEl.className = `mg-feedback ${right ? 'ok' : 'err'}`;
-        fbEl.textContent = `${right ? '✅ صح!' : '❌ غلط!'} ${m.why}`;
-      }
-      setTimeout(() => {
-        idx++;
-        locked = false;
-        if (idx >= list.length) {
-          onFinish({ ok: mistakes <= 1, mistakes });
-        } else {
-          render();
-        }
-      }, 1250);
-    };
-
-    cardEl.querySelector('#mg-safe')?.addEventListener('click', () => handle(false));
-    cardEl.querySelector('#mg-phish')?.addEventListener('click', () => handle(true));
-  };
-
-  render();
-}
-
-/* ---------------- 4. Code Bug Hunter (C++ / JS) ---------------- */
-function runCodeBugGame(cardEl, badge, seed, sfx, onFinish) {
-  const puzzle = CODE_BUGS[Math.abs(seed) % CODE_BUGS.length];
-  let foundLine = false;
-  let mistakes = 0;
-
-  const render = (fb = '', fbCls = '') => {
-    cardEl.innerHTML = `
-      <div class="mg-head">
-        <span class="mg-title">💻 مصحّح الكود (${puzzle.lang} Debugger)</span>
-        <span class="mg-badge">${badge}</span>
-      </div>
-      <div class="mg-sub">${foundLine ? 'ممتاز! اختر التصحيح الصحيح للسطر:' : puzzle.desc}</div>
-
-      <div class="mg-box">
-        ${puzzle.lines.map((line, i) => `
-          <div class="mg-code-line ${foundLine && i === puzzle.bugIdx ? 'hit' : ''}" data-line="${i}">
-            <span class="mg-ln">${i + 1}</span>
-            <span>${line.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</span>
-          </div>
-        `).join('')}
-      </div>
-
-      ${
-        foundLine
-          ? `<div class="mg-btn-list">
-              ${puzzle.fixes.map((f, i) => `<button type="button" class="mg-btn mono" data-fix="${i}">${f.txt}</button>`).join('')}
-            </div>`
-          : ''
-      }
-      <div class="mg-feedback ${fbCls}">${fb}</div>
-    `;
-
-    if (!foundLine) {
-      cardEl.querySelectorAll('[data-line]').forEach((el) => {
-        el.addEventListener('click', () => {
-          const i = Number(el.dataset.line);
-          if (i === puzzle.bugIdx) {
-            foundLine = true;
-            sfx('ok');
-            render('✅ لقطت السطر الغلط! اختار التصحيح الصح:', 'ok');
-          } else {
-            mistakes++;
-            el.classList.add('miss');
-            sfx('wrong');
-            render('❌ هاد السطر سليم — ركّز بباقي الأسطر.', 'err');
-          }
-        });
-      });
-    } else {
-      cardEl.querySelectorAll('[data-fix]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const chosen = puzzle.fixes[Number(btn.dataset.fix)];
-          if (chosen.ok) {
-            sfx('ok');
-            render(`✅ Build OK! ${puzzle.note}`, 'ok');
-            setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 1050);
-          } else {
-            mistakes++;
-            btn.classList.add('wrong');
-            sfx('wrong');
-            render('❌ لسا في خطأ بالكود — جرّب التصحيح الصح.', 'err');
-          }
-        });
-      });
-    }
-  };
-
-  render();
-}
-
-/* ---------------- 5. Herr Schneider Sprint Ticket Triage ---------------- */
-function runManagerTicketsGame(cardEl, badge, sfx, onFinish) {
-  const tickets = [
-    { txt: '🔥 سيرفر الدفع متوقف عن كل العملاء (Production Down)', want: 'P1' },
-    { txt: '🖨️ طابعة الطابق الثاني تحتاج حبر جديد', want: 'P2' },
-    { txt: '🎨 اقتراح تغيير لون زر الصفحة الداخلية للون أغمق', want: 'P3' }
-  ];
-  let idx = 0;
-  let mistakes = 0;
-  let signed = false;
-
-  const render = (fb = '', fbCls = '') => {
-    const t = tickets[idx];
-    cardEl.innerHTML = `
-      <div class="mg-head">
-        <span class="mg-title">📋 مراجعة التذاكر — Herr Schneider</span>
-        <span class="mg-badge">${badge}</span>
-      </div>
-      ${
-        t
-          ? `
-            <div class="mg-sub">حدّد أولوية التذكرة (${idx + 1}/${tickets.length}) لترتيب خطة الأسبوع:</div>
-            <div class="mg-box" style="font-size:0.86rem; font-weight:700;">${t.txt}</div>
-            <div class="mg-btn-tri">
-              <button type="button" class="mg-btn danger" data-p="P1">🔴 P1 عاجل</button>
-              <button type="button" class="mg-btn" data-p="P2">🟡 P2 عادي</button>
-              <button type="button" class="mg-btn safe" data-p="P3">🟢 P3 لاحقاً</button>
-            </div>
-          `
-          : `
-            <div class="mg-box" style="text-align:center;">
-              <div style="font-size:0.9rem; font-weight:800; color:#4ade80; margin-bottom:6px;">✅ تم ترتيب تذاكر الفريق بنجاح!</div>
-              <div style="font-size:0.8rem; color:#cbd5e1;">Herr Schneider جاهز يوقّع لك حضور ومهام اليوم.</div>
-            </div>
-            <button type="button" class="mg-btn primary" id="mg-sign" ${signed ? 'disabled' : ''}>✍️ توقيع التقرير اليومي (Bestätigen)</button>
-          `
-      }
-      <div class="mg-feedback ${fbCls}">${fb}</div>
-    `;
-
-    cardEl.querySelectorAll('[data-p]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.p === t.want) {
-          sfx('ok');
-          idx++;
-          render('✅ ترتيب احترافي!', 'ok');
-        } else {
-          mistakes++;
-          btn.classList.add('wrong');
-          sfx('wrong');
-          render('❌ فكّر بالأثر على العملاء: الأعطال الحرجة P1 والتجميل P3.', 'err');
-        }
-      });
-    });
-
-    cardEl.querySelector('#mg-sign')?.addEventListener('click', () => {
-      signed = true;
-      sfx('ok');
-      render('✅ Herr Schneider: "Sehr gut gearbeitet!"', 'ok');
-      setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 850);
-    });
-  };
-
-  render();
-}
-
-/* ---------------- 6. Pair Matching (Protocols / German IT Terms) ---------------- */
-function runPairMatchingGame({ cardEl, badge, title, sub, pairs, sfx, onFinish }) {
-  const rightOrder = [...pairs].map((p, i) => ({ txt: p.right, id: i })).reverse();
-  if (rightOrder.length === 3) {
-    const tmp = rightOrder[0];
-    rightOrder[0] = rightOrder[1];
-    rightOrder[1] = tmp;
-  }
-
-  let selectedLeft = null;
-  const matched = new Set();
-  let mistakes = 0;
-
-  const render = (fb = '', fbCls = '') => {
-    cardEl.innerHTML = `
-      <div class="mg-head">
-        <span class="mg-title">${title}</span>
-        <span class="mg-badge">${badge}</span>
-      </div>
-      <div class="mg-sub">${sub}</div>
-
-      <div class="mg-btn-grid">
-        <div class="mg-btn-list">
-          ${pairs.map((p, i) => `
-            <button type="button" class="mg-btn mono ${matched.has(i) ? 'matched' : selectedLeft === i ? 'selected' : ''}"
-              data-l="${i}" ${matched.has(i) ? 'disabled' : ''}>${p.left}</button>
-          `).join('')}
-        </div>
-        <div class="mg-btn-list">
-          ${rightOrder.map((r) => `
-            <button type="button" class="mg-btn ${matched.has(r.id) ? 'matched' : ''}"
-              data-r="${r.id}" ${matched.has(r.id) ? 'disabled' : ''}>${r.txt}</button>
-          `).join('')}
-        </div>
-      </div>
-      <div class="mg-feedback ${fbCls}">${fb}</div>
-    `;
-
-    cardEl.querySelectorAll('[data-l]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        selectedLeft = Number(btn.dataset.l);
-        render('الآن اختر المعنى المطابق من العمود المقابل ⬅', '');
-      });
-    });
-
-    cardEl.querySelectorAll('[data-r]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (selectedLeft === null) {
-          render('اضغط على عنصر من العمود الأول أولاً!', '');
-          return;
-        }
-        const rid = Number(btn.dataset.r);
-        if (rid === selectedLeft) {
-          matched.add(rid);
-          selectedLeft = null;
-          sfx('ok');
-          if (matched.size >= pairs.length) {
-            render('✅ ممتاز! ربطت الكل بشكل صحيح!', 'ok');
-            setTimeout(() => onFinish({ ok: mistakes <= 1, mistakes }), 850);
-          } else {
-            render('✅ ربط صحيح! كمّل الباقي.', 'ok');
-          }
-        } else {
-          mistakes++;
-          selectedLeft = null;
-          sfx('wrong');
-          render('❌ مش مطابقين — جرّب مرة تانية.', 'err');
-        }
-      });
-    });
-  };
-
-  render();
+  return runLiveIncidentMode({ cardEl, badge, durationSec: 25, seed: seed + 1, onStationVisualUpdate, onFinish });
 }

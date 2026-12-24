@@ -9,6 +9,14 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from './SmartThermalOptimizer.js';
+import {
+  playSnap,
+  playAlert,
+  playError,
+  playSuccess,
+  playCash,
+  spawnFloatingPop
+} from './JuiceFeedbackSystem.js';
 
 /* ============================================================================
  * ServerPatch3DMode.js
@@ -363,49 +371,13 @@ class ServerPatch3DSession {
   }
 
   _sfx(type) {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
-      const now = ctx.currentTime;
-
-      const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = wave;
-        o.frequency.setValueAtTime(f0, now + delay);
-        o.frequency.exponentialRampToValueAtTime(f1, now + delay + dur);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.007);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        o.connect(g).connect(ctx.destination);
-        o.start(now + delay);
-        o.stop(now + delay + dur + 0.02);
-      };
-
-      if (type === 'pick') {
-        tone(540, 760, 0.05, 0.06, 'triangle', 0);
-      } else if (type === 'plug') {
-        tone(340, 880, 0.04, 0.09, 'square', 0);
-        tone(1280, 1620, 0.06, 0.07, 'triangle', 0.03);
-      } else if (type === 'unplug') {
-        tone(460, 210, 0.06, 0.07, 'triangle', 0);
-      } else if (type === 'switch') {
-        tone(760, 380, 0.035, 0.08, 'square', 0);
-        tone(1120, 920, 0.03, 0.05, 'triangle', 0.02);
-      } else if (type === 'fail') {
-        tone(220, 155, 0.14, 0.09, 'sawtooth', 0);
-        tone(175, 125, 0.18, 0.08, 'sawtooth', 0.13);
-      } else if (type === 'success') {
-        tone(523.25, 523.25, 0.09, 0.08, 'triangle', 0);
-        tone(659.25, 659.25, 0.09, 0.08, 'triangle', 0.09);
-        tone(783.99, 783.99, 0.11, 0.09, 'triangle', 0.18);
-        tone(1046.5, 1046.5, 0.24, 0.10, 'triangle', 0.28);
-      }
-    } catch {
-      // Ignore audio errors
+    if (type === 'pick' || type === 'plug' || type === 'unplug' || type === 'switch') {
+      playSnap();
+    } else if (type === 'fail') {
+      playAlert();
+      playError();
+    } else if (type === 'success') {
+      playSuccess();
     }
   }
 
@@ -1062,6 +1034,8 @@ class ServerPatch3DSession {
         `✓ REWARD: +${earnedPay} EUR · +${earnedXp} XP!`
       ];
       this._setHint(`✅ عقد ${ct.code} ناجح! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`, 'ok');
+      playCash();
+      spawnFloatingPop(`+${earnedPay} € · +${earnedXp} XP`, { tone: 'cash', y: 108 });
       eventBus.emit('ui:toast', `🌐 عقد شبكة (${ct.code}) ناجح! +${earnedPay} € · +${earnedXp} XP`);
     } else {
       c.xp += 10;
@@ -1072,6 +1046,7 @@ class ServerPatch3DSession {
         `✓ LAB PRACTICE COMPLETE (+10 XP)`
       ];
       this._setHint('✅ فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!', 'ok');
+      spawnFloatingPop('🌐 +10 XP', { tone: 'ok', y: 108 });
       eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP)');
     }
 

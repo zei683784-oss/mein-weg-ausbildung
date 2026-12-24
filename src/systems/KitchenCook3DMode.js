@@ -10,6 +10,14 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from './SmartThermalOptimizer.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
+import {
+  playSnap,
+  playSizzle,
+  playSuccess,
+  playError,
+  spawnFloatingPop
+} from './JuiceFeedbackSystem.js';
 
 /* ============================================================================
  * KitchenCook3DMode.js
@@ -253,16 +261,14 @@ class KitchenCook3DSession {
 
   _startSizzle() {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx || ctx.state === 'closed') return;
+      this._audioCtx = ctx;
 
-      const len = Math.floor(ctx.sampleRate * 2);
+      const len = Math.floor(ctx.sampleRate * 1.5);
       const buf = ctx.createBuffer(1, len, ctx.sampleRate);
       const d = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.28;
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.24;
 
       this._sizzleSrc = ctx.createBufferSource();
       this._sizzleSrc.buffer = buf;
@@ -273,8 +279,9 @@ class KitchenCook3DSession {
       hp.frequency.value = 2400;
 
       this._sizzleGain = ctx.createGain();
-      this._sizzleGain.gain.value = 0.075;
+      this._sizzleGain.gain.value = 0.065;
 
+      this._sizzleFilter = hp;
       this._sizzleSrc.connect(hp).connect(this._sizzleGain).connect(ctx.destination);
       this._sizzleSrc.start();
     } catch {
@@ -285,50 +292,31 @@ class KitchenCook3DSession {
   _stopSizzle() {
     if (this._sizzleSrc) {
       try { this._sizzleSrc.stop(); } catch { /* ignore */ }
+      try { this._sizzleSrc.disconnect(); } catch { /* ignore */ }
       this._sizzleSrc = null;
+    }
+    if (this._sizzleFilter) {
+      try { this._sizzleFilter.disconnect(); } catch { /* ignore */ }
+      this._sizzleFilter = null;
+    }
+    if (this._sizzleGain) {
+      try { this._sizzleGain.disconnect(); } catch { /* ignore */ }
+      this._sizzleGain = null;
     }
   }
 
   _sfx(type) {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
-      const now = ctx.currentTime;
-
-      const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = wave;
-        o.frequency.setValueAtTime(f0, now + delay);
-        o.frequency.exponentialRampToValueAtTime(f1, now + delay + dur);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.008);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        o.connect(g).connect(ctx.destination);
-        o.start(now + delay);
-        o.stop(now + delay + dur + 0.02);
-      };
-
-      if (type === 'knob') {
-        tone(680, 420, 0.045, 0.09, 'square', 0);
-        tone(960, 1280, 0.06, 0.06, 'triangle', 0.04);
-      } else if (type === 'bowl') {
-        tone(420, 560, 0.07, 0.06, 'sine', 0);
-      } else if (type === 'flip') {
-        tone(210, 480, 0.12, 0.08, 'triangle', 0);
-        tone(1800, 900, 0.09, 0.04, 'sine', 0.05);
-      } else if (type === 'serve') {
-        tone(523.25, 659.25, 0.10, 0.08, 'triangle', 0);
-        tone(783.99, 1046.5, 0.18, 0.09, 'triangle', 0.10);
-      } else if (type === 'burn') {
-        tone(220, 130, 0.22, 0.10, 'sawtooth', 0);
-        tone(160, 105, 0.24, 0.09, 'sawtooth', 0.18);
-      }
-    } catch {
-      // Ignore audio errors
+    if (type === 'knob') {
+      playSnap();
+      playSizzle();
+    } else if (type === 'bowl') {
+      playSnap();
+    } else if (type === 'flip') {
+      playSizzle();
+    } else if (type === 'serve') {
+      playSuccess();
+    } else if (type === 'burn') {
+      playError();
     }
   }
 
@@ -778,6 +766,7 @@ class KitchenCook3DSession {
     if (burnt || this._progress >= 97) {
       this._state = 'burnt';
       this._sfx('burn');
+      spawnFloatingPop('🔥 احترقت! -6 مزاج', { tone: 'err', y: 112 });
       needs.mood = Math.max(0, (needs.mood ?? 75) - 6);
       msg = '🔥 احترقت الوجبة بالمقلاة! انتبه لعقرب الحرارة بالمرة الجاية.';
       mode = 'burn';
@@ -796,15 +785,18 @@ class KitchenCook3DSession {
         needs.stress = Math.max(0, (needs.stress ?? 15) - 8);
         c.xp += 10;
         if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+        spawnFloatingPop('👨‍🍳 +55 شبع · +14 مزاج · +10 XP', { tone: 'ok', y: 108 });
         msg = '👨‍🍳 وجبة شيف بالمنطقة الخضراء! (+55 شبع · +20 طاقة · +14 مزاج · +10 XP)';
         mode = 'good';
       } else if (this._progress < rec.sweetMin) {
         needs.hunger = Math.min(100, (needs.hunger ?? 70) + 28);
         needs.energy = Math.min(100, (needs.energy ?? 75) + 8);
+        spawnFloatingPop('🍽️ +28 شبع', { tone: 'info', y: 108 });
         msg = '🍽️ استوت نص استواء (+28 شبع · +8 طاقة)';
       } else {
         needs.hunger = Math.min(100, (needs.hunger ?? 70) + 36);
         needs.energy = Math.min(100, (needs.energy ?? 75) + 10);
+        spawnFloatingPop('🍳 +36 شبع', { tone: 'info', y: 108 });
         msg = '🍳 تحمّصت شوي زيادة بس طيبة (+36 شبع · +10 طاقة)';
       }
     }
@@ -1030,10 +1022,7 @@ class KitchenCook3DSession {
     }
     this._unbind?.();
     this._stopSizzle();
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._geos.forEach((g) => g?.dispose?.());
     this._mats.forEach((m) => m?.dispose?.());
     this._texs.forEach((t) => t?.dispose?.());

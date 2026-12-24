@@ -26,6 +26,7 @@ import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 import { opportunityWindowSystem } from './OpportunityWindowSystem.js';
 import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 import { careerPathSystem } from './CareerPathSystem.js';
+import { playCash, spawnFloatingPop } from './JuiceFeedbackSystem.js';
 
 function injectGtaPhoneStyles() {
   document.getElementById('azubi-gtaphone-styles')?.remove();
@@ -1424,14 +1425,25 @@ class AudioAndPhoneSystem {
 
     this._phoneShell.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.submitBerichtsheft();
-      this.playTone(res.ok ? 'cash' : 'click');
+      if (res.ok) {
+        playCash();
+        spawnFloatingPop('📝 +XP · +Berichtsheft', { tone: 'cash', y: 98 });
+      } else {
+        this.playTone('click');
+      }
       eventBus.emit('ui:toast', res.msg);
       this._renderPhone();
     });
 
     this._phoneShell.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.doFreelanceGig();
-      this.playTone(res.ok ? 'cash' : 'click');
+      if (res.ok) {
+        playCash();
+        const debt = Number(innerLifeSystem?.getCognitiveDebt?.() ?? 0);
+        spawnFloatingPop(debt >= 65 ? '💶 Freelance · خد راحة بعدها!' : '💶 +دخل Freelance!', { tone: 'cash', y: 98 });
+      } else {
+        this.playTone('click');
+      }
       eventBus.emit('ui:toast', res.msg);
       this._renderPhone();
     });
@@ -1546,7 +1558,12 @@ class AudioAndPhoneSystem {
       btn.addEventListener('click', () => {
         const billId = btn.dataset.payBill;
         const res = germanEconomySystem.payBill(billId);
-        this.playTone(res.ok ? 'cash' : 'warn');
+        if (res.ok) {
+          playCash();
+          spawnFloatingPop('🏦 تم سداد الفاتورة', { tone: 'ok', y: 98 });
+        } else {
+          this.playTone('warn');
+        }
         eventBus.emit('ui:toast', res.msg);
         this._renderPhone();
       });
@@ -1554,7 +1571,12 @@ class AudioAndPhoneSystem {
 
     this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
       const res = ausbildungSystem.payOverdueBills();
-      this.playTone(res.ok ? 'cash' : 'click');
+      if (res.ok) {
+        playCash();
+        spawnFloatingPop('🏦 تسوية المتأخرات ✓', { tone: 'ok', y: 98 });
+      } else {
+        this.playTone('click');
+      }
       eventBus.emit('ui:toast', res.msg);
       this._renderPhone();
     });

@@ -9,6 +9,13 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from './SmartThermalOptimizer.js';
+import {
+  playSnap,
+  playSuccess,
+  playError,
+  playCash,
+  spawnFloatingPop
+} from './JuiceFeedbackSystem.js';
 
 /* ============================================================================
  * PCBench3DMode.js
@@ -289,49 +296,12 @@ class PCBench3DSession {
   }
 
   _sfx(type) {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
-      const now = ctx.currentTime;
-
-      const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = wave;
-        o.frequency.setValueAtTime(f0, now + delay);
-        o.frequency.exponentialRampToValueAtTime(f1, now + delay + dur);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.008);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        o.connect(g).connect(ctx.destination);
-        o.start(now + delay);
-        o.stop(now + delay + dur + 0.02);
-      };
-
-      if (type === 'glass') {
-        tone(640, 320, 0.14, 0.06, 'sine', 0);
-        tone(220, 150, 0.12, 0.06, 'triangle', 0.06);
-      } else if (type === 'pull') {
-        tone(380, 190, 0.11, 0.08, 'triangle', 0);
-        tone(760, 520, 0.06, 0.05, 'square', 0.02);
-      } else if (type === 'snap') {
-        // Crisp DIMM / PCIe plastic latch click!
-        tone(420, 960, 0.05, 0.09, 'square', 0);
-        tone(1180, 1560, 0.07, 0.07, 'triangle', 0.035);
-      } else if (type === 'boot') {
-        // Classic PC POST beep + fan spin-up whoosh!
-        tone(1000, 1000, 0.14, 0.08, 'square', 0.06);
-        tone(140, 310, 0.45, 0.05, 'sawtooth', 0.18);
-        tone(523.25, 659.25, 0.12, 0.07, 'triangle', 0.35);
-        tone(783.99, 1046.5, 0.22, 0.08, 'triangle', 0.48);
-      } else if (type === 'wrong') {
-        tone(210, 150, 0.12, 0.06, 'sawtooth', 0);
-      }
-    } catch {
-      // Ignore audio errors
+    if (type === 'glass' || type === 'pull' || type === 'snap') {
+      playSnap();
+    } else if (type === 'boot') {
+      playSuccess();
+    } else if (type === 'wrong') {
+      playError();
     }
   }
 
@@ -898,10 +868,13 @@ class PCBench3DSession {
         p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 8);
       }
       timeSystem.advanceMinutes(30);
+      playCash();
+      spawnFloatingPop(`+${earnedPay} € · +${earnedXp} XP`, { tone: 'cash', y: 108 });
       eventBus.emit('ui:toast', `🔧 صيانة ناجحة (${ct.code})! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
     } else {
       c.xp += 10;
       meta.ausbildungXp = c.xp;
+      spawnFloatingPop('🔧 +10 XP', { tone: 'ok', y: 108 });
       eventBus.emit('ui:toast', '🔧 تدريب صيانة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
     }
 

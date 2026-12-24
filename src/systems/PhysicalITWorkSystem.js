@@ -3,6 +3,13 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
+import {
+  playSnap,
+  playAlert,
+  playSuccess,
+  playCash,
+  spawnFloatingPop
+} from './JuiceFeedbackSystem.js';
 
 /**
  * PhysicalITWorkSystem.js
@@ -413,57 +420,19 @@ export class PhysicalITWorkSystem {
   }
 
   _ensureAudio() {
-    if (this._audioCtx) return this._audioCtx;
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) this._audioCtx = new AC();
-    } catch {}
-    return this._audioCtx;
+    return null;
   }
 
   _sfx(type) {
-    const ctx = this._ensureAudio();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.connect(g);
-    g.connect(ctx.destination);
-
     if (type === 'click') {
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(640, now);
-      osc.frequency.exponentialRampToValueAtTime(980, now + 0.05);
-      g.gain.setValueAtTime(0.06, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.07);
-      osc.start(now);
-      osc.stop(now + 0.08);
+      playSnap();
     } else if (type === 'fan') {
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(110, now);
-      osc.frequency.exponentialRampToValueAtTime(380, now + 0.55);
-      g.gain.setValueAtTime(0.035, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.65);
-      osc.start(now);
-      osc.stop(now + 0.68);
+      playSnap();
+      playSuccess();
     } else if (type === 'beep') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(880, now);
-      g.gain.setValueAtTime(0.03, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
-      osc.start(now);
-      osc.stop(now + 0.16);
+      playAlert();
     } else {
-      // 'ok' / 'done'
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(523, now);
-      osc.frequency.setValueAtTime(659, now + 0.08);
-      osc.frequency.setValueAtTime(784, now + 0.16);
-      g.gain.setValueAtTime(0.07, now);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
-      osc.start(now);
-      osc.stop(now + 0.36);
+      playSuccess();
     }
   }
 
@@ -598,12 +567,15 @@ export class PhysicalITWorkSystem {
     if (this._completed.has(id)) return;
     this._completed.add(id);
     this._sfx('ok');
+    spawnFloatingPop(`✅ ${this._completed.size}/${this._activeFaults.length} تم الإصلاح!`, { tone: 'ok', y: 112 });
     this._updateHudPill();
     this._updateBeaconTarget();
     this._toast(toastMsg);
 
     if (this.isAllDone() && !this._allDoneFired) {
       this._allDoneFired = true;
+      playCash();
+      spawnFloatingPop('⚡ كل الأعطال محلولة!', { tone: 'gold', y: 84 });
       this._onAllDone();
     }
   }
