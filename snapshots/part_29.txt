@@ -172,7 +172,7 @@ export class HUD {
 
     this.container.querySelector('#hud-menu').addEventListener('click', () => {
       eventBus.emit('input:move', { x: 0, y: 0 });
-      eventBus.emit('ui:navigate', { screen: 'menu' });
+      eventBus.emit('ui:pause');
     });
 
     this.container.querySelector('#hud-interact-btn').addEventListener('click', () => {
@@ -282,6 +282,7 @@ export class HUD {
   }
 
   _handleKey(e, isDown) {
+    if (document.getElementById('pause-overlay')) return;
     if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
     const k = e.key.toLowerCase();
     if (k === 'e' && isDown && this._currentTarget) {
@@ -1137,14 +1138,15 @@ export const polish = new Polish();
 ==========================================
 === FILE: src/ui/SettingsScreen.js ===
 ==========================================
-import { settingsSystem } from '../systems/SettingsSystem.js';
+import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from '../systems/SettingsSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 
 export class SettingsScreen {
-  constructor(container, returnTo = 'menu') {
+  constructor(container, returnTo = 'menu', options = {}) {
     this.container = container;
     this.returnTo = returnTo;
+    this._onClose = typeof options.onClose === 'function' ? options.onClose : null;
     this._unsubLang = eventBus.on('i18n:changed', () => this.render());
     this.render();
   }
@@ -1153,12 +1155,17 @@ export class SettingsScreen {
     const s = settingsSystem.settings || settingsSystem.all || {
       language: 'de',
       graphicsQuality: 'medium',
+      fpsLimit: 60,
       showFps: false,
       masterVolume: 0.8,
       musicVolume: 0.6,
       sfxVolume: 0.8,
       vibration: true
     };
+    const activeFps = normalizeFpsLimit(s.fpsLimit);
+    const fpsButtonsHtml = FPS_OPTIONS.map(
+      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
+    ).join('');
 
     this.container.innerHTML = `
       <div class="screen overlay-bg">
@@ -1181,6 +1188,11 @@ export class SettingsScreen {
               <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>${i18n.t('settings.graphicsMedium')}</option>
               <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>${i18n.t('settings.graphicsHigh')}</option>
             </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.fpsLimit')}</label>
+            <div class="fps-selector" id="set-fps-limit">${fpsButtonsHtml}</div>
           </div>
 
           <div class="field">
@@ -1238,6 +1250,16 @@ export class SettingsScreen {
       await settingsSystem.update({ graphicsQuality: gfxEl.value });
     });
 
+    this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fps = Number(btn.getAttribute('data-fps'));
+        this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+        });
+        await settingsSystem.update({ fpsLimit: fps });
+      });
+    });
+
     masterEl.addEventListener('input', () => {
       this.container.querySelector('#val-master').textContent = `${masterEl.value}%`;
     });
@@ -1274,6 +1296,10 @@ export class SettingsScreen {
     });
 
     this.container.querySelector('#btn-save').addEventListener('click', () => {
+      if (this._onClose) {
+        this._onClose();
+        return;
+      }
       eventBus.emit('ui:navigate', { screen: this.returnTo });
     });
   }
@@ -1570,5 +1596,36 @@ body {
   padding: 2px 8px;
   border-radius: 6px;
   z-index: 60;
+}
+
+.fps-selector {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  direction: ltr;
+}
+
+.fps-opt {
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.9);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.fps-opt.active {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
 }
 
