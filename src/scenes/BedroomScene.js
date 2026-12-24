@@ -735,6 +735,7 @@ export class BedroomScene {
     if (targetId === 'trash') {
       needs.mood = Math.min(100, (needs.mood ?? 80) + 8);
       needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 5);
+      eventBus.emit('world:trashSorted');
       eventBus.emit('hud:refresh');
       eventBus.emit('ui:toast', '♻️ أخرجت النفايات (Mülltrennung)');
       return;

@@ -20,6 +20,9 @@ import { pfandModule } from './systems/PfandModule.js';
 import { germanLifeModule } from './systems/GermanLifeModule.js';
 import { germanEconomySystem } from './systems/GermanEconomySystem.js';
 import { mailboxSystem } from './systems/MailboxSystem.js';
+import { worldMemorySystem } from './systems/WorldMemorySystem.js';
+import { socialGraphSystem } from './systems/SocialGraphSystem.js';
+import { lifeCompassSystem } from './systems/LifeCompassSystem.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -112,6 +115,9 @@ class App {
     germanLifeModule.init();
     germanEconomySystem.ensure();
     mailboxSystem.ensure();
+    worldMemorySystem.ensure();
+    socialGraphSystem.ensure();
+    lifeCompassSystem.ensure();
 
     this.navigate('menu');
     this._startLoop();

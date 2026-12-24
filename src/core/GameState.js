@@ -34,10 +34,40 @@ function createDefaultEconomyState() {
   };
 }
 
+function createDefaultWorldMemoryState() {
+  return {
+    memories: [],
+    circles: {
+      work: 52,
+      neighborhood: 56,
+      market: 46,
+      social: 48
+    },
+    lastObservedDeliveries: 0,
+    seq: 1
+  };
+}
+
+function createDefaultSocialGraphState() {
+  return {
+    contacts: {},
+    threads: {},
+    seq: 10,
+    lastLukasCheckDay: 1,
+    lastAnnaCheckDay: 0
+  };
+}
+
+function createDefaultLifeCompassState() {
+  return {
+    activeAspirations: ['stable_finances', 'ausbildung_mastery']
+  };
+}
+
 function createDefaultState() {
   return {
     meta: {
-      version: 2,
+      version: 3,
       saveSlot: 1,
       lastSaved: null,
       updatedAt: null,
@@ -84,7 +114,10 @@ function createDefaultState() {
       }
     },
     career: createDefaultCareerState(),
-    economy: createDefaultEconomyState()
+    economy: createDefaultEconomyState(),
+    worldMemory: createDefaultWorldMemoryState(),
+    socialGraph: createDefaultSocialGraphState(),
+    lifeCompass: createDefaultLifeCompassState()
   };
 }
 
@@ -168,7 +201,50 @@ class GameState {
         lastMailDay: Number(rawEconomy.lastMailDay ?? data.meta?.lastMailDay) || 0,
         sundayReminderDay: Number(rawEconomy.sundayReminderDay ?? data.meta?.sundayReminderDay) || 0,
         lastRuhezeitComplaintDay: Number(rawEconomy.lastRuhezeitComplaintDay) || 0
-      }
+      },
+      worldMemory: (() => {
+        const raw = data.worldMemory && typeof data.worldMemory === 'object' ? data.worldMemory : {};
+        const rawCircles = raw.circles && typeof raw.circles === 'object' ? raw.circles : {};
+        return {
+          memories: Array.isArray(raw.memories) ? raw.memories : [],
+          circles: {
+            work: Number.isFinite(Number(rawCircles.work))
+              ? Math.max(0, Math.min(100, Number(rawCircles.work)))
+              : base.worldMemory.circles.work,
+            neighborhood: Number.isFinite(Number(rawCircles.neighborhood))
+              ? Math.max(0, Math.min(100, Number(rawCircles.neighborhood)))
+              : base.worldMemory.circles.neighborhood,
+            market: Number.isFinite(Number(rawCircles.market))
+              ? Math.max(0, Math.min(100, Number(rawCircles.market)))
+              : base.worldMemory.circles.market,
+            social: Number.isFinite(Number(rawCircles.social))
+              ? Math.max(0, Math.min(100, Number(rawCircles.social)))
+              : base.worldMemory.circles.social
+          },
+          lastObservedDeliveries: Number.isFinite(Number(raw.lastObservedDeliveries))
+            ? Math.max(0, Number(raw.lastObservedDeliveries))
+            : Math.max(0, Number(data.meta?.deliveriesCompleted ?? data.career?.deliveriesCompleted) || 0),
+          seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Number(raw.seq) : 1
+        };
+      })(),
+      socialGraph: (() => {
+        const raw = data.socialGraph && typeof data.socialGraph === 'object' ? data.socialGraph : {};
+        return {
+          contacts: raw.contacts && typeof raw.contacts === 'object' ? raw.contacts : {},
+          threads: raw.threads && typeof raw.threads === 'object' ? raw.threads : {},
+          seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Number(raw.seq) : 10,
+          lastLukasCheckDay: Number.isFinite(Number(raw.lastLukasCheckDay)) ? Number(raw.lastLukasCheckDay) : 1,
+          lastAnnaCheckDay: Number.isFinite(Number(raw.lastAnnaCheckDay)) ? Number(raw.lastAnnaCheckDay) : 0
+        };
+      })(),
+      lifeCompass: (() => {
+        const raw = data.lifeCompass && typeof data.lifeCompass === 'object' ? data.lifeCompass : {};
+        return {
+          activeAspirations: Array.isArray(raw.activeAspirations)
+            ? raw.activeAspirations.slice(0, 3)
+            : [...base.lifeCompass.activeAspirations]
+        };
+      })()
     };
     eventBus.emit('state:loaded', this.state);
     return true;

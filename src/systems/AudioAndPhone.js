@@ -17,6 +17,9 @@ import { germanEconomySystem } from './GermanEconomySystem.js';
 import { mailboxSystem } from './MailboxSystem.js';
 import { ownsPersonalScooter, buyPersonalScooter, SCOOTER_BUY_PRICE } from './ScooterRideSystem.js';
 import { getDeliveryStats } from './DeliveryGigSystem.js';
+import { worldMemorySystem, CIRCLE_IDS } from './WorldMemorySystem.js';
+import { socialGraphSystem } from './SocialGraphSystem.js';
+import { lifeCompassSystem, MAX_ACTIVE_ASPIRATIONS } from './LifeCompassSystem.js';
 
 function injectGtaPhoneStyles() {
   document.getElementById('azubi-gtaphone-styles')?.remove();
@@ -83,9 +86,9 @@ function injectGtaPhoneStyles() {
     }
     .gtap-dock {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 3px;
-      padding: 5px 6px 6px;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 2px;
+      padding: 5px 5px 6px;
       background: #060b16;
       border-top: 1px solid rgba(148, 163, 184, 0.18);
     }
@@ -93,8 +96,8 @@ function injectGtaPhoneStyles() {
       position: relative;
       border: none;
       border-radius: 9px;
-      padding: 5px 2px;
-      font-size: 0.64rem;
+      padding: 5px 1px;
+      font-size: 0.58rem;
       font-weight: 800;
       cursor: pointer;
       display: flex;
@@ -104,6 +107,7 @@ function injectGtaPhoneStyles() {
       background: transparent;
       color: #94a3b8;
       touch-action: manipulation;
+      white-space: nowrap;
     }
     .gtap-tab.active {
       background: rgba(2, 132, 199, 0.28);
@@ -434,7 +438,8 @@ class AudioAndPhoneSystem {
     const career = ausbildungSystem.ensure();
     const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
     const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
-    const count = ausbildungSystem.getUnreadCount() + crisisUrgent + ihkReady;
+    const socialUnread = socialGraphSystem.getUnreadCount();
+    const count = ausbildungSystem.getUnreadCount() + socialUnread + crisisUrgent + ihkReady;
     if (count > 0) {
       this._badgeEl.textContent = crisisUrgent ? '!' : String(count);
       this._badgeEl.style.display = 'inline-flex';
@@ -487,11 +492,15 @@ class AudioAndPhoneSystem {
     const neighborRep = germanEconomySystem.getNeighborReputation();
     const neighborInfo = germanEconomySystem.getNeighborRating(neighborRep);
 
+    const socialUnread = socialGraphSystem.getUnreadCount();
+    const totalUnreadMsgs = unreadMsgs + socialUnread;
+
     const tabs = [
       { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
       { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
-      { id: 'shop', icon: '🛒', label: 'التطويرات', dot: false },
-      { id: 'messages', icon: '📩', label: unreadMsgs ? `رسائل (${unreadMsgs})` : 'الرسائل', dot: unreadMsgs > 0 }
+      { id: 'shop', icon: '🛒', label: 'المتجر', dot: false },
+      { id: 'compass', icon: '🧭', label: 'بوصلة', dot: false },
+      { id: 'messages', icon: '💬', label: totalUnreadMsgs ? `رسائل ${totalUnreadMsgs}` : 'الرسائل', dot: totalUnreadMsgs > 0 }
     ];
 
     let bodyHtml = '';
@@ -803,36 +812,214 @@ class AudioAndPhoneSystem {
           </div>
         `;
       }).join('');
-    } else {
-      bodyHtml = career.messages
-        .map(
-          (m) => `
-          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:9px; padding:7px; margin-bottom:6px;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
-              <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
+    } else if (this._activeTab === 'compass') {
+      const activeAspIds = new Set(lifeCompassSystem.getActiveIds());
+      const aspirationsHtml = lifeCompassSystem.getCatalog().map((asp) => {
+        const isOn = activeAspIds.has(asp.id);
+        return `
+          <button type="button" data-asp="${asp.id}" style="
+            width:100%; text-align:start; padding:6px 8px; border-radius:8px; cursor:pointer;
+            border:1px solid ${isOn ? '#38bdf8' : '#334155'};
+            background:${isOn ? 'rgba(2,132,199,0.22)' : '#0f172a'};
+            color:#f8fafc; margin-bottom:4px; display:flex; align-items:flex-start; gap:6px;
+          ">
+            <span style="font-size:0.95rem; line-height:1.1;">${asp.icon}</span>
+            <span style="flex:1;">
+              <span style="display:block; font-weight:800; font-size:0.7rem; color:${isOn ? '#7dd3fc' : '#e2e8f0'};">${isOn ? '✓ ' : ''}${asp.titleAr}</span>
+              <span style="display:block; font-size:0.6rem; color:#94a3b8; line-height:1.25;">${asp.hintAr}</span>
+            </span>
+          </button>
+        `;
+      }).join('');
+
+      const circlesHtml = CIRCLE_IDS.map((cid) => {
+        const desc = worldMemorySystem.getCircleDescriptor(cid);
+        return `
+          <div style="background:#0f172a; border:1px solid rgba(148,163,184,0.2); border-radius:8px; padding:6px 7px; display:flex; justify-content:space-between; align-items:center; gap:5px; margin-bottom:4px;">
+            <div style="min-width:0;">
+              <div style="font-size:0.68rem; font-weight:800; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${desc.icon} ${desc.nameAr}</div>
+              <div style="font-size:0.58rem; color:#64748b;" dir="ltr">${desc.nameDe}</div>
             </div>
-            <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.42; white-space:pre-line;">${m.text}</div>
-            ${
-              m.answered
-                ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
-                : `<div style="display:flex; flex-direction:column; gap:4px;">
-                    ${(m.choices || [])
-                      .map(
-                        (c, idx) => `
-                      <button data-mid="${m.id}" data-cidx="${idx}" style="
-                        width:100%; text-align:start; padding:5px 7px; border-radius:6px; border:none; cursor:pointer;
-                        background:#0284c7; color:#fff; font-size:0.68rem; font-weight:700; line-height:1.35;
-                      ">${c.label}</button>
-                    `
-                      )
-                      .join('')}
-                  </div>`
-            }
+            <span style="background:${desc.bg}; color:${desc.color}; font-size:0.6rem; font-weight:900; padding:2px 6px; border-radius:999px; white-space:nowrap;">${desc.badge}</span>
           </div>
-        `
-        )
-        .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد رسائل</div>';
+        `;
+      }).join('');
+
+      const doors = lifeCompassSystem.getOpenDoors();
+      const openDoors = doors.filter((d) => d.open);
+      const doorsHtml = openDoors.length > 0
+        ? openDoors.map((d) => `
+            <div style="background:rgba(20,83,45,0.22); border:1px solid rgba(74,222,128,0.38); border-radius:8px; padding:6px 8px; margin-bottom:4px;">
+              <div style="font-weight:800; font-size:0.7rem; color:#86efac;">${d.icon} ${d.titleAr}</div>
+              <div style="font-size:0.6rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">${d.descAr}</div>
+            </div>
+          `).join('')
+        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:8px; font-size:0.64rem; color:#94a3b8; text-align:center;">تابع يومياتك والتزامك في برلين — الأبواب ستُفتح تدريجياً مع أفعالك.</div>`;
+
+      const timeline = lifeCompassSystem.getTimelineHighlights(6);
+      const timelineHtml = timeline.map((mem) => {
+        const dotColor = mem.sentiment === 'positive' ? '#4ade80' : mem.sentiment === 'negative' ? '#f87171' : '#38bdf8';
+        return `
+          <div style="display:flex; gap:6px; align-items:flex-start; padding:4px 5px; border-right:2px solid ${dotColor}; background:rgba(15,23,42,0.75); border-radius:6px 0 0 6px; margin-bottom:4px;">
+            <span style="font-size:0.59rem; font-weight:800; color:#94a3b8; white-space:nowrap;">ي${mem.day}</span>
+            <span style="font-size:0.64rem; color:#e2e8f0; line-height:1.32;">${mem.summaryAr}</span>
+          </div>
+        `;
+      }).join('');
+
+      bodyHtml = `
+        <div style="background:linear-gradient(135deg, rgba(14,165,233,0.18), rgba(15,23,42,0.92)); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:7px 8px; margin-bottom:7px;">
+          <div style="font-size:0.75rem; font-weight:900; color:#7dd3fc;">🧭 بوصلة الحياة (Kompass)</div>
+          <div style="font-size:0.6rem; color:#cbd5e1;">اختر ما يهمّك في ألمانيا — قصتك تُكتب من أفعالك وذاكرة الناس لك.</div>
+        </div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#fde68a; margin-bottom:4px;">✨ طموحاتي (${activeAspIds.size}/${MAX_ACTIVE_ASPIRATIONS})</div>
+        <div style="margin-bottom:8px;">${aspirationsHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#7dd3fc; margin-bottom:4px;">🎭 مكانتك في الدوائر الأربع</div>
+        <div style="margin-bottom:8px;">${circlesHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#86efac; margin-bottom:4px;">🚪 الأبواب المفتوحة (${openDoors.length})</div>
+        <div style="margin-bottom:8px;">${doorsHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 محطات حياتي</div>
+        <div>${timelineHtml || '<div style="font-size:0.64rem; color:#64748b;">لا توجد محطات مسجلة بعد.</div>'}</div>
+      `;
+    } else {
+      // Unified Messages & Contacts (Kontakte & Chat)
+      const subBar = `
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:7px;">
+          <button type="button" data-msgmode="contacts" style="
+            padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'contacts' ? '#38bdf8' : '#334155'};
+            background:${this._messagesMode === 'contacts' ? 'rgba(2,132,199,0.28)' : '#0f172a'};
+            color:${this._messagesMode === 'contacts' ? '#e0f2fe' : '#94a3b8'}; font-size:0.65rem; font-weight:800; cursor:pointer;
+          ">💬 المحادثات${socialUnread ? ` (${socialUnread})` : ''}</button>
+          <button type="button" data-msgmode="alerts" style="
+            padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'alerts' ? '#38bdf8' : '#334155'};
+            background:${this._messagesMode === 'alerts' ? 'rgba(2,132,199,0.28)' : '#0f172a'};
+            color:${this._messagesMode === 'alerts' ? '#e0f2fe' : '#94a3b8'}; font-size:0.65rem; font-weight:800; cursor:pointer;
+          ">📋 إشعارات الشركة${unreadMsgs ? ` (${unreadMsgs})` : ''}</button>
+        </div>
+      `;
+
+      if (this._messagesMode === 'alerts') {
+        const legacyHtml = career.messages
+          .map(
+            (m) => `
+            <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:9px; padding:7px; margin-bottom:6px;">
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
+                <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
+              </div>
+              <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.42; white-space:pre-line;">${m.text}</div>
+              ${
+                m.answered
+                  ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
+                  : `<div style="display:flex; flex-direction:column; gap:4px;">
+                      ${(m.choices || [])
+                        .map(
+                          (c, idx) => `
+                        <button data-mid="${m.id}" data-cidx="${idx}" style="
+                          width:100%; text-align:start; padding:5px 7px; border-radius:6px; border:none; cursor:pointer;
+                          background:#0284c7; color:#fff; font-size:0.68rem; font-weight:700; line-height:1.35;
+                        ">${c.label}</button>
+                      `
+                        )
+                        .join('')}
+                    </div>`
+              }
+            </div>
+          `
+          )
+          .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد إشعارات رسمية</div>';
+
+        bodyHtml = subBar + legacyHtml;
+      } else if (this._activeChatActorId) {
+        const meta = socialGraphSystem.getContactMeta(this._activeChatActorId);
+        const st = socialGraphSystem.getContactState(this._activeChatActorId);
+        const rel = socialGraphSystem.getRelationshipLabel(this._activeChatActorId);
+        const thread = socialGraphSystem.getThread(this._activeChatActorId);
+        socialGraphSystem.markThreadRead(this._activeChatActorId);
+
+        const threadHtml = thread.map((msg) => {
+          const isPlayer = msg.from === 'player';
+          const choicesHtml = !isPlayer && !msg.answered && msg.choices?.length
+            ? `<div style="display:flex; flex-direction:column; gap:4px; margin-top:6px;">
+                ${msg.choices.map((ch, idx) => `
+                  <button type="button" data-sreply="${meta.id}" data-smsg="${msg.id}" data-sidx="${idx}" style="
+                    width:100%; text-align:start; padding:5px 7px; border-radius:7px; border:none; cursor:pointer;
+                    background:#0284c7; color:#fff; font-size:0.66rem; font-weight:700; line-height:1.32;
+                  ">${ch.label}</button>
+                `).join('')}
+              </div>`
+            : '';
+
+          return `
+            <div style="
+              align-self:${isPlayer ? 'flex-start' : 'stretch'};
+              background:${isPlayer ? 'rgba(2,132,199,0.28)' : '#162032'};
+              border:1px solid ${isPlayer ? 'rgba(56,189,248,0.45)' : (!msg.answered && msg.choices?.length ? 'rgba(251,191,36,0.55)' : '#334155')};
+              border-radius:9px; padding:6px 8px; margin-bottom:5px;
+            ">
+              <div style="display:flex; justify-content:space-between; font-size:0.59rem; color:#94a3b8; margin-bottom:2px;">
+                <span>${isPlayer ? 'أنت' : meta.name}</span>
+                <span>ي${msg.day || 1}</span>
+              </div>
+              <div style="font-size:0.69rem; color:#f1f5f9; line-height:1.4;">${msg.text}</div>
+              ${choicesHtml}
+            </div>
+          `;
+        }).join('') || `<div style="text-align:center; color:#64748b; font-size:0.68rem; padding:14px;">لا توجد رسائل بعد — سيراسلك ${meta.name} مع تقدّم أحداث حياتك.</div>`;
+
+        const actorMems = worldMemorySystem.getMemoriesForActor(meta.id, 2);
+        const memChipHtml = actorMems.length
+          ? `<div style="background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.2); border-radius:8px; padding:5px 7px; margin-bottom:6px; font-size:0.6rem; color:#cbd5e1;">
+              <strong style="color:#fde68a;">🧠 ما يتذكّره عنك:</strong> ${actorMems[0].summaryAr}
+            </div>`
+          : '';
+
+        bodyHtml = `
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:6px;">
+            <button type="button" id="chat-back-btn" style="background:#1e293b; color:#e2e8f0; border:1px solid #475569; border-radius:7px; padding:3px 8px; font-size:0.64rem; font-weight:800; cursor:pointer;">→ الكل</button>
+            <div style="text-align:end; min-width:0; flex:1;">
+              <div style="font-weight:800; font-size:0.74rem; color:#f8fafc;">${meta.icon} ${meta.name}</div>
+              <div style="font-size:0.59rem; color:${rel.color}; font-weight:700;">${rel.labelAr} · ${st.mood}</div>
+            </div>
+          </div>
+          ${memChipHtml}
+          <div style="display:flex; flex-direction:column;">${threadHtml}</div>
+        `;
+      } else {
+        const castHtml = socialGraphSystem.getCast().map((c) => {
+          const st = socialGraphSystem.getContactState(c.id);
+          const rel = socialGraphSystem.getRelationshipLabel(c.id);
+          const unread = socialGraphSystem.getUnreadCount(c.id);
+          const thread = socialGraphSystem.getThread(c.id);
+          const last = thread[thread.length - 1];
+          const preview = last ? (last.text.length > 42 ? `${last.text.slice(0, 40)}…` : last.text) : c.roleAr;
+
+          return `
+            <button type="button" data-openchat="${c.id}" style="
+              width:100%; text-align:start; background:#162032;
+              border:1px solid ${unread ? 'rgba(56,189,248,0.6)' : '#334155'};
+              border-radius:9px; padding:7px 8px; margin-bottom:5px; cursor:pointer;
+              display:flex; align-items:flex-start; gap:7px; color:#f8fafc;
+            ">
+              <span style="font-size:1.15rem; line-height:1.1;">${c.icon}</span>
+              <span style="flex:1; min-width:0;">
+                <span style="display:flex; justify-content:space-between; align-items:center; gap:4px;">
+                  <strong style="font-size:0.72rem; color:#f8fafc;">${c.name}</strong>
+                  ${unread ? `<span style="background:#ef4444; color:#fff; border-radius:999px; font-size:0.58rem; font-weight:900; padding:1px 5px;">${unread}</span>` : `<span style="font-size:0.58rem; color:#64748b;">${st.mood}</span>`}
+                </span>
+                <span style="display:block; font-size:0.6rem; color:${rel.color}; font-weight:700; margin-top:1px;">${rel.labelAr}</span>
+                <span style="display:block; font-size:0.61rem; color:#94a3b8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; margin-top:2px;">${preview}</span>
+              </span>
+            </button>
+          `;
+        }).join('');
+
+        bodyHtml = subBar + castHtml;
+      }
     }
 
     this._phoneShell.innerHTML = `
@@ -1003,6 +1190,51 @@ class AudioAndPhoneSystem {
         if (!ch) return;
         this.playTone(ch.money ? 'cash' : 'click');
         if (!ch.resultText) eventBus.emit('ui:toast', '📩 تم إرسال الرد');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-asp]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = lifeCompassSystem.toggleAspiration(btn.dataset.asp);
+        this.playTone('click');
+        if (res?.msg) eventBus.emit('ui:toast', res.msg);
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-msgmode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._messagesMode = btn.dataset.msgmode;
+        this._activeChatActorId = null;
+        this.playTone('click');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelectorAll('[data-openchat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._activeChatActorId = btn.dataset.openchat;
+        socialGraphSystem.markThreadRead(this._activeChatActorId);
+        this.playTone('click');
+        this._renderPhone();
+      });
+    });
+
+    this._phoneShell.querySelector('#chat-back-btn')?.addEventListener('click', () => {
+      this._activeChatActorId = null;
+      this.playTone('click');
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-sreply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const actorId = btn.dataset.sreply;
+        const msgId = btn.dataset.smsg;
+        const idx = Number(btn.dataset.sidx);
+        const ch = socialGraphSystem.answerMessage(actorId, msgId, idx);
+        if (!ch) return;
+        this.playTone('click');
         this._renderPhone();
       });
     });

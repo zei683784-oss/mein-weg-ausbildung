@@ -389,6 +389,7 @@ class AusbildungSystem {
       needs.mood = Math.min(100, (needs.mood ?? 75) + 5);
     }
 
+    eventBus.emit('career:berichtsheftSubmitted', { week });
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
     return { ok: true, msg: '📝 تم تسليم Berichtsheft للأسبوع! (+6 ثقة الشركة · +18 XP)' };
@@ -428,6 +429,7 @@ class AusbildungSystem {
     }
     timeSystem.advanceMinutes(90);
 
+    eventBus.emit('career:freelanceCompleted', { pay, xp });
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
     return { ok: true, msg: `💻 أنجزت المهمة الجانبية! (+${pay} € · +${xp} XP)` };
@@ -602,6 +604,7 @@ class AusbildungSystem {
       needs.mood = Math.min(100, Math.max(20, (needs.mood ?? 75) + (score >= 2 ? 8 : -5)));
     }
 
+    eventBus.emit('career:shiftCompleted', { destination, score, earnedMoney, earnedXp, trustDelta });
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
     return { earnedMoney, earnedXp, trustDelta, xpMult };
@@ -620,6 +623,7 @@ class AusbildungSystem {
       // 1. Check skipped mandatory workday/school
       if (!sched.isWeekend && meta.workedDay !== finishedDay) {
         c.trust = Math.max(0, c.trust - 7);
+        eventBus.emit('career:shiftSkipped', { day: finishedDay, dayNameAr: sched.dayNameAr });
         this.pushMessage({
           from: '🏢 Herr Schneider (TechNova IT)',
           text: `غياب غير مبرّر يوم ${sched.dayNameAr}! الالتزام بالدوام ضروري لتجاوز فترة التجربة.`,

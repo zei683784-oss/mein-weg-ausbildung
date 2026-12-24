@@ -350,6 +350,8 @@ class GermanEconomySystem {
       p.needs.mood = Math.max(0, (p.needs.mood ?? 80) - 8);
     }
 
+    eventBus.emit('economy:ruhezeitNoise', { source, day: currentDay });
+
     eventBus.emit(
       'ui:toast',
       '🔇 Ruhezeit! الجيران يشتكون من الضجة بعد العاشرة ليلاً (Herr Becker يطرق على الجدار)'
@@ -494,6 +496,7 @@ class GermanEconomySystem {
           bill.status = 'mahnung1';
           bill.lateFee = 5.00;
           this.updateSchufa(-5, `1. Mahnung: ${bill.titleDe}`);
+          eventBus.emit('economy:mahnung', { bill, level: 1 });
           eventBus.emit('ui:toast', `⚠️ 1. Mahnung: تأخر سداد ${bill.titleAr} (+5 € غرامة · -5 SCHUFA)!`);
         } else if (daysOverdue >= 3 && bill.mahnstufe === 1) {
           // Escalation to 2. Mahnung
@@ -501,6 +504,7 @@ class GermanEconomySystem {
           bill.status = 'mahnung2';
           bill.lateFee = 15.00;
           this.updateSchufa(-8, `2. Mahnung: ${bill.titleDe}`);
+          eventBus.emit('economy:mahnung', { bill, level: 2 });
           eventBus.emit('ui:toast', `🚨 2. Mahnung: إنذار أخير لسداد ${bill.titleAr} (+10 € غرامة · -8 SCHUFA)!`);
         } else if (daysOverdue >= 5 && bill.category === 'rent' && bill.mahnstufe === 2) {
           // Formal Abmahnung vom Vermieter for unpaid rent
@@ -509,6 +513,7 @@ class GermanEconomySystem {
           bill.lateFee = 25.00;
           this.updateSchufa(-15, 'Abmahnung vom Vermieter (Warmmiete)');
           this.updateNeighborReputation(-12, 'Vermieter-Abmahnung');
+          eventBus.emit('economy:mahnung', { bill, level: 3 });
           const p = gameState.state.player;
           if (p?.needs) p.needs.stress = Math.min(100, (p.needs.stress ?? 20) + 25);
           eventBus.emit('ui:toast', '⛔ Abmahnung vom Vermieter: إنذار رسمي خطير من المؤجر بسبب تأخر الإيجار!');
