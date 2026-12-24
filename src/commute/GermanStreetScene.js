@@ -30,6 +30,8 @@ import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
 import { mailboxSystem } from '../systems/MailboxSystem.js';
 import { audioAndPhone } from '../systems/AudioAndPhone.js';
 import { getFridgeMeals, addFridgeMeals } from '../systems/LifeEconomyModule.js';
+import { ScooterRideSystem } from '../systems/ScooterRideSystem.js';
+import { DeliveryGigSystem } from '../systems/DeliveryGigSystem.js';
 
 const HOME_BUS_STOP_X = 10.6;
 const DEST_BUS_STOP_X = 152.0;
@@ -835,6 +837,33 @@ export class GermanStreetScene {
 
     this._traffic = new StreetLivingTraffic(this._streetGroup, this._textures);
     this._pedestrians = new StreetPedestrians(this._streetGroup);
+
+    this._scooter = new ScooterRideSystem({
+      scene: this._scene,
+      streetGroup: this._streetGroup,
+      camera: this._camera,
+      rootEl: this.root,
+      tr: (ar, de, en) => this._tr(ar, de, en),
+      toast: (msg) => this._toast(msg),
+      onHudRefresh: () => this._updateHudStats(),
+      setHandsVisible: (v) => this._setHandsVisible(v),
+      canMoveTo: (x, z, r) => this._canMoveTo(x, z, r),
+      getTraffic: () => this._traffic,
+      getPedestrians: () => this._pedestrians,
+      onSfx: (t) => this._sfx(t)
+    });
+
+    this._delivery = new DeliveryGigSystem({
+      streetGroup: this._streetGroup,
+      camera: this._camera,
+      rootEl: this.root,
+      tr: (ar, de, en) => this._tr(ar, de, en),
+      toast: (msg) => this._toast(msg),
+      onHudRefresh: () => this._updateHudStats(),
+      onSfx: (t) => this._sfx(t),
+      onBagChange: (v) => this._scooter?.setThermalBagVisible(v),
+      isScooterRiding: () => Boolean(this._scooter?.isRiding())
+    });
 
     this._addBoxCollider(-1.62, -0.38, 5.02, 6.0);
 
@@ -1723,6 +1752,8 @@ export class GermanStreetScene {
 
   _checkInteractables() {
     if (this._homeDoorOpening || this._enteringDest) {
+      this._scooter?.setBuyPromptVisible(false);
+      this._delivery?.setStartPromptForShop(null);
       this._setInteractButton(null);
       return;
     }
@@ -1730,6 +1761,8 @@ export class GermanStreetScene {
     const p = this._playerPos;
 
     if (this.phase === 'busRide') {
+      this._scooter?.setBuyPromptVisible(false);
+      this._delivery?.setStartPromptForShop(null);
       if (this._busState === 'arrivedDest') {
         this._setInteractButton({
           id: 'standUpBus',
@@ -1914,13 +1947,25 @@ export class GermanStreetScene {
       }
     ];
 
-    let found = null;
-    for (const sp of spots) {
-      if (Math.hypot(p.x - sp.x, p.z - sp.z) <= sp.r) {
-        found = sp;
-        break;
+    let found = this._delivery?.getActiveInteractSpot(p) || null;
+    if (!found) {
+      found = this._scooter?.getNearbyScooterSpot(p) || null;
+    }
+    this._scooter?.setBuyPromptVisible(Boolean(found && found.id === 'mountScooter'));
+
+    if (!found) {
+      for (const sp of spots) {
+        if (Math.hypot(p.x - sp.x, p.z - sp.z) <= sp.r) {
+          found = sp;
+          break;
+        }
       }
     }
+
+    const nearDeliveryShopId = (found && (found.id === 'doener' || found.id === 'bakery' || found.id === 'cafe'))
+      ? found.id
+      : null;
+    this._delivery?.setStartPromptForShop(nearDeliveryShopId);
 
     if (!found && this._busState === 'approaching' && Math.hypot(p.x - 11.2, p.z - 3.6) < 3.0) {
       found = {
@@ -1929,7 +1974,7 @@ export class GermanStreetScene {
       };
     }
 
-    if (!found && this._pedestrians) {
+    if (!found && !this._scooter?.isRiding() && this._pedestrians) {
       const npc = this._pedestrians.getNearbyNpc(p, 2.35);
       if (npc) {
         found = {
@@ -1991,6 +2036,8 @@ export class GermanStreetScene {
     if (this._enteringDest) return;
     this._enteringDest = true;
     this._joyVec = { x: 0, y: 0 };
+    this._scooter?.dismount({ playerPos: this._playerPos, yaw: this._yaw, silent: true });
+    this._delivery?.stopShift();
     this._sfx('door');
     timeSystem.advanceMinutes(22);
 
@@ -2010,7 +2057,23 @@ export class GermanStreetScene {
     const id = target.id;
     const n = gameState.state.player.needs;
 
+    if (id === 'mountScooter') {
+      this._scooter?.mount(target.scooterIndex, this._playerPos);
+      return;
+    }
+
+    if (id === 'deliveryPickup') {
+      this._delivery?.handlePickup();
+      return;
+    }
+
+    if (id === 'deliveryDropoff') {
+      this._delivery?.handleDropoff();
+      return;
+    }
+
     if (id === 'busScan3D') {
+      this._scooter?.dismount({ playerPos: this._playerPos, yaw: this._yaw, silent: true });
       this._ticketScanned = true;
       this._busRig.setTicketScanned(true);
       this._sfx('scan');
@@ -2066,6 +2129,8 @@ export class GermanStreetScene {
     }
 
     if (id === 'homeDoor') {
+      this._scooter?.dismount({ playerPos: this._playerPos, yaw: this._yaw, silent: true });
+      this._delivery?.stopShift();
       this._homeDoorOpening = true;
       this._homeDoorTarget = 1.25;
       this._sfx('door');
@@ -2358,32 +2423,48 @@ export class GermanStreetScene {
     }
 
     const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08 && !this._homeDoorOpening && !this._enteringDest) {
-      const normX = moveX / Math.max(1, len);
-      const normZ = moveZ / Math.max(1, len);
-      const insideBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-      const speed = (insideBus ? 2.5 : 4.3) * dt;
+    const ridingScooter = Boolean(this._scooter?.isRiding());
+    let scState = null;
 
-      const sin = Math.sin(this._yaw);
-      const cos = Math.cos(this._yaw);
-      const dx = (-sin * -normZ + cos * normX) * speed;
-      const dz = (-cos * -normZ - sin * normX) * speed;
-
-      const tryX = this._playerPos.x + dx;
-      if (this._canMoveTo(tryX, this._playerPos.z)) this._playerPos.x = tryX;
-      const tryZ = this._playerPos.z + dz;
-      if (this._canMoveTo(this._playerPos.x, tryZ)) this._playerPos.z = tryZ;
-
-      this._walkBob += dt * (insideBus ? 7.5 : 9.5);
-    } else {
+    if (ridingScooter && !this._homeDoorOpening && !this._enteringDest) {
+      scState = this._scooter.update(dt, {
+        moveZ,
+        moveX,
+        yaw: this._yaw,
+        playerPos: this._playerPos
+      });
+      this._yaw = scState.yaw;
       this._walkBob = 0;
+    } else {
+      this._scooter?.update(dt, { moveZ: 0, moveX: 0, yaw: this._yaw, playerPos: this._playerPos });
+      if (len > 0.08 && !this._homeDoorOpening && !this._enteringDest) {
+        const normX = moveX / Math.max(1, len);
+        const normZ = moveZ / Math.max(1, len);
+        const insideBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
+        const speed = (insideBus ? 2.5 : 4.3) * dt;
+
+        const sin = Math.sin(this._yaw);
+        const cos = Math.cos(this._yaw);
+        const dx = (-sin * -normZ + cos * normX) * speed;
+        const dz = (-cos * -normZ - sin * normX) * speed;
+
+        const tryX = this._playerPos.x + dx;
+        if (this._canMoveTo(tryX, this._playerPos.z)) this._playerPos.x = tryX;
+        const tryZ = this._playerPos.z + dz;
+        if (this._canMoveTo(this._playerPos.x, tryZ)) this._playerPos.z = tryZ;
+
+        this._walkBob += dt * (insideBus ? 7.5 : 9.5);
+      } else {
+        this._walkBob = 0;
+      }
     }
 
     const inBus = this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
     const onSidewalk = this._playerPos.z > 2.02 || this._playerPos.z < -6.22;
     const targetGround = inBus ? 0.34 : onSidewalk ? 0.14 : 0.0;
     this._groundY += (targetGround - this._groundY) * Math.min(1, dt * 14);
-    this._playerPos.y = 1.65 + this._groundY;
+    const eyeHeight = ridingScooter ? 1.74 : 1.65;
+    this._playerPos.y = eyeHeight + this._groundY;
 
     if (this._busState === 'boarding') {
       if (inBus) {
@@ -2501,18 +2582,25 @@ export class GermanStreetScene {
       playerPos: this._playerPos
     });
 
-    const bobY = len > 0.08 && !this._homeDoorOpening && !this._enteringDest ? Math.sin(this._walkBob) * 0.038 : 0;
+    const bobY = ridingScooter
+      ? (scState?.vibY || 0)
+      : (len > 0.08 && !this._homeDoorOpening && !this._enteringDest ? Math.sin(this._walkBob) * 0.038 : 0);
     this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
     this._camera.rotation.y = this._yaw;
     this._camera.rotation.x = this._pitch;
+    this._camera.rotation.z = ridingScooter ? (scState?.roll || 0) : 0;
+
+    this._delivery?.update(dt, { playerPos: this._playerPos, yaw: this._yaw });
 
     this._checkInteractables();
 
-    this._hands?.update(dt, {
-      moving: len > 0.08 && !this._homeDoorOpening && !this._enteringDest,
-      speed: len * 4.2,
-      bobTime: this._walkBob
-    });
+    if (!ridingScooter) {
+      this._hands?.update(dt, {
+        moving: len > 0.08 && !this._homeDoorOpening && !this._enteringDest,
+        speed: len * 4.2,
+        bobTime: this._walkBob
+      });
+    }
   }
 
   _updateSeatedBusRide(dt) {
@@ -2623,6 +2711,10 @@ export class GermanStreetScene {
       this._audioCtx.close().catch(() => {});
       this._audioCtx = null;
     }
+    this._scooter?.dispose();
+    this._scooter = null;
+    this._delivery?.dispose();
+    this._delivery = null;
     this._busRig?.dispose();
     this._busRig = null;
     this._traffic?.dispose();
