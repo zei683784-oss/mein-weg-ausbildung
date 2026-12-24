@@ -6,6 +6,7 @@ import { isUIBlocking, getActionStack } from '../core/SceneRegistry.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 import { addFridgeMeals } from './LifeEconomyModule.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 const _camPos = new THREE.Vector3();
 const _camQuat = new THREE.Quaternion();
@@ -15,15 +16,10 @@ const _tmpVec = new THREE.Vector3();
 const _offsetVec = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 
-let foleyAudio = null;
-
 function playFoleySfx(type) {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!foleyAudio) foleyAudio = new Ctx();
-    if (foleyAudio.state === 'suspended') foleyAudio.resume();
-    const ctx = foleyAudio;
+    const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     const tone = (f0, f1, dur, vol = 0.08, wave = 'triangle', delay = 0) => {

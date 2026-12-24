@@ -2,17 +2,14 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 let activeLaptopEl = null;
-let sharedCtx = null;
 
 function playLapSfx(type) {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!sharedCtx) sharedCtx = new Ctx();
-    if (sharedCtx.state === 'suspended') sharedCtx.resume();
-    const ctx = sharedCtx;
+    const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     const tone = (freq, dur, vol = 0.07, wave = 'sine', delay = 0) => {

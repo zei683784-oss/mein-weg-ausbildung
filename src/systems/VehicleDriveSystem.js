@@ -9,6 +9,7 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from './SmartThermalOptimizer.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * VehicleDriveSystem.js
@@ -264,14 +265,13 @@ class GermanDriveSession {
   }
 
   _initAudio() {
-    if (this._audioCtx) {
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume().catch(() => {});
+    if (this._engOsc) {
+      resumeSharedAudioContext?.();
       return;
     }
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      const ctx = new Ctx();
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return;
       this._audioCtx = ctx;
 
       const osc = ctx.createOscillator();
@@ -289,6 +289,7 @@ class GermanDriveSession {
       osc.start();
       this._engOsc = osc;
       this._engGain = g;
+      this._engFilt = filt;
     } catch {
       // Ignore audio errors
     }
@@ -914,11 +915,18 @@ class GermanDriveSession {
     this._unbind?.();
     if (this._engOsc) {
       try { this._engOsc.stop(); } catch { /* ignore */ }
+      try { this._engOsc.disconnect(); } catch { /* ignore */ }
+      this._engOsc = null;
     }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
+    if (this._engFilt) {
+      try { this._engFilt.disconnect(); } catch { /* ignore */ }
+      this._engFilt = null;
     }
+    if (this._engGain) {
+      try { this._engGain.disconnect(); } catch { /* ignore */ }
+      this._engGain = null;
+    }
+    this._audioCtx = null;
     this._geos.forEach((g) => g.dispose());
     this._mats.forEach((m) => m.dispose());
     this._texs.forEach((t) => t.dispose());

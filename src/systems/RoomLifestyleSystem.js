@@ -97,7 +97,7 @@ function injectDecorStyles() {
   s.textContent = `
     .rd-launch-btn {
       position: fixed;
-      left: 14px;
+      left: calc(14px + env(safe-area-inset-left, 0px));
       top: 158px;
       z-index: 44;
       height: 34px;
@@ -117,6 +117,16 @@ function injectDecorStyles() {
       pointer-events: auto !important;
       touch-action: manipulation;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+    @media (max-height: 500px) {
+      .rd-launch-btn {
+        left: calc(12px + env(safe-area-inset-left, 0px));
+        top: calc(139px + env(safe-area-inset-top, 0px));
+        height: 28px;
+        padding: 0 9px;
+        border-radius: 9px;
+        font-size: 0.67rem;
+      }
     }
     body.azubi-clean-hud .rd-launch-btn {
       opacity: 0.08 !important;

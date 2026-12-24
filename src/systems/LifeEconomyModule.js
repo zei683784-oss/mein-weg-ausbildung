@@ -4,17 +4,13 @@ import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
 import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 let activeModalEl = null;
-let sharedAudioCtx = null;
 
 function getAudioCtx() {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
-    if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
-    return sharedAudioCtx;
+    return resumeSharedAudioContext?.() || getSharedAudioContext?.() || null;
   } catch {
     return null;
   }

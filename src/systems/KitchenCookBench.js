@@ -3,6 +3,7 @@ import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 import { getFridgeMeals, addFridgeMeals } from './LifeEconomyModule.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * KitchenCookBench.js
@@ -29,7 +30,7 @@ function injectCookStyles() {
   s.textContent = `
     .kc-btn {
       position: fixed;
-      left: 14px;
+      left: calc(14px + env(safe-area-inset-left, 0px));
       top: 198px;
       z-index: 44;
       height: 34px;
@@ -50,6 +51,16 @@ function injectCookStyles() {
       touch-action: manipulation;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
       white-space: nowrap;
+    }
+    @media (max-height: 500px) {
+      .kc-btn {
+        left: calc(12px + env(safe-area-inset-left, 0px));
+        top: calc(172px + env(safe-area-inset-top, 0px));
+        height: 28px;
+        padding: 0 9px;
+        border-radius: 9px;
+        font-size: 0.67rem;
+      }
     }
     body.azubi-clean-hud .kc-btn {
       opacity: 0.08 !important;
@@ -208,19 +219,20 @@ export function openKitchenCookModal() {
   const stopSizzle = () => {
     if (sizzleSrc) {
       try { sizzleSrc.stop(); } catch { /* ignore */ }
+      try { sizzleSrc.disconnect(); } catch { /* ignore */ }
       sizzleSrc = null;
     }
-    if (audioCtx) {
-      audioCtx.close().catch(() => {});
-      audioCtx = null;
+    if (sizzleGain) {
+      try { sizzleGain.disconnect(); } catch { /* ignore */ }
+      sizzleGain = null;
     }
+    audioCtx = null;
   };
 
   const startSizzle = () => {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx = new Ctx();
+      audioCtx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!audioCtx) return;
       const len = Math.floor(audioCtx.sampleRate * 2);
       const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
       const d = buf.getChannelData(0);
@@ -246,9 +258,8 @@ export function openKitchenCookModal() {
 
   const playChime = (ok) => {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      const c = new Ctx();
+      const c = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!c) return;
       const now = c.currentTime;
       const o = c.createOscillator();
       const g = c.createGain();
@@ -260,7 +271,6 @@ export function openKitchenCookModal() {
       o.connect(g).connect(c.destination);
       o.start(now);
       o.stop(now + 0.24);
-      setTimeout(() => c.close().catch(() => {}), 300);
     } catch {
       // Ignore
     }

@@ -24,6 +24,7 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from '../systems/SmartThermalOptimizer.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
 import {
   preloadModels,
   getCachedNormalizedClone,
@@ -215,11 +216,10 @@ export class EdekaShopScene {
 
   _ensureAudio() {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      return this._audioCtx;
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return null;
+      this._audioCtx = ctx;
+      return ctx;
     } catch {
       return null;
     }
@@ -434,7 +434,9 @@ export class EdekaShopScene {
       .ed-hud-top {
         position: absolute;
         top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px; right: 12px; z-index: 5;
+        left: calc(12px + env(safe-area-inset-left, 0px));
+        right: calc(12px + env(safe-area-inset-right, 0px));
+        z-index: 5;
         display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
         pointer-events: none;
       }
@@ -478,7 +480,8 @@ export class EdekaShopScene {
       .ed-toast.show { opacity: 1; }
 
       .ed-joy-zone {
-        position: absolute; left: 18px;
+        position: absolute;
+        left: calc(18px + env(safe-area-inset-left, 0px));
         bottom: calc(18px + env(safe-area-inset-bottom, 0px));
         width: 118px; height: 118px; border-radius: 50%;
         background: rgba(15, 23, 42, 0.45);
@@ -495,7 +498,8 @@ export class EdekaShopScene {
       }
 
       .ed-action-wrap {
-        position: absolute; right: 18px;
+        position: absolute;
+        right: calc(18px + env(safe-area-inset-right, 0px));
         bottom: calc(26px + env(safe-area-inset-bottom, 0px));
         z-index: 7; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
         pointer-events: none;
@@ -525,6 +529,21 @@ export class EdekaShopScene {
       @keyframes edPulse {
         0%, 100% { transform: scale(1); }
         50% { transform: scale(1.04); }
+      }
+      @media (max-height: 500px) {
+        .ed-hud-top { top: calc(6px + env(safe-area-inset-top, 0px)); }
+        .ed-chip, .ed-cart-pill { padding: 5px 9px; font-size: 0.69rem; }
+        .ed-joy-zone {
+          left: calc(12px + env(safe-area-inset-left, 0px));
+          bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+          width: 96px; height: 96px;
+        }
+        .ed-joy-knob { width: 40px; height: 40px; }
+        .ed-action-wrap {
+          right: calc(12px + env(safe-area-inset-right, 0px));
+          bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        }
+        .ed-interact-btn { padding: 9px 14px; font-size: 0.78rem; border-radius: 12px; }
       }
     `;
     document.head.appendChild(s);
@@ -1153,6 +1172,13 @@ export class EdekaShopScene {
     const sign = this._signTex('KASSE 1', 'الدفع هنا · EC-Karte & Bar', '#1d4ed8', '#facc15', '#4ade80');
     this._put(new THREE.BoxGeometry(0.04, 0.39, 1.38), mDark, 0, 2.45, 0, 0, 0, g);
     this._put(new THREE.PlaneGeometry(1.35, 0.36), this._basicMat({ map: sign }), -0.024, 2.45, 0, -Math.PI / 2, 0, g);
+    // High-contrast static overhead KASSE accent marker (visible from any aisle, zero lights/rAF)
+    const mKasseCue = this._basicMat({ color: '#facc15', side: THREE.DoubleSide });
+    const mKasseGo = this._basicMat({ color: '#22c55e', side: THREE.DoubleSide });
+    this._put(new THREE.BoxGeometry(0.08, 0.08, 1.46), mKasseCue, 0, 2.71, 0, 0, 0, g);
+    const diamond = this._put(new THREE.OctahedronGeometry(0.11, 0), mKasseGo, 0, 2.91, 0, 0, 0, g);
+    diamond.scale.set(0.85, 1.15, 0.85);
+    this._put(new THREE.BoxGeometry(0.04, 0.06, 2.76), mKasseGo, -0.59, 0.87, 0, 0, 0, g);
 
     const npc = new THREE.Group();
     npc.position.set(0.68, 0, 0.75);
@@ -1738,10 +1764,7 @@ export class EdekaShopScene {
       this._unbind();
       this._unbind = null;
     }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._crosshairHud?.destroy();
     this._crosshairHud = null;
     this._shadows?.dispose();

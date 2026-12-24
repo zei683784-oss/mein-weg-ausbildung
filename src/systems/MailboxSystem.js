@@ -3,6 +3,7 @@ import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
 import { innerLifeSystem } from './InnerLifeSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * MailboxSystem.js
@@ -16,15 +17,10 @@ import { innerLifeSystem } from './InnerLifeSystem.js';
  * ============================================================================ */
 
 let activeLetterModal = null;
-let mailboxAudioCtx = null;
 
 function getMailAudioCtx() {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!mailboxAudioCtx) mailboxAudioCtx = new Ctx();
-    if (mailboxAudioCtx.state === 'suspended') mailboxAudioCtx.resume();
-    return mailboxAudioCtx;
+    return resumeSharedAudioContext?.() || getSharedAudioContext?.() || null;
   } catch {
     return null;
   }

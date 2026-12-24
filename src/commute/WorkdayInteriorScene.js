@@ -22,6 +22,7 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from '../systems/SmartThermalOptimizer.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.5;
@@ -147,11 +148,10 @@ export class WorkdayInteriorScene {
 
   _ensureAudio() {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      return this._audioCtx;
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return null;
+      this._audioCtx = ctx;
+      return ctx;
     } catch {
       return null;
     }
@@ -292,7 +292,9 @@ export class WorkdayInteriorScene {
       .wi-hud-top {
         position: absolute;
         top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px; right: 12px; z-index: 5;
+        left: calc(12px + env(safe-area-inset-left, 0px));
+        right: calc(12px + env(safe-area-inset-right, 0px));
+        z-index: 5;
         display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
         pointer-events: none;
       }
@@ -333,7 +335,8 @@ export class WorkdayInteriorScene {
       .wi-toast.show { opacity: 1; }
 
       .wi-joy-zone {
-        position: absolute; left: 18px;
+        position: absolute;
+        left: calc(18px + env(safe-area-inset-left, 0px));
         bottom: calc(18px + env(safe-area-inset-bottom, 0px));
         width: 118px; height: 118px; border-radius: 50%;
         background: rgba(15, 23, 42, 0.45);
@@ -350,7 +353,8 @@ export class WorkdayInteriorScene {
       }
 
       .wi-action-wrap {
-        position: absolute; right: 18px;
+        position: absolute;
+        right: calc(18px + env(safe-area-inset-right, 0px));
         bottom: calc(26px + env(safe-area-inset-bottom, 0px));
         z-index: 7; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
         pointer-events: none;
@@ -375,6 +379,22 @@ export class WorkdayInteriorScene {
       @keyframes wiPulse {
         0%, 100% { transform: scale(1); }
         50% { transform: scale(1.04); }
+      }
+      @media (max-height: 500px) {
+        .wi-hud-top { top: calc(6px + env(safe-area-inset-top, 0px)); }
+        .wi-chip { padding: 5px 9px; font-size: 0.69rem; }
+        .wi-objective { padding: 5px 10px; font-size: 0.7rem; }
+        .wi-joy-zone {
+          left: calc(12px + env(safe-area-inset-left, 0px));
+          bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+          width: 96px; height: 96px;
+        }
+        .wi-joy-knob { width: 40px; height: 40px; }
+        .wi-action-wrap {
+          right: calc(12px + env(safe-area-inset-right, 0px));
+          bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+        }
+        .wi-interact-btn { padding: 9px 14px; font-size: 0.78rem; border-radius: 12px; }
       }
 
       .wi-modal {
@@ -2037,10 +2057,7 @@ export class WorkdayInteriorScene {
       this._unbind();
       this._unbind = null;
     }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._physicalIT?.dispose();
     this._physicalIT = null;
     this._crosshairHud?.destroy();

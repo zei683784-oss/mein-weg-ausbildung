@@ -67,7 +67,7 @@ function injectFxStyles() {
 
     .sfx-day-btn {
       position: fixed;
-      left: 116px;
+      left: calc(116px + env(safe-area-inset-left, 0px));
       top: 198px;
       z-index: 44;
       height: 34px;
@@ -88,6 +88,16 @@ function injectFxStyles() {
       touch-action: manipulation;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
       white-space: nowrap;
+    }
+    @media (max-height: 500px) {
+      .sfx-day-btn {
+        left: calc(108px + env(safe-area-inset-left, 0px));
+        top: calc(172px + env(safe-area-inset-top, 0px));
+        height: 28px;
+        padding: 0 9px;
+        border-radius: 9px;
+        font-size: 0.67rem;
+      }
     }
     body.azubi-clean-hud .sfx-day-btn {
       opacity: 0.08 !important;
@@ -272,11 +282,6 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
   };
 
   const unsubHud = eventBus.on('hud:refresh', onRefresh);
-  const unsubNewDay = eventBus.on('time:newDay', () => {
-    if (preset === 'interior') {
-      setTimeout(() => openDaySummaryModal({ titleAr: '☀️ صباح يوم جديد — ملخص تقدّمك' }), 1400);
-    }
-  });
 
   let dayBtn = null;
   if (preset === 'interior') {
@@ -297,7 +302,6 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
   return {
     dispose() {
       unsubHud?.();
-      unsubNewDay?.();
       closeDaySummaryModal();
       dayBtn?.remove();
       layer.remove();

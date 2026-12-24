@@ -2,6 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * ServerPatchBench.js
@@ -16,15 +17,11 @@ import { ausbildungSystem } from './AusbildungSystem.js';
  * ============================================================================ */
 
 let activePatchEl = null;
-let patchAudio = null;
 
 function playPatchSfx(type) {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!patchAudio) patchAudio = new Ctx();
-    if (patchAudio.state === 'suspended') patchAudio.resume();
-    const ctx = patchAudio;
+    const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {

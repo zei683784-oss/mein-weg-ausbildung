@@ -1084,10 +1084,7 @@ class PCBench3DSession {
       this._rafId = null;
     }
     this._unbind?.();
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._geos.forEach((g) => g?.dispose?.());
     this._mats.forEach((m) => m?.dispose?.());
     this._texs.forEach((t) => t?.dispose?.());

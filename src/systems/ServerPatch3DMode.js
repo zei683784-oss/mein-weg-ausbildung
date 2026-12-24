@@ -1264,10 +1264,7 @@ class ServerPatch3DSession {
     }
     this._unbind?.();
     this._clearDynamicCables();
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._geos.forEach((g) => g?.dispose?.());
     this._mats.forEach((m) => m?.dispose?.());
     this._texs.forEach((t) => t?.dispose?.());

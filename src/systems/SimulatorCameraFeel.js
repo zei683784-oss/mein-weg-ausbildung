@@ -77,6 +77,18 @@ function injectCameraFeelStyles() {
       pointer-events: none !important;
       transition: opacity 0.2s ease;
     }
+    @media (max-height: 500px) {
+      .cf-btn {
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        font-size: 0.82rem;
+      }
+      #cf-dock-interior {
+        top: calc(102px + env(safe-area-inset-top, 0px)) !important;
+        left: calc(12px + env(safe-area-inset-left, 0px)) !important;
+      }
+    }
   `;
   document.head.appendChild(s);
 }
@@ -123,11 +135,11 @@ export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'in
 
   if (preset === 'interior') {
     // Sits cleanly right beneath the top-left Phone button in Apartment
-    dock.style.left = '14px';
+    dock.style.left = 'calc(14px + env(safe-area-inset-left, 0px))';
     dock.style.top = '116px';
   } else {
     // Sits neatly beside the left joystick with zero overlap
-    dock.style.left = '146px';
+    dock.style.left = 'calc(146px + env(safe-area-inset-left, 0px))';
     dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
   }
 

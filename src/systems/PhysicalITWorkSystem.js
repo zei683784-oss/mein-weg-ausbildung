@@ -815,10 +815,7 @@ export class PhysicalITWorkSystem {
   }
 
   dispose() {
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._pillEl?.remove();
     this._pillEl = null;
     this._camera?.remove(this._heldRig);

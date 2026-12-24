@@ -26,6 +26,7 @@ const _curCamQuat = new THREE.Quaternion();
 export const FULLSCREEN_MODAL_SELECTORS = [
   '#pause-overlay',
   '#azubi-os-overlay',
+  '#azubi-sleep-card-backdrop',
   '.gtap-shell',
   '.wd-backdrop',
   '.ihk-backdrop',

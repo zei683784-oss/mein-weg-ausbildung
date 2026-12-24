@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { gameState } from '../core/GameState.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * GermanWeatherSystem.js
@@ -175,14 +176,13 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
   let rainSource = null;
 
   const ensureRainAudio = () => {
-    if (audioCtx) {
-      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    if (rainSource) {
+      resumeSharedAudioContext?.();
       return;
     }
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx = new Ctx();
+      audioCtx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!audioCtx) return;
 
       const len = Math.floor(audioCtx.sampleRate * 2.5);
       const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
@@ -438,11 +438,10 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
 
       if (rainSource) {
         try { rainSource.stop(); } catch { /* ignore */ }
+        try { rainSource.disconnect(); } catch { /* ignore */ }
+        rainSource = null;
       }
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-        audioCtx = null;
-      }
+      audioCtx = null;
     }
   };
 }

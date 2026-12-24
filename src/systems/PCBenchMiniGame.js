@@ -2,6 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * PCBenchMiniGame.js
@@ -15,15 +16,11 @@ import { ausbildungSystem } from './AusbildungSystem.js';
  * ============================================================================ */
 
 let activeBenchEl = null;
-let sharedAudio = null;
 
 function playBenchSfx(type) {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!sharedAudio) sharedAudio = new Ctx();
-    if (sharedAudio.state === 'suspended') sharedAudio.resume();
-    const ctx = sharedAudio;
+    const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {

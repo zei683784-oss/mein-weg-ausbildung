@@ -1,4 +1,5 @@
 import { timeSystem } from '../systems/TimeSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
 
 class AudioModule {
   constructor() {
@@ -19,14 +20,16 @@ class AudioModule {
   }
 
   _ensureCtx() {
-    if (this.ctx) return this.ctx;
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
+    if (this.ctx && this.ctx.state !== 'closed' && this.masterGain) return this.ctx;
     try {
-      this.ctx = new Ctx();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.55;
-      this.masterGain.connect(this.ctx.destination);
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return null;
+      this.ctx = ctx;
+      if (!this.masterGain) {
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = 0.55;
+        this.masterGain.connect(this.ctx.destination);
+      }
     } catch (e) {
       return null;
     }

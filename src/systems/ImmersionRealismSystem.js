@@ -5,6 +5,7 @@ import {
   getSharedContactShadowGeo,
   getSharedContactShadowMaterial
 } from '../core/GraphicsCache.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 const _camPos = new THREE.Vector3();
 const _prevCamPos = new THREE.Vector3();
@@ -59,14 +60,14 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   let footSide = 0;
 
   const unlockAudio = () => {
-    if (disposed || audioCtx) {
-      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    if (disposed) return;
+    if (audioCtx && noiseBuf) {
+      resumeSharedAudioContext?.();
       return;
     }
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
     try {
-      audioCtx = new Ctx();
+      audioCtx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!audioCtx) return;
       const len = Math.floor(audioCtx.sampleRate * 0.25);
       noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
       const data = noiseBuf.getChannelData(0);
@@ -411,10 +412,8 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('keydown', onGesture);
 
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-        audioCtx = null;
-      }
+      audioCtx = null;
+      noiseBuf = null;
 
       for (let i = 0; i < hiddenHands.length; i++) {
         const h = hiddenHands[i];
