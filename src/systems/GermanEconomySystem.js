@@ -408,6 +408,17 @@ class GermanEconomySystem {
     return h >= 6.5 && h < 18.5;
   }
 
+  isShopOpen(shopId, dayOverride = null, hourOverride = null) {
+    const h = Number.isFinite(hourOverride)
+      ? hourOverride
+      : (timeSystem.getNormalizedDayTime() * 24);
+    if (shopId === 'edeka') return this.isEdekaOpen(dayOverride, h);
+    if (shopId === 'bakery') return this.isBakeryOpen(dayOverride, h);
+    if (shopId === 'doener') return h >= 11.0 && h < 22.0;
+    if (shopId === 'cafe') return h >= 8.0 && h < 19.0;
+    return true;
+  }
+
   _checkSaturdayReminder(day, hour) {
     const dow = this.getWeekday(day);
     if (dow !== 6) return; // Only Saturday

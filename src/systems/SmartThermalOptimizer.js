@@ -65,7 +65,7 @@ export function getActiveFpsLimit(override = null) {
       ? override
       : settingsSystem?.settings?.fpsLimit ?? gameState?.state?.settings?.fpsLimit ?? 60;
   const n = Number(raw);
-  if (Number.isFinite(n) && n >= 15 && n <= 240) return Math.round(n);
+  if (Number.isFinite(n) && n >= 15 && n <= 240) return Math.min(Math.round(n), 60);
   return 60;
 }
 
@@ -75,19 +75,21 @@ export function getRendererThermalConfig(qualityOverride = null, fpsLimitOverrid
     typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
       ? window.devicePixelRatio
       : 1;
+  const isMobile =
+    typeof navigator !== 'undefined' &&
+    (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
+      (navigator.maxTouchPoints || 0) > 1);
 
   const pixelRatio =
     quality === 'low'
       ? 1.0
-      : quality === 'high'
-        ? Math.min(dpr, 1.5)
-        : Math.min(dpr, 1.25);
+      : Math.min(dpr, 1.25);
 
-  const antialias = quality === 'high';
-  const powerPreference = quality === 'high' ? 'high-performance' : 'default';
+  const antialias = !isMobile && quality === 'high';
+  const powerPreference = !isMobile && quality === 'high' ? 'high-performance' : 'default';
   const shadowsEnabled = quality !== 'low';
   const fpsLimit = getActiveFpsLimit(fpsLimitOverride);
-  const frameIntervalMs = fpsLimit > 0 ? 1000 / fpsLimit : 0;
+  const frameIntervalMs = Math.max(1000 / fpsLimit, 16.67);
 
   return {
     quality,
@@ -102,10 +104,9 @@ export function getRendererThermalConfig(qualityOverride = null, fpsLimitOverrid
 
 export function shouldRenderFrame(lastTime, now, fpsLimitOverride = null) {
   const fpsLimit = getActiveFpsLimit(fpsLimitOverride);
-  if (fpsLimit <= 0) return true;
   if (!Number.isFinite(lastTime) || lastTime <= 0) return true;
-  const intervalMs = 1000 / fpsLimit;
-  return now - lastTime >= intervalMs - 1.5;
+  const intervalMs = Math.max(fpsLimit > 0 ? 1000 / fpsLimit : 16.67, 16.67);
+  return now - lastTime >= intervalMs;
 }
 
 export function applyThermalRendererSettings(renderer, qualityOverride = null) {

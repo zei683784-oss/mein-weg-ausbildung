@@ -57,11 +57,11 @@ export class Engine {
       this.renderer.setPixelRatio(Math.min(dpr, 1));
       this.renderer.shadowMap.enabled = false;
     } else if (quality === 'high') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
       this.renderer.shadowMap.enabled = true;
     } else {
       // medium
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.25));
       this.renderer.shadowMap.enabled = true;
     }
     this._resize();
@@ -105,10 +105,11 @@ export class Engine {
     if (!this.isRunning) return;
     this._rafId = requestAnimationFrame((t) => this._loop(t));
 
+    if (document.hidden) return;
+    if (now - this._lastTime < 16.67) return;
+
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
-
-    if (document.hidden) return;
 
     if (this.activeScene) {
       if (typeof this.activeScene.update === 'function') {

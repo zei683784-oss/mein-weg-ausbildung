@@ -227,6 +227,7 @@ export class ScooterRideSystem {
     this._colAmber = new THREE.Color('#f59e0b');
     this._colRed = new THREE.Color('#ef4444');
     this._ledMat = new THREE.MeshBasicMaterial({ color: '#22c55e' });
+    this._tmpScooterPos = new THREE.Vector3();
 
     // Two street scooters: Nr. 14 home & Bus Stop 42 / EDEKA area
     const initialSpots = [
@@ -477,8 +478,9 @@ export class ScooterRideSystem {
     if (this._riding || !playerPos) return null;
     for (let i = 0; i < this._scooters.length; i++) {
       const sc = this._scooters[i];
-      if (!sc.parked) continue;
-      if (Math.hypot(playerPos.x - sc.x, playerPos.z - sc.z) <= 2.65) {
+      if (!sc || !sc.parked || !sc.mesh || !sc.mesh.visible) continue;
+      sc.mesh.getWorldPosition(this._tmpScooterPos);
+      if (Math.hypot(playerPos.x - this._tmpScooterPos.x, playerPos.z - this._tmpScooterPos.z) <= 1.65) {
         const owned = ownsPersonalScooter();
         return {
           id: 'mountScooter',

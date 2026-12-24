@@ -54,8 +54,7 @@ export function safeDisposeMat(mat, disposeMaps = false) {
 export function getCappedPixelRatio(quality = 'medium') {
   const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
   if (quality === 'low') return Math.min(dpr, 1.0);
-  if (quality === 'high') return Math.min(dpr, 1.75);
-  return Math.min(dpr, 1.5);
+  return Math.min(dpr, 1.25);
 }
 
 export function configureRenderer(renderer, { quality = 'medium', exposure = 1.08 } = {}) {

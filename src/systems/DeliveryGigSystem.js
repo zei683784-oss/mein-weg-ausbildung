@@ -133,11 +133,11 @@ export class DeliveryGigSystem {
       st.id = 'gs-delivery-styles';
       st.textContent = `
         .lb-pill {
-          position: absolute;
-          top: 52px;
-          left: 50%;
-          transform: translateX(-50%);
-          z-index: 9;
+          position: relative;
+          top: auto;
+          left: auto;
+          transform: none;
+          z-index: 11;
           display: none;
           align-items: center;
           gap: 7px;
@@ -152,6 +152,12 @@ export class DeliveryGigSystem {
           white-space: nowrap;
           pointer-events: auto !important;
           max-width: 92vw;
+        }
+        .gs-root > .lb-pill {
+          position: absolute;
+          top: calc(74px + env(safe-area-inset-top, 0px));
+          left: 50%;
+          transform: translateX(-50%);
         }
         .lb-pill.visible { display: inline-flex; }
         .lb-pill.dropoff { border-color: rgba(34, 197, 94, 0.7); }
@@ -210,7 +216,8 @@ export class DeliveryGigSystem {
       <span id="lb-streak" style="color:#4ade80; display:none;">🔥×0</span>
       <button type="button" class="lb-end-btn" id="lb-end-btn">${this._tr('إنهاء', 'Ende', 'End')}</button>
     `;
-    this._rootEl.appendChild(pill);
+    const topStack = this._rootEl.querySelector('#gs-top-stack');
+    (topStack || this._rootEl).appendChild(pill);
     this._pillEl = pill;
     this._elIcon = pill.querySelector('#lb-icon');
     this._elArrow = pill.querySelector('#lb-arrow');
@@ -242,17 +249,33 @@ export class DeliveryGigSystem {
     return this._active;
   }
 
-  _availableShops() {
+  _isShopOpen(shopId) {
+    if (!shopId) return false;
+    if (typeof germanEconomySystem.isShopOpen === 'function') {
+      return germanEconomySystem.isShopOpen(shopId);
+    }
     const isSunday = germanEconomySystem.isSunday();
-    const isBakeryOpen = germanEconomySystem.isBakeryOpen();
-    return PICKUP_SHOPS.filter((s) => {
-      if (!isSunday) return true;
-      if (s.id === 'bakery') return isBakeryOpen;
-      return s.openSunday;
-    });
+    if (shopId === 'bakery') return germanEconomySystem.isBakeryOpen();
+    const shop = PICKUP_SHOPS.find((s) => s.id === shopId);
+    return shop ? (!isSunday || shop.openSunday) : false;
+  }
+
+  _availableShops() {
+    return PICKUP_SHOPS.filter((s) => this._isShopOpen(s.id));
   }
 
   startShift(preferredShopId = null) {
+    const shops = this._availableShops();
+    if (!shops.length) {
+      this._onSfx('warn');
+      this._toast(this._tr('🔒 المحلات مغلقة الآن — لا توجد طلبات توصيل متاحة', '🔒 Alle Läden sind geschlossen', '🔒 All shops are closed right now'));
+      return;
+    }
+    if (preferredShopId && !this._isShopOpen(preferredShopId)) {
+      this._onSfx('warn');
+      this._toast(this._tr('🔒 هذا المحل مغلق الآن', '🔒 Dieser Laden ist geschlossen', '🔒 This shop is closed right now'));
+      return;
+    }
     this._active = true;
     this._queueNextOrder(preferredShopId);
     this._onSfx('scan');
@@ -271,8 +294,12 @@ export class DeliveryGigSystem {
   }
 
   _queueNextOrder(preferredShopId = null) {
-    const shops = this._availableShops();
-    const pool = shops.length ? shops : [PICKUP_SHOPS[0]];
+    const pool = this._availableShops();
+    if (!pool.length) {
+      this._toast(this._tr('🔒 أغلقت المحلات — تم إنهاء شفت التوصيل', '🔒 Läden geschlossen — Schicht beendet', '🔒 Shops closed — delivery shift ended'));
+      this.stopShift();
+      return;
+    }
     let shop = null;
     if (preferredShopId) {
       shop = pool.find((s) => s.id === preferredShopId) || null;
@@ -336,7 +363,10 @@ export class DeliveryGigSystem {
 
   setStartPromptForShop(shopId) {
     if (!this._shiftBtn) return;
-    const valid = !this._active && (shopId === 'doener' || shopId === 'bakery' || shopId === 'cafe');
+    const valid =
+      !this._active &&
+      (shopId === 'doener' || shopId === 'bakery' || shopId === 'cafe') &&
+      this._isShopOpen(shopId);
     this._nearbyShopIdForBtn = valid ? shopId : null;
     this._shiftBtn.classList.toggle('visible', valid);
   }
@@ -346,6 +376,7 @@ export class DeliveryGigSystem {
 
     if (this._stage === 'toPickup') {
       const s = this._currentOrder.shop;
+      if (!this._isShopOpen(s.id)) return null;
       if (Math.hypot(playerPos.x - s.x, playerPos.z - s.z) <= 3.1) {
         return {
           id: 'deliveryPickup',

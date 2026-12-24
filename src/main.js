@@ -148,8 +148,8 @@ class App {
     this.renderer.setPixelRatio(thermalCfg.pixelRatio);
     this.renderer.shadowMap.enabled = thermalCfg.shadowsEnabled;
 
-    this._fpsLimit = normalizeFpsLimit(s.fpsLimit);
-    this._frameIntervalMs = 1000 / this._fpsLimit;
+    this._fpsLimit = Math.min(normalizeFpsLimit(s.fpsLimit), 60);
+    this._frameIntervalMs = Math.max(1000 / this._fpsLimit, 16.67);
 
     if (s.showFps) {
       if (!this._fpsEl) {
@@ -367,14 +367,11 @@ class App {
       return;
     }
 
-    if (!shouldRenderFrame(this._lastRenderTime, now, this._fpsLimit)) {
+    const elapsedSinceRender = now - this._lastRenderTime;
+    if (elapsedSinceRender < 16.67 || !shouldRenderFrame(this._lastRenderTime, now, this._fpsLimit)) {
       return;
     }
-    const elapsedSinceRender = now - this._lastRenderTime;
-    this._lastRenderTime =
-      this._frameIntervalMs > 0 && elapsedSinceRender <= this._frameIntervalMs * 2
-        ? now - (elapsedSinceRender % this._frameIntervalMs)
-        : now;
+    this._lastRenderTime = now;
 
     const dt = Math.min((now - this._lastTime) / 1000, 0.1);
     this._lastTime = now;
