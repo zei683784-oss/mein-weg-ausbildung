@@ -277,6 +277,9 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
   const setMode = (mode) => {
     if (disposed) return;
     currentMode = WEATHER_MODES.includes(mode) ? mode : 'clear';
+    if (gameState?.state?.meta) {
+      gameState.state.meta.currentWeather = currentMode;
+    }
     const isRain = currentMode === 'rainy';
     const isCloudy = currentMode === 'overcast';
     const meta = WEATHER_META[currentMode];

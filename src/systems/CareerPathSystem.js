@@ -321,7 +321,8 @@ class CareerPathSystem {
     if (this._bound) return;
     this._bound = true;
 
-    eventBus.on('time:newDay', ({ day }) => {
+    eventBus.on('time:newDay', (payload) => {
+      const { day } = payload || {};
       this._handleNewDay(day);
     });
 
@@ -607,8 +608,10 @@ class CareerPathSystem {
     }
 
     const c = ausbildungSystem.ensure();
-    if (act.xp) {
-      c.xp += act.xp;
+    const vbWorkBoost = Boolean(gameState.state.socialGraph?.vitaminB?.activePerks?.workHurdleEase);
+    const awardedXp = act.xp ? Math.round(act.xp * (vbWorkBoost ? 1.15 : 1.0)) : 0;
+    if (awardedXp) {
+      c.xp += awardedXp;
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
     }
 
@@ -642,7 +645,7 @@ class CareerPathSystem {
       pathId: cp.activePath,
       actionId: act.id,
       pay: act.computedPay,
-      xp: act.xp || 0
+      xp: awardedXp
     });
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
@@ -655,7 +658,29 @@ class CareerPathSystem {
 
     return {
       ok: true,
-      msg: `${act.icon} أنجزت: ${act.titleAr} (${payText}${act.xp ? ` · +${act.xp} XP` : ''})`
+      msg: `${act.icon} أنجزت: ${act.titleAr} (${payText}${awardedXp ? ` · +${awardedXp} XP${vbWorkBoost ? ' (تزكية +15%)' : ''}` : ''})`
+    };
+  }
+
+  getMarketFeelSnapshot() {
+    const activePath = this.getActivePathId();
+    const isFreelance = activePath === 'freelance';
+    const isUniversity = activePath === 'university';
+    const head = dynamicEconomyPulseSystem.getEconomyHeadline();
+    const mult = isFreelance ? Number(head.freelanceMultiplier) || 1.0 : 1.0;
+    const pct = Math.round((mult - 1) * 100);
+    return {
+      activePath,
+      isFreelance,
+      isUniversity,
+      cycleId: head.cycleId,
+      icon: head.icon,
+      nameAr: head.nameAr,
+      color: head.color,
+      multiplier: mult,
+      multiplierLabel: `×${mult.toFixed(2)}`,
+      deltaPct: pct,
+      gigMultiplier: mult
     };
   }
 

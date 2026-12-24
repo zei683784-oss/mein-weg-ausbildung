@@ -37,10 +37,12 @@ export const REPUTATION_CIRCLES = {
 
 export const CIRCLE_IDS = Object.keys(REPUTATION_CIRCLES);
 const MAX_MEMORIES = 80;
+const MAX_RUMORS = 12;
 
 export function createDefaultWorldMemory() {
   return {
     memories: [],
+    rumors: [],
     circles: {
       work: 52,
       neighborhood: 56,
@@ -70,6 +72,7 @@ class WorldMemorySystem {
 
     const wm = st.worldMemory;
     if (!Array.isArray(wm.memories)) wm.memories = [];
+    if (!Array.isArray(wm.rumors)) wm.rumors = [];
     if (!wm.circles || typeof wm.circles !== 'object') {
       wm.circles = { ...base.circles };
     }
@@ -293,6 +296,98 @@ class WorldMemorySystem {
       color,
       bg
     };
+  }
+
+  /* ---------------- Neighborhood Rumors (Phase 3B) ---------------- */
+
+  seedRumor({
+    kind = 'general',
+    actorId = 'world',
+    circle = 'neighborhood',
+    sentiment = 'neutral',
+    summaryAr = '',
+    summaryDe = '',
+    day = null,
+    strength = 2,
+    repDelta = 0,
+    dedupeKey = null
+  } = {}) {
+    const cleanAr = String(summaryAr || '').trim();
+    if (!cleanAr) return null;
+
+    const wm = this.ensure();
+    const curDay = Number.isFinite(Number(day)) ? Number(day) : (Number(gameState.state.time?.day) || 1);
+    const normCircle = normalizeCircleId(circle);
+    const normKind = String(kind || 'general');
+
+    if (dedupeKey && wm.rumors.some((r) => r && r.dedupeKey === dedupeKey)) {
+      return wm.rumors.find((r) => r && r.dedupeKey === dedupeKey) || null;
+    }
+
+    // Avoid spamming near-identical rumors within 2 days
+    const recentDup = wm.rumors.find(
+      (r) => r && r.kind === normKind && Math.abs(curDay - (Number(r.day) || 0)) < 2
+    );
+    if (recentDup && !dedupeKey) return recentDup;
+
+    const rumor = {
+      id: `rum_${wm.seq++}_${curDay}`,
+      kind: normKind,
+      actorId: String(actorId || 'world'),
+      circle: normCircle,
+      sentiment: sentiment === 'positive' || sentiment === 'negative' ? sentiment : 'neutral',
+      summaryAr: cleanAr,
+      summaryDe: String(summaryDe || '').trim(),
+      day: curDay,
+      strength: clamp(Number(strength) || 2, 1, 5),
+      ...(dedupeKey ? { dedupeKey: String(dedupeKey) } : {})
+    };
+
+    wm.rumors.unshift(rumor);
+    if (wm.rumors.length > MAX_RUMORS) {
+      wm.rumors.length = MAX_RUMORS;
+    }
+
+    const clampedRep = Math.max(-6, Math.min(6, Math.round(Number(repDelta) || 0)));
+    if (clampedRep !== 0) {
+      this.shiftCircle(normCircle, clampedRep, `rumor:${normKind}`);
+    }
+
+    eventBus.emit('memory:rumorSeeded', rumor);
+    return rumor;
+  }
+
+  getRumors(limit = 6) {
+    const wm = this.ensure();
+    return wm.rumors
+      .filter((r) => r && typeof r.summaryAr === 'string')
+      .slice()
+      .sort((a, b) => (Number(b.day) || 0) - (Number(a.day) || 0) || (Number(b.strength) || 1) - (Number(a.strength) || 1))
+      .slice(0, Math.max(1, limit));
+  }
+
+  getTopRumorForContext(circle = null) {
+    const list = this.getRumors(8);
+    if (!list.length) return null;
+    if (circle) {
+      const target = normalizeCircleId(circle);
+      const match = list.find((r) => r.circle === target);
+      if (match) return match;
+    }
+    return list[0] || null;
+  }
+
+  decayOldRumors(currentDay = null) {
+    const wm = this.ensure();
+    const curDay = Number.isFinite(Number(currentDay)) ? Number(currentDay) : (Number(gameState.state.time?.day) || 1);
+    wm.rumors = wm.rumors.filter((r) => r && curDay - (Number(r.day) || 1) <= 14);
+    for (const r of wm.rumors) {
+      const age = Math.max(0, curDay - (Number(r.day) || 1));
+      if (age >= 6 && (Number(r.strength) || 1) > 1) {
+        r.strength = Math.max(1, (Number(r.strength) || 2) - 1);
+      }
+    }
+    return wm.rumors;
   }
 }
 

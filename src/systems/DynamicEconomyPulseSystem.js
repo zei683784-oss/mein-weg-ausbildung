@@ -154,7 +154,8 @@ class DynamicEconomyPulseSystem {
     if (this._bound) return;
     this._bound = true;
 
-    eventBus.on('time:newDay', ({ prevDay, day }) => {
+    eventBus.on('time:newDay', (payload) => {
+      const { prevDay, day } = payload || {};
       this._handleNewDay(prevDay, day);
     });
 
@@ -249,20 +250,27 @@ class DynamicEconomyPulseSystem {
     const schufa = Math.max(0, Math.min(100, Math.round(Number(gameState.state.economy?.schufa) || 72)));
     const money = Math.round((Number(gameState.state.player?.money) || 0) * 100) / 100;
 
+    // Phase 3B Vitamin B personal recommendation discount / SCHUFA ease
+    const vbPerks = gameState.state.socialGraph?.vitaminB?.activePerks || {};
+    const vbDiscount = Math.max(0, Math.min(250, Math.round(Number(vbPerks.altbauDiscount) || 0)));
+    const vbSchufaEase = Math.max(0, Math.min(12, Math.round(Number(vbPerks.altbauSchufaEase) || 0)));
+    const effectiveDeposit = Math.max(250, altbau.deposit - vbDiscount);
+    const effectiveMinSchufa = Math.max(60, altbau.minSchufa - vbSchufaEase);
+
     const alreadyUpgraded = de.housingTier === 'modern_studio';
-    const hasSchufa = schufa >= altbau.minSchufa;
-    const hasDeposit = money >= altbau.deposit;
+    const hasSchufa = schufa >= effectiveMinSchufa;
+    const hasDeposit = money >= effectiveDeposit;
     const canUpgrade = !alreadyUpgraded && hasSchufa && hasDeposit;
 
     let hintAr = '';
     if (alreadyUpgraded) {
       hintAr = 'تسكن حالياً في شقة 2-Zimmer Altbau — هدوء وراحة نفسية يومية.';
     } else if (!hasSchufa && !hasDeposit) {
-      hintAr = `تحتاج SCHUFA قوية (≥ ${altbau.minSchufa}) وتأميناً بقيمة ${altbau.deposit} € للتوقيع.`;
+      hintAr = `تحتاج SCHUFA قوية (≥ ${effectiveMinSchufa}) وتأميناً بقيمة ${effectiveDeposit} € للتوقيع.`;
     } else if (!hasSchufa) {
-      hintAr = `ارفع تصنيف SCHUFA إلى ${altbau.minSchufa}+ عبر سداد الفواتير بانتظام.`;
+      hintAr = `ارفع تصنيف SCHUFA إلى ${effectiveMinSchufa}+ عبر سداد الفواتير بانتظام.`;
     } else if (!hasDeposit) {
-      hintAr = `وفّر مبلغ التأمين (${altbau.deposit} €) لإتمام عقد الإيجار الجديد.`;
+      hintAr = `وفّر مبلغ التأمين (${effectiveDeposit} €) لإتمام عقد الإيجار الجديد.`;
     } else {
       hintAr = 'أنت مؤهل الآن لتوقيع عقد 2-Zimmer Altbau!';
     }
@@ -274,8 +282,13 @@ class DynamicEconomyPulseSystem {
       currentIcon: currentHousing.icon,
       currentRent: this.getCurrentCycleRent(),
       altbauRentIfSignedNow: newLeaseRent,
-      altbauDeposit: altbau.deposit,
-      altbauMinSchufa: altbau.minSchufa,
+      altbauDeposit: effectiveDeposit,
+      altbauMinSchufa: effectiveMinSchufa,
+      baseDeposit: altbau.deposit,
+      baseMinSchufa: altbau.minSchufa,
+      vitaminBApplied: vbDiscount > 0 || vbSchufaEase > 0,
+      vitaminBDiscount: vbDiscount,
+      vitaminBSchufaEase: vbSchufaEase,
       altbauDailyDebtRelief: altbau.dailyDebtRelief,
       altbauDailyMoodBoost: altbau.dailyMoodBoost,
       pressurePct: Math.round((this.getPriceMultiplier('rentNewLease') - 1) * 100),

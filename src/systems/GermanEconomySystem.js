@@ -95,11 +95,13 @@ class GermanEconomySystem {
     if (this._bound) return;
     this._bound = true;
 
-    eventBus.on('time:newDay', ({ prevDay, day, dayRoll }) => {
+    eventBus.on('time:newDay', (payload) => {
+      const { prevDay, day, dayRoll } = payload || {};
       this._handleDayRollover(prevDay, day, dayRoll);
     });
 
-    eventBus.on('time:tick', ({ day, hour }) => {
+    eventBus.on('time:tick', (payload) => {
+      const { day, hour } = payload || {};
       this._checkSaturdayReminder(day, hour);
     });
 

@@ -216,7 +216,8 @@ class SeasonAndCalendarSystem {
     if (this._bound) return;
     this._bound = true;
 
-    eventBus.on('time:newDay', ({ prevDay, day }) => {
+    eventBus.on('time:newDay', (payload) => {
+      const { prevDay, day } = payload || {};
       this._handleNewDay(prevDay, day);
     });
 

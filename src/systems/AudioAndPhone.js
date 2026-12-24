@@ -445,7 +445,9 @@ class AudioAndPhoneSystem {
     const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
     const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
     const socialUnread = socialGraphSystem.getUnreadCount();
-    const count = ausbildungSystem.getUnreadCount() + socialUnread + crisisUrgent + ihkReady;
+    const suretyState = socialGraphSystem.getSuretyState?.();
+    const suretyUrgent = suretyState?.active && (suretyState.active.status === 'offered' || suretyState.active.status === 'active') ? 1 : 0;
+    const count = ausbildungSystem.getUnreadCount() + socialUnread + crisisUrgent + ihkReady + suretyUrgent;
     if (count > 0) {
       this._badgeEl.textContent = crisisUrgent ? '!' : String(count);
       this._badgeEl.style.display = 'inline-flex';
@@ -500,10 +502,12 @@ class AudioAndPhoneSystem {
 
     const socialUnread = socialGraphSystem.getUnreadCount();
     const totalUnreadMsgs = unreadMsgs + socialUnread;
+    const suretySnap = socialGraphSystem.getSuretyState?.() || { active: null, history: [] };
+    const hasSuretyAlert = Boolean(suretySnap.active && (suretySnap.active.status === 'offered' || suretySnap.active.status === 'active'));
 
     const tabs = [
       { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
-      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
+      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || hasSuretyAlert || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
       { id: 'shop', icon: '🛒', label: 'المتجر', dot: false },
       { id: 'compass', icon: '🧭', label: 'بوصلة', dot: false },
       { id: 'messages', icon: '💬', label: totalUnreadMsgs ? `رسائل ${totalUnreadMsgs}` : 'الرسائل', dot: totalUnreadMsgs > 0 }
@@ -570,6 +574,7 @@ class AudioAndPhoneSystem {
       const foundationStage = careerPathSystem.getFoundationStage();
       const pathActions = careerPathSystem.getAvailableActions();
       const branchStatuses = careerPathSystem.getBranchStatuses();
+      const marketFeel = careerPathSystem.getMarketFeelSnapshot?.() || { isFreelance: false, isUniversity: false, multiplierLabel: '×1.00', multiplier: 1.0 };
       const isStudio = activePathMeta.id === 'studio';
       const studioSnap = isStudio ? careerPathSystem.getStudioFinanceSnapshot() : null;
       const sideFreelancePay = Math.round((ausbildungSystem.hasUpgrade('thinkpad') ? 75 : 48) * ecoHead.freelanceMultiplier);
@@ -577,8 +582,9 @@ class AudioAndPhoneSystem {
       const pulsePillHtml = `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
           <div style="font-size:0.65rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
-          <div style="font-size:0.59rem; color:#e2e8f0; white-space:nowrap;">${ecoHead.freelanceDeltaPct > 0 ? `+${ecoHead.freelanceDeltaPct}% عقود` : ecoHead.freelanceDeltaPct < 0 ? `${ecoHead.freelanceDeltaPct}% طلب` : ecoHead.utilitiesDeltaPct > 0 ? `+${ecoHead.utilitiesDeltaPct}% مصاريف` : 'متوازن'}</div>
+          <div style="font-size:0.59rem; color:#e2e8f0; white-space:nowrap; direction:ltr;">${marketFeel.isFreelance ? `Gig/IT ${marketFeel.multiplierLabel}` : ecoHead.freelanceDeltaPct > 0 ? `+${ecoHead.freelanceDeltaPct}%` : ecoHead.freelanceDeltaPct < 0 ? `${ecoHead.freelanceDeltaPct}%` : ecoHead.utilitiesDeltaPct > 0 ? `+${ecoHead.utilitiesDeltaPct}% مصاريف` : 'متوازن'}</div>
         </div>
+        ${marketFeel.isUniversity ? `<div style="background:rgba(59,130,246,0.14); border:1px solid rgba(96,165,250,0.4); border-radius:8px; padding:4px 8px; margin-bottom:7px; font-size:0.6rem; color:#bfdbfe; font-weight:700;">🏛️ مسار الجامعة يسرّع فك رموز الرسائل الألمانية الرسمية يومياً!</div>` : ''}
       `;
 
       const studioSnapHtml = studioSnap
@@ -754,12 +760,16 @@ class AudioAndPhoneSystem {
 
       const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
       const rentSnap = dynamicEconomyPulseSystem.getRentMarketSnapshot();
+      const vbTagHtml = rentSnap.vitaminBApplied
+        ? `<div style="font-size:0.57rem; color:#4ade80; font-weight:800; margin-bottom:3px;">🤝 توصية Vitamin B نشطة: ${rentSnap.vitaminBDiscount > 0 ? `خصم ${rentSnap.vitaminBDiscount} € تأمين` : ''}${rentSnap.vitaminBDiscount > 0 && rentSnap.vitaminBSchufaEase > 0 ? ' · ' : ''}${rentSnap.vitaminBSchufaEase > 0 ? `تسهيل SCHUFA -${rentSnap.vitaminBSchufaEase}` : ''}</div>`
+        : '';
       const housingCardHtml = `
         <div style="background:${rentSnap.alreadyUpgraded ? 'rgba(20,83,45,0.22)' : '#162032'}; border:1px solid ${rentSnap.alreadyUpgraded ? 'rgba(74,222,128,0.45)' : 'rgba(192,132,252,0.4)'}; border-radius:10px; padding:8px; margin-bottom:7px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
             <strong style="font-size:0.71rem; color:${rentSnap.alreadyUpgraded ? '#86efac' : '#e9d5ff'};">${rentSnap.currentIcon} ${rentSnap.alreadyUpgraded ? '2-Zimmer Altbau' : 'ترقية السكن: 2-Zimmer Altbau'}</strong>
             <span style="font-size:0.61rem; color:#cbd5e1; direction:ltr;">${rentSnap.alreadyUpgraded ? `${rentSnap.currentRent} €/دورة` : `إيجار ${rentSnap.altbauRentIfSignedNow} €`}</span>
           </div>
+          ${vbTagHtml}
           <div style="font-size:0.6rem; color:#94a3b8; line-height:1.35; margin-bottom:${rentSnap.alreadyUpgraded ? '0' : '5px'};">
             ${rentSnap.hintAr}${rentSnap.alreadyUpgraded ? '' : ` · تأمين: ${rentSnap.altbauDeposit} € · SCHUFA ≥ ${rentSnap.altbauMinSchufa}`}
           </div>
@@ -771,7 +781,36 @@ class AudioAndPhoneSystem {
         </div>
       `;
 
+      const sAct = suretySnap.active;
+      const curDayNow = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+      const suretyBannerHtml = sAct && sAct.status === 'offered'
+        ? `
+          <div style="background:rgba(16,185,129,0.16); border:1.5px solid #34d399; border-radius:10px; padding:7px 8px; margin-bottom:7px;">
+            <div style="font-size:0.7rem; font-weight:900; color:#a7f3d0;">🤝 كفالة عاجلة من ${sAct.actorName}</div>
+            <div style="font-size:0.59rem; color:#e2e8f0; margin:2px 0 5px; line-height:1.32;">يغطّي <strong>${Number(sAct.amountCovered || 0).toFixed(0)} €</strong>${sAct.waivedFee > 0 ? ` ويُلغي غرامة ${Number(sAct.waivedFee || 0).toFixed(2)} €` : ''} عن «${sAct.billTitleAr}». سداد خلال 4 أيام!</div>
+            <div style="display:flex; gap:5px;">
+              <button type="button" data-act="acceptSurety" style="flex:1; border:none; border-radius:6px; padding:5px; background:#16a34a; color:#fff; font-size:0.65rem; font-weight:800; cursor:pointer;">✓ قبول الكفالة</button>
+              <button type="button" data-act="declineSurety" style="padding:5px 8px; border:1px solid #475569; border-radius:6px; background:#1e293b; color:#cbd5e1; font-size:0.62rem; font-weight:700; cursor:pointer;">رفض</button>
+            </div>
+          </div>
+        `
+        : sAct && sAct.status === 'active'
+          ? `
+          <div style="background:rgba(245,158,11,0.16); border:1.5px solid #fbbf24; border-radius:10px; padding:7px 8px; margin-bottom:7px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:5px;">
+              <strong style="font-size:0.69rem; color:#fde68a;">⏳ سداد كفالة ${sAct.actorName}</strong>
+              <span style="font-size:0.58rem; color:#fca5a5; font-weight:800;">باقي ${Math.max(0, (Number(sAct.dueDay) || curDayNow) - curDayNow)} يوم</span>
+            </div>
+            <div style="font-size:0.58rem; color:#e2e8f0; margin:2px 0 5px;">تأخير السداد يكسر الثقة بشدة ويشوّه السمعة في الحي!</div>
+            <button type="button" data-act="repaySurety" ${money >= Number(sAct.amountCovered || 0) ? '' : 'disabled'} style="width:100%; border:none; border-radius:6px; padding:5px; background:${money >= Number(sAct.amountCovered || 0) ? 'linear-gradient(135deg,#f59e0b,#d97706)' : '#334155'}; color:${money >= Number(sAct.amountCovered || 0) ? '#0f172a' : '#94a3b8'}; font-size:0.66rem; font-weight:900; cursor:${money >= Number(sAct.amountCovered || 0) ? 'pointer' : 'default'};">
+              💸 ردّ الكفالة الآن (${Number(sAct.amountCovered || 0).toFixed(0)} €)
+            </button>
+          </div>
+        `
+          : '';
+
       bodyHtml = `
+        ${suretyBannerHtml}
         <!-- Sparkasse Girokonto Header -->
         <div style="background:linear-gradient(135deg, rgba(220,38,38,0.18) 0%, rgba(15,23,42,0.95) 100%); border:1px solid rgba(239,68,68,0.45); border-radius:11px; padding:9px; margin-bottom:7px;">
           <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(148,163,184,0.18); padding-bottom:5px; margin-bottom:6px;">
@@ -857,6 +896,7 @@ class AudioAndPhoneSystem {
       const canBuyScooter = !ownedScooter && money >= SCOOTER_BUY_PRICE;
       const dStats = getDeliveryStats();
       const inStreetScene = Boolean(document.querySelector('.gs-root'));
+      const marketFeelShop = careerPathSystem.getMarketFeelSnapshot?.() || { isFreelance: false, multiplierLabel: '×1.00', icon: '⚖️', color: '#38bdf8' };
       const scooterHtml = `
         <div style="background:rgba(13,148,136,0.16); border:1px solid ${ownedScooter ? '#22c55e' : 'rgba(45,212,191,0.5)'}; border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
           <div>
@@ -874,7 +914,7 @@ class AudioAndPhoneSystem {
         </div>
         <div style="background:rgba(249,115,22,0.14); border:1px solid rgba(251,146,60,0.5); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
           <div>
-            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 عمل توصيل (Liefer-Blitz)</div>
+            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 عمل توصيل (Liefer-Blitz) ${marketFeelShop.isFreelance ? `<span style="font-size:0.57rem; color:${marketFeelShop.color}; background:rgba(15,23,42,0.65); padding:1px 5px; border-radius:999px; direction:ltr;">${marketFeelShop.icon} ${marketFeelShop.multiplierLabel}</span>` : ''}</div>
             <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">التوصيلات: ${dStats.completed} · Streak: 🔥×${dStats.streak}</div>
           </div>
           <button data-act="toggleDelivery" ${inStreetScene ? '' : 'disabled'} style="
@@ -1005,26 +1045,66 @@ class AudioAndPhoneSystem {
       const oppsHtml = activeOpps.length > 0
         ? activeOpps.map((o) => {
             const remLabel = opportunityWindowSystem.getRemainingLabelAr(o);
+            const stakes = opportunityWindowSystem.describeOpportunityStakes?.(o) || { hasStakes: false };
+            const isConfirming = this._confirmOppId === o.id;
             const moneyTag = o.moneyDelta > 0
               ? `<span style="color:#4ade80; font-weight:800;">+${o.moneyDelta} €</span>`
               : o.moneyDelta < 0
                 ? `<span style="color:#fbbf24; font-weight:800;">${o.moneyDelta} €</span>`
                 : '';
+            const stakesHtml = stakes.hasStakes
+              ? `<div style="background:rgba(127,29,29,0.28); border:1px solid rgba(248,113,113,0.4); border-radius:6px; padding:4px 6px; margin-bottom:5px; font-size:0.56rem; line-height:1.35; color:#fecaca;">
+                  ${stakes.isHarshWeather ? `<div>⚡ مكافأة مخاطرة: <strong style="color:#4ade80;">+${stakes.payBonus} €</strong> · 🧠 إرهاق مضاعف: <strong>+${stakes.doubledDebt}</strong></div>` : ''}
+                  ${stakes.conflictFriendName ? `<div>💔 سيلغي دعوة <strong>${stakes.conflictFriendName}</strong> ويُضعف الثقة!</div>` : ''}
+                </div>`
+              : '';
             return `
-              <div style="background:rgba(15,23,42,0.92); border:1px solid rgba(251,191,36,0.42); border-radius:9px; padding:7px 8px; margin-bottom:5px;">
+              <div style="background:rgba(15,23,42,0.92); border:1px solid ${stakes.hasStakes ? 'rgba(248,113,113,0.55)' : 'rgba(251,191,36,0.42)'}; border-radius:9px; padding:7px 8px; margin-bottom:5px;">
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:4px; margin-bottom:2px;">
                   <span style="font-size:0.68rem; font-weight:800; color:#fef08a;">${o.icon} ${o.titleAr}</span>
                   <span style="font-size:0.55rem; color:#fca5a5; white-space:nowrap; font-weight:700;">${remLabel}</span>
                 </div>
-                <div style="font-size:0.59rem; color:#cbd5e1; line-height:1.3; margin-bottom:5px;">${o.descAr} ${moneyTag}</div>
+                <div style="font-size:0.59rem; color:#cbd5e1; line-height:1.3; margin-bottom:4px;">${o.descAr} ${moneyTag}</div>
+                ${stakesHtml}
                 <div style="display:flex; gap:5px;">
-                  <button type="button" data-opp-accept="${o.id}" style="flex:1; padding:4px 6px; border-radius:6px; border:none; background:#16a34a; color:#fff; font-size:0.63rem; font-weight:800; cursor:pointer;">✓ قبول</button>
-                  <button type="button" data-opp-decline="${o.id}" style="padding:4px 8px; border-radius:6px; border:1px solid #475569; background:#1e293b; color:#cbd5e1; font-size:0.61rem; font-weight:700; cursor:pointer;">تجاهل</button>
+                  <button type="button" data-opp-accept="${o.id}" data-opp-stakes="${stakes.hasStakes ? '1' : '0'}" style="flex:1; padding:4px 6px; border-radius:6px; border:none; background:${isConfirming ? '#dc2626' : stakes.hasStakes ? '#d97706' : '#16a34a'}; color:#fff; font-size:0.62rem; font-weight:800; cursor:pointer;">${isConfirming ? '⚠️ تأكيد رغم المخاطرة؟' : '✓ قبول'}</button>
+                  <button type="button" data-opp-decline="${o.id}" style="padding:4px 8px; border-radius:6px; border:1px solid #475569; background:#1e293b; color:#cbd5e1; font-size:0.61rem; font-weight:700; cursor:pointer;">${isConfirming ? 'إلغاء' : 'تجاهل'}</button>
                 </div>
               </div>
             `;
           }).join('')
         : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:7px; font-size:0.6rem; color:#94a3b8; text-align:center;">لا توجد فرص عابرة اليوم — تفقّد البوصلة مع مرور الأيام.</div>`;
+
+      const vbOffers = socialGraphSystem.getVitaminBOffers?.() || [];
+      const vbHtml = vbOffers.map((vb) => {
+        const btnHtml = vb.claimed
+          ? `<span style="font-size:0.56rem; color:#4ade80; font-weight:800; white-space:nowrap;">✓ مُفعّلة</span>`
+          : vb.unlocked
+            ? `<button type="button" data-vb-claim="${vb.id}" style="padding:3px 7px; border-radius:6px; border:none; background:linear-gradient(135deg,#16a34a,#059669); color:#fff; font-size:0.58rem; font-weight:800; cursor:pointer; white-space:nowrap;">تفعيل</button>`
+            : `<span style="font-size:0.55rem; color:#94a3b8; white-space:nowrap;">ثقة ${vb.currentTrust}/${vb.requiredTrust}</span>`;
+        return `
+          <div style="background:#0f172a; border:1px solid ${vb.claimed ? 'rgba(74,222,128,0.38)' : vb.unlocked ? 'rgba(251,191,36,0.52)' : '#1e293b'}; border-radius:8px; padding:6px 7px; margin-bottom:4px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:5px;">
+              <span style="font-size:0.66rem; font-weight:800; color:${vb.unlocked || vb.claimed ? '#fef08a' : '#cbd5e1'};">${vb.icon} ${vb.titleAr}</span>
+              ${btnHtml}
+            </div>
+            <div style="font-size:0.56rem; color:#94a3b8; margin-top:2px; line-height:1.28;">${vb.actorName}: ${vb.effectAr}</div>
+          </div>
+        `;
+      }).join('');
+
+      const rumors = worldMemorySystem.getRumors?.(4) || [];
+      const rumorsHtml = rumors.length > 0
+        ? rumors.map((r) => {
+            const rc = r.sentiment === 'positive' ? '#4ade80' : r.sentiment === 'negative' ? '#f87171' : '#38bdf8';
+            return `
+              <div style="display:flex; gap:5px; align-items:flex-start; padding:4px 6px; border-right:2px solid ${rc}; background:rgba(15,23,42,0.8); border-radius:5px 0 0 5px; margin-bottom:4px; font-size:0.59rem; color:#e2e8f0; line-height:1.3;">
+                <span style="color:#94a3b8; white-space:nowrap;">ي${r.day}</span>
+                <span>${r.summaryAr}</span>
+              </div>
+            `;
+          }).join('')
+        : `<div style="background:#0f172a; border:1px dashed #334155; border-radius:8px; padding:6px; font-size:0.59rem; color:#94a3b8; text-align:center;">الحي هادئ حالياً — أفعالك الكبيرة تصنع حديث الشارع.</div>`;
 
       bodyHtml = `
         <div style="background:linear-gradient(135deg, rgba(14,165,233,0.18), rgba(15,23,42,0.92)); border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:7px 8px; margin-bottom:7px;">
@@ -1039,10 +1119,16 @@ class AudioAndPhoneSystem {
         <div style="font-size:0.66rem; font-weight:800; color:#fca5a5; margin-bottom:4px;">⏳ فرص عابرة (${activeOpps.length})</div>
         <div style="margin-bottom:8px;">${oppsHtml}</div>
 
+        <div style="font-size:0.66rem; font-weight:800; color:#fde68a; margin-bottom:4px;">🤝 توصيات Vitamin B</div>
+        <div style="margin-bottom:8px;">${vbHtml}</div>
+
+        <div style="font-size:0.66rem; font-weight:800; color:#7dd3fc; margin-bottom:4px;">🗣️ شائعات الحي (${rumors.length})</div>
+        <div style="margin-bottom:8px;">${rumorsHtml}</div>
+
         <div style="background:${mental.bg}; border:1px solid ${mental.color}55; border-radius:9px; padding:6px 8px; margin-bottom:6px;">
           <div style="font-size:0.65rem; font-weight:900; color:${mental.color};">🫧 الحالة الذهنية: ${mental.labelAr}</div>
           <div style="font-size:0.59rem; color:#e2e8f0; margin-top:2px; line-height:1.3;">${mental.hintAr}</div>
-          <div style="font-size:0.57rem; color:${langTier.color}; margin-top:3px; font-weight:700;">🗣️ إدراك الألمانية (${langTier.code}): ${langTier.labelAr}</div>
+          <div style="font-size:0.57rem; color:${langTier.color}; margin-top:3px; font-weight:700;">🗣️ إدراك الألمانية (${langTier.code}): ${langTier.labelAr}${langTier.isUniversity ? ' · 🏛️ تسريع جامعي' : ''}</div>
         </div>
 
         <div style="font-size:0.66rem; font-weight:800; color:#fde68a; margin-bottom:4px;">🧩 عاداتك المتشكّلة</div>
@@ -1319,6 +1405,44 @@ class AudioAndPhoneSystem {
       this._renderPhone();
     });
 
+    this._phoneShell.querySelector('[data-act="acceptSurety"]')?.addEventListener('click', () => {
+      const res = socialGraphSystem.acceptSurety?.();
+      if (res) {
+        this.playTone(res.ok ? 'cash' : 'warn');
+        eventBus.emit('ui:toast', res.msg);
+      }
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="declineSurety"]')?.addEventListener('click', () => {
+      const res = socialGraphSystem.declineSurety?.();
+      if (res) {
+        this.playTone('click');
+        eventBus.emit('ui:toast', res.msg);
+      }
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelector('[data-act="repaySurety"]')?.addEventListener('click', () => {
+      const res = socialGraphSystem.repaySurety?.();
+      if (res) {
+        this.playTone(res.ok ? 'cash' : 'warn');
+        eventBus.emit('ui:toast', res.msg);
+      }
+      this._renderPhone();
+    });
+
+    this._phoneShell.querySelectorAll('[data-vb-claim]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = socialGraphSystem.claimVitaminBFavor?.(btn.dataset.vbClaim);
+        if (res) {
+          this.playTone(res.ok ? 'cash' : 'warn');
+          eventBus.emit('ui:toast', res.msg);
+        }
+        this._renderPhone();
+      });
+    });
+
     this._phoneShell.querySelector('[data-act="buyScooter"]')?.addEventListener('click', () => {
       const res = buyPersonalScooter();
       this.playTone(res.ok ? 'cash' : 'click');
@@ -1410,7 +1534,16 @@ class AudioAndPhoneSystem {
 
     this._phoneShell.querySelectorAll('[data-opp-accept]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const res = opportunityWindowSystem.acceptOpportunity(btn.dataset.oppAccept);
+        const id = btn.dataset.oppAccept;
+        const hasStakes = btn.dataset.oppStakes === '1';
+        if (hasStakes && this._confirmOppId !== id) {
+          this._confirmOppId = id;
+          this.playTone('warn');
+          this._renderPhone();
+          return;
+        }
+        this._confirmOppId = null;
+        const res = opportunityWindowSystem.acceptOpportunity(id);
         this.playTone(res?.ok ? 'cash' : 'warn');
         if (res?.msg) eventBus.emit('ui:toast', res.msg);
         this._renderPhone();
@@ -1419,7 +1552,14 @@ class AudioAndPhoneSystem {
 
     this._phoneShell.querySelectorAll('[data-opp-decline]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const res = opportunityWindowSystem.declineOpportunity(btn.dataset.oppDecline);
+        const id = btn.dataset.oppDecline;
+        if (this._confirmOppId === id) {
+          this._confirmOppId = null;
+          this.playTone('click');
+          this._renderPhone();
+          return;
+        }
+        const res = opportunityWindowSystem.declineOpportunity(id);
         this.playTone('click');
         if (res?.msg) eventBus.emit('ui:toast', res.msg);
         this._renderPhone();

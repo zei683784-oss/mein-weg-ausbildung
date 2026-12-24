@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 
 /**
  * DeliveryGigSystem.js
@@ -288,12 +289,20 @@ export class DeliveryGigSystem {
     const drop = dropCandidates[Math.floor(Math.random() * dropCandidates.length)] || DROPOFF_DOORS[0];
 
     const dist = Math.hypot(drop.x - shop.x, drop.z - shop.z);
-    const basePay = Math.round(Math.min(13, Math.max(6, 5 + dist * 0.2)));
+    const rawBasePay = Math.round(Math.min(13, Math.max(6, 5 + dist * 0.2)));
+    const isFreelance = gameState.state?.careerPath?.activePath === 'freelance';
+    const marketMult = isFreelance
+      ? Number(dynamicEconomyPulseSystem.getFreelanceRateMultiplier?.() || 1.0)
+      : 1.0;
+    const basePay = Math.max(4, Math.round(rawBasePay * marketMult));
+    const marketNoteAr = isFreelance && Math.abs(marketMult - 1) >= 0.01
+      ? ` · سوق ×${marketMult.toFixed(2)}`
+      : '';
     const totalTime = Math.round(Math.min(75, Math.max(45, 36 + dist * 0.85)));
 
     this._lastPickupId = shop.id;
     this._lastDropId = drop.id;
-    this._currentOrder = { shop, drop, basePay, totalTime };
+    this._currentOrder = { shop, drop, basePay, totalTime, marketMult };
     this._stage = 'toPickup';
     this._timeLeft = totalTime;
     this._totalTime = totalTime;
@@ -308,7 +317,7 @@ export class DeliveryGigSystem {
     this._pillEl?.classList.remove('dropoff', 'late');
 
     this._toast(this._tr(
-      `🛵 طلب جديد! استلم من ${shop.icon} ${shop.nameAr} → ${drop.nameAr} (€${basePay}+)`,
+      `🛵 طلب جديد! استلم من ${shop.icon} ${shop.nameAr} → ${drop.nameAr} (€${basePay}+${marketNoteAr})`,
       `🛵 Neuer Auftrag: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`,
       `🛵 New Order: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`
     ));

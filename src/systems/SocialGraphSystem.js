@@ -105,6 +105,65 @@ function clamp(v, min = 0, max = 100) {
   return Math.max(min, Math.min(max, v));
 }
 
+export const VITAMIN_B_FAVORS = [
+  {
+    id: 'becker_altbau_ref',
+    actorId: 'herr_becker',
+    icon: '🔑',
+    requiredTrust: 70,
+    titleAr: 'توصية المؤجر لشقة 2-Zimmer Altbau',
+    descAr: 'خطاب تزكية شخصي من Herr Becker يثبت التزامك بالهدوء والإيجار.',
+    effectAr: 'خصم 150 € من تأمين Altbau + تسهيل شرط SCHUFA بمقدار -6 نقاط.'
+  },
+  {
+    id: 'schneider_work_ref',
+    actorId: 'herr_schneider',
+    icon: '💼',
+    requiredTrust: 70,
+    titleAr: 'توصية مهنية من TechNova IT',
+    descAr: 'شهادة ثقة من مدرّبك تفتح لك أولوية في المهام وترفع عائد الخبرة.',
+    effectAr: '+15% XP إضافي بمهام المسار المهني + دفعة تقدير +90 €.'
+  },
+  {
+    id: 'mueller_kiez_ref',
+    actorId: 'frau_mueller',
+    icon: '🥨',
+    requiredTrust: 70,
+    titleAr: 'تزكية أهل الحي من Bäckerei Müller',
+    descAr: 'كلمة طيبة بين سكان Lindenstraße تعزز مكانتك وتخفّف ضغط التأمين.',
+    effectAr: '+8 سمعة حي + تخفيض إضافي 100 € على تأمين Altbau.'
+  },
+  {
+    id: 'lukas_secret_contract',
+    actorId: 'lukas',
+    icon: '🤝',
+    requiredTrust: 70,
+    titleAr: 'عقد شبكة حصري عبر Lukas',
+    descAr: 'صديقك يرشّحك سراً لمهمة تقنية مدفوعة خارج السوق العام.',
+    effectAr: 'يفتح فرصة عاجلة مخفية بعائد مرتفع (~185 € + 28 XP).'
+  }
+];
+
+function createDefaultVitaminBState() {
+  return {
+    claimed: {},
+    activePerks: {
+      altbauDiscount: 0,
+      altbauSchufaEase: 0,
+      workHurdleEase: false,
+      contractBoost: false
+    }
+  };
+}
+
+function createDefaultSuretyState() {
+  return {
+    lastOfferedCycle: 0,
+    active: null,
+    history: []
+  };
+}
+
 export function createDefaultSocialGraph() {
   const contacts = {};
   const threads = {};
@@ -206,7 +265,9 @@ export function createDefaultSocialGraph() {
     threads,
     seq: 10,
     lastLukasCheckDay: 1,
-    lastAnnaCheckDay: 0
+    lastAnnaCheckDay: 0,
+    vitaminB: createDefaultVitaminBState(),
+    surety: createDefaultSuretyState()
   };
 }
 
@@ -223,20 +284,28 @@ class SocialGraphSystem {
     eventBus.on('state:loaded', () => this.ensure());
     eventBus.on('state:reset', () => this.ensure());
 
-    // Real existing & lightweight hooked gameplay events
-    eventBus.on('economy:ruhezeitNoise', (payload) => this._onRuhezeitNoise(payload));
-    eventBus.on('economy:billPaid', (payload) => this._onBillPaid(payload));
-    eventBus.on('economy:mahnung', (payload) => this._onMahnung(payload));
-    eventBus.on('career:shiftCompleted', (payload) => this._onShiftCompleted(payload));
-    eventBus.on('career:shiftSkipped', (payload) => this._onShiftSkipped(payload));
-    eventBus.on('career:berichtsheftSubmitted', (payload) => this._onBerichtsheft(payload));
-    eventBus.on('career:freelanceCompleted', (payload) => this._onFreelance(payload));
+    // Real existing & lightweight hooked gameplay events (defensively defaulted)
+    eventBus.on('economy:ruhezeitNoise', (payload) => this._onRuhezeitNoise(payload || {}));
+    eventBus.on('economy:billPaid', (payload) => this._onBillPaid(payload || {}));
+    eventBus.on('economy:mahnung', (payload) => this._onMahnung(payload || {}));
+    eventBus.on('career:shiftCompleted', (payload) => this._onShiftCompleted(payload || {}));
+    eventBus.on('career:shiftSkipped', (payload) => this._onShiftSkipped(payload || {}));
+    eventBus.on('career:berichtsheftSubmitted', (payload) => this._onBerichtsheft(payload || {}));
+    eventBus.on('career:freelanceCompleted', (payload) => this._onFreelance(payload || {}));
     eventBus.on('world:trashSorted', () => this._onTrashSorted());
     eventBus.on('world:doenerBought', () => this._onDoenerBought());
     eventBus.on('world:bakeryBought', () => this._onBakeryBought());
 
-    eventBus.on('time:newDay', ({ day }) => {
+    // Phase 3B rumor & life consequence listeners
+    eventBus.on('npcCrisis:resolved', (payload) => this._onCrisisResolved(payload || {}));
+    eventBus.on('career:pathChanged', (payload) => this._onCareerPathChanged(payload || {}));
+    eventBus.on('opportunities:accepted', (payload) => this._onOpportunityAccepted(payload || {}));
+
+    eventBus.on('time:newDay', (payload) => {
+      const { day } = payload || {};
       this._syncDeliveriesFromMeta();
+      this._checkSuretyDeadline(day);
+      worldMemorySystem.decayOldRumors(day);
       this._maybeSendLivingPulse(day);
     });
 
@@ -259,6 +328,22 @@ class SocialGraphSystem {
     if (!Number.isFinite(Number(sg.seq)) || sg.seq < 1) sg.seq = 10;
     if (!Number.isFinite(Number(sg.lastLukasCheckDay))) sg.lastLukasCheckDay = 1;
     if (!Number.isFinite(Number(sg.lastAnnaCheckDay))) sg.lastAnnaCheckDay = 0;
+
+    if (!sg.vitaminB || typeof sg.vitaminB !== 'object') sg.vitaminB = createDefaultVitaminBState();
+    if (!sg.vitaminB.claimed || typeof sg.vitaminB.claimed !== 'object') sg.vitaminB.claimed = {};
+    if (!sg.vitaminB.activePerks || typeof sg.vitaminB.activePerks !== 'object') {
+      sg.vitaminB.activePerks = createDefaultVitaminBState().activePerks;
+    }
+    const vbPerks = sg.vitaminB.activePerks;
+    vbPerks.altbauDiscount = Number.isFinite(Number(vbPerks.altbauDiscount)) ? Math.max(0, Math.min(250, Number(vbPerks.altbauDiscount))) : 0;
+    vbPerks.altbauSchufaEase = Number.isFinite(Number(vbPerks.altbauSchufaEase)) ? Math.max(0, Math.min(12, Number(vbPerks.altbauSchufaEase))) : 0;
+    vbPerks.workHurdleEase = Boolean(vbPerks.workHurdleEase);
+    vbPerks.contractBoost = Boolean(vbPerks.contractBoost);
+
+    if (!sg.surety || typeof sg.surety !== 'object') sg.surety = createDefaultSuretyState();
+    if (!Number.isFinite(Number(sg.surety.lastOfferedCycle))) sg.surety.lastOfferedCycle = 0;
+    if (!Array.isArray(sg.surety.history)) sg.surety.history = [];
+    if (sg.surety.active && typeof sg.surety.active !== 'object') sg.surety.active = null;
 
     for (const c of SOCIAL_CAST) {
       const existing = sg.contacts[c.id];
@@ -533,6 +618,18 @@ class SocialGraphSystem {
 
     this.adjustAxes('herr_becker', { familiarity: 3, trust: -8, respect: -9, closeness: -6 }, 'متضايق');
     worldMemorySystem.shiftCircle('neighborhood', -6, 'ruhezeit_noise');
+    worldMemorySystem.seedRumor?.({
+      kind: 'ruhezeit',
+      actorId: 'herr_becker',
+      circle: 'neighborhood',
+      sentiment: 'negative',
+      day: curDay,
+      strength: 2,
+      repDelta: -2,
+      summaryAr: 'الجيران تهامسوا عن ضجة بعد العاشرة ليلاً في الطابق الثاني.',
+      summaryDe: 'Gerücht über Ruhestörung nach 22:00 Uhr.',
+      dedupeKey: `rum_ruhezeit_d${curDay}`
+    });
 
     this.pushMessage('herr_becker', {
       text: 'مساء الخير... هذا ليس لطيفاً. الآن وقت Ruhezeit بعد العاشرة ليلاً والضجة تصلني من شقتك.',
@@ -609,6 +706,18 @@ class SocialGraphSystem {
     if (isRent) {
       this.adjustAxes('herr_becker', onTime ? { trust: 5, respect: 6 } : { trust: 1, respect: 1 }, onTime ? 'مرتاح' : 'حذر');
       if (onTime) {
+        worldMemorySystem.seedRumor?.({
+          kind: 'reliable_tenant',
+          actorId: 'herr_becker',
+          circle: 'neighborhood',
+          sentiment: 'positive',
+          day: curDay,
+          strength: 2,
+          repDelta: 2,
+          summaryAr: 'سمعت إدارة البناية وأهل الطابق الأول أنك من أكثر المستأجرين التزاماً.',
+          summaryDe: 'Guter Ruf als pünktlicher Mieter im Haus.',
+          dedupeKey: `rum_rent_ok_${bill.id}`
+        });
         this.pushMessage('herr_becker', {
           text: 'سمعت من إدارة البناية أن إيجارك وصل بموعده تماماً بدون أي تأخير. أناس ملتزمون مثلك يريحون الجميع!',
           memoryId: mem.id,
@@ -649,6 +758,19 @@ class SocialGraphSystem {
       dedupeKey: `mahnung_${level}_${bill.id}`
     });
 
+    worldMemorySystem.seedRumor?.({
+      kind: 'late_bill',
+      actorId: 'herr_becker',
+      circle: 'neighborhood',
+      sentiment: 'negative',
+      day: curDay,
+      strength: level >= 2 ? 4 : 3,
+      repDelta: -3,
+      summaryAr: 'لوحظت ظروف Mahnung رسمية في صندوق بريدك هذا الأسبوع.',
+      summaryDe: 'Offizielle Mahnbriefe im Briefkasten bemerkt.',
+      dedupeKey: `rum_mahnung_${level}_${bill.id}`
+    });
+
     if (bill.category === 'rent') {
       this.adjustAxes('herr_becker', { trust: -6, respect: -5 }, 'قلق');
       this.pushMessage('herr_becker', {
@@ -665,6 +787,9 @@ class SocialGraphSystem {
         ]
       });
     }
+
+    // Phase 3B Surety / Bail offer in a genuine financial crunch
+    this.checkSuretyOffer({ reason: 'mahnung', bill });
   }
 
   _onShiftCompleted({ destination, score, earnedMoney } = {}) {
@@ -988,6 +1113,481 @@ class SocialGraphSystem {
           }
         ]
       });
+    }
+  }
+
+  /* ---------------- Phase 3B: Rumor Event Handlers ---------------- */
+
+  _onCrisisResolved({ actorId, outcome } = {}) {
+    if (!actorId) return;
+    const curDay = Number(gameState.state.time?.day) || 1;
+    const actorName = this.getContactMeta(actorId)?.name || actorId;
+
+    if (outcome === 'helped') {
+      worldMemorySystem.seedRumor?.({
+        kind: `crisis_helped_${actorId}`,
+        actorId,
+        circle: 'neighborhood',
+        sentiment: 'positive',
+        day: curDay,
+        strength: 4,
+        repDelta: 4,
+        summaryAr: `انتشر في الحي أنك وقفت بجانب ${actorName} وقت الأزمة دون تردّد.`,
+        summaryDe: `Im Kiez spricht man gut darüber, wie du ${actorName} geholfen hast.`,
+        dedupeKey: `rum_crisis_ok_${actorId}`
+      });
+    } else if (outcome === 'ignored_adapted') {
+      worldMemorySystem.seedRumor?.({
+        kind: `crisis_ignored_${actorId}`,
+        actorId,
+        circle: 'neighborhood',
+        sentiment: 'negative',
+        day: curDay,
+        strength: 3,
+        repDelta: -4,
+        summaryAr: `تداول الجيران بعتب أنك تركت ${actorName} يواجه أزمته وحيداً.`,
+        summaryDe: `Nachbarn reden darüber, dass ${actorName} allein gelassen wurde.`,
+        dedupeKey: `rum_crisis_ign_${actorId}`
+      });
+    }
+  }
+
+  _onCareerPathChanged({ pathId, meta, day } = {}) {
+    if (!pathId) return;
+    const curDay = Number(day) || Number(gameState.state.time?.day) || 1;
+    const title = meta?.titleAr || pathId;
+    worldMemorySystem.seedRumor?.({
+      kind: `career_growth_${pathId}`,
+      actorId: 'herr_schneider',
+      circle: 'neighborhood',
+      sentiment: 'positive',
+      day: curDay,
+      strength: 3,
+      repDelta: 2,
+      summaryAr: `تقدّمك المهني إلى «${title}» صار حديث المعارف في الحي والشركة.`,
+      summaryDe: `Karriereschritt zu ${meta?.titleDe || pathId} macht die Runde.`,
+      dedupeKey: `rum_career_${pathId}_d${curDay}`
+    });
+  }
+
+  _onOpportunityAccepted({ item } = {}) {
+    if (!item || !item.isHarshWeather) return;
+    const curDay = Number(gameState.state.time?.day) || 1;
+    worldMemorySystem.seedRumor?.({
+      kind: 'weather_hustle',
+      actorId: 'doener_meister',
+      circle: 'neighborhood',
+      sentiment: 'positive',
+      day: curDay,
+      strength: 3,
+      repDelta: 3,
+      summaryAr: 'آخذ الحي يحكي عن إصرارك على العمل وتلبية الطلب العاجل رغم الطقس القاسي والليل.',
+      summaryDe: 'Alle staunen über deinen Einsatz trotz rauem Wetter.',
+      dedupeKey: `rum_hustle_${item.id}`
+    });
+  }
+
+  /* ---------------- Phase 3B: Vitamin B (Personal Referrals & Doors) ---------------- */
+
+  getVitaminBPerks() {
+    const sg = this.ensure();
+    return {
+      altbauDiscount: Number(sg.vitaminB?.activePerks?.altbauDiscount) || 0,
+      altbauSchufaEase: Number(sg.vitaminB?.activePerks?.altbauSchufaEase) || 0,
+      workHurdleEase: Boolean(sg.vitaminB?.activePerks?.workHurdleEase),
+      contractBoost: Boolean(sg.vitaminB?.activePerks?.contractBoost)
+    };
+  }
+
+  getVitaminBOffers() {
+    const sg = this.ensure();
+    const claimedMap = sg.vitaminB?.claimed || {};
+    return VITAMIN_B_FAVORS.map((f) => {
+      const meta = this.getContactMeta(f.actorId);
+      const st = this.getContactState(f.actorId);
+      const currentTrust = Math.round(Number(st?.trust) || 0);
+      const claimed = Boolean(claimedMap[f.id]);
+      const unlocked = currentTrust >= f.requiredTrust;
+      return {
+        ...f,
+        actorName: meta?.name || f.actorId,
+        currentTrust,
+        unlocked,
+        claimed
+      };
+    });
+  }
+
+  claimVitaminBFavor(favorId) {
+    const sg = this.ensure();
+    const def = VITAMIN_B_FAVORS.find((f) => f.id === favorId);
+    if (!def) return { ok: false, msg: 'هذه التوصية غير معروفة.' };
+
+    if (sg.vitaminB.claimed[favorId]) {
+      return { ok: false, msg: '✅ استخدمت هذه التوصية (Vitamin B) بالفعل.' };
+    }
+
+    const st = this.getContactState(def.actorId);
+    const curTrust = Math.round(Number(st?.trust) || 0);
+    if (curTrust < def.requiredTrust) {
+      return {
+        ok: false,
+        msg: `🔒 تحتاج ثقة ${def.requiredTrust}+ مع ${this.getContactMeta(def.actorId)?.name || def.actorId} (حالياً: ${curTrust}).`
+      };
+    }
+
+    const curDay = Number(gameState.state.time?.day) || 1;
+    sg.vitaminB.claimed[favorId] = { day: curDay, actorId: def.actorId };
+    const perks = sg.vitaminB.activePerks;
+    let bonusMsg = '';
+
+    if (favorId === 'becker_altbau_ref') {
+      perks.altbauDiscount = Math.min(250, (Number(perks.altbauDiscount) || 0) + 150);
+      perks.altbauSchufaEase = Math.min(12, (Number(perks.altbauSchufaEase) || 0) + 6);
+      bonusMsg = 'خصم 150 € على تأمين 2-Zimmer Altbau وتسهيل شرط SCHUFA (-6)!';
+    } else if (favorId === 'schneider_work_ref') {
+      perks.workHurdleEase = true;
+      const p = gameState.state.player;
+      if (p) p.money = Math.round(((Number(p.money) || 0) + 90) * 100) / 100;
+      const c = gameState.state.career;
+      if (c && Array.isArray(c.transactions)) {
+        c.transactions.unshift({ day: curDay, title: '💼 مكافأة تزكية TechNova IT (Vitamin B)', amount: 90 });
+        if (c.transactions.length > 20) c.transactions.length = 20;
+      }
+      bonusMsg = '+15% XP إضافي في مهام المسار المهني + دفعة تقدير +90 €!';
+    } else if (favorId === 'mueller_kiez_ref') {
+      perks.altbauDiscount = Math.min(250, (Number(perks.altbauDiscount) || 0) + 100);
+      worldMemorySystem.shiftCircle('neighborhood', 8, 'mueller_vitamin_b');
+      bonusMsg = '+8 سمعة حي وخصم إضافي 100 € على تأمين Altbau!';
+    } else if (favorId === 'lukas_secret_contract') {
+      perks.contractBoost = true;
+      eventBus.emit('social:vitaminBContract', { actorId: 'lukas', day: curDay, favorId });
+      bonusMsg = 'فُتحت فرصة عقد تقني مخفي بعائد مرتفع داخل «بوصلة الحياة»!';
+    }
+
+    worldMemorySystem.recordMemory({
+      actorId: def.actorId,
+      circle: this.getContactMeta(def.actorId)?.circle || 'social',
+      type: 'vitamin_b_claimed',
+      day: curDay,
+      location: 'Lindenstraße',
+      sentiment: 'positive',
+      weight: 6,
+      summaryAr: `فتحت باباً عبر توصية Vitamin B من ${this.getContactMeta(def.actorId)?.name || def.actorId}: ${def.titleAr}.`,
+      summaryDe: `Vitamin B genutzt: ${def.titleAr}.`,
+      tags: ['vitamin_b', favorId],
+      dedupeKey: `vb_${favorId}`
+    });
+
+    worldMemorySystem.seedRumor?.({
+      kind: `vitamin_b_${def.actorId}`,
+      actorId: def.actorId,
+      circle: 'neighborhood',
+      sentiment: 'positive',
+      day: curDay,
+      strength: 3,
+      repDelta: 2,
+      summaryAr: `يبدو أن علاقاتك القوية مع ${this.getContactMeta(def.actorId)?.name || def.actorId} بدأت تفتح لك أبواباً حقيقية في برلين.`,
+      summaryDe: `Gute Kontakte (Vitamin B) öffnen Türen im Viertel.`,
+      dedupeKey: `rum_vb_${favorId}`
+    });
+
+    this.pushMessage(def.actorId, {
+      text: `🤝 أبشر! كلمت الجهة المسؤولة عنك وزكّيتك بنفسي (${def.titleAr}). أنت تستاهل!`,
+      mood: 'داعم ومبتهج',
+      silent: true
+    });
+
+    eventBus.emit('social:vitaminBClaimed', { favorId, def, perks: { ...perks } });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `🤝 ${def.titleAr}: ${bonusMsg}`, perks: { ...perks } };
+  }
+
+  /* ---------------- Phase 3B: Surety / Bail in a Crunch ---------------- */
+
+  getSuretyState() {
+    const sg = this.ensure();
+    return {
+      lastOfferedCycle: Number(sg.surety?.lastOfferedCycle) || 0,
+      active: sg.surety?.active ? { ...sg.surety.active } : null,
+      history: Array.isArray(sg.surety?.history) ? [...sg.surety.history] : []
+    };
+  }
+
+  _pickSuretyGuarantor() {
+    const perks = gameState.state.npcLifeLoop?.perks || {};
+    const muellerTrust = Number(this.getContactState('frau_mueller')?.trust) || 0;
+    const lukasTrust = Number(this.getContactState('lukas')?.trust) || 0;
+    const beckerTrust = Number(this.getContactState('herr_becker')?.trust) || 0;
+
+    if (perks.bakeryStammgast || muellerTrust >= 76) return 'frau_mueller';
+    if (perks.lukasConfidant || lukasTrust >= 70) return 'lukas';
+    if (perks.beckerAlly && beckerTrust >= 65) return 'herr_becker';
+    return null;
+  }
+
+  checkSuretyOffer({ reason = 'mahnung', bill = null, shortfall = 0 } = {}) {
+    const sg = this.ensure();
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const cycle = Math.floor((curDay - 1) / 7) + 1;
+
+    if (sg.surety.active && (sg.surety.active.status === 'offered' || sg.surety.active.status === 'active')) {
+      return sg.surety.active;
+    }
+    if ((Number(sg.surety.lastOfferedCycle) || 0) >= cycle) return null;
+
+    // Only trigger on a real money crunch
+    const curMoney = Number(gameState.state.player?.money) || 0;
+    const isMahnung = bill && (Number(bill.mahnstufe) || 0) >= 1 && bill.status !== 'paid';
+    const billNeed = isMahnung ? Math.max(0, (Number(bill.amount) || 0) + (Number(bill.lateFee) || 0)) : 0;
+    const hasRealCrunch = (isMahnung && curMoney < billNeed + 80) || shortfall > 0;
+    if (!hasRealCrunch && reason !== 'force_test') return null;
+
+    const actorId = this._pickSuretyGuarantor();
+    if (!actorId) return null;
+
+    const actorName = this.getContactMeta(actorId)?.name || actorId;
+    const waivedFee = isMahnung ? Math.max(0, Number(bill.lateFee) || 0) : 0;
+    const amountCovered = isMahnung
+      ? Math.max(40, Math.round(Number(bill.amount) || 55))
+      : Math.max(60, Math.min(250, Math.round(Number(shortfall) || 120)));
+
+    const offer = {
+      id: `surety_${sg.seq++}_${curDay}`,
+      actorId,
+      actorName,
+      billId: bill?.id || null,
+      billTitleAr: bill?.titleAr || 'ضائقة إيجار / مصاريف عاجلة',
+      amountCovered,
+      waivedFee,
+      issuedDay: curDay,
+      dueDay: curDay + 4,
+      cycle,
+      status: 'offered',
+      reason
+    };
+
+    sg.surety.lastOfferedCycle = cycle;
+    sg.surety.active = offer;
+
+    this.pushMessage(actorId, {
+      text: `🤝 سمعت إنك بضائقة مالية (${offer.billTitleAr}). لأنك وقفت معي وما قصّرت، مستعد أكفلك وأغطّي ${amountCovered} €${waivedFee > 0 ? ` وأوقّف غرامة ${waivedFee.toFixed(2)} €` : ''} — بس وعد ترجّعها خلال 4 أيام (من تطبيق Sparkasse).`,
+      mood: 'داعم ومشفق'
+    });
+
+    eventBus.emit('social:suretyOffered', { surety: { ...offer } });
+    eventBus.emit('phone:badge');
+    return offer;
+  }
+
+  acceptSurety() {
+    const sg = this.ensure();
+    const active = sg.surety?.active;
+    if (!active || active.status !== 'offered') {
+      return { ok: false, msg: 'لا يوجد عرض كفالة متاح حالياً.' };
+    }
+
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    active.status = 'active';
+    active.acceptedDay = curDay;
+    active.dueDay = curDay + 4;
+
+    const ecoBills = gameState.state.economy?.bills;
+    const bill = active.billId && Array.isArray(ecoBills)
+      ? ecoBills.find((b) => b && b.id === active.billId && b.status !== 'paid')
+      : null;
+
+    if (bill) {
+      bill.lateFee = 0;
+      bill.status = 'paid';
+      bill.paidDay = curDay;
+      bill.paidBySurety = true;
+    } else if (gameState.state.player) {
+      gameState.state.player.money = Math.round(((Number(gameState.state.player.money) || 0) + active.amountCovered) * 100) / 100;
+    }
+
+    const c = gameState.state.career;
+    if (c && Array.isArray(c.transactions)) {
+      c.transactions.unshift({
+        day: curDay,
+        title: `🤝 كفالة ${active.actorName} (سداد خلال 4 أيام)`,
+        amount: bill ? 0 : active.amountCovered
+      });
+      if (c.transactions.length > 20) c.transactions.length = 20;
+    }
+
+    if (gameState.state.player?.needs) {
+      gameState.state.player.needs.stress = Math.max(0, (Number(gameState.state.player.needs.stress) || 20) - 18);
+    }
+
+    worldMemorySystem.recordMemory({
+      actorId: active.actorId,
+      circle: this.getContactMeta(active.actorId)?.circle || 'neighborhood',
+      type: 'surety_accepted',
+      day: curDay,
+      location: 'Lindenstraße',
+      sentiment: 'positive',
+      weight: 7,
+      summaryAr: `قبلت كفالة ${active.actorName} بقيمة ${active.amountCovered} € وقت الزنقة — التزام السداد قبل يوم ${active.dueDay}.`,
+      summaryDe: `Bürgschaft von ${active.actorName} (${active.amountCovered} €) angenommen.`,
+      tags: ['surety', 'bailout', active.actorId],
+      dedupeKey: `surety_acc_${active.id}`
+    });
+
+    worldMemorySystem.seedRumor?.({
+      kind: 'surety_helped',
+      actorId: active.actorId,
+      circle: 'neighborhood',
+      sentiment: 'neutral',
+      day: curDay,
+      strength: 3,
+      repDelta: 0,
+      summaryAr: `تحدّث البعض في الحي عن فزعة ${active.actorName} وكفالته لك في لحظة ضيقة.`,
+      summaryDe: `${active.actorName} hat in einer Notlage ausgeholfen.`,
+      dedupeKey: `rum_surety_acc_${active.id}`
+    });
+
+    eventBus.emit('social:suretyAccepted', { surety: { ...active } });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `🤝 فعّلت كفالة ${active.actorName}! تذكّر سداد ${active.amountCovered} € قبل يوم ${active.dueDay} حتى لا تنهار الثقة.` };
+  }
+
+  declineSurety() {
+    const sg = this.ensure();
+    const active = sg.surety?.active;
+    if (!active || active.status !== 'offered') {
+      return { ok: false, msg: 'لا يوجد عرض كفالة لإغلاقه.' };
+    }
+    active.status = 'declined';
+    sg.surety.history.unshift({ ...active });
+    if (sg.surety.history.length > 12) sg.surety.history.length = 12;
+    sg.surety.active = null;
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: 'رفضت الكفالة وفضّلت حل الأمر بنفسك.' };
+  }
+
+  repaySurety() {
+    const sg = this.ensure();
+    const active = sg.surety?.active;
+    if (!active || active.status !== 'active') {
+      return { ok: false, msg: 'لا توجد كفالة نشطة للسداد.' };
+    }
+
+    const p = gameState.state.player;
+    const money = Number(p?.money) || 0;
+    const amount = Math.round(Number(active.amountCovered) || 0);
+    if (money < amount) {
+      return { ok: false, msg: `💸 الرصيد لا يكفي لسداد الكفالة (تحتاج ${Number(amount).toFixed(2)} €).` };
+    }
+
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    p.money = Math.round((money - amount) * 100) / 100;
+
+    const c = gameState.state.career;
+    if (c && Array.isArray(c.transactions)) {
+      c.transactions.unshift({ day: curDay, title: `🤝 سداد كفالة ${active.actorName}`, amount: -amount });
+      if (c.transactions.length > 20) c.transactions.length = 20;
+    }
+
+    active.status = 'repaid';
+    active.repaidDay = curDay;
+    sg.surety.history.unshift({ ...active });
+    if (sg.surety.history.length > 12) sg.surety.history.length = 12;
+    sg.surety.active = null;
+
+    this.adjustAxes(active.actorId, { trust: 10, respect: 10, closeness: 6 }, 'فخور ومرتاح');
+    const circle = this.getContactMeta(active.actorId)?.circle || 'neighborhood';
+    worldMemorySystem.shiftCircle(circle, 5, 'surety_repaid');
+    worldMemorySystem.seedRumor?.({
+      kind: 'surety_repaid',
+      actorId: active.actorId,
+      circle: 'neighborhood',
+      sentiment: 'positive',
+      day: curDay,
+      strength: 3,
+      repDelta: 3,
+      summaryAr: `أوفيت بكلمتك ورددت مبلغ الكفالة لـ ${active.actorName} في وقته — سمعتك ارتفعت!`,
+      summaryDe: `Bürgschaft an ${active.actorName} pünktlich zurückgezahlt.`,
+      dedupeKey: `rum_surety_paid_${active.id}`
+    });
+
+    this.pushMessage(active.actorId, {
+      text: `🌟 يعطيك ألف عافية! كنت متأكد إنك قد كلمتك. شكراً لأنك رددت الـ ${amount} € بموعدها.`,
+      mood: 'فخور ومرتاح'
+    });
+
+    eventBus.emit('social:suretyRepaid', { surety: { ...active } });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return { ok: true, msg: `✅ سددت كفالة ${active.actorName} (-${amount} €) وكسبت +10 ثقة واحترام!` };
+  }
+
+  defaultSurety(reason = 'overdue') {
+    const sg = this.ensure();
+    const active = sg.surety?.active;
+    if (!active || active.status !== 'active') return null;
+
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    active.status = 'defaulted';
+    active.defaultedDay = curDay;
+    active.defaultReason = reason;
+    sg.surety.history.unshift({ ...active });
+    if (sg.surety.history.length > 12) sg.surety.history.length = 12;
+    sg.surety.active = null;
+
+    // Ignoring repayment burns trust sharply!
+    this.adjustAxes(active.actorId, { trust: -26, respect: -22, closeness: -18 }, 'خائب ومجروح');
+    const circle = this.getContactMeta(active.actorId)?.circle || 'neighborhood';
+    worldMemorySystem.shiftCircle(circle, -12, 'surety_defaulted');
+    worldMemorySystem.shiftCircle('neighborhood', -6, 'surety_defaulted_ripple');
+
+    worldMemorySystem.recordMemory({
+      actorId: active.actorId,
+      circle,
+      type: 'surety_defaulted',
+      day: curDay,
+      location: 'Lindenstraße',
+      sentiment: 'negative',
+      weight: 9,
+      summaryAr: `تخلّفت عن سداد كفالة ${active.actorName} (${active.amountCovered} €) — انكسرت الثقة بشدة!`,
+      summaryDe: `Bürgschaft gegenüber ${active.actorName} nicht zurückgezahlt.`,
+      tags: ['surety_default', 'betrayal', active.actorId],
+      dedupeKey: `surety_def_${active.id}`
+    });
+
+    worldMemorySystem.seedRumor?.({
+      kind: 'surety_defaulted',
+      actorId: active.actorId,
+      circle: 'neighborhood',
+      sentiment: 'negative',
+      day: curDay,
+      strength: 5,
+      repDelta: -6,
+      summaryAr: `صدمة في الحي: يُقال إنك لم تردّ مبلغ الكفالة لـ ${active.actorName} رغم وقفته معك!`,
+      summaryDe: `Schlechtes Gerede: Bürgschaft von ${active.actorName} unbezahlt geblieben.`,
+      dedupeKey: `rum_surety_def_${active.id}`
+    });
+
+    this.pushMessage(active.actorId, {
+      text: `😔 بصراحة صدمتني… مرّ موعد الكفالة وما ردّيت الـ ${active.amountCovered} €. ما توقعت تنكسر الثقة بهالشكل.`,
+      mood: 'خائب ومجروح'
+    });
+
+    eventBus.emit('social:suretyDefaulted', { surety: { ...active } });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return active;
+  }
+
+  _checkSuretyDeadline(dayOverride = null) {
+    const sg = this.ensure();
+    const active = sg.surety?.active;
+    if (!active || active.status !== 'active') return;
+    const curDay = Number.isFinite(Number(dayOverride)) ? Number(dayOverride) : (Number(gameState.state.time?.day) || 1);
+    if (curDay > (Number(active.dueDay) || 0)) {
+      this.defaultSurety('overdue');
     }
   }
 }

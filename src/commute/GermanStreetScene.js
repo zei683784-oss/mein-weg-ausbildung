@@ -2275,7 +2275,17 @@ export class GermanStreetScene {
     if (id === 'npcGreet' && target.npc) {
       const hour = timeSystem.getNormalizedDayTime() * 24;
       const rain = this._scene?.userData?._weatherParams?.rain || 0;
-      const line = this._pedestrians.getGreetingLine(target.npc, { hour, rain, lang: this._lang() });
+      const baseLine = this._pedestrians.getGreetingLine(target.npc, { hour, rain, lang: this._lang() });
+      let line = baseLine;
+      const topRumor = worldMemorySystem.getTopRumorForContext?.('neighborhood');
+      if (topRumor?.summaryAr && !this._shownOppHints?.has(`rumor_${topRumor.id}`)) {
+        this._shownOppHints?.add(`rumor_${topRumor.id}`);
+        line = this._tr(
+          `${baseLine} — بالمناسبة: ${topRumor.summaryAr}`,
+          topRumor.summaryDe ? `${baseLine} — ${topRumor.summaryDe}` : baseLine,
+          baseLine
+        );
+      }
       this._sfx('greet');
       if (!target.npc.greeted) {
         target.npc.greeted = true;
