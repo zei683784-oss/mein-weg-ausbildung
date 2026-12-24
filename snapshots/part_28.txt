@@ -1,1143 +1,1617 @@
 ==========================================
-=== FILE: src/systems/VisualUpgradePipeline.js ===
+=== FILE: src/systems/SimulatorEffectsSystem.js ===
 ==========================================
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { attachCinematicPostFX } from './CinematicPostFX.js';
-import { attachRoomDepthAndDetails } from './RoomDepthAOSystem.js';
-import { attachGermanPBRMaterials } from './GermanPBRMaterials.js';
-import { attachGermanArchitectureKit } from './GermanArchitectureKit.js';
-import { attachGermanWeather } from './GermanWeatherSystem.js';
-import { attachSimulatorCameraFeel } from './SimulatorCameraFeel.js';
-import { attachSimulatorCompass } from './SimulatorCompassHUD.js';
-import { attachLivingWorld } from './LivingWorldEnhancer.js';
-import { attachRoomLifestyle } from './RoomLifestyleSystem.js';
-import { attachVehicleDrive } from './VehicleDriveSystem.js';
-import { attachGermanSoundscape } from './GermanSoundscapeSystem.js';
-import { attachGermanNightAtmosphere } from './GermanNightAtmosphere.js';
-import { attachSimulatorEffects } from './SimulatorEffectsSystem.js';
-import { attachWorldStations } from './WorldStationsSystem.js';
-import { attachSimulatorCleanHUD } from './SimulatorCleanHUD.js';
-import { attachGrabAndPlace3D } from './GrabAndPlace3DSystem.js';
-import { attachImmersionRealism } from './ImmersionRealismSystem.js';
-import { attachSmartThermalOptimizer } from './SmartThermalOptimizer.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
 
 /* ============================================================================
- * VisualUpgradePipeline.js
- * Authentic German 3D Simulator Hub — ZERO edits to legacy scene files:
- *  - Procedural German PBR Materials (Color + Sobel Normal + Roughness Maps)
- *  - Authentic German Architecture Kit (Gründerzeit cornices, geranium boxes,
- *    Litfaßsäule, Deutsche Post, Haltestelle H, Rayleigh Sky, Altbau Stuck/Radiator)
- *  - PBR Environment Maps + Contact Shadows + Corner AO + EDEKA Packaging
- *  - PostFX (Bloom + ACES + Vignette) + Auto Weather + Auto Dusk/Night Street
- *  - Procedural Soundscapes + Camera Feel + Clean Compass + Living World
- *  - Diegetic 3D Stations + 3D Grab/Place + Minimalist Radial HUD
- *  - Phase 1 Realism: Static Hand Hiding, Surface Footsteps & Street Anti-Clipping
- *  - Smart Thermal Optimizer (No-Blur WebView + Shadow Throttling)
+ * SimulatorEffectsSystem.js
+ * Tactile Simulator Feedback & Progression Polish (Zero edits to scenes):
+ *  1. Floating Delta Popups (+75 €, -13 €, +35 XP, +5% ثقة) whenever player
+ *     stats change across ANY system in the game!
+ *  2. Cinematic Promotion / Rank-Up Banner when reaching a new Ausbildung rank
+ *  3. German End-of-Day Report ("Tagesbericht") on new day or on-demand tap
  * ============================================================================ */
 
-const gltfLoader = new GLTFLoader();
-const missingModels = new Set();
-const glbCache = new Map();
+let activeSummaryEl = null;
 
-export const SUPPORTED_GLB_SLOTS = [
-  'espresso.glb',
-  'laptop.glb',
-  'monitor.glb',
-  'plant.glb',
-  'chair.glb',
-  'car.glb'
-];
-
-function getModelsBaseUrl() {
-  const base =
-    typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL
-      ? import.meta.env.BASE_URL
-      : './';
-  const normalized = base.endsWith('/') ? base : `${base}/`;
-  return `${normalized}models/`;
-}
-
-function safeAttach(fn) {
-  try {
-    return fn();
-  } catch {
-    return null;
-  }
-}
-
-import {
-  getSharedContactShadowGeo,
-  getSharedContactShadowMaterial,
-  getSharedPMREMEnv
-} from '../core/GraphicsCache.js';
-
-/* ---------------- Soft Grounding Contact Shadow Helper ---------------- */
-
-export function createContactShadowHelper(parent) {
-  const geo = getSharedContactShadowGeo();
-  const meshes = [];
-
-  return {
-    add(x, z, w, d, opacity = 0.55, y = 0.008) {
-      const mat = getSharedContactShadowMaterial(opacity);
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(x, y, z);
-      mesh.scale.set(w, d, 1);
-      mesh.renderOrder = 1;
-      mesh.castShadow = false;
-      mesh.receiveShadow = false;
-      parent.add(mesh);
-      meshes.push(mesh);
-      return mesh;
-    },
-    dispose() {
-      meshes.forEach((m) => m.parent?.remove(m));
-      meshes.length = 0;
-    }
-  };
-}
-
-/* ---------------- Procedural Micro-Grain Bump Texture (Cached) ---------------- */
-
-let _cachedMicroBump = null;
-
-function createMicroBumpTexture() {
-  if (_cachedMicroBump) return _cachedMicroBump;
-  const size = 128;
-  const c = document.createElement('canvas');
-  c.width = size;
-  c.height = size;
-  const g = c.getContext('2d');
-  const img = g.createImageData(size, size);
-  const d = img.data;
-
-  let seed = 1337;
-  const rand = () => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  for (let i = 0; i < d.length; i += 4) {
-    const v = Math.floor(112 + rand() * 32);
-    d[i] = v;
-    d[i + 1] = v;
-    d[i + 2] = v;
-    d[i + 3] = 255;
-  }
-  g.putImageData(img, 0, 0);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(4, 4);
-  tex.userData = { _sharedCache: true };
-  _cachedMicroBump = tex;
-  return tex;
-}
-
-/* ---------------- Balanced Equirectangular Fallback (No Renderer) ---------------- */
-
-const _equirectCache = new Map();
-
-function createEquirectangularEnvTex(preset) {
-  const key = preset === 'street' ? 'street' : 'room';
-  const existing = _equirectCache.get(key);
-  if (existing) return existing;
-
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 128;
-  const g = c.getContext('2d');
-
-  const grad = g.createLinearGradient(0, 0, 0, 128);
-  if (key === 'street') {
-    grad.addColorStop(0.0, '#4f94db');
-    grad.addColorStop(0.46, '#cfe6fb');
-    grad.addColorStop(0.55, '#64748b');
-    grad.addColorStop(1.0, '#334155');
-  } else {
-    grad.addColorStop(0.0, '#cbd5e1');
-    grad.addColorStop(0.38, '#94a3b8');
-    grad.addColorStop(0.58, '#64748b');
-    grad.addColorStop(1.0, '#334155');
-  }
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 256, 128);
-
-  g.fillStyle = 'rgba(255, 255, 255, 0.78)';
-  g.fillRect(25, 11, 65, 13);
-  g.fillRect(160, 11, 65, 13);
-  g.fillStyle = 'rgba(255, 248, 230, 0.8)';
-  g.fillRect(48, 43, 49, 30);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.mapping = THREE.EquirectangularReflectionMapping;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.userData = { _sharedCache: true };
-  _equirectCache.set(key, tex);
-  return tex;
-}
-
-/* ---------------- Balanced Scene PBR Material Enhancer ---------------- */
-
-export function enhanceSceneMaterials(scene, microBumpTex, envIntensity = 0.62) {
-  if (!scene) return;
-  const visited = new Set();
-
-  scene.traverse((obj) => {
-    if (!obj || !obj.isMesh || !obj.material) return;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-
-    for (const m of mats) {
-      if (!m || visited.has(m)) continue;
-      visited.add(m);
-      if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) continue;
-      if (m.userData && m.userData._pbrUpgraded) continue;
-
-      m.userData = m.userData || {};
-      m.userData._pbrUpgraded = true;
-
-      // Never wash out matte interior walls or the open fridge liner!
-      if (m.userData._isFridgeLiner) {
-        m.envMapIntensity = 0.08;
-        m.needsUpdate = true;
-        continue;
-      }
-
-      const metal = Number(m.metalness) || 0;
-      const rough = Number.isFinite(m.roughness) ? m.roughness : 0.72;
-      const isGlass = Boolean(m.transparent && (m.opacity ?? 1) < 0.78);
-      const isEmissiveBright = (Number(m.emissiveIntensity) || 0) > 0.75;
-
-      if (isGlass) {
-        m.envMapIntensity = Math.min(0.75, 1.05 * envIntensity);
-        m.roughness = Math.min(rough, 0.14);
-      } else if (metal >= 0.45) {
-        m.envMapIntensity = Math.min(0.68, 0.95 * envIntensity);
-      } else if (metal >= 0.28 && rough <= 0.35) {
-        // Car paint clearcoat-like specular response
-        m.envMapIntensity = Math.min(0.65, 0.9 * envIntensity);
-      } else if (rough <= 0.38) {
-        // Ceramic tiles, kitchen counters, lacquered surfaces
-        m.envMapIntensity = Math.min(0.38, 0.55 * envIntensity);
-      } else if (rough >= 0.85) {
-        // Plaster walls, fabric, asphalt, stone — keep very subtle so walls never wash out
-        m.envMapIntensity = 0.06;
-      } else {
-        m.envMapIntensity = 0.18 * envIntensity;
-      }
-
-      if (microBumpTex && !m.bumpMap && !m.normalMap && !isGlass && !isEmissiveBright && rough >= 0.38) {
-        m.bumpMap = microBumpTex;
-        m.bumpScale = metal >= 0.4 ? 0.004 : 0.009;
-      }
-
-      m.needsUpdate = true;
-    }
-  });
-}
-
-/* ---------------- Main Scene Visual Upgrade Entrypoint ---------------- */
-
-export function applyVisualUpgrade(
-  scene,
-  renderer = null,
-  { preset = 'interior', envIntensity = null, enhanceMaterials = true } = {}
-) {
-  if (!scene) return { envMap: null, dispose() {} };
-
-  const intensity =
-    typeof envIntensity === 'number'
-      ? envIntensity
-      : preset === 'street'
-        ? 0.58
-        : preset === 'shop'
-          ? 0.42
-          : 0.34;
-
-  let envTex = null;
-  const microBumpTex = enhanceMaterials ? createMicroBumpTexture() : null;
-
-  try {
-    if (renderer) {
-      const pmremEntry = getSharedPMREMEnv(renderer, preset);
-      envTex = pmremEntry ? pmremEntry.texture : null;
-
-      renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure =
-        preset === 'street' ? 1.00 : preset === 'shop' ? 0.94 : 0.92;
-    } else {
-      envTex = createEquirectangularEnvTex(preset);
-    }
-
-    if (envTex) {
-      scene.environment = envTex;
-      if ('environmentIntensity' in scene) {
-        scene.environmentIntensity =
-          preset === 'street' ? 0.58 : preset === 'shop' ? 0.34 : 0.28;
-      }
-    }
-    if (enhanceMaterials) {
-      enhanceSceneMaterials(scene, microBumpTex, intensity);
-    }
-  } catch {
-    // Graceful fallback if WebGL context does not support PMREM
-  }
-
-  // 1. Authentic German PBR Materials & Architectural Detailing
-  const germanPbr = safeAttach(() => attachGermanPBRMaterials(scene, { preset }));
-  const germanArch = safeAttach(() => attachGermanArchitectureKit(scene, { preset }));
-
-  // 2. Core atmosphere & 3D systems
-  const roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
-  const roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
-  const livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
-  const postFX = safeAttach(() => attachCinematicPostFX(scene, renderer, { preset }));
-  const camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset }));
-  const compass = safeAttach(() => attachSimulatorCompass(scene, renderer, { preset }));
-  const soundscape = safeAttach(() => attachGermanSoundscape(scene, renderer, { preset }));
-  const simFx = safeAttach(() => attachSimulatorEffects(scene, renderer, { preset }));
-
-  let weather = null;
-  let nightAtmo = null;
-  let vehicleDrive = null;
-  if (preset === 'street') {
-    weather = safeAttach(() => attachGermanWeather(scene, renderer, { postFX }));
-    nightAtmo = safeAttach(() => attachGermanNightAtmosphere(scene, renderer, { preset, weather }));
-    vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
-  }
-
-  // 3. Diegetic 3D Stations, Physical Grab/Carry/Place, Minimalist HUD & Phase 1 Realism
-  const worldStations = safeAttach(() => attachWorldStations(scene, renderer, { preset }));
-  const cleanHud = safeAttach(() => attachSimulatorCleanHUD(scene, renderer, { preset }));
-  const grabPlace = safeAttach(() => attachGrabAndPlace3D(scene, renderer, { preset }));
-  const immersion = safeAttach(() => attachImmersionRealism(scene, renderer, { preset, weather }));
-
-  // 4. Runs LAST: mobile thermal optimizer
-  const thermalOpt = safeAttach(() => attachSmartThermalOptimizer(scene, renderer, { preset }));
-
-  const disposables = [
-    thermalOpt, immersion, grabPlace, cleanHud, worldStations, vehicleDrive,
-    nightAtmo, weather, simFx, soundscape, compass, camFeel, postFX,
-    livingWorld, roomLifestyle, roomDepth, germanArch, germanPbr
-  ];
-
-  return {
-    envMap: envTex,
-    weather,
-    nightAtmo,
-    roomLifestyle,
-    refreshMaterials() {
-      if (enhanceMaterials) enhanceSceneMaterials(scene, microBumpTex, intensity);
-      roomLifestyle?.sync3D?.();
-      thermalOpt?.requestShadowRefresh?.();
-    },
-    dispose() {
-      disposables.forEach((d) => {
-        try { d?.dispose?.(); } catch { /* ignore */ }
-      });
-      if (scene.environment === envTex) scene.environment = null;
-    }
-  };
-}
-
-/* ---------------- Drop-In GLB 3D Asset Loader ---------------- */
-
-function normalizeAndFitModel(root, { targetHeight = null, targetWidth = null, envIntensity = 1.0 } = {}) {
-  const box = new THREE.Box3().setFromObject(root);
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-
-  let scale = 1;
-  if (targetHeight && size.y > 0.0001) scale = targetHeight / size.y;
-  else if (targetWidth && size.x > 0.0001) scale = targetWidth / size.x;
-
-  root.scale.multiplyScalar(scale);
-  box.setFromObject(root);
-  box.getCenter(center);
-
-  root.position.x -= center.x;
-  root.position.z -= center.z;
-  root.position.y -= box.min.y;
-
-  root.traverse((obj) => {
-    if (!obj.isMesh) return;
-    obj.castShadow = true;
-    obj.receiveShadow = true;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    mats.forEach((m) => {
-      if (m && (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial)) {
-        m.envMapIntensity = envIntensity;
-        m.needsUpdate = true;
-      }
-    });
-  });
-
-  return root;
-}
-
-export async function tryLoadGLBModel(
-  modelName,
-  {
-    parent = null,
-    fallbackGroup = null,
-    targetHeight = null,
-    targetWidth = null,
-    position = [0, 0, 0],
-    rotationY = 0,
-    envIntensity = 1.0
-  } = {}
-) {
-  const clean = String(modelName || '').replace(/\.glb$/i, '').trim();
-  if (!clean || missingModels.has(clean)) return null;
-
-  const url = `${getModelsBaseUrl()}${clean}.glb`;
-
-  try {
-    let baseScene = glbCache.get(clean);
-    if (!baseScene) {
-      const resp = await fetch(url);
-      const ct = String(resp.headers.get('content-type') || '').toLowerCase();
-      if (!resp.ok || ct.includes('text/html')) {
-        missingModels.add(clean);
-        return null;
-      }
-      const buffer = await resp.arrayBuffer();
-      const gltf = await new Promise((resolve, reject) => {
-        gltfLoader.parse(buffer, '', resolve, reject);
-      });
-      baseScene = gltf.scene;
-      glbCache.set(clean, baseScene);
-    }
-
-    const wrapper = new THREE.Group();
-    const instance = baseScene.clone(true);
-    normalizeAndFitModel(instance, { targetHeight, targetWidth, envIntensity });
-    wrapper.add(instance);
-    wrapper.position.set(position[0], position[1], position[2]);
-    wrapper.rotation.y = rotationY;
-
-    if (parent) parent.add(wrapper);
-    if (fallbackGroup) fallbackGroup.visible = false;
-    return wrapper;
-  } catch {
-    missingModels.add(clean);
-    return null;
-  }
-}
-
-==========================================
-=== FILE: src/systems/WorldStationsSystem.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { isUIBlocking, getActionStack } from '../core/SceneRegistry.js';
-import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
-import { openServerPatch3D, closeServerPatch3D } from './ServerPatch3DMode.js';
-import { openKitchenCook3D, closeKitchenCook3D } from './KitchenCook3DMode.js';
-import { openMailbox3D, closeMailbox3D, getUnreadMailCount } from './GermanMailbox3DMode.js';
-import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from './MeinWegJourneySystem.js';
-import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSystem.js';
-import { launchDirectVehicleDrive, ownsPersonalScooter, buyPersonalScooter } from './VehicleDriveSystem.js';
-import { createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } from '../world/StreetLivingTraffic.js';
-
-const _camPos = new THREE.Vector3();
-const _camDir = new THREE.Vector3();
-
-function injectStationStyles() {
-  if (document.getElementById('azubi-worldstations-styles')) return;
+function injectFxStyles() {
+  if (document.getElementById('azubi-simfx-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-worldstations-styles';
+  s.id = 'azubi-simfx-styles';
   s.textContent = `
-    .cf-dock,
-    .mw-dock,
-    .spb-launch-btn,
-    .rd-launch-btn,
-    .mb-btn,
-    .kc-btn,
-    .sfx-day-btn,
-    .vd-street-btn,
-    .sdc-toggle,
-    .sdc-drawer-bg {
-      position: fixed !important;
-      left: -9999px !important;
-      top: -9999px !important;
-      width: 1px !important;
-      height: 1px !important;
-      opacity: 0 !important;
-      overflow: hidden !important;
+    .sfx-layer {
+      position: fixed; inset: 0; z-index: 9850;
+      pointer-events: none; overflow: hidden;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    }
+    .sfx-float {
+      position: absolute;
+      left: 50%;
+      top: 44%;
+      transform: translate(-50%, 0);
+      font-size: 1.05rem;
+      font-weight: 900;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: rgba(2, 6, 23, 0.78);
+      border: 1px solid currentColor;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
+      white-space: nowrap;
+      animation: sfxFloatUp 1.35s cubic-bezier(0.2, 0.85, 0.25, 1) forwards;
+    }
+    @keyframes sfxFloatUp {
+      0%   { opacity: 0; transform: translate(-50%, 14px) scale(0.84); }
+      18%  { opacity: 1; transform: translate(-50%, -6px) scale(1.06); }
+      78%  { opacity: 1; transform: translate(-50%, -44px) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -68px) scale(0.95); }
+    }
+
+    .sfx-promo {
+      position: fixed;
+      top: 22%; left: 50%; transform: translateX(-50%);
+      z-index: 9860;
+      background: linear-gradient(135deg, rgba(15, 23, 42, 0.96), rgba(30, 58, 138, 0.96));
+      border: 2px solid #facc15;
+      border-radius: 18px;
+      padding: 14px 24px;
+      text-align: center;
+      color: #f8fafc;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.78), 0 0 28px rgba(250, 204, 21, 0.45);
+      pointer-events: none;
+      animation: sfxPromoIn 0.35s ease;
+    }
+    @keyframes sfxPromoIn {
+      from { opacity: 0; transform: translate(-50%, -14px) scale(0.9); }
+      to   { opacity: 1; transform: translate(-50%, 0) scale(1); }
+    }
+
+    .sfx-day-btn {
+      position: fixed;
+      left: 116px;
+      top: 198px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(74, 222, 128, 0.52);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #dcfce7;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
+    }
+    body.azubi-clean-hud .sfx-day-btn {
+      opacity: 0.08 !important;
       pointer-events: none !important;
     }
 
-    .sim-compass.ws-compass-shift {
-      top: calc(50px + env(safe-area-inset-top, 0px)) !important;
-      height: 25px !important;
-      width: min(210px, 38vw) !important;
-    }
-    .sim-compass.ws-hidden {
-      opacity: 0 !important;
-      visibility: hidden !important;
-    }
-
-    .ws-prompt-wrap {
-      display: none;
-      align-items: center;
-      gap: 7px;
-      pointer-events: none;
+    .sfx-sum-bg {
+      position: fixed; inset: 0; z-index: 9745;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px;
+      pointer-events: auto !important;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    }
-    .ws-prompt-wrap.show {
-      display: flex;
-    }
-    .ws-prompt-btn {
-      border: 1.5px solid rgba(56, 189, 248, 0.78);
-      background: rgba(10, 17, 32, 0.92);
       color: #f8fafc;
-      padding: 8px 15px;
-      border-radius: 13px;
-      font-size: 0.80rem;
-      font-weight: 900;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      white-space: nowrap;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 14px rgba(56, 189, 248, 0.25);
     }
-    .ws-prompt-btn:active { transform: scale(0.95); }
-    .ws-prompt-sec {
-      border: 1.5px solid rgba(74, 222, 128, 0.65);
-      background: rgba(10, 24, 20, 0.92);
-      color: #dcfce7;
-      padding: 8px 12px;
-      border-radius: 13px;
-      font-size: 0.76rem;
-      font-weight: 800;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      white-space: nowrap;
-      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+    .sfx-sum-card {
+      width: min(440px, 95vw);
+      background: linear-gradient(155deg, #0b1220 0%, #17253f 100%);
+      border: 1.5px solid rgba(74, 222, 128, 0.5);
+      border-radius: 18px;
+      padding: 15px 16px;
+      box-shadow: 0 26px 64px rgba(0, 0, 0, 0.82);
     }
-    .ws-prompt-badge {
-      background: #ef4444;
-      color: #ffffff;
-      font-size: 0.68rem;
-      font-weight: 900;
-      padding: 1px 6px;
-      border-radius: 999px;
+    .sfx-kpi-grid {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
+      margin: 10px 0 12px;
+    }
+    .sfx-kpi {
+      background: rgba(2, 6, 23, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 11px; padding: 9px; text-align: center;
     }
   `;
   document.head.appendChild(s);
 }
 
-export function attachWorldStations(scene, renderer = null, { preset = 'interior' } = {}) {
+export function closeDaySummaryModal() {
+  if (activeSummaryEl) {
+    activeSummaryEl.remove();
+    activeSummaryEl = null;
+  }
+}
+
+export function openDaySummaryModal({ titleAr = '📊 ملخص يومك في ألمانيا (Tagesbericht)' } = {}) {
+  closeDaySummaryModal();
+  injectFxStyles();
+
+  const career = ausbildungSystem.ensure();
+  const rank = ausbildungSystem.getRankInfo();
+  const today = Number(gameState.state.time?.day) || 1;
+  const txs = (career.transactions || []).filter((t) => t.day === today);
+  const earned = Math.round(txs.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0) * 100) / 100;
+  const spent = Math.round(Math.abs(txs.filter((t) => t.amount < 0).reduce((s, t) => s + t.amount, 0)) * 100) / 100;
+  const net = Math.round((earned - spent) * 100) / 100;
+  const money = Number(gameState.state.player?.money || 0).toFixed(2).replace('.00', '');
+  const meta = gameState.state.meta || {};
+
+  const bg = document.createElement('div');
+  bg.className = 'sfx-sum-bg';
+  bg.addEventListener('pointerdown', (e) => e.stopPropagation());
+  bg.addEventListener('click', (e) => {
+    if (e.target === bg) closeDaySummaryModal();
+  });
+
+  const card = document.createElement('div');
+  card.className = 'sfx-sum-card';
+  card.dir = 'rtl';
+  card.innerHTML = `
+    <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
+      <div>
+        <strong style="font-size:0.92rem; color:#4ade80;">${titleAr}</strong>
+        <div style="font-size:0.69rem; color:#94a3b8;">${timeSystem.getFormattedDate()} · ${rank.titleAr}</div>
+      </div>
+      <button type="button" id="sfx-sum-x" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+    </div>
+
+    <div class="sfx-kpi-grid">
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#4ade80; direction:ltr;">+${earned} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">أرباح اليوم</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#f87171; direction:ltr;">-${spent} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">مصاريف اليوم</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#38bdf8;">${rank.xp} XP</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">الخبرة (ثقة: ${rank.trust}%)</div>
+      </div>
+      <div class="sfx-kpi">
+        <div style="font-size:1.05rem; font-weight:900; color:#fde047; direction:ltr;">${money} €</div>
+        <div style="font-size:0.67rem; color:#94a3b8;">الرصيد الحالي (صافي اليوم: ${net >= 0 ? '+' : ''}${net}€)</div>
+      </div>
+    </div>
+
+    <div style="background:rgba(15,23,42,0.8); border:1px solid #334155; border-radius:10px; padding:8px 10px; font-size:0.73rem; color:#cbd5e1; margin-bottom:11px; line-height:1.5;">
+      🔧 صيانات PC منجزة: <strong>${Number(meta.pcRepairsDone) || 0}</strong> ·
+      🌐 عقود شبكات: <strong>${Number(meta.netContractsDone) || 0}</strong> ·
+      🚗 مشاوير قيادة: <strong>${Number(meta.driveTripsDone) || 0}</strong>
+    </div>
+
+    <button type="button" id="sfx-sum-ok" style="width:100%; border:none; border-radius:11px; padding:10px; font-weight:900; font-size:0.82rem; cursor:pointer; background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">
+      🚀 متابعة رحلة الأوسبيلدونغ
+    </button>
+  `;
+
+  card.querySelector('#sfx-sum-x')?.addEventListener('click', closeDaySummaryModal);
+  card.querySelector('#sfx-sum-ok')?.addEventListener('click', closeDaySummaryModal);
+
+  bg.appendChild(card);
+  document.body.appendChild(bg);
+  activeSummaryEl = bg;
+}
+
+export function attachSimulatorEffects(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene) return { dispose() {} };
+  injectFxStyles();
+
+  const layer = document.createElement('div');
+  layer.className = 'sfx-layer';
+  document.body.appendChild(layer);
+
+  let prevMoney = Number(gameState.state.player?.money ?? 0);
+  let prevXp = Number(gameState.state.career?.xp ?? 0);
+  let prevTrust = Number(gameState.state.career?.trust ?? 50);
+  let prevRankTitle = ausbildungSystem.getRankInfo().titleAr;
+
+  const spawnFloat = (text, color, offsetY = 0) => {
+    const el = document.createElement('div');
+    el.className = 'sfx-float';
+    el.style.color = color;
+    el.style.top = `calc(44% + ${offsetY}px)`;
+    el.textContent = text;
+    layer.appendChild(el);
+    setTimeout(() => el.remove(), 1400);
+  };
+
+  const showPromoBanner = (newTitle) => {
+    const b = document.createElement('div');
+    b.className = 'sfx-promo';
+    b.dir = 'rtl';
+    b.innerHTML = `
+      <div style="font-size:0.76rem; color:#fde047; font-weight:800;">🎉 ترقية جديدة في مسارك المهني!</div>
+      <div style="font-size:1.1rem; font-weight:900; margin-top:4px;">${newTitle}</div>
+    `;
+    document.body.appendChild(b);
+    setTimeout(() => b.remove(), 3400);
+  };
+
+  const onRefresh = () => {
+    const curMoney = Number(gameState.state.player?.money ?? prevMoney);
+    const curXp = Number(gameState.state.career?.xp ?? prevXp);
+    const curTrust = Number(gameState.state.career?.trust ?? prevTrust);
+
+    const dMoney = Math.round((curMoney - prevMoney) * 100) / 100;
+    const dXp = Math.round(curXp - prevXp);
+    const dTrust = Math.round(curTrust - prevTrust);
+
+    let stack = 0;
+    if (Math.abs(dMoney) >= 0.2) {
+      spawnFloat(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, dMoney > 0 ? '#4ade80' : '#f87171', stack);
+      stack += 32;
+    }
+    if (dXp > 0) {
+      spawnFloat(`+${dXp} XP`, '#38bdf8', stack);
+      stack += 32;
+    }
+    if (dTrust !== 0) {
+      spawnFloat(dTrust > 0 ? `+${dTrust}% ثقة` : `${dTrust}% ثقة`, dTrust > 0 ? '#fbbf24' : '#f87171', stack);
+    }
+
+    prevMoney = curMoney;
+    prevXp = curXp;
+    prevTrust = curTrust;
+
+    const curTitle = ausbildungSystem.getRankInfo().titleAr;
+    if (curTitle && curTitle !== prevRankTitle) {
+      prevRankTitle = curTitle;
+      showPromoBanner(curTitle);
+    }
+  };
+
+  const unsubHud = eventBus.on('hud:refresh', onRefresh);
+  const unsubNewDay = eventBus.on('time:newDay', () => {
+    if (preset === 'interior') {
+      setTimeout(() => openDaySummaryModal({ titleAr: '☀️ صباح يوم جديد — ملخص تقدّمك' }), 1400);
+    }
+  });
+
+  let dayBtn = null;
+  if (preset === 'interior') {
+    const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+    dayBtn = document.createElement('button');
+    dayBtn.type = 'button';
+    dayBtn.className = 'sfx-day-btn';
+    dayBtn.dir = 'rtl';
+    dayBtn.textContent = '📊 ملخص اليوم';
+    dayBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    dayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDaySummaryModal();
+    });
+    hostParent.appendChild(dayBtn);
+  }
+
+  return {
+    dispose() {
+      unsubHud?.();
+      unsubNewDay?.();
+      closeDaySummaryModal();
+      dayBtn?.remove();
+      layer.remove();
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/SmartThermalOptimizer.js ===
+==========================================
+import * as THREE from 'three';
+import { eventBus } from '../core/EventBus.js';
+
+/* ============================================================================
+ * SmartThermalOptimizer.js
+ * Zero-risk mobile thermal reducer (keeps full FPS, resolution & PostFX intact):
+ *  1. Disables expensive WebView GPU backdrop-filter blur readbacks over WebGL
+ *  2. Throttles redundant 120Hz shadow-map passes safely via Three.js native
+ *     shadowMap.autoUpdate/needsUpdate (ZERO monkey-patching of renderer.render!)
+ *  3. Freezes background shadow redraws automatically while full-screen benches,
+ *     modals, or the 3D driving overlay are open (and when app is backgrounded)
+ *  4. Trims invisible shadow casters (tiny <22cm props, transparent glass/beams)
+ *     and caps excessive texture anisotropy for Mali/Dimensity mobile GPUs
+ *  5. Restores every modified flag cleanly on dispose()
+ * ============================================================================ */
+
+const _box = new THREE.Box3();
+const _size = new THREE.Vector3();
+
+const FULLSCREEN_MODAL_SELECTORS = [
+  '.pcb-backdrop',
+  '.spb-backdrop',
+  '.mw-backdrop',
+  '.mb-backdrop',
+  '.kc-backdrop',
+  '.rd-backdrop',
+  '.vd-drive-root',
+  '.vd-modal-bg',
+  '.sfx-sum-bg'
+];
+
+function injectNoBlurStyle() {
+  if (document.getElementById('azubi-thermal-noblur')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-thermal-noblur';
+  s.textContent = `
+    /* Removes costly Android WebView GPU blur readbacks over live 3D canvas
+       without changing button positions, visibility, or layout. */
+    *, *::before, *::after {
+      backdrop-filter: none !important;
+      -webkit-backdrop-filter: none !important;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+function isKnownModalCoveringScene() {
+  for (let i = 0; i < FULLSCREEN_MODAL_SELECTORS.length; i++) {
+    if (document.querySelector(FULLSCREEN_MODAL_SELECTORS[i])) return true;
+  }
+  return false;
+}
+
+export function attachSmartThermalOptimizer(scene, renderer = null, { preset = 'interior' } = {}) {
   if (!scene) return { dispose() {} };
 
-  injectStationStyles();
+  injectNoBlurStyle();
 
   let disposed = false;
-  let camera = null;
-  let rafId = null;
-  let activeStation = null;
-  let lastOverlayCheck = 0;
-  let overlayBlocked = true;
+  const savedShadowCasters = [];
+  const savedTexAniso = [];
 
-  const geos = [];
-  const mats = [];
-  const texs = [];
-  const gTrack = (g) => { geos.push(g); return g; };
-  const mTrack = (opts) => { const m = new THREE.MeshStandardMaterial(opts); mats.push(m); return m; };
-  const bTrack = (opts) => { const m = new THREE.MeshBasicMaterial(opts); mats.push(m); return m; };
+  /* ---- 1. Safe Micro-Mesh Shadow Culling & Texture Anisotropy Cap ---- */
 
-  const makeTex = (w, h, draw) => {
+  const optimizeSceneOnce = () => {
+    if (disposed) return;
+    const seenTex = new Set();
+
+    scene.traverse((obj) => {
+      if (!obj || !obj.isMesh || !obj.geometry) return;
+
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+
+      // Cap high anisotropy on mobile GPUs (huge thermal relief, virtually identical visuals)
+      for (let i = 0; i < mats.length; i++) {
+        const m = mats[i];
+        if (!m) continue;
+        const texSlots = [m.map, m.normalMap, m.roughnessMap, m.bumpMap];
+        for (let t = 0; t < texSlots.length; t++) {
+          const tex = texSlots[t];
+          if (!tex || seenTex.has(tex)) continue;
+          seenTex.add(tex);
+          const cap = t === 0 ? 2 : 1; // Keep crisp 2x on color maps, 1x on normal/roughness
+          if (typeof tex.anisotropy === 'number' && tex.anisotropy > cap) {
+            savedTexAniso.push({ tex, prev: tex.anisotropy });
+            tex.anisotropy = cap;
+            tex.needsUpdate = true;
+          }
+        }
+      }
+
+      // Trim shadow casting ONLY on meshes whose shadow is invisible or invalid
+      if (!obj.castShadow) return;
+      const firstMat = mats[0];
+      const isNonShadowMat = Boolean(
+        firstMat &&
+          (firstMat.isMeshBasicMaterial ||
+            firstMat.isShaderMaterial ||
+            (firstMat.transparent && (firstMat.opacity ?? 1) < 0.75))
+      );
+
+      let isTinyProp = false;
+      if (!isNonShadowMat) {
+        try {
+          obj.updateWorldMatrix(true, false);
+          _box.setFromObject(obj);
+          _box.getSize(_size);
+          const maxDim = Math.max(_size.x, _size.y, _size.z);
+          if (Number.isFinite(maxDim) && maxDim > 0 && maxDim < 0.22) {
+            isTinyProp = true;
+          }
+        } catch {
+          // Ignore exotic geometries
+        }
+      }
+
+      if (isNonShadowMat || isTinyProp) {
+        savedShadowCasters.push({ obj, prev: true });
+        obj.castShadow = false;
+      }
+    });
+  };
+
+  // Run once immediately and once after delayed add-ons settle
+  optimizeSceneOnce();
+  const settleTimer = setTimeout(optimizeSceneOnce, 450);
+
+  /* ---- 2. Safe Native Shadow Map Refresh Throttling (No Render Hook!) ---- */
+
+  const hasShadows = Boolean(renderer && renderer.shadowMap && renderer.shadowMap.enabled);
+  const origAutoUpdate = hasShadows ? renderer.shadowMap.autoUpdate : true;
+  let shadowTimer = null;
+
+  const requestShadowRefresh = () => {
+    if (disposed || !hasShadows || document.hidden) return;
+    if (isKnownModalCoveringScene()) return;
+    renderer.shadowMap.needsUpdate = true;
+  };
+
+  if (hasShadows) {
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
+
+    // Refresh shadow map smoothly without recalculating it 120 times/sec:
+    // Apartment ~6.5Hz, EDEKA/Office ~12Hz, Street ~15Hz (87-94% fewer shadow passes!)
+    const intervalMs =
+      preset === 'interior' ? 150 :
+      preset === 'street' ? 65 :
+      85;
+
+    shadowTimer = setInterval(requestShadowRefresh, intervalMs);
+  }
+
+  // Trigger instant shadow refresh whenever player interacts, equips decor, or returns to app
+  const unsubHud = eventBus.on('hud:refresh', requestShadowRefresh);
+  const unsubReticle = eventBus.on('reticle:mode', requestShadowRefresh);
+  const onVisChange = () => {
+    if (!document.hidden) requestShadowRefresh();
+  };
+  document.addEventListener('visibilitychange', onVisChange);
+
+  return {
+    requestShadowRefresh,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearTimeout(settleTimer);
+      if (shadowTimer) {
+        clearInterval(shadowTimer);
+        shadowTimer = null;
+      }
+      unsubHud?.();
+      unsubReticle?.();
+      document.removeEventListener('visibilitychange', onVisChange);
+
+      if (hasShadows && renderer && renderer.shadowMap) {
+        renderer.shadowMap.autoUpdate = origAutoUpdate;
+        renderer.shadowMap.needsUpdate = true;
+      }
+
+      for (let i = 0; i < savedShadowCasters.length; i++) {
+        const s = savedShadowCasters[i];
+        if (s.obj) s.obj.castShadow = s.prev;
+      }
+      savedShadowCasters.length = 0;
+
+      for (let i = 0; i < savedTexAniso.length; i++) {
+        const t = savedTexAniso[i];
+        if (t.tex) {
+          t.tex.anisotropy = t.prev;
+          t.tex.needsUpdate = true;
+        }
+      }
+      savedTexAniso.length = 0;
+    }
+  };
+}
+
+==========================================
+=== FILE: src/systems/TimeSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+
+const BEAT_MS = 100;
+
+class TimeSystem {
+  constructor() {
+    this._timer = null;
+    this._tickMs = 1000;
+    this._acc = 0;
+    this._last = performance.now();
+    this.start();
+  }
+
+  start() {
+    if (this._timer) return;
+    this._last = performance.now();
+    this._timer = setInterval(() => this._beat(), BEAT_MS);
+  }
+
+  stop() {
+    if (this._timer) {
+      clearInterval(this._timer);
+      this._timer = null;
+    }
+  }
+
+  // الوقت بيمشي أثناء أي مشهد لعب: الشقة، الدرج، الشارع، الباص، أو الشركة/المدرسة
+  _gameplayActive() {
+    return Boolean(
+      document.getElementById('hud-interact-btn') ||
+      document.querySelector('.gs-root') ||
+      document.querySelector('.st-root') ||
+      document.querySelector('.wi-root')
+    );
+  }
+
+  _beat() {
+    const now = performance.now();
+    const dt = Math.min((now - this._last) / 1000, 1);
+    this._last = now;
+
+    if (!this._gameplayActive()) return;
+    if (gameState.state.meta?.paused) return;
+
+    const speed = Number(gameState.state.meta?.timeSpeed) || 1;
+    this._acc += dt * speed;
+    const mins = Math.floor(this._acc);
+    if (mins >= 1) {
+      this._acc -= mins;
+      this.advanceMinutes(mins);
+    }
+  }
+
+  _normalize(t) {
+    if (!t) return null;
+    const hasHour = Number.isFinite(Number(t.hour)) && t.hour !== null && t.hour !== undefined;
+    const hasMin = Number.isFinite(Number(t.minute)) && t.minute !== null && t.minute !== undefined;
+    if (!hasHour || !hasMin) {
+      const total = Number.isFinite(Number(t.minutes)) ? Number(t.minutes) : 480;
+      const w = ((Math.floor(total) % 1440) + 1440) % 1440;
+      t.hour = Math.floor(w / 60);
+      t.minute = w % 60;
+    }
+    return t;
+  }
+
+  advanceMinutes(mins) {
+    const t = this._normalize(gameState.state.time);
+    if (!t) return;
+
+    const add = Number.isFinite(mins) ? Math.floor(mins) : 0;
+    const total = (Number(t.hour) || 0) * 60 + (Number(t.minute) || 0) + add;
+
+    const prevDay = Number(t.day) || 1;
+    const dayRoll = Math.floor(total / 1440);
+    const wrapped = ((total % 1440) + 1440) % 1440;
+
+    t.day = prevDay + dayRoll;
+    t.hour = Math.floor(wrapped / 60);
+    t.minute = wrapped % 60;
+    t.minutes = wrapped;
+
+    eventBus.emit('time:tick', { day: t.day, hour: t.hour, minute: t.minute });
+    if (dayRoll > 0) {
+      eventBus.emit('time:newDay', { prevDay, day: t.day, dayRoll });
+    }
+  }
+
+  advanceHours(hours) {
+    const h = Number(hours);
+    if (!Number.isFinite(h) || h <= 0) return;
+    this.advanceMinutes(Math.round(h * 60));
+  }
+
+  getNormalizedDayTime() {
+    this.start();
+    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
+    const h = Number(t.hour) || 0;
+    const m = Number(t.minute) || 0;
+    return ((((h * 60 + m) % 1440) + 1440) % 1440) / 1440;
+  }
+
+  getFormattedTime() {
+    this.start();
+    const t = this._normalize(gameState.state.time) || { hour: 8, minute: 0 };
+    const hh = String(Math.max(0, Math.min(23, Math.floor(Number(t.hour) || 0)))).padStart(2, '0');
+    const mm = String(Math.max(0, Math.min(59, Math.floor(Number(t.minute) || 0)))).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  _currentDate(dayOverride = null) {
+    const t = gameState.state.time || {};
+    const y = Number(t.year) || 2026;
+    const mo = Number(t.month) || 9;
+    const d = Number.isFinite(dayOverride) ? dayOverride : (Number(t.day) || 1);
+    return new Date(Date.UTC(y, mo - 1, d));
+  }
+
+  getFormattedDate(dayOverride = null) {
+    const cur = this._currentDate(dayOverride);
+    const dd = String(cur.getUTCDate()).padStart(2, '0');
+    const mo = String(cur.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = cur.getUTCFullYear();
+    return `${dd}.${mo}.${yyyy}`;
+  }
+
+  // 0 = الأحد ... 6 = السبت
+  getDayOfWeek(dayOverride = null) {
+    return this._currentDate(dayOverride).getUTCDay();
+  }
+
+  getWeekdayInfo(dayOverride = null) {
+    const dow = this.getDayOfWeek(dayOverride);
+    const AR_NAMES = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+    const DE_FULL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+    return {
+      index: dow,
+      nameAr: AR_NAMES[dow] || 'اليوم',
+      nameDeShort: DE_SHORT[dow] || 'So',
+      nameDeFull: DE_FULL[dow] || 'Sonntag',
+      isSunday: dow === 0,
+      isSaturday: dow === 6,
+      isWeekend: dow === 0 || dow === 6
+    };
+  }
+}
+
+export const timeSystem = new TimeSystem();
+
+==========================================
+=== FILE: src/systems/VehicleDriveSystem.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+
+/* ============================================================================
+ * VehicleDriveSystem.js
+ * Full 3D First-Person Cockpit Driving Simulator for Germany!
+ * Supports direct 3D diegetic mounting from parked vehicles (NO 2D garage modal):
+ *  - Mode 1: E-Scooter (25 km/h electric ride — rent 2 € or own 180 €)
+ *  - Mode 2: German Luxury Sedan (130 km/h cockpit with rotating steering
+ *    wheel, live km/h digital cluster, headlights & horn — owned via first_car
+ *    OR instant Fahrschule Probefahrt test drive!)
+ *  - Real German road loop: 50 km/h Stadtzone -> Blitzer speed camera -> 120 km/h Autobahn
+ * ============================================================================ */
+
+let activeDriveOverlay = null;
+
+function ensureVehicleMeta() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (typeof meta.ownsScooter !== 'boolean') meta.ownsScooter = false;
+  if (typeof meta.driveTripsDone !== 'number') meta.driveTripsDone = 0;
+  return meta;
+}
+
+export function ownsPersonalScooter() {
+  return Boolean(ensureVehicleMeta().ownsScooter);
+}
+
+export function buyPersonalScooter() {
+  const meta = ensureVehicleMeta();
+  if (meta.ownsScooter) {
+    eventBus.emit('ui:toast', '🛴 أنت تمتلك الـ E-Scooter بالفعل!');
+    return true;
+  }
+  const p = gameState.state.player;
+  if ((p.money || 0) < 180) {
+    eventBus.emit('ui:toast', '💸 تحتاج 180 € لشراء E-Scooter شخصي');
+    return false;
+  }
+  p.money = Math.round(((p.money || 0) - 180) * 100) / 100;
+  meta.ownsScooter = true;
+  ausbildungSystem.addTransaction('🛴 شراء E-Scooter شخصي', -180);
+  eventBus.emit('hud:refresh');
+  eventBus.emit('ui:toast', '🎉 مبروك! صار عندك E-Scooter شخصي تركبه مجاناً!');
+  return true;
+}
+
+function injectDriveStyles() {
+  if (document.getElementById('azubi-drive-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-drive-styles';
+  s.textContent = `
+    .vd-street-btn {
+      position: fixed;
+      left: 232px;
+      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+      z-index: 44;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 11px;
+      border: 1px solid rgba(250, 204, 21, 0.58);
+      background: rgba(15, 23, 42, 0.84);
+      color: #fef08a;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.74rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
+    }
+
+    .vd-btn {
+      border: none; border-radius: 10px; padding: 8px 12px;
+      font-weight: 800; font-size: 0.78rem; cursor: pointer;
+      touch-action: manipulation;
+    }
+    .vd-btn-sec { background: #1e293b; border: 1px solid #475569; color: #e2e8f0; }
+
+    /* Full 3D Driving Overlay */
+    .vd-drive-root {
+      position: fixed; inset: 0; z-index: 9760;
+      background: #020617; overflow: hidden;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      touch-action: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .vd-drive-root * { box-sizing: border-box; }
+    .vd-canvas { position: absolute; inset: 0; z-index: 1; }
+    .vd-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
+
+    .vd-flash {
+      position: absolute; inset: 0; z-index: 9;
+      background: rgba(239, 68, 68, 0.65);
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.14s ease;
+    }
+    .vd-flash.on { opacity: 1; }
+
+    .vd-hud-top {
+      position: absolute;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: 12px; right: 12px; z-index: 6;
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      pointer-events: none;
+    }
+    .vd-pill {
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.36);
+      padding: 6px 12px; border-radius: 12px;
+      font-size: 0.76rem; font-weight: 800;
+      display: inline-flex; align-items: center; gap: 8px;
+      pointer-events: auto;
+    }
+    .vd-sign-limit {
+      width: 34px; height: 34px; border-radius: 50%;
+      background: #ffffff; color: #0f172a;
+      border: 4px solid #dc2626;
+      font-size: 0.76rem; font-weight: 900;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .vd-sign-limit.autobahn {
+      border-color: #64748b; background: #e2e8f0; color: #0f172a;
+      font-size: 0.68rem;
+    }
+
+    .vd-speedo {
+      position: absolute;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      left: 50%; transform: translateX(-50%);
+      z-index: 6;
+      background: rgba(6, 11, 22, 0.88);
+      border: 1.5px solid rgba(56, 189, 248, 0.5);
+      border-radius: 16px; padding: 7px 16px;
+      text-align: center; min-width: 152px;
+      pointer-events: none;
+    }
+    .vd-spd-num {
+      font-size: 1.5rem; font-weight: 900; line-height: 1;
+      font-variant-numeric: tabular-nums; color: #38bdf8;
+    }
+    .vd-spd-sub { font-size: 0.64rem; color: #94a3b8; font-weight: 800; margin-top: 2px; }
+
+    .vd-steer-pad {
+      position: absolute;
+      left: 16px;
+      bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+      z-index: 7; display: flex; gap: 10px;
+    }
+    .vd-pedal-pad {
+      position: absolute;
+      right: 16px;
+      bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+      z-index: 7; display: flex; gap: 10px; align-items: flex-end;
+    }
+    .vd-ctrl {
+      width: 66px; height: 66px; border-radius: 18px;
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      background: rgba(15, 23, 42, 0.76);
+      color: #f8fafc; font-size: 1.35rem; font-weight: 900;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; touch-action: none;
+    }
+    .vd-ctrl.pressed { transform: scale(0.93); background: rgba(2, 132, 199, 0.88); border-color: #7dd3fc; }
+    .vd-ctrl.gas {
+      height: 82px; width: 64px;
+      background: rgba(22, 163, 74, 0.68); border-color: rgba(74, 222, 128, 0.72);
+      font-size: 0.84rem; flex-direction: column;
+    }
+    .vd-ctrl.brake {
+      height: 62px; width: 60px;
+      background: rgba(220, 38, 38, 0.62); border-color: rgba(248, 113, 113, 0.72);
+      font-size: 0.8rem; flex-direction: column;
+    }
+    .vd-toast {
+      position: absolute;
+      top: calc(56px + env(safe-area-inset-top, 0px));
+      left: 50%; transform: translateX(-50%);
+      z-index: 10;
+      background: rgba(15, 23, 42, 0.94);
+      border: 1px solid rgba(56, 189, 248, 0.6);
+      padding: 7px 15px; border-radius: 999px;
+      font-size: 0.79rem; font-weight: 800;
+      opacity: 0; transition: opacity 0.2s ease;
+      pointer-events: none; white-space: nowrap;
+    }
+    .vd-toast.show { opacity: 1; }
+  `;
+  document.head.appendChild(s);
+}
+
+/* ============================================================================
+ * 3D First-Person Cockpit Driving Session
+ * ============================================================================ */
+
+class GermanDriveSession {
+  constructor({ vehicle = 'car', isTestDrive = false, onFinish = () => {} } = {}) {
+    this.vehicle = vehicle;
+    this.isTestDrive = isTestDrive;
+    this.onFinish = onFinish;
+
+    this._active = true;
+    this._ended = false;
+    this._geos = [];
+    this._mats = [];
+    this._texs = [];
+
+    this._isCar = vehicle === 'car';
+    this._maxKmh = this._isCar ? 132 : 28;
+    this._routeLen = this._isCar ? 1150 : 420;
+
+    this._x = 1.9;
+    this._z = 0;
+    this._speed = 0;
+    this._steer = 0;
+    this._distDone = 0;
+    this._fines = 0;
+    this._collisions = 0;
+    this._blitzerTriggered = false;
+    this._hitCooldown = 0;
+
+    this._in = { left: false, right: false, gas: false, brake: false };
+
+    this._audioCtx = null;
+    this._engOsc = null;
+    this._engGain = null;
+
+    this._clock = new THREE.Clock();
+    this._rafId = null;
+
+    this._mount();
+  }
+
+  _g(geo) { this._geos.push(geo); return geo; }
+  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
+  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
+
+  _canvasTex(w, h, draw, repX = 1, repY = 1) {
     const c = document.createElement('canvas');
     c.width = w;
     c.height = h;
     draw(c.getContext('2d'), w, h);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    texs.push(t);
-    return t;
-  };
-
-  const put = (geo, mat, x, y, z, parent, rot = null) => {
-    const m = new THREE.Mesh(gTrack(geo), mat);
-    m.position.set(x, y, z);
-    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-    parent.add(m);
-    return m;
-  };
-
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-
-  const suppressLoosePills = () => {
-    const scopes = [hostParent, document.body];
-    for (const sc of scopes) {
-      if (!sc) continue;
-      if (preset === 'street') {
-        sc.querySelectorAll('button').forEach((b) => {
-          if (b.dataset.wsOwn === '1' || b.closest?.('[data-ws-own="1"]')) return;
-          const t = (b.textContent || '').trim();
-          if (t.includes('°C') || t.includes('جو تلقائي') || t.includes('غروب ألماني') || t.includes('ليل وإنارة')) {
-            b.style.display = 'none';
-            b.style.pointerEvents = 'none';
-          }
-        });
-      }
-      if (preset === 'street' || preset === 'shop') {
-        sc.querySelectorAll('.sim-compass').forEach((c) => c.classList.add('ws-compass-shift'));
-      }
+    if (repX > 1 || repY > 1) {
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.repeat.set(repX, repY);
     }
-  };
-  suppressLoosePills();
-
-  const root = new THREE.Group();
-  root.name = `azubi-world-stations-${preset}`;
-  scene.add(root);
-
-  const stations = [];
-  const addStation = (st) => {
-    const ringMat = bTrack({
-      color: st.ringColor || '#38bdf8',
-      transparent: true,
-      opacity: 0.22,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    const ring = new THREE.Mesh(gTrack(new THREE.RingGeometry(0.28, 0.36, 24)), ringMat);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.set(st.ringX ?? st.pos.x, st.ringY ?? 0.022, st.ringZ ?? st.pos.z);
-    if (st.ringScale) ring.scale.setScalar(st.ringScale);
-    if (st.hideRing) ring.visible = false;
-    root.add(ring);
-
-    stations.push({ ...st, ring, ringMat });
-  };
-
-  let mailLedMat = null;
-  let boardLedMat = null;
-  let officeStationsGroup = null;
-  let isBerufsschuleDetected = false;
-
-  if (preset === 'interior') {
-    /* 1. 3D Briefkasten on solid hallway wall (x=-0.97, z=1.55) */
-    const mailPos = new THREE.Vector3(-0.97, 1.34, 1.55);
-    const mailGroup = new THREE.Group();
-    mailGroup.position.copy(mailPos);
-    mailGroup.rotation.y = Math.PI / 2;
-    root.add(mailGroup);
-
-    const mMailBody = mTrack({ color: '#1e293b', roughness: 0.42, metalness: 0.55 });
-    const mPostYellow = mTrack({ color: '#eab308', roughness: 0.38, metalness: 0.25 });
-    const mSlot = mTrack({ color: '#020617', roughness: 0.8 });
-    mailLedMat = mTrack({ color: '#f97316', emissive: '#f97316', emissiveIntensity: 0 });
-
-    put(new RoundedBoxGeometry(0.36, 0.44, 0.14, 2, 0.015), mMailBody, 0, 0, 0, mailGroup);
-    put(new THREE.BoxGeometry(0.32, 0.09, 0.02), mPostYellow, 0, 0.14, 0.072, mailGroup);
-    put(new THREE.BoxGeometry(0.26, 0.028, 0.02), mSlot, 0, 0.05, 0.072, mailGroup);
-    put(new THREE.SphereGeometry(0.022, 10, 8), mailLedMat, 0.12, -0.14, 0.078, mailGroup);
-
-    const mailSignTex = makeTex(256, 96, (g, w, h) => {
-      g.fillStyle = '#facc15';
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = '#0f172a';
-      g.font = 'bold 30px sans-serif';
-      g.textAlign = 'center';
-      g.fillText('BRIEFKASTEN', w / 2, 42);
-      g.font = 'bold 20px sans-serif';
-      g.fillText('DEUTSCHE POST', w / 2, 74);
-    });
-    put(new THREE.PlaneGeometry(0.30, 0.10), bTrack({ map: mailSignTex }), 0, -0.05, 0.074, mailGroup);
-
-    addStation({
-      id: 'mailbox',
-      pos: mailPos.clone(),
-      range: 1.85,
-      minDot: 0.86,
-      hideRing: true,
-      canUse: (p) => p.x > -0.95 && p.x < 0.85 && p.z > 0.6,
-      label: () => '📬 فتح صندوق البريد الألماني',
-      badge: () => getUnreadMailCount(),
-      onInteract: () => openMailbox3D()
-    });
-
-    /* 2. 3D Cast-Iron Frying Pan on rear-right stove burner */
-    const stoveTop = new THREE.Vector3(3.12, 0.915, 3.31);
-    const panGroup = new THREE.Group();
-    panGroup.position.copy(stoveTop);
-    panGroup.rotation.y = Math.PI;
-    root.add(panGroup);
-
-    const mIron = mTrack({ color: '#18181b', roughness: 0.45, metalness: 0.65 });
-    const mCopper = mTrack({ color: '#b45309', roughness: 0.35, metalness: 0.7 });
-    put(new THREE.CylinderGeometry(0.14, 0.12, 0.04, 20), mIron, 0, 0.02, 0, panGroup);
-    put(new THREE.BoxGeometry(0.028, 0.018, 0.20), mCopper, 0, 0.032, 0.21, panGroup);
-
-    addStation({
-      id: 'stove_cook',
-      pos: stoveTop.clone(),
-      range: 1.95,
-      minDot: 0.88,
-      hideRing: true,
-      canUse: (p) => p.x > 0.85 && p.z > 1.8,
-      label: () => '🍳 الطبخ عالغاز',
-      onInteract: () => openKitchenCook3D()
-    });
-
-    /* 3. 3D Mein Weg Career & Payslip Wall Board on clear East wall */
-    const boardPos = new THREE.Vector3(3.36, 1.54, 0.35);
-    const boardGroup = new THREE.Group();
-    boardGroup.position.copy(boardPos);
-    boardGroup.rotation.y = -Math.PI / 2;
-    root.add(boardGroup);
-
-    const boardTex = makeTex(320, 224, (g, w, h) => {
-      g.fillStyle = '#0f172a';
-      g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#38bdf8';
-      g.lineWidth = 8;
-      g.strokeRect(8, 8, w - 16, h - 16);
-      g.fillStyle = '#000000'; g.fillRect(22, 22, 92, 10);
-      g.fillStyle = '#dc2626'; g.fillRect(114, 22, 92, 10);
-      g.fillStyle = '#facc15'; g.fillRect(206, 22, 92, 10);
-      g.fillStyle = '#f8fafc';
-      g.font = 'bold 28px sans-serif';
-      g.textAlign = 'center';
-      g.fillText('MEIN WEG · IHK', w / 2, 78);
-      g.fillStyle = '#4ade80';
-      g.font = 'bold 21px sans-serif';
-      g.fillText('Gehaltsabrechnung', w / 2, 124);
-      g.fillStyle = '#94a3b8';
-      g.font = 'bold 18px sans-serif';
-      g.fillText('Ausbildung & Tagesbericht', w / 2, 166);
-    });
-    const mFrame = mTrack({ color: '#1e293b', roughness: 0.4, metalness: 0.5 });
-    boardLedMat = mTrack({ color: '#4ade80', emissive: '#4ade80', emissiveIntensity: 0 });
-    put(new THREE.BoxGeometry(0.76, 0.54, 0.032), mFrame, 0, 0, 0, boardGroup);
-    put(new THREE.PlaneGeometry(0.70, 0.48), bTrack({ map: boardTex }), 0, 0, 0.018, boardGroup);
-    put(new THREE.SphereGeometry(0.022, 10, 8), boardLedMat, 0.30, 0.20, 0.024, boardGroup);
-
-    addStation({
-      id: 'mein_weg_board',
-      pos: boardPos.clone(),
-      range: 2.15,
-      minDot: 0.86,
-      hideRing: true,
-      label: () => '🇩🇪 لوحة رحلتي وكشف الراتب',
-      badge: () => getUnclaimedMilestoneCount(),
-      onInteract: () => openMeinWegModal(),
-      secondaryLabel: '📊 ملخص اليوم',
-      onSecondary: () => openDaySummaryModal()
-    });
-
-    /* 4. 3D Studio Decor Configurator Tablet on Desk */
-    const tabPos = new THREE.Vector3(2.98, 0.762, -0.72);
-    const tabGroup = new THREE.Group();
-    tabGroup.position.copy(tabPos);
-    tabGroup.rotation.y = -Math.PI / 2;
-    root.add(tabGroup);
-
-    const mTabBody = mTrack({ color: '#0f172a', roughness: 0.3, metalness: 0.65 });
-    const mTabScr = mTrack({ color: '#c084fc', emissive: '#9333ea', emissiveIntensity: 1.15 });
-    put(new RoundedBoxGeometry(0.24, 0.16, 0.018, 2, 0.005), mTabBody, 0, 0.08, 0, tabGroup, [-0.28, 0, 0]);
-    put(new THREE.PlaneGeometry(0.21, 0.13), mTabScr, 0, 0.082, 0.011, tabGroup, [-0.28, 0, 0]);
-
-    addStation({
-      id: 'studio_decor',
-      pos: tabPos.clone(),
-      range: 1.85,
-      minDot: 0.90,
-      hideRing: true,
-      label: () => '🛋️ تعديل ديكور الاستوديو',
-      onInteract: () => {
-        const hiddenBtn = hostParent.querySelector('.rd-launch-btn') || document.querySelector('.rd-launch-btn');
-        hiddenBtn?.click();
-      }
-    });
-  } else if (preset === 'office') {
-    officeStationsGroup = new THREE.Group();
-    root.add(officeStationsGroup);
-
-    const pcBench = new THREE.Group();
-    pcBench.position.set(3.25, 0, 5.25);
-    pcBench.rotation.y = Math.PI;
-    officeStationsGroup.add(pcBench);
-
-    const mSteel = mTrack({ color: '#334155', roughness: 0.42, metalness: 0.6 });
-    const mTop = mTrack({ color: '#1e293b', roughness: 0.65 });
-    const mTower = mTrack({ color: '#0f172a', roughness: 0.35, metalness: 0.5 });
-    const mErrLed = mTrack({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 2.0 });
-    const mMonScr = mTrack({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.0 });
-
-    put(new RoundedBoxGeometry(1.32, 0.06, 0.72, 2, 0.012), mTop, 0, 0.80, 0, pcBench);
-    [[-0.58, -0.28], [0.58, -0.28], [-0.58, 0.28], [0.58, 0.28]].forEach(([lx, lz]) => {
-      put(new THREE.BoxGeometry(0.05, 0.78, 0.05), mSteel, lx, 0.39, lz, pcBench);
-    });
-    put(new RoundedBoxGeometry(0.24, 0.44, 0.42, 2, 0.01), mTower, -0.34, 1.05, 0, pcBench);
-    put(new THREE.SphereGeometry(0.025, 10, 8), mErrLed, -0.21, 1.12, 0.08, pcBench);
-    put(new RoundedBoxGeometry(0.46, 0.30, 0.03, 2, 0.006), mTower, 0.25, 1.08, -0.14, pcBench);
-    put(new THREE.PlaneGeometry(0.41, 0.25), mMonScr, 0.25, 1.08, -0.123, pcBench);
-
-    const pcSignTex = makeTex(256, 64, (g, w, h) => {
-      g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#4ade80'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
-      g.fillStyle = '#4ade80'; g.font = 'bold 24px sans-serif'; g.textAlign = 'center';
-      g.fillText('PC REPAIR BENCH', w / 2, 41);
-    });
-    put(new THREE.PlaneGeometry(0.76, 0.19), bTrack({ map: pcSignTex }), 0, 1.46, -0.32, pcBench);
-
-    addStation({
-      id: 'pc_repair_bench',
-      pos: new THREE.Vector3(3.25, 1.0, 5.25),
-      ringX: 3.25,
-      ringZ: 4.35,
-      range: 2.55,
-      minDot: 0.78,
-      ringColor: '#4ade80',
-      ringScale: 1.35,
-      hideRing: true,
-      label: () => '🔧 صيانة الـ PC',
-      onInteract: () => openPCBench3D()
-    });
-
-    const rack = new THREE.Group();
-    rack.position.set(-1.96, 0, -6.70);
-    rack.rotation.y = 0;
-    officeStationsGroup.add(rack);
-
-    const mRack = mTrack({ color: '#090e1a', roughness: 0.38, metalness: 0.65 });
-    const mUnit = mTrack({ color: '#1e293b', roughness: 0.45, metalness: 0.55 });
-    const mCyanLed = mTrack({ color: '#38bdf8', emissive: '#38bdf8', emissiveIntensity: 1.9 });
-    const mGrnLed = mTrack({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.8 });
-
-    put(new RoundedBoxGeometry(0.74, 1.92, 0.66, 2, 0.02), mRack, 0, 0.96, 0, rack);
-    [0.52, 0.84, 1.16, 1.48].forEach((uy, idx) => {
-      put(new THREE.BoxGeometry(0.64, 0.22, 0.03), mUnit, 0, uy, 0.325, rack);
-      put(new THREE.BoxGeometry(0.46, 0.022, 0.02), idx % 2 === 0 ? mCyanLed : mGrnLed, 0, uy + 0.04, 0.34, rack);
-    });
-    const srvSignTex = makeTex(256, 64, (g, w, h) => {
-      g.fillStyle = '#0f172a'; g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#38bdf8'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
-      g.fillStyle = '#38bdf8'; g.font = 'bold 23px sans-serif'; g.textAlign = 'center';
-      g.fillText('SERVER · PATCH', w / 2, 41);
-    });
-    put(new THREE.PlaneGeometry(0.68, 0.17), bTrack({ map: srvSignTex }), 0, 1.78, 0.34, rack);
-
-    addStation({
-      id: 'server_patch_rack',
-      pos: new THREE.Vector3(-1.96, 1.1, -6.70),
-      ringX: -1.96,
-      ringZ: -5.85,
-      range: 2.55,
-      minDot: 0.78,
-      ringColor: '#38bdf8',
-      ringScale: 1.35,
-      hideRing: true,
-      label: () => '🌐 توصيل السيرفر والـ Patch Panel',
-      onInteract: () => openServerPatch3D()
-    });
-  } else if (preset === 'street') {
-    // Seamless in-world E-Scooters are now owned directly by ScooterRideSystem inside GermanStreetScene.js
-    const carPos = new THREE.Vector3(-5.5, 0.0, -5.12);
-    const parkedCarRig = createEuropeanCarRig('hatchback', EUROPEAN_PAINT_PALETTE.navy, {
-      dynamicLights: false,
-      includeBeam: false
-    });
-    parkedCarRig.group.position.copy(carPos);
-    parkedCarRig.group.rotation.y = Math.PI;
-    root.add(parkedCarRig.group);
-    root.userData._parkedCarGroup = parkedCarRig.group;
-
-    addStation({
-      id: 'parked_car',
-      pos: new THREE.Vector3(carPos.x, 1.0, carPos.z),
-      ringY: 0.025,
-      range: 3.7,
-      minDot: 0.70,
-      ringColor: '#facc15',
-      ringScale: 3.0,
-      label: () => '🚗 ركوب وقيادة السيارة',
-      onInteract: () => launchDirectVehicleDrive('car')
-    });
+    this._texs.push(t);
+    return t;
   }
 
-  const promptWrap = document.createElement('div');
-  promptWrap.className = 'ws-prompt-wrap';
-  promptWrap.dataset.wsOwn = '1';
-  promptWrap.dir = 'rtl';
-
-  const mainBtn = document.createElement('button');
-  mainBtn.type = 'button';
-  mainBtn.className = 'ws-prompt-btn';
-
-  const secBtn = document.createElement('button');
-  secBtn.type = 'button';
-  secBtn.className = 'ws-prompt-sec';
-  secBtn.style.display = 'none';
-
-  promptWrap.append(mainBtn, secBtn);
-  getActionStack(hostParent).appendChild(promptWrap);
-
-  const ownEls = new Set([promptWrap]);
-
-  const stopProp = (e) => e.stopPropagation();
-  mainBtn.addEventListener('pointerdown', stopProp);
-  secBtn.addEventListener('pointerdown', stopProp);
-
-  mainBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!overlayBlocked && activeStation) activeStation.onInteract?.();
-  });
-
-  secBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (!overlayBlocked && activeStation?.onSecondary) activeStation.onSecondary();
-  });
-
-  const onKeyDown = (e) => {
-    if (e.code === 'KeyE' && !e.repeat && !overlayBlocked && activeStation) {
-      activeStation.onInteract?.();
-    }
-  };
-  window.addEventListener('keydown', onKeyDown);
-
-  let lastPromptKey = '';
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-
-    if (now - lastOverlayCheck >= 160) {
-      lastOverlayCheck = now;
-      suppressLoosePills();
-
-      overlayBlocked = isUIBlocking(preset, hostParent, ownEls);
-      const compassEl = hostParent.querySelector('.sim-compass') || document.querySelector('.sim-compass');
-      if (compassEl) compassEl.classList.toggle('ws-hidden', overlayBlocked);
-
-      if (preset === 'office' && officeStationsGroup) {
-        const hudText = (hostParent.querySelector('.wi-hud-top')?.textContent || '').trim();
-        isBerufsschuleDetected = hudText.includes('المدرسة') || hudText.includes('Berufsschule') || hudText.includes('R204');
-        officeStationsGroup.visible = !isBerufsschuleDetected;
-      }
-
-      if (mailLedMat) {
-        const unread = getUnreadMailCount();
-        mailLedMat.emissiveIntensity = unread > 0 ? 1.4 + Math.sin(now * 0.008) * 0.6 : 0;
-      }
-      if (boardLedMat) {
-        const unclaimed = getUnclaimedMilestoneCount();
-        boardLedMat.emissiveIntensity = unclaimed > 0 ? 1.4 + Math.sin(now * 0.007) * 0.6 : 0;
-      }
-    }
-
-    if (overlayBlocked || (preset === 'office' && isBerufsschuleDetected) || stations.length === 0) {
-      activeStation = null;
-      promptWrap.classList.remove('show');
+  _initAudio() {
+    if (this._audioCtx) {
+      if (this._audioCtx.state === 'suspended') this._audioCtx.resume().catch(() => {});
       return;
     }
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      this._audioCtx = ctx;
 
-    if (!camera) {
-      scene.traverse((o) => {
-        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
-      });
-      if (!camera) return;
+      const osc = ctx.createOscillator();
+      osc.type = this._isCar ? 'sawtooth' : 'sine';
+      osc.frequency.value = this._isCar ? 54 : 180;
+
+      const filt = ctx.createBiquadFilter();
+      filt.type = 'lowpass';
+      filt.frequency.value = this._isCar ? 260 : 620;
+
+      const g = ctx.createGain();
+      g.gain.value = 0.0001;
+
+      osc.connect(filt).connect(g).connect(ctx.destination);
+      osc.start();
+      this._engOsc = osc;
+      this._engGain = g;
+    } catch {
+      // Ignore audio errors
     }
+  }
 
-    camera.getWorldPosition(_camPos);
-    camera.getWorldDirection(_camDir);
+  _sfx(type) {
+    try {
+      this._initAudio();
+      const ctx = this._audioCtx;
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const tone = (freq, dur, vol = 0.09, wave = 'triangle', delay = 0) => {
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.type = wave;
+        o.frequency.setValueAtTime(freq, now + delay);
+        g.gain.setValueAtTime(0.0001, now + delay);
+        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+        o.connect(g).connect(ctx.destination);
+        o.start(now + delay);
+        o.stop(now + delay + dur + 0.02);
+      };
 
-    let best = null;
-    let bestScore = Infinity;
-
-    for (let i = 0; i < stations.length; i++) {
-      const st = stations[i];
-      if (typeof st.canUse === 'function' && !st.canUse(_camPos)) {
-        if (st.ring && st.ring.visible) st.ringMat.opacity = 0.14;
-        continue;
-      }
-
-      const dx = st.pos.x - _camPos.x;
-      const dy = st.pos.y - _camPos.y;
-      const dz = st.pos.z - _camPos.z;
-      const dist2D = Math.hypot(dx, dz);
-      const dist3D = Math.hypot(dx, dy, dz) || 1;
-      const dot3D = (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) / dist3D;
-      const reqDot = st.minDot ?? 0.78;
-
-      const looking = dist2D <= st.range && dot3D >= reqDot;
-
-      if (st.ring && st.ring.visible) {
-        st.ringMat.opacity = looking ? 0.65 : 0.18 + Math.sin(now * 0.003 + i) * 0.05;
-      }
-
-      if (looking) {
-        const score = dist2D - dot3D * 1.2;
-        if (score < bestScore) {
-          bestScore = score;
-          best = st;
+      if (type === 'horn') {
+        if (this._isCar) {
+          tone(392, 0.24, 0.1, 'sawtooth', 0);
+          tone(494, 0.24, 0.09, 'sawtooth', 0);
+        } else {
+          tone(1760, 0.14, 0.09, 'sine', 0);
+          tone(2217, 0.14, 0.07, 'sine', 0.06);
         }
+      } else if (type === 'blitzer') {
+        tone(1280, 0.08, 0.11, 'square', 0);
+        tone(880, 0.16, 0.1, 'sawtooth', 0.09);
+      } else if (type === 'bump') {
+        tone(110, 0.18, 0.14, 'sawtooth', 0);
+      } else if (type === 'win') {
+        tone(523, 0.12, 0.09, 'triangle', 0);
+        tone(659, 0.12, 0.09, 'triangle', 0.1);
+        tone(784, 0.14, 0.09, 'triangle', 0.2);
+        tone(1046, 0.26, 0.1, 'triangle', 0.32);
       }
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  _toast(msg) {
+    const el = this.root?.querySelector('#vd-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+  }
+
+  _mount() {
+    injectDriveStyles();
+    this.root = document.createElement('div');
+    this.root.className = 'vd-drive-root';
+    this.root.innerHTML = `
+      <div class="vd-canvas" id="vd-canvas"></div>
+      <div class="vd-flash" id="vd-flash"></div>
+
+      <div class="vd-hud-top" dir="rtl">
+        <div class="vd-pill">
+          <span>${this._isCar ? (this.isTestDrive ? '🚗 قيادة تجريبية' : '🚗 سيارتك الخاصة') : '🛴 E-Scooter'}</span>
+          <span>·</span>
+          <span id="vd-dist" style="color:#4ade80;">0 / ${this._routeLen} m</span>
+          <span class="vd-sign-limit" id="vd-limit">50</span>
+        </div>
+        <div style="display:flex; gap:6px; pointer-events:auto;">
+          <button type="button" class="vd-btn vd-btn-sec" id="vd-horn">${this._isCar ? '📯 زامور' : '🔔 جرس'}</button>
+          <button type="button" class="vd-btn" id="vd-exit" style="background:rgba(239,68,68,0.8); color:#fff;">✕ خروج</button>
+        </div>
+      </div>
+
+      <div class="vd-toast" id="vd-toast"></div>
+
+      <div class="vd-speedo" dir="ltr">
+        <div class="vd-spd-num" id="vd-spd">0</div>
+        <div class="vd-spd-sub" id="vd-gear">${this._isCar ? 'km/h · DRIVE [D]' : 'km/h · ECO MODE'}</div>
+      </div>
+
+      <div class="vd-steer-pad" dir="ltr">
+        <button type="button" class="vd-ctrl" id="vd-left">◀</button>
+        <button type="button" class="vd-ctrl" id="vd-right">▶</button>
+      </div>
+
+      <div class="vd-pedal-pad" dir="ltr">
+        <button type="button" class="vd-ctrl brake" id="vd-brake"><span>🛑</span><span>فرامل</span></button>
+        <button type="button" class="vd-ctrl gas" id="vd-gas"><span>⚡</span><span>بنزين</span></button>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+
+    this._init3D();
+    this._bindControls();
+    this._toast(
+      this._isCar
+        ? '🚗 منطقة مدينة (50 km/h) — انتبه من كاميرا الرادار Blitzer قبل الأوتوبان!'
+        : '🛴 انطلق بـ E-Scooter بمسارك وتجنّب السيارات!'
+    );
+
+    this._clock.start();
+    this._loop();
+  }
+
+  _init3D() {
+    const wrap = this.root.querySelector('#vd-canvas');
+    const w = Math.max(window.innerWidth, 320);
+    const h = Math.max(window.innerHeight, 240);
+
+    this._scene = new THREE.Scene();
+    this._scene.background = new THREE.Color('#7db4e8');
+    this._scene.fog = new THREE.Fog('#9cc2e6', 28, 128);
+
+    this._camera = new THREE.PerspectiveCamera(66, w / h, 0.06, 150);
+    this._scene.add(this._camera);
+
+    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this._renderer.setSize(w, h);
+    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMappingExposure = 1.04;
+    wrap.appendChild(this._renderer.domElement);
+
+    const amb = new THREE.AmbientLight('#e2e8f0', 0.55);
+    const hemi = new THREE.HemisphereLight('#dbeafe', '#475569', 0.65);
+    const sun = new THREE.DirectionalLight('#fff6dc', 1.15);
+    sun.position.set(16, 26, 12);
+    this._scene.add(amb, hemi, sun);
+
+    this._buildRoadWorld();
+    this._buildCockpit();
+    this._buildTrafficAndBlitzer();
+  }
+
+  _buildRoadWorld() {
+    const roadTex = this._canvasTex(256, 512, (g, w, h) => {
+      g.fillStyle = '#2d343e';
+      g.fillRect(0, 0, w, h);
+      for (let i = 0; i < 600; i++) {
+        g.fillStyle = i % 2 ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.08)';
+        g.fillRect((i * 53) % w, (i * 97) % h, 2, 4);
+      }
+      g.fillStyle = '#f8fafc';
+      g.fillRect(10, 0, 8, h);
+      g.fillRect(w - 18, 0, 8, h);
+      g.fillStyle = '#e2e8f0';
+      for (let y = 16; y < h; y += 96) {
+        g.fillRect(w / 2 - 4, y, 8, 52);
+      }
+    }, 1, 80);
+
+    const roadLenTotal = this._routeLen + 160;
+    const road = new THREE.Mesh(
+      this._g(new THREE.PlaneGeometry(8.6, roadLenTotal)),
+      this._m({ map: roadTex, roughness: 0.72, metalness: 0.06 })
+    );
+    road.rotation.x = -Math.PI / 2;
+    road.position.set(0, 0, -roadLenTotal / 2 + 25);
+    this._scene.add(road);
+
+    const grassMat = this._m({ color: '#3b6e3f', roughness: 0.92 });
+    const walkMat = this._m({ color: '#94a3b8', roughness: 0.86 });
+    [-1, 1].forEach((side) => {
+      const walk = new THREE.Mesh(this._g(new THREE.BoxGeometry(2.6, 0.14, roadLenTotal)), walkMat);
+      walk.position.set(side * 5.6, 0.07, -roadLenTotal / 2 + 25);
+      const grass = new THREE.Mesh(this._g(new THREE.PlaneGeometry(60, roadLenTotal)), grassMat);
+      grass.rotation.x = -Math.PI / 2;
+      grass.position.set(side * 36.5, -0.02, -roadLenTotal / 2 + 25);
+      this._scene.add(walk, grass);
+    });
+
+    const mTrunk = this._m({ color: '#5c4033', roughness: 0.9 });
+    const mLeaf = this._m({ color: '#266335', roughness: 0.85 });
+    const mPole = this._m({ color: '#475569', roughness: 0.4, metalness: 0.65 });
+    const mLamp = this._m({ color: '#fef08a', emissive: '#fde047', emissiveIntensity: 1.5 });
+    const bCols = ['#d6cab8', '#c8d3df', '#dfd0b8', '#cbd5e1', '#d2b8a3'];
+    const bMats = bCols.map((c, idx) => {
+      const tex = this._canvasTex(256, 256, (g, w, h) => {
+        g.fillStyle = c;
+        g.fillRect(0, 0, w, h);
+        g.fillStyle = 'rgba(0,0,0,0.08)';
+        for (let r = 1; r < 4; r++) g.fillRect(0, r * 64 - 2, w, 3);
+        g.fillStyle = 'rgba(30,41,59,0.22)';
+        g.fillRect(0, h - 14, w, 14);
+        for (let r = 0; r < 4; r++) {
+          for (let col = 0; col < 4; col++) {
+            const wx = col * 64 + 18;
+            const wy = r * 64 + 14;
+            g.fillStyle = 'rgba(0,0,0,0.14)';
+            g.fillRect(wx - 3, wy - 5, 34, 3);
+            g.fillStyle = '#e2e8f0';
+            g.fillRect(wx - 2, wy - 2, 32, 38);
+            const lit = (col + r * 3 + idx) % 7 === 0;
+            g.fillStyle = lit ? '#e7c873' : '#334a62';
+            g.fillRect(wx, wy, 28, 34);
+            if (!lit) {
+              g.fillStyle = 'rgba(186,230,253,0.2)';
+              g.fillRect(wx + 2, wy + 2, 10, 14);
+            }
+            g.fillStyle = '#e2e8f0';
+            g.fillRect(wx + 13, wy, 2, 34);
+            g.fillRect(wx, wy + 12, 28, 2);
+            g.fillStyle = '#64748b';
+            g.fillRect(wx - 4, wy + 36, 36, 4);
+          }
+        }
+      });
+      return this._m({ map: tex, roughness: 0.85 });
+    });
+    const mRoof = this._m({ color: '#9a3412', roughness: 0.82 });
+
+    const cityEnd = Math.floor(this._routeLen * 0.45);
+    for (let z = -14; z > -this._routeLen - 40; z -= 18) {
+      const inCity = -z < cityEnd;
+      [-1, 1].forEach((side) => {
+        const px = side * 4.85;
+        const pole = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.06, 0.08, 4.8, 6)), mPole);
+        pole.position.set(px, 2.4, z);
+        const lamp = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.45, 0.12, 0.22)), mLamp);
+        lamp.position.set(px - side * 0.4, 4.75, z);
+        this._scene.add(pole, lamp);
+
+        if (inCity) {
+          const bh = 7 + ((Math.abs(z) % 3) * 2.5);
+          const bld = new THREE.Mesh(this._g(new THREE.BoxGeometry(7.2, bh, 12.5)), bMats[Math.abs(z) % bMats.length]);
+          bld.position.set(side * 11.2, bh / 2, z);
+          const roof = new THREE.Mesh(this._g(new THREE.BoxGeometry(7.6, 0.9, 12.9)), mRoof);
+          roof.position.set(side * 11.2, bh + 0.45, z);
+          this._scene.add(bld, roof);
+        } else {
+          const tx = side * (8.5 + (Math.abs(z) % 5));
+          const trunk = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.22, 0.28, 3.2, 6)), mTrunk);
+          trunk.position.set(tx, 1.6, z);
+          const crown = new THREE.Mesh(this._g(new THREE.SphereGeometry(2.1, 8, 7)), mLeaf);
+          crown.position.set(tx, 4.4, z);
+          this._scene.add(trunk, crown);
+        }
+      });
     }
 
-    activeStation = best;
+    const makeOverheadSign = (zPos, title, sub, bg = '#1d4ed8') => {
+      const tex = this._canvasTex(512, 128, (g, w, h) => {
+        g.fillStyle = bg;
+        g.fillRect(0, 0, w, h);
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 8;
+        g.strokeRect(5, 5, w - 10, h - 10);
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 40px sans-serif';
+        g.textAlign = 'center';
+        g.fillText(title, w / 2, 56);
+        g.fillStyle = '#fef08a';
+        g.font = 'bold 24px sans-serif';
+        g.fillText(sub, w / 2, 98);
+      });
+      [-4.9, 4.9].forEach((gx) => {
+        const p = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.22, 5.6, 0.22)), mPole);
+        p.position.set(gx, 2.8, zPos);
+        this._scene.add(p);
+      });
+      const beam = new THREE.Mesh(this._g(new THREE.BoxGeometry(10.2, 0.22, 0.22)), mPole);
+      beam.position.set(0, 5.4, zPos);
+      const board = new THREE.Mesh(this._g(new THREE.PlaneGeometry(6.2, 1.5)), this._bm({ map: tex }));
+      board.position.set(0, 4.65, zPos + 0.14);
+      this._scene.add(beam, board);
+    };
 
-    if (!best) {
-      promptWrap.classList.remove('show');
-      return;
+    if (this._isCar) {
+      makeOverheadSign(-cityEnd, 'AUTOBAHN A100 · 120 km/h', 'TechNova IT / Zentrum →', '#1d4ed8');
+    }
+    makeOverheadSign(-this._routeLen, '🏁 ZIEL ERREICHT · ANKUNFT', 'TechNova IT & Lindenstraße', '#15803d');
+  }
+
+  _buildCockpit() {
+    this._cockpit = new THREE.Group();
+    this._camera.add(this._cockpit);
+
+    if (this._isCar) {
+      const mLeather = this._m({ color: '#111827', roughness: 0.55 });
+      const mTrim = this._m({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 });
+      const mAmbient = this._m({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.8 });
+      const mHood = this._m({ color: '#1e293b', roughness: 0.22, metalness: 0.72 });
+
+      const hood = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.55, 0.08, 1.3, 2, 0.03)), mHood);
+      hood.position.set(0.18, -0.58, -1.62);
+      const crest = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.038, 0.006, 6, 14)), mTrim);
+      crest.position.set(0.18, -0.5, -2.18);
+      this._cockpit.add(hood, crest);
+
+      const dash = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.75, 0.26, 0.45, 2, 0.04)), mLeather);
+      dash.position.set(0.22, -0.5, -0.68);
+      const ledStrip = new THREE.Mesh(this._g(new THREE.BoxGeometry(1.68, 0.012, 0.014)), mAmbient);
+      ledStrip.position.set(0.22, -0.37, -0.46);
+      const pillarL = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.08, 0.95, 0.08)), mLeather);
+      pillarL.position.set(-0.62, 0.05, -0.56);
+      pillarL.rotation.set(0.28, 0, -0.14);
+      const pillarR = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.08, 0.95, 0.08)), mLeather);
+      pillarR.position.set(0.95, 0.05, -0.56);
+      pillarR.rotation.set(0.28, 0, 0.14);
+      this._cockpit.add(dash, ledStrip, pillarL, pillarR);
+
+      const wheel = new THREE.Group();
+      wheel.position.set(0, -0.31, -0.45);
+      wheel.rotation.x = -0.25;
+      const rim = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.165, 0.02, 10, 28)), mLeather);
+      const hub = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.052, 0.052, 0.03, 16)), mLeather);
+      hub.rotation.x = Math.PI / 2;
+      const starRing = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.026, 0.004, 6, 16)), mTrim);
+      starRing.position.z = 0.017;
+      const spokeH = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.31, 0.024, 0.018)), mTrim);
+      const spokeV = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.026, 0.15, 0.018)), mTrim);
+      spokeV.position.y = -0.08;
+      wheel.add(rim, hub, starRing, spokeH, spokeV);
+      this._cockpit.add(wheel);
+      this._wheelRig = wheel;
+    } else {
+      const mBar = this._m({ color: '#0f172a', roughness: 0.4, metalness: 0.5 });
+      const mTeal = this._m({ color: '#0d9488', roughness: 0.35, metalness: 0.4 });
+      const mDisp = this._m({ color: '#4ade80', emissive: '#22c55e', emissiveIntensity: 1.4 });
+
+      const rig = new THREE.Group();
+      rig.position.set(0, -0.25, -0.54);
+      const stem = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.022, 0.024, 0.45, 10)), mTeal);
+      stem.position.y = -0.2;
+      const bar = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.016, 0.016, 0.56, 10)), mBar);
+      bar.rotation.z = Math.PI / 2;
+      const disp = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.08, 0.028, 0.045)), mDisp);
+      disp.position.set(0, 0.022, 0);
+      rig.add(stem, bar, disp);
+      this._cockpit.add(rig);
+      this._wheelRig = rig;
+    }
+  }
+
+  _buildTrafficAndBlitzer() {
+    this._traffic = [];
+    const carCols = ['#dc2626', '#2563eb', '#e2e8f0', '#0f172a', '#d97706', '#15803d'];
+    const mGlass = this._m({ color: '#1e293b', roughness: 0.15, metalness: 0.5 });
+    const mTail = this._m({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.8 });
+    const mHead = this._m({ color: '#fef9c3', emissive: '#fef08a', emissiveIntensity: 1.8 });
+    const mWheel = this._m({ color: '#111827', roughness: 0.85 });
+
+    const count = this._isCar ? 10 : 5;
+    for (let i = 0; i < count; i++) {
+      const g = new THREE.Group();
+      const bodyMat = this._m({ color: carCols[i % carCols.length], roughness: 0.32, metalness: 0.55 });
+      const base = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.85, 0.68, 4.15, 2, 0.08)), bodyMat);
+      base.position.y = 0.54;
+      const cabin = new THREE.Mesh(this._g(new RoundedBoxGeometry(1.58, 0.54, 2.05, 2, 0.08)), mGlass);
+      cabin.position.set(0, 1.08, 0.1);
+      g.add(base, cabin);
+
+      [-0.72, 0.72].forEach((lx) => {
+        const tl = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.32, 0.12, 0.06)), mTail);
+        tl.position.set(lx, 0.62, 2.08);
+        const hl = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.32, 0.12, 0.06)), mHead);
+        hl.position.set(lx, 0.58, -2.08);
+        g.add(tl, hl);
+      });
+      [[-0.9, 1.25], [0.9, 1.25], [-0.9, -1.25], [0.9, -1.25]].forEach(([wx, wz]) => {
+        const w = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10)), mWheel);
+        w.rotation.z = Math.PI / 2;
+        w.position.set(wx, 0.32, wz);
+        g.add(w);
+      });
+
+      const oncoming = i % 2 === 1;
+      const laneX = oncoming ? -1.9 : 1.9;
+      if (oncoming) g.rotation.y = Math.PI;
+      const startZ = -48 - i * (this._isCar ? 78 : 55);
+      g.position.set(laneX, 0, startZ);
+      this._scene.add(g);
+
+      this._traffic.push({
+        mesh: g,
+        oncoming,
+        speed: oncoming ? (this._isCar ? 15 : 8) : (this._isCar ? 12.5 : 5.5)
+      });
     }
 
-    const badgeCount = typeof best.badge === 'function' ? best.badge() : 0;
-    const labelText = typeof best.label === 'function' ? best.label() : best.label;
-    const secText = typeof best.secondaryLabel === 'function' ? best.secondaryLabel() : (best.secondaryLabel || '');
-    const key = `${best.id}|${badgeCount}|${labelText}|${secText}`;
+    this._blitzerZ = -Math.floor(this._routeLen * 0.34);
+    const bPole = new THREE.Mesh(
+      this._g(new THREE.CylinderGeometry(0.18, 0.2, 2.6, 12)),
+      this._m({ color: '#475569', roughness: 0.45, metalness: 0.6 })
+    );
+    bPole.position.set(4.55, 1.3, this._blitzerZ);
+    const lens = new THREE.Mesh(
+      this._g(new THREE.CircleGeometry(0.12, 14)),
+      this._m({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.4 })
+    );
+    lens.position.set(4.34, 2.05, this._blitzerZ + 0.18);
+    lens.rotation.y = -0.4;
+    this._scene.add(bPole, lens);
+  }
 
-    if (key !== lastPromptKey) {
-      lastPromptKey = key;
-      mainBtn.innerHTML = badgeCount > 0
-        ? `<span>${labelText}</span><span class="ws-prompt-badge">${badgeCount}</span>`
-        : `<span>${labelText}</span>`;
+  _bindControls() {
+    const bindHold = (id, key) => {
+      const btn = this.root.querySelector(id);
+      if (!btn) return;
+      const down = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._initAudio();
+        this._in[key] = true;
+        btn.classList.add('pressed');
+      };
+      const up = () => {
+        this._in[key] = false;
+        btn.classList.remove('pressed');
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointerleave', up);
+      btn.addEventListener('pointercancel', up);
+    };
 
-      if (secText) {
-        secBtn.textContent = secText;
-        secBtn.style.display = 'inline-flex';
+    bindHold('#vd-left', 'left');
+    bindHold('#vd-right', 'right');
+    bindHold('#vd-gas', 'gas');
+    bindHold('#vd-brake', 'brake');
+
+    this.root.querySelector('#vd-horn')?.addEventListener('click', () => this._sfx('horn'));
+    this.root.querySelector('#vd-exit')?.addEventListener('click', () => this._endDrive(false));
+
+    const onKey = (e, down) => {
+      if (e.code === 'KeyA' || e.code === 'ArrowLeft') this._in.left = down;
+      if (e.code === 'KeyD' || e.code === 'ArrowRight') this._in.right = down;
+      if (e.code === 'KeyW' || e.code === 'ArrowUp') this._in.gas = down;
+      if (e.code === 'KeyS' || e.code === 'ArrowDown' || e.code === 'Space') this._in.brake = down;
+      if (down && e.code === 'KeyH') this._sfx('horn');
+    };
+    const kd = (e) => onKey(e, true);
+    const ku = (e) => onKey(e, false);
+    const onResize = () => {
+      if (!this._renderer || !this._camera) return;
+      this._camera.aspect = window.innerWidth / window.innerHeight;
+      this._camera.updateProjectionMatrix();
+      this._renderer.setSize(window.innerWidth, window.innerHeight);
+    };
+    window.addEventListener('keydown', kd);
+    window.addEventListener('keyup', ku);
+    window.addEventListener('resize', onResize);
+
+    this._unbind = () => {
+      window.removeEventListener('keydown', kd);
+      window.removeEventListener('keyup', ku);
+      window.removeEventListener('resize', onResize);
+    };
+  }
+
+  _endDrive(completed) {
+    if (this._ended) return;
+    this._ended = true;
+
+    const p = gameState.state.player;
+    const c = ausbildungSystem.ensure();
+
+    if (completed) {
+      this._sfx('win');
+      const bonusCash = this.isTestDrive ? 0 : this._isCar ? 38 : 18;
+      const xpGain = this._isCar ? 26 : 14;
+      const meta = ensureVehicleMeta();
+      meta.driveTripsDone += 1;
+
+      if (bonusCash > 0) {
+        p.money = Math.round(((p.money || 0) + bonusCash) * 100) / 100;
+        ausbildungSystem.addTransaction(
+          this._isCar ? '🚗 توصيلة سريعة بسيارتك (Express)' : '🛴 مشوار E-Scooter سريع',
+          bonusCash
+        );
+      }
+      c.xp += xpGain;
+      gameState.state.meta.ausbildungXp = c.xp;
+      if (p.needs) {
+        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 12);
+        p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 10);
+      }
+      timeSystem.advanceMinutes(15);
+      eventBus.emit('hud:refresh');
+      eventBus.emit(
+        'ui:toast',
+        bonusCash > 0
+          ? `🏁 وصلت بنجاح! +${bonusCash} € · +${xpGain} XP · +12 مزاج`
+          : `🏁 أنهيت القيادة التجريبية بنجاح! (+${xpGain} XP · +12 مزاج)`
+      );
+    }
+
+    setTimeout(() => {
+      const cb = this.onFinish;
+      this.destroy();
+      cb({ completed });
+    }, completed ? 750 : 60);
+  }
+
+  _loop() {
+    if (!this._active) return;
+    this._rafId = requestAnimationFrame(() => this._loop());
+    const dt = Math.min(this._clock.getDelta(), 0.05);
+
+    const maxMs = this._maxKmh / 3.6;
+    const accel = this._isCar ? 10.5 : 4.2;
+    const brakeDecel = this._isCar ? 18.0 : 9.0;
+
+    if (this._in.gas) this._speed = Math.min(maxMs, this._speed + accel * dt);
+    else if (this._in.brake) this._speed = Math.max(0, this._speed - brakeDecel * dt);
+    else this._speed = Math.max(0, this._speed - 3.6 * dt);
+
+    const steerInput = (this._in.left ? -1 : 0) + (this._in.right ? 1 : 0);
+    this._steer += (steerInput - this._steer) * Math.min(1, dt * 8.5);
+
+    if (this._speed > 0.3) {
+      const steerRate = (this._isCar ? 4.8 : 3.4) * Math.min(1, this._speed / 6);
+      this._x = THREE.MathUtils.clamp(this._x + this._steer * steerRate * dt, -3.4, 3.4);
+    }
+
+    this._z -= this._speed * dt;
+    this._distDone = Math.min(this._routeLen, Math.max(0, -this._z));
+
+    const kmh = Math.round(this._speed * 3.6);
+    const inAutobahn = this._isCar && this._distDone >= this._routeLen * 0.45;
+
+    if (this._isCar && !this._blitzerTriggered && this._z <= this._blitzerZ) {
+      this._blitzerTriggered = true;
+      if (kmh > 58) {
+        this._fines += 25;
+        this._sfx('blitzer');
+        const fl = this.root.querySelector('#vd-flash');
+        fl?.classList.add('on');
+        setTimeout(() => fl?.classList.remove('on'), 220);
+
+        const p = gameState.state.player;
+        if ((p.money || 0) >= 25) {
+          p.money = Math.round(((p.money || 0) - 25) * 100) / 100;
+          ausbildungSystem.addTransaction('📸 مخالفة سرعة Blitzer (ألمانيا)', -25);
+          eventBus.emit('hud:refresh');
+        }
+        this._toast(`📸 فلاش Blitzer! سرعتك ${kmh} km/h بمنطقة 50 (-25 € مخالفة)!`);
       } else {
-        secBtn.style.display = 'none';
+        this._toast('✅ مررت أمام الرادار Blitzer بسرعة نظامية — سائق ألماني محترف!');
       }
     }
 
-    promptWrap.classList.add('show');
-  };
+    if (this._hitCooldown > 0) this._hitCooldown -= dt;
+    for (const tr of this._traffic) {
+      tr.mesh.position.z += (tr.oncoming ? tr.speed : -tr.speed) * dt;
+      if (tr.mesh.position.z > this._z + 25) {
+        tr.mesh.position.z = this._z - (120 + Math.random() * 80);
+      }
+      const dz = Math.abs(tr.mesh.position.z - this._z);
+      const dx = Math.abs(tr.mesh.position.x - this._x);
+      if (dz < 3.1 && dx < 1.38 && this._hitCooldown <= 0) {
+        this._hitCooldown = 1.4;
+        this._collisions++;
+        this._speed *= 0.32;
+        this._sfx('bump');
+        this._toast('💥 انتبه! احتكاك بسيارة — خفّف السرعة والتزم مسارك');
+      }
+    }
 
-  rafId = requestAnimationFrame(tick);
+    const eyeY = this._isCar ? 1.24 : 1.56;
+    const roadVib = Math.sin(this._z * 2.2) * 0.008 * Math.min(1, this._speed / 18);
+    this._camera.position.set(this._x, eyeY + roadVib, this._z);
+    this._camera.rotation.set(0, -this._steer * 0.045, -this._steer * 0.032);
+    this._camera.fov = 66 + Math.min(14, (kmh / 130) * 14);
+    this._camera.updateProjectionMatrix();
+
+    if (this._wheelRig) {
+      if (this._isCar) this._wheelRig.rotation.z = -this._steer * 0.85;
+      else this._wheelRig.rotation.y = -this._steer * 0.25;
+    }
+
+    if (this._audioCtx && this._engOsc && this._engGain) {
+      const baseHz = this._isCar ? 52 + kmh * 1.45 : 165 + kmh * 6.5;
+      this._engOsc.frequency.setTargetAtTime(baseHz, this._audioCtx.currentTime, 0.06);
+      const vol = this._speed > 0.2 ? (this._isCar ? 0.055 : 0.03) : 0.014;
+      this._engGain.gain.setTargetAtTime(vol, this._audioCtx.currentTime, 0.08);
+    }
+
+    const spdEl = this.root.querySelector('#vd-spd');
+    const distEl = this.root.querySelector('#vd-dist');
+    const limEl = this.root.querySelector('#vd-limit');
+    if (spdEl) {
+      spdEl.textContent = String(kmh);
+      spdEl.style.color = !inAutobahn && kmh > 55 ? '#f87171' : '#38bdf8';
+    }
+    if (distEl) distEl.textContent = `${Math.round(this._distDone)} / ${this._routeLen} m`;
+    if (limEl) {
+      limEl.textContent = inAutobahn ? '120' : this._isCar ? '50' : '25';
+      limEl.classList.toggle('autobahn', inAutobahn);
+    }
+
+    if (this._distDone >= this._routeLen) {
+      this._endDrive(true);
+    }
+
+    this._renderer.render(this._scene, this._camera);
+  }
+
+  destroy() {
+    this._active = false;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    this._unbind?.();
+    if (this._engOsc) {
+      try { this._engOsc.stop(); } catch { /* ignore */ }
+    }
+    if (this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
+    this._geos.forEach((g) => g.dispose());
+    this._mats.forEach((m) => m.dispose());
+    this._texs.forEach((t) => t.dispose());
+    if (this._renderer) {
+      this._renderer.dispose();
+      this._renderer.forceContextLoss();
+      this._renderer = null;
+    }
+    this.root?.remove();
+    activeDriveOverlay = null;
+  }
+}
+
+/* ---------------- Direct 3D Mount API (Zero 2D Garage Modal!) ---------------- */
+
+export function launchDirectVehicleDrive(vehicle = 'car') {
+  injectDriveStyles();
+  const meta = ensureVehicleMeta();
+
+  if (vehicle === 'scooter') {
+    eventBus.emit('ui:toast', '🛴 اركب الـ E-Scooter مباشرةً داخل الشارع الألماني (أمام بناية Nr. 14 أو عند EDEKA)');
+    return false;
+  }
+
+  const ownsCar = ausbildungSystem.hasUpgrade('first_car');
+  if (activeDriveOverlay) activeDriveOverlay.destroy();
+  activeDriveOverlay = new GermanDriveSession({ vehicle: 'car', isTestDrive: !ownsCar });
+  return true;
+}
+
+export function attachVehicleDrive(scene, renderer = null, { preset = 'street' } = {}) {
+  if (!scene || preset !== 'street') return { dispose() {} };
+  injectDriveStyles();
+  ensureVehicleMeta();
 
   return {
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
+      if (activeDriveOverlay) {
+        activeDriveOverlay.destroy();
+        activeDriveOverlay = null;
       }
-      window.removeEventListener('keydown', onKeyDown);
-      closePCBench3D();
-      closeServerPatch3D();
-      closeKitchenCook3D();
-      closeMailbox3D();
-      closeMeinWegModal();
-      closeDaySummaryModal();
-      promptWrap.remove();
-      if (root.userData._parkedCarGroup?.userData) {
-        root.userData._parkedCarGroup.userData._disposed = true;
-      }
-      root.parent?.remove(root);
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
-      texs.forEach((t) => t.dispose());
     }
   };
 }
-
-==========================================
-=== FILE: src/ui/AutoSave.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { saveSystem } from '../systems/SaveSystem.js';
-import { eventBus } from '../core/EventBus.js';
-
-const INTERVAL_MS = 120000; // دقيقتين
-
-class AutoSave {
-  constructor() {
-    this._started = false;
-    this._timer = null;
-    this._iconTimer = null;
-    this._busy = false;
-  }
-
-  start() {
-    if (this._started) return;
-    this._started = true;
-    this._injectStyle();
-
-    // حفظ دوري
-    this._timer = setInterval(() => this.save(), INTERVAL_MS);
-
-    // حفظ بعد النوم (رسالة "نمت جيداً" بتطلع بعد ما يخلص النوم)
-    eventBus.on('ui:toast', (msg) => {
-      if (typeof msg === 'string' && msg.includes('نمت جيداً')) {
-        setTimeout(() => this.save(), 1200);
-      }
-    });
-
-    // حفظ لما تطلع من التطبيق أو تقفل الشاشة
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') this.save(true);
-    });
-  }
-
-  _inGameplay() {
-    return Boolean(document.getElementById('hud-interact-btn'));
-  }
-
-  async save(silent = false) {
-    if (this._busy || !this._inGameplay()) return;
-    this._busy = true;
-    try {
-      const slot = gameState.state?.meta?.saveSlot || 1;
-      await saveSystem.save(slot);
-      if (!silent) this._showIcon();
-    } catch (err) {
-      console.error('[AutoSave] failed:', err);
-    } finally {
-      this._busy = false;
-    }
-  }
-
-  _injectStyle() {
-    if (document.getElementById('autosave-style')) return;
-    const st = document.createElement('style');
-    st.id = 'autosave-style';
-    st.textContent = `
-      @keyframes as-fade {
-        0% { opacity: 0; transform: translateY(-6px); }
-        15% { opacity: 1; transform: translateY(0); }
-        80% { opacity: 1; }
-        100% { opacity: 0; }
-      }
-      .as-icon {
-        position: fixed; top: 20px; left: 50%;
-        transform: translateX(-50%);
-        margin-top: 44px;
-        padding: 4px 10px; border-radius: 999px;
-        font-size: 0.78rem; font-weight: 700;
-        color: #bae6fd;
-        background: rgba(15, 23, 42, 0.85);
-        border: 1px solid rgba(56, 189, 248, 0.4);
-        z-index: 55; pointer-events: none;
-        animation: as-fade 1.6s ease-out forwards;
-      }
-    `;
-    document.head.appendChild(st);
-  }
-
-  _showIcon() {
-    document.querySelectorAll('.as-icon').forEach((n) => n.remove());
-    clearTimeout(this._iconTimer);
-    const el = document.createElement('div');
-    el.className = 'as-icon';
-    el.textContent = '💾';
-    document.body.appendChild(el);
-    this._iconTimer = setTimeout(() => el.remove(), 1700);
-  }
-}
-
-export const autoSave = new AutoSave();
 
