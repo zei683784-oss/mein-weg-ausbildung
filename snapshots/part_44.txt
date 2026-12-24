@@ -7,6 +7,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
 import { AtmosphereModule } from '../world/AtmosphereModule.js';
@@ -123,11 +124,9 @@ export class GermanStreetScene {
 
   _sfx(type) {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return;
+      this._audioCtx = ctx;
       const now = ctx.currentTime;
 
       const tone = (freq, dur, gainVal = 0.08, wave = 'sine', delay = 0) => {
@@ -1746,10 +1745,7 @@ export class GermanStreetScene {
       this._unbind();
       this._unbind = null;
     }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     // Cleanly dispose Atmosphere & Weather immediately before destroying scene
     if (this._scene?.userData?._weather) {
       try { this._scene.userData._weather.dispose(); } catch {}

@@ -1064,10 +1064,7 @@ class GermanMailbox3DSession {
       this._rafId = null;
     }
     this._unbind?.();
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._geos.forEach((g) => g?.dispose?.());
     this._mats.forEach((m) => m?.dispose?.());
     this._texs.forEach((t) => t?.dispose?.());
@@ -1102,6 +1099,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
  * GermanMailboxSystem.js
@@ -1118,15 +1116,11 @@ import { ausbildungSystem } from './AusbildungSystem.js';
  * ============================================================================ */
 
 let activeMailEl = null;
-let mailAudio = null;
 
 function playPaperSfx(type) {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!mailAudio) mailAudio = new Ctx();
-    if (mailAudio.state === 'suspended') mailAudio.resume();
-    const ctx = mailAudio;
+    const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     if (type === 'tear') {
@@ -1346,7 +1340,7 @@ function injectMailStyles() {
   s.textContent = `
     .mb-btn {
       position: fixed;
-      left: 144px;
+      left: calc(144px + env(safe-area-inset-left, 0px));
       top: 158px;
       z-index: 44;
       height: 34px;
@@ -1367,6 +1361,16 @@ function injectMailStyles() {
       touch-action: manipulation;
       box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
       white-space: nowrap;
+    }
+    @media (max-height: 500px) {
+      .mb-btn {
+        left: calc(122px + env(safe-area-inset-left, 0px));
+        top: calc(139px + env(safe-area-inset-top, 0px));
+        height: 28px;
+        padding: 0 9px;
+        border-radius: 9px;
+        font-size: 0.67rem;
+      }
     }
     .mb-badge {
       position: absolute; top: -5px; right: -5px;

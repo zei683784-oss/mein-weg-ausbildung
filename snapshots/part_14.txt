@@ -152,21 +152,27 @@ function injectGtaPhoneStyles() {
       margin: 0 auto 5px;
     }
 
-    /* Compact mobile landscape mode: sits cleanly on far-left without colliding with center alerts */
+    /* Compact mobile landscape mode: comfortable full-height phone panel respecting safe areas */
     @media (max-height: 520px) {
       .gtap-shell {
-        left: 8px;
-        bottom: calc(6px + env(safe-area-inset-bottom, 0px));
-        width: min(266px, 34vw);
-        height: calc(100dvh - 118px);
-        border-radius: 20px;
+        left: calc(8px + env(safe-area-inset-left, 0px));
+        bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+        width: min(296px, 38vw);
+        height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+        border-radius: 18px;
       }
-      .gtap-status { padding: 4px 10px 3px; font-size: 0.62rem; }
-      .gtap-head { padding: 5px 9px; }
-      .gtap-body { padding: 7px 8px 4px; }
-      .gtap-dock { padding: 4px 5px; }
-      .gtap-tab { padding: 3px 1px; font-size: 0.6rem; }
-      .gtap-homebar { margin: 0 auto 3px; }
+      .gtap-status { padding: 3px 10px 2px; font-size: 0.6rem; }
+      .gtap-head { padding: 4px 8px; }
+      .gtap-body { padding: 6px 8px 4px; }
+      .gtap-dock { padding: 3px 4px 4px; }
+      .gtap-tab { padding: 2px 1px; font-size: 0.56rem; }
+      .gtap-homebar { margin: 0 auto 2px; }
+    }
+    @media (max-height: 500px) {
+      .gtap-shell {
+        left: calc(8px + env(safe-area-inset-left, 0px));
+        height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+      }
     }
   `;
   document.head.appendChild(s);

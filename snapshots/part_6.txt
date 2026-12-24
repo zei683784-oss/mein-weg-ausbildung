@@ -16,6 +16,7 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from '../systems/SmartThermalOptimizer.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
 
 /* ==================================================================== */
 /*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
@@ -146,11 +147,9 @@ export class StairwellScene {
 
   _sfx(type) {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return;
+      this._audioCtx = ctx;
       const now = ctx.currentTime;
 
       if (type === 'door') {
@@ -842,6 +841,34 @@ export class StairwellScene {
     mailFace.position.set(-0.87, gY + 1.35, zIn + 0.115);
     this._group.add(mailFace);
 
+    // Lightweight static wayfinding cues (MeshBasicMaterial, no lights/shadows/rAF; disposed on scene traverse)
+    const mailAccentMat = new THREE.MeshBasicMaterial({ color: '#facc15' });
+    const mailFrame = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.86), mailAccentMat);
+    mailFrame.position.set(-0.87, gY + 1.35, zIn + 0.112);
+    this._group.add(mailFrame);
+    const mailTab = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.045), mailAccentMat);
+    mailTab.position.set(-0.87, gY + 1.805, zIn + 0.116);
+    this._group.add(mailTab);
+
+    const exitMatMat = new THREE.MeshBasicMaterial({
+      color: '#f59e0b',
+      transparent: true,
+      opacity: 0.42
+    });
+    const exitMat = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 0.62), exitMatMat);
+    exitMat.rotation.x = -Math.PI / 2;
+    exitMat.position.set(0, gY + 0.008, zIn + 0.42);
+    this._group.add(exitMat);
+    const exitBorderMat = new THREE.MeshBasicMaterial({
+      color: '#fde047',
+      transparent: true,
+      opacity: 0.78
+    });
+    const exitEdge = new THREE.Mesh(new THREE.PlaneGeometry(1.24, 0.055), exitBorderMat);
+    exitEdge.rotation.x = -Math.PI / 2;
+    exitEdge.position.set(0, gY + 0.01, zIn + 0.13);
+    this._group.add(exitEdge);
+
     const intercomTex = this._canvasTex(128, 192, (g, w, h) => {
       g.fillStyle = '#b9c0c9';
       g.fillRect(0, 0, w, h);
@@ -1483,10 +1510,7 @@ export class StairwellScene {
       this._unbind();
       this._unbind = null;
     }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {

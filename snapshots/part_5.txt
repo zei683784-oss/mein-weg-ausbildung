@@ -36,7 +36,7 @@ import {
 import { applyPBRToMaterial } from '../core/PBRTextureLoader.js';
 import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
 import { mailboxSystem } from '../systems/MailboxSystem.js';
-import { audioAndPhone } from '../systems/AudioAndPhone.js';
+import { audioAndPhone, getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
 import { getFridgeMeals, addFridgeMeals } from '../systems/LifeEconomyModule.js';
 import { ScooterRideSystem } from '../systems/ScooterRideSystem.js';
 import { DeliveryGigSystem } from '../systems/DeliveryGigSystem.js';
@@ -185,11 +185,10 @@ export class GermanStreetScene {
 
   _ensureAudio() {
     try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return null;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      return this._audioCtx;
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return null;
+      this._audioCtx = ctx;
+      return ctx;
     } catch {
       return null;
     }
@@ -2174,6 +2173,65 @@ export class GermanStreetScene {
     return null;
   }
 
+  _updateOpportunityMarker() {
+    if (!this._streetGroup) return;
+    let targetPos = null;
+    try {
+      const list = opportunityWindowSystem.getActiveOpportunities?.() || [];
+      const VENUE_COORDS = {
+        homeDoor: [-15.5, 3.55, 5.4],
+        mailbox: [-16.8, 3.25, 5.4],
+        bakery: [-5.2, 3.65, 5.3],
+        spaeti: [-25.5, 3.65, 5.3],
+        doener: [19.2, 3.65, 5.3],
+        sparkasse: [-19.8, 3.65, -9.5],
+        cafe: [0.6, 3.65, -9.5],
+        edeka: [10.8, 3.65, -9.5]
+      };
+      for (let i = 0; i < list.length; i++) {
+        const opp = list[i];
+        if (!opp) continue;
+        const arch = opp.archetype;
+        let spotId = null;
+        if (arch === 'social_invite' || arch === 'azubi_meetup') spotId = 'cafe';
+        else if (arch === 'flohmarkt_bargain') spotId = 'edeka';
+        else if (arch === 'it_rescue') spotId = 'sparkasse';
+        else if (arch === 'vitamin_b_favor') {
+          if (opp.actorId === 'frau_mueller') spotId = 'bakery';
+          else if (opp.actorId === 'usta_mehmet') spotId = 'doener';
+          else if (opp.actorId === 'herr_becker') spotId = 'homeDoor';
+        } else if (arch === 'seasonal_special') spotId = 'bakery';
+        if (spotId && VENUE_COORDS[spotId]) {
+          targetPos = VENUE_COORDS[spotId];
+          break;
+        }
+      }
+    } catch {
+      targetPos = null;
+    }
+
+    if (!targetPos) {
+      if (this._oppMarker) this._oppMarker.visible = false;
+      return;
+    }
+
+    if (!this._oppMarker) {
+      const grp = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({ color: '#facc15', side: THREE.DoubleSide });
+      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.28, 0), mat);
+      gem.scale.set(0.85, 1.25, 0.85);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.08, 0.08), mat);
+      bar.position.y = -0.5;
+      grp.add(gem, bar);
+      grp.frustumCulled = true;
+      this._oppMarker = grp;
+      this._streetGroup.add(grp);
+    }
+
+    this._oppMarker.position.set(targetPos[0], targetPos[1], targetPos[2]);
+    this._oppMarker.visible = true;
+  }
+
   _triggerInteract(target) {
     if (this._homeDoorOpening || this._enteringDest || !target) return;
     const id = target.id;
@@ -3038,10 +3096,7 @@ export class GermanStreetScene {
       try { this._engineGain.disconnect(); } catch {}
       this._engineGain = null;
     }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    this._audioCtx = null;
     this._scooter?.dispose();
     this._scooter = null;
     this._delivery?.dispose();
@@ -3074,6 +3129,7 @@ export class GermanStreetScene {
     if (this._scene?.userData?._atmosphere) {
       try { this._scene.userData._atmosphere.dispose(); } catch {}
     }
+    this._oppMarker = null;
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {

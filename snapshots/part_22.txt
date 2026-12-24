@@ -5,21 +5,18 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 export const IHK_REQ_MONTH = 7;
 export const IHK_REQ_XP = 400;
 
 let activeExamEl = null;
 let examTimerId = null;
-let sharedCtx = null;
 
 function playExamSfx(type) {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!sharedCtx) sharedCtx = new Ctx();
-    if (sharedCtx.state === 'suspended') sharedCtx.resume();
-    const ctx = sharedCtx;
+    const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     const tone = (freq, dur, vol = 0.08, wave = 'triangle', delay = 0) => {
@@ -1010,6 +1007,7 @@ import {
   getSharedContactShadowGeo,
   getSharedContactShadowMaterial
 } from '../core/GraphicsCache.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 const _camPos = new THREE.Vector3();
 const _prevCamPos = new THREE.Vector3();
@@ -1064,14 +1062,14 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
   let footSide = 0;
 
   const unlockAudio = () => {
-    if (disposed || audioCtx) {
-      if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    if (disposed) return;
+    if (audioCtx && noiseBuf) {
+      resumeSharedAudioContext?.();
       return;
     }
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
     try {
-      audioCtx = new Ctx();
+      audioCtx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!audioCtx) return;
       const len = Math.floor(audioCtx.sampleRate * 0.25);
       noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
       const data = noiseBuf.getChannelData(0);
@@ -1416,10 +1414,8 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('keydown', onGesture);
 
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-        audioCtx = null;
-      }
+      audioCtx = null;
+      noiseBuf = null;
 
       for (let i = 0; i < hiddenHands.length; i++) {
         const h = hiddenHands[i];
