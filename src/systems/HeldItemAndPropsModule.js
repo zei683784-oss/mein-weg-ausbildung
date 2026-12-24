@@ -126,20 +126,73 @@ export class HeldItemRig {
       g.add(foil, bread, meat, salad);
       g.rotation.set(0.2, 0, -0.1);
     } else if (type === 'edeka_bag') {
-      const bagMat = this._m({ color: '#facc15', roughness: 0.72 });
-      const stripeMat = this._m({ color: '#1d4ed8', roughness: 0.55 });
-      const vegMat = this._m({ color: '#16a34a', roughness: 0.75 });
-      const bag = new THREE.Mesh(this._g(new RoundedBoxGeometry(0.16, 0.19, 0.09, 2, 0.012)), bagMat);
-      const stripe = new THREE.Mesh(this._g(new THREE.BoxGeometry(0.164, 0.042, 0.092)), stripeMat);
-      stripe.position.y = 0.02;
-      const handle = new THREE.Mesh(this._g(new THREE.TorusGeometry(0.042, 0.006, 6, 14, Math.PI)), stripeMat);
-      handle.position.y = 0.095;
-      const leek = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.014, 0.012, 0.09, 8)), vegMat);
-      leek.position.set(0.03, 0.11, 0);
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 256;
+      const ctx = c.getContext('2d');
+      // Warm matte recycled kraft paper base with subtle fiber grain
+      ctx.fillStyle = '#c5a47a';
+      ctx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 650; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(92,64,34,0.08)' : 'rgba(255,244,224,0.07)';
+        const fx = (i * 53) % 256;
+        const fy = (i * 97) % 256;
+        ctx.fillRect(fx, fy, 4 + (i % 5), 2);
+      }
+      // Subtle folded top cuff seam
+      ctx.fillStyle = '#b49064';
+      ctx.fillRect(0, 0, 256, 26);
+      ctx.fillStyle = 'rgba(70,46,22,0.22)';
+      ctx.fillRect(0, 26, 256, 4);
+      // Clean German EDEKA badge printed on matte paper
+      ctx.fillStyle = '#1d4ed8';
+      ctx.fillRect(58, 92, 140, 56);
+      ctx.fillStyle = '#facc15';
+      ctx.font = '900 32px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('EDEKA', 128, 121);
+      ctx.fillStyle = '#5c4024';
+      ctx.font = '600 13px sans-serif';
+      ctx.fillText('Wir lieben Lebensmittel', 128, 166);
+      const bagTex = new THREE.CanvasTexture(c);
+      bagTex.colorSpace = THREE.SRGBColorSpace;
+      this._textures.push(bagTex);
+
+      const kraftMat = this._m({ map: bagTex, roughness: 0.94, metalness: 0.0 });
+      const kraftSideMat = this._m({ color: '#b79468', roughness: 0.95, metalness: 0.0 });
+      const cordMat = this._m({ color: '#9c7a52', roughness: 0.92, metalness: 0.0 });
+      const crustMat = this._m({ color: '#c4833e', roughness: 0.9, metalness: 0.0 });
+      const vegMat = this._m({ color: '#2e6f3b', roughness: 0.86, metalness: 0.0 });
+
+      // Slimmer, taller grocery tote proportions
+      const bag = new THREE.Mesh(
+        this._g(new RoundedBoxGeometry(0.155, 0.215, 0.082, 2, 0.008)),
+        [kraftSideMat, kraftSideMat, kraftSideMat, kraftSideMat, kraftMat, kraftMat]
+      );
+      // Subtle folded lip around open top rim
+      const cuff = new THREE.Mesh(
+        this._g(new RoundedBoxGeometry(0.16, 0.022, 0.087, 1, 0.004)),
+        kraftSideMat
+      );
+      cuff.position.y = 0.098;
+      // Twin natural twisted paper/cotton cord handles (front & back)
+      const handleGeo = this._g(new THREE.TorusGeometry(0.036, 0.0042, 6, 14, Math.PI));
+      const hFront = new THREE.Mesh(handleGeo, cordMat);
+      hFront.position.set(0, 0.106, 0.031);
+      const hBack = new THREE.Mesh(handleGeo, cordMat);
+      hBack.position.set(0, 0.106, -0.031);
+      // Subtle bakery baguette & greens peeking naturally out of the bag
+      const baguette = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.017, 0.019, 0.11, 10)), crustMat);
+      baguette.position.set(-0.032, 0.118, -0.004);
+      baguette.rotation.z = 0.18;
+      const leek = new THREE.Mesh(this._g(new THREE.CylinderGeometry(0.012, 0.010, 0.095, 8)), vegMat);
+      leek.position.set(0.028, 0.115, 0.006);
       leek.rotation.z = -0.22;
-      g.add(bag, stripe, handle, leek);
-      g.position.set(0.04, -0.05, -0.04);
-      g.rotation.set(0.1, -0.25, 0);
+
+      g.add(bag, cuff, hFront, hBack, baguette, leek);
+      g.position.set(0.05, -0.06, -0.05);
+      g.rotation.set(0.08, -0.32, 0.04);
     }
 
     this._currentMesh = g;

@@ -261,7 +261,14 @@ export class StreetPedestrians {
       { role: 'busWait',   gender: 'male',   x: 12.1, z: 4.45, yaw: Math.PI - 0.22, hasBackpack: true, boardsBus: true }
     ];
 
+    let femaleIdx = 0;
+    let maleIdx = 0;
     configs.forEach((cfg, idx) => {
+      const gender = cfg.gender === 'female' ? 'female' : 'male';
+      const npcName = gender === 'female'
+        ? FEMALE_NPC_NAMES[femaleIdx++ % FEMALE_NPC_NAMES.length]
+        : MALE_NPC_NAMES[maleIdx++ % MALE_NPC_NAMES.length];
+
       const rig = this._createNpcMesh(idx, cfg);
       const y = 0.14;
       rig.group.position.set(cfg.x, y, cfg.z);
@@ -277,7 +284,8 @@ export class StreetPedestrians {
       const npc = {
         ...rig,
         ...cfg,
-        name: NPC_NAMES[idx % NPC_NAMES.length],
+        gender,
+        name: npcName,
         y,
         phase: Math.random() * Math.PI * 2,
         idleTimer: Math.random() * 5,

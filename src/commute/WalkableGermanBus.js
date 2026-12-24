@@ -85,20 +85,22 @@ export class WalkableGermanBus {
     }, this._textures, 12, 3);
 
     this._m = {
-      yellow: new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.36, metalness: 0.16 }),
-      white: new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.48, metalness: 0.08 }),
+      yellow: new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.28, metalness: 0.24, envMapIntensity: 0.78 }),
+      white: new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.42, metalness: 0.10, envMapIntensity: 0.45 }),
       interiorWall: new THREE.MeshStandardMaterial({ color: '#dce3ec', roughness: 0.65 }),
-      dark: new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5, metalness: 0.25 }),
-      metal: new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.55 }),
-      pole: new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.32, metalness: 0.25 }),
+      dark: new THREE.MeshStandardMaterial({ color: '#2d3138', roughness: 0.48, metalness: 0.26, envMapIntensity: 0.42 }),
+      tire: new THREE.MeshStandardMaterial({ color: '#1b1f26', roughness: 0.90, metalness: 0.04 }),
+      metal: new THREE.MeshStandardMaterial({ color: '#cfd6df', roughness: 0.24, metalness: 0.78, envMapIntensity: 0.80 }),
+      pole: new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.30, metalness: 0.28, envMapIntensity: 0.6 }),
       floor: new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.86 }),
       seat: new THREE.MeshStandardMaterial({ map: seatTex, roughness: 0.82 }),
       glass: new THREE.MeshStandardMaterial({
         color: '#bae6fd',
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.18,
         roughness: 0.08,
-        metalness: 0.28,
+        metalness: 0.34,
+        envMapIntensity: 0.88,
         depthWrite: false,
         side: THREE.DoubleSide
       }),
@@ -110,12 +112,12 @@ export class WalkableGermanBus {
       headLight: new THREE.MeshStandardMaterial({
         color: '#fffbeb',
         emissive: '#fef9c3',
-        emissiveIntensity: 1.4
+        emissiveIntensity: 1.05
       }),
       tailLight: new THREE.MeshStandardMaterial({
         color: '#ef4444',
         emissive: '#dc2626',
-        emissiveIntensity: 1.0
+        emissiveIntensity: 0.85
       }),
       blink: new THREE.MeshStandardMaterial({
         color: '#fb923c',
@@ -149,11 +151,11 @@ export class WalkableGermanBus {
 
     // Roof assembly (interior ceiling y = 2.56, exterior top y = 2.82)
     this._box(10.35, 0.12, 2.48, M.interiorWall, 0, 2.62, 0);
-    const roofCap = new THREE.Mesh(new RoundedBoxGeometry(10.2, 0.2, 2.44, 2, 0.08), M.white);
-    roofCap.position.set(-0.08, 2.78, 0);
+    const roofCap = new THREE.Mesh(new RoundedBoxGeometry(10.36, 0.24, 2.46, 3, 0.11), M.white);
+    roofCap.position.set(0, 2.78, 0);
     this.group.add(roofCap);
     // Roof AC pod
-    const acPod = new THREE.Mesh(new RoundedBoxGeometry(2.6, 0.24, 1.5, 2, 0.08), M.white);
+    const acPod = new THREE.Mesh(new RoundedBoxGeometry(2.6, 0.24, 1.5, 3, 0.10), M.white);
     acPod.position.set(-0.8, 2.96, 0);
     this.group.add(acPod);
 
@@ -168,40 +170,50 @@ export class WalkableGermanBus {
     this.group.add(cabLight1, cabLight2);
 
     // Rear wall (localX = -5.16)
-    this._box(0.08, 0.84, 2.48, M.yellow, -5.18, 0.76, 0);
-    this._box(0.04, 0.84, 2.38, M.interiorWall, -5.13, 0.76, 0);
-    this._box(0.08, 0.34, 2.48, M.yellow, -5.18, 2.4, 0);
+    const rearLower = new THREE.Mesh(new RoundedBoxGeometry(0.14, 0.86, 2.48, 2, 0.06), M.yellow);
+    rearLower.position.set(-5.16, 0.76, 0);
+    this.group.add(rearLower);
+    this._box(0.04, 0.84, 2.38, M.interiorWall, -5.12, 0.76, 0);
+    const rearHeader = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.38, 2.46, 2, 0.07), M.yellow);
+    rearHeader.position.set(-5.15, 2.42, 0);
+    this.group.add(rearHeader);
     this._box(0.03, 1.06, 2.24, M.glass, -5.16, 1.7, 0);
 
-    // Front wall & aerodynamic nose (localX = +5.16)
-    const frontLower = new THREE.Mesh(new RoundedBoxGeometry(0.18, 0.86, 2.46, 2, 0.06), M.yellow);
+    // Front wall & beveled aerodynamic nose (localX = +5.16)
+    const frontLower = new THREE.Mesh(new RoundedBoxGeometry(0.20, 0.86, 2.46, 3, 0.08), M.yellow);
     frontLower.position.set(5.16, 0.76, 0);
     this.group.add(frontLower);
-    const frontHeader = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.52, 2.44, 2, 0.08), M.yellow);
-    frontHeader.position.set(5.12, 2.58, 0);
+    const frontBumper = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.22, 2.48, 2, 0.06), M.dark);
+    frontBumper.position.set(5.18, 0.32, 0);
+    this.group.add(frontBumper);
+    const frontHeader = new THREE.Mesh(new RoundedBoxGeometry(0.28, 0.56, 2.46, 3, 0.11), M.yellow);
+    frontHeader.position.set(5.10, 2.58, 0);
     this.group.add(frontHeader);
-    // Clear panoramic front windshield
+    // Clear panoramic front windshield with rounded surround
     this._box(0.04, 1.24, 2.26, M.glass, 5.16, 1.74, 0);
 
-    // Front exterior LED destination display
-    const destLabel = this.destination === 'work' ? 'TECHNOVA IT' : 'BERUFSSCHULE';
+    // Front exterior LED destination display with crisp dark bezel
+    const destLabel = this.destination === 'work' ? '• TechNova IT' : '• Berufsschule';
     const frontLedTex = makeTex(512, 96, (ctx, w, h) => {
       ctx.fillStyle = '#090d16';
       ctx.fillRect(0, 0, w, h);
+      ctx.strokeStyle = '#2d3138';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(3, 3, w - 6, h - 6);
       ctx.fillStyle = '#f59e0b';
-      ctx.font = 'bold 44px monospace';
+      ctx.font = 'bold 48px monospace';
       ctx.textBaseline = 'middle';
-      ctx.fillText('42', 18, 48);
+      ctx.fillText('42', 20, 49);
       ctx.fillStyle = '#fbbf24';
-      ctx.font = 'bold 34px sans-serif';
+      ctx.font = 'bold 36px sans-serif';
       ctx.fillText(destLabel, 96, 50);
     }, this._textures);
     const ledFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.92, 0.36),
+      new THREE.PlaneGeometry(1.94, 0.36),
       new THREE.MeshBasicMaterial({ map: frontLedTex })
     );
     ledFront.rotation.y = Math.PI / 2;
-    ledFront.position.set(5.25, 2.6, 0);
+    ledFront.position.set(5.245, 2.59, 0);
     this.group.add(ledFront);
 
     // Side exterior LED number above middle section
@@ -209,7 +221,7 @@ export class WalkableGermanBus {
       new THREE.PlaneGeometry(1.25, 0.24),
       new THREE.MeshBasicMaterial({ map: frontLedTex })
     );
-    sideLed.position.set(1.65, 2.44, 1.26);
+    sideLed.position.set(1.65, 2.44, 1.265);
     this.group.add(sideLed);
 
     // EU License Plate
@@ -606,24 +618,27 @@ export class WalkableGermanBus {
   _buildWheelsAndLights() {
     const M = this._m;
 
-    // Headlights, taillights & blinkers
+    // Flush-mounted headlights, taillights & blinkers
     [-0.86, 0.86].forEach((lz) => {
-      this._box(0.08, 0.16, 0.42, M.headLight, 5.22, 0.72, lz);
-      this._box(0.08, 0.34, 0.24, M.tailLight, -5.22, 0.96, lz);
-      this._box(0.08, 0.12, 0.18, M.blink, 5.23, 0.9, lz * 1.12);
-      this._box(0.08, 0.14, 0.18, M.blink, -5.23, 1.22, lz * 1.12);
+      this._box(0.04, 0.14, 0.40, M.headLight, 5.245, 0.72, lz);
+      this._box(0.04, 0.30, 0.22, M.tailLight, -5.225, 0.96, lz);
+      this._box(0.04, 0.10, 0.16, M.blink, 5.25, 0.90, lz * 1.12);
+      this._box(0.04, 0.12, 0.16, M.blink, -5.23, 1.22, lz * 1.12);
     });
 
-    const tireGeo = new THREE.CylinderGeometry(0.49, 0.49, 0.3, 18);
-    const rimGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.32, 12);
+    const tireGeo = new THREE.CylinderGeometry(0.49, 0.49, 0.30, 20);
+    const rimGeo = new THREE.CylinderGeometry(0.29, 0.29, 0.315, 14);
+    const hubGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.33, 10);
     [[-3.25, 1.16], [-3.25, -1.16], [2.05, 1.16], [2.05, -1.16]].forEach(([wx, wz]) => {
       const wg = new THREE.Group();
       wg.position.set(wx, 0.49, wz);
-      const tire = new THREE.Mesh(tireGeo, M.dark);
+      const tire = new THREE.Mesh(tireGeo, M.tire);
       tire.rotation.x = Math.PI / 2;
       const rim = new THREE.Mesh(rimGeo, M.metal);
       rim.rotation.x = Math.PI / 2;
-      wg.add(tire, rim);
+      const hub = new THREE.Mesh(hubGeo, M.dark);
+      hub.rotation.x = Math.PI / 2;
+      wg.add(tire, rim, hub);
       this._wheels.push(wg);
       this.group.add(wg);
     });

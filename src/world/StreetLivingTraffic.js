@@ -20,19 +20,19 @@ const CAR_GLB_SPECS = {
     paintSatMax: 0.14,
     lightYFactor: 0.42,
     tailYFactor: 0.50,
-    lightZFactor: 0.34,
-    lightXInset: 0.14,
-    tailXInset: 0.10
+    lightZFactor: 0.56,
+    lightXInset: 0.15,
+    tailXInset: 0.09
   },
   hatchback: {
     file: 'street/car_hatchback.glb',
     length: 4.10,
     recolor: false,
-    lightYFactor: 0.42,
-    tailYFactor: 0.52,
-    lightZFactor: 0.34,
-    lightXInset: 0.14,
-    tailXInset: 0.08
+    lightYFactor: 0.40,
+    tailYFactor: 0.50,
+    lightZFactor: 0.54,
+    lightXInset: 0.16,
+    tailXInset: 0.11
   },
   dhl: {
     file: 'street/car_delivery.glb',
@@ -40,11 +40,11 @@ const CAR_GLB_SPECS = {
     recolor: true,
     paintLumMin: 0.72,
     paintSatMax: 0.12,
-    lightYFactor: 0.38,
+    lightYFactor: 0.37,
     tailYFactor: 0.44,
-    lightZFactor: 0.36,
-    lightXInset: 0.14,
-    tailXInset: 0.08
+    lightZFactor: 0.60,
+    lightXInset: 0.16,
+    tailXInset: 0.09
   },
   polizei: {
     file: 'street/car_police.glb',
@@ -52,9 +52,9 @@ const CAR_GLB_SPECS = {
     recolor: false,
     lightYFactor: 0.40,
     tailYFactor: 0.50,
-    lightZFactor: 0.34,
-    lightXInset: 0.14,
-    tailXInset: 0.08
+    lightZFactor: 0.58,
+    lightXInset: 0.16,
+    tailXInset: 0.14
   }
 };
 
@@ -675,12 +675,12 @@ export function createEuropeanCarRig(
       rig.halfL = Math.max(arch.halfL, glbHalfL);
       rig.width = Math.max(1.72, Math.min(2.25, _tmpSize.z));
 
-      // Flush-mounted emissive headlight & taillight lenses for dusk/night & braking
+      // Flush-mounted emissive headlight & taillight accents (hidden in daylight, lit at dusk/night/rain/braking)
       if (dynamicLights) {
         const lg = getSharedLightLensGeos();
         const hlY = glbH * spec.lightYFactor;
         const tlY = glbH * spec.tailYFactor;
-        const lz = glbHalfW * 0.62;
+        const lz = glbHalfW * (spec.lightZFactor || 0.56);
         const hlX = glbHalfL - spec.lightXInset;
         const tlX = -glbHalfL + spec.tailXInset;
 
@@ -688,11 +688,19 @@ export function createEuropeanCarRig(
         fL.position.set(hlX, hlY, -lz);
         const fR = new THREE.Mesh(lg.headLens, headMat);
         fR.position.set(hlX, hlY, lz);
+        fL.visible = false;
+        fR.visible = false;
+
         const rL = new THREE.Mesh(lg.tailLens, brakeMat);
-        rL.position.set(tlX, tlY, -lz * 1.04);
+        rL.position.set(tlX, tlY, -lz * 1.02);
         const rR = new THREE.Mesh(lg.tailLens, brakeMat);
-        rR.position.set(tlX, tlY, lz * 1.04);
+        rR.position.set(tlX, tlY, lz * 1.02);
+        rL.visible = false;
+        rR.visible = false;
+
         glbWrap.add(fL, fR, rL, rR);
+        rig.headLenses = [fL, fR];
+        rig.tailLenses = [rL, rR];
 
         // Twin flashing blue roof LED strobes for European Polizei car
         if (type === 'polizei' && policeLamps) {
@@ -725,8 +733,8 @@ let _sharedLensGeos = null;
 function getSharedLightLensGeos() {
   if (_sharedLensGeos) return _sharedLensGeos;
   _sharedLensGeos = {
-    headLens: markShared(new THREE.BoxGeometry(0.06, 0.08, 0.24)),
-    tailLens: markShared(new THREE.BoxGeometry(0.05, 0.085, 0.26)),
+    headLens: markShared(new THREE.BoxGeometry(0.03, 0.06, 0.18)),
+    tailLens: markShared(new THREE.BoxGeometry(0.03, 0.065, 0.20)),
     policeLens: markShared(new THREE.BoxGeometry(0.14, 0.075, 0.28)),
     bikeLamp: markShared(new THREE.SphereGeometry(0.036, 8, 6))
   };
@@ -836,16 +844,16 @@ export function createUpgradedBus42({ destination = 'school', texturesSink = [] 
   // Grounded contact shadow decal beneath bus
   group.add(createContactShadowMesh(10.6, 2.75, 0.62, 0, 0.018, 0));
 
-  const yellowMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.32, metalness: 0.18, envMapIntensity: 0.65 });
-  const whiteMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.42, metalness: 0.08, envMapIntensity: 0.4 });
-  const darkMat = M.darkTrim;
+  const yellowMat = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.28, metalness: 0.24, envMapIntensity: 0.78 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: '#f1f5f9', roughness: 0.42, metalness: 0.1, envMapIntensity: 0.45 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: '#2d3138', roughness: 0.48, metalness: 0.26, envMapIntensity: 0.42 });
   const glassMat = new THREE.MeshStandardMaterial({
-    color: '#0f172a',
-    roughness: 0.12,
-    metalness: 0.62,
+    color: '#1e293b',
+    roughness: 0.10,
+    metalness: 0.60,
     transparent: true,
-    opacity: 0.84,
-    envMapIntensity: 0.82
+    opacity: 0.80,
+    envMapIntensity: 0.85
   });
   const frontGlassMat = new THREE.MeshStandardMaterial({
     color: '#1e293b',
@@ -857,11 +865,11 @@ export function createUpgradedBus42({ destination = 'school', texturesSink = [] 
   });
   const rimMat = M.rim;
 
-  const headMat = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.5 });
-  const tailMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.1 });
-  const blinkMat = new THREE.MeshStandardMaterial({ color: '#fb923c', emissive: '#f97316', emissiveIntensity: 0.15 });
+  const headMat = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.0 });
+  const tailMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 0.85 });
+  const blinkMat = new THREE.MeshStandardMaterial({ color: '#fb923c', emissive: '#f97316', emissiveIntensity: 0.12 });
 
-  // Lower skirt & yellow body
+  // Lower skirt & satin yellow body
   const skirt = new THREE.Mesh(new RoundedBoxGeometry(9.8, 0.46, 2.38, 2, 0.06), darkMat);
   skirt.position.set(0, 0.56, 0);
   const lower = new THREE.Mesh(new RoundedBoxGeometry(9.9, 1.08, 2.42, 3, 0.12), yellowMat);
@@ -879,7 +887,7 @@ export function createUpgradedBus42({ destination = 'school', texturesSink = [] 
   sideGlass.position.set(-0.9, 2.04, 0);
   group.add(sideGlass);
   [-4.1, -2.55, -1.0, 0.55, 2.05].forEach((px) => {
-    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.92, 2.5), yellowMat);
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.92, 2.5), darkMat);
     pillar.position.set(px, 2.04, 0);
     group.add(pillar);
   });
@@ -910,16 +918,16 @@ export function createUpgradedBus42({ destination = 'school', texturesSink = [] 
   driver.add(drvTorso, drvHead, drvCap, wheelRing);
   group.add(driver);
 
-  const destLabel = destination === 'work' ? 'TECHNOVA IT' : 'BERUFSSCHULE';
+  const destLabel = destination === 'work' ? '• TechNova IT' : '• Berufsschule';
   const ledTex = M.busLedTex(destLabel);
   const ledPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.88, 0.36), new THREE.MeshBasicMaterial({ map: ledTex }));
   ledPlane.rotation.y = Math.PI / 2;
-  ledPlane.position.set(4.97, 2.74, 0);
+  ledPlane.position.set(4.96, 2.74, 0);
   group.add(ledPlane);
 
   const frontPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.56, 0.14), M.plate);
   frontPlate.rotation.y = Math.PI / 2;
-  frontPlate.position.set(4.97, 0.66, 0);
+  frontPlate.position.set(4.96, 0.66, 0);
   group.add(frontPlate);
 
   [-1.34, 1.34].forEach((mz) => {
@@ -931,14 +939,14 @@ export function createUpgradedBus42({ destination = 'school', texturesSink = [] 
   });
 
   [-0.84, 0.84].forEach((lz) => {
-    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.16, 0.42), headMat);
-    hl.position.set(4.96, 0.96, lz);
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.34, 0.24), tailMat);
-    tl.position.set(-4.96, 1.12, lz);
-    const fBlink = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.18), blinkMat);
-    fBlink.position.set(4.97, 1.14, lz * 1.15);
-    const rBlink = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.18), blinkMat);
-    rBlink.position.set(-4.97, 1.38, lz * 1.15);
+    const hl = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.14, 0.40), headMat);
+    hl.position.set(4.94, 0.96, lz);
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.30, 0.22), tailMat);
+    tl.position.set(-4.94, 1.12, lz);
+    const fBlink = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.10, 0.16), blinkMat);
+    fBlink.position.set(4.945, 1.14, lz * 1.12);
+    const rBlink = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.12, 0.16), blinkMat);
+    rBlink.position.set(-4.945, 1.38, lz * 1.12);
     group.add(hl, tl, fBlink, rBlink);
   });
 
@@ -1294,8 +1302,17 @@ export class StreetLivingTraffic {
         }
       }
 
-      car.headMat.emissiveIntensity = 0.35 + night * 1.9 + rain * 0.5;
-      car.brakeMat.emissiveIntensity = car.braking ? 2.5 : 0.35 + night * 1.0;
+      const lowLight = night >= 0.12 || rain >= 0.15;
+      car.headMat.emissiveIntensity = lowLight ? (0.25 + night * 1.45 + rain * 0.45) : 0;
+      car.brakeMat.emissiveIntensity = car.braking ? 2.2 : (lowLight ? (0.25 + night * 0.9) : 0);
+
+      if (rig.headLenses) {
+        for (let l = 0; l < rig.headLenses.length; l++) rig.headLenses[l].visible = lowLight;
+      }
+      if (rig.tailLenses) {
+        const showTail = lowLight || car.braking;
+        for (let l = 0; l < rig.tailLenses.length; l++) rig.tailLenses[l].visible = showTail;
+      }
 
       if (car.policeLamps) {
         const flash = Math.floor(this._policeTimer * 5) % 2 === 0;

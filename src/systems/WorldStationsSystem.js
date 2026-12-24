@@ -8,6 +8,7 @@ import { openMailbox3D, closeMailbox3D, getUnreadMailCount } from './GermanMailb
 import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from './MeinWegJourneySystem.js';
 import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSystem.js';
 import { launchDirectVehicleDrive, ownsPersonalScooter, buyPersonalScooter } from './VehicleDriveSystem.js';
+import { createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } from '../world/StreetLivingTraffic.js';
 
 const _camPos = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
@@ -440,38 +441,15 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       onSecondary: () => buyPersonalScooter()
     });
 
-    const carPos = new THREE.Vector3(-5.5, 0.0, -5.25);
-    const car = new THREE.Group();
-    car.position.copy(carPos);
-    car.rotation.y = Math.PI / 2;
-    root.add(car);
-
-    const mCarPaint = mTrack({ color: '#1e293b', roughness: 0.22, metalness: 0.72 });
-    const mCarGlass = mTrack({ color: '#0f172a', roughness: 0.1, metalness: 0.55 });
-    const mCarWheel = mTrack({ color: '#111827', roughness: 0.82 });
-    const mRim = mTrack({ color: '#cbd5e1', roughness: 0.25, metalness: 0.85 });
-    const mHead = mTrack({ color: '#fef9c3', emissive: '#fef08a', emissiveIntensity: 1.9 });
-    const mTail = mTrack({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.7 });
-
-    put(new RoundedBoxGeometry(1.86, 0.64, 4.25, 3, 0.09), mCarPaint, 0, 0.54, 0, car);
-    put(new RoundedBoxGeometry(1.56, 0.54, 2.08, 3, 0.09), mCarGlass, 0, 1.08, 0.12, car);
-    [-0.72, 0.72].forEach((lx) => {
-      put(new THREE.BoxGeometry(0.32, 0.12, 0.06), mHead, lx, 0.58, -2.13, car);
-      put(new THREE.BoxGeometry(0.34, 0.12, 0.06), mTail, lx, 0.60, 2.13, car);
+    const carPos = new THREE.Vector3(-5.5, 0.0, -5.12);
+    const parkedCarRig = createEuropeanCarRig('hatchback', EUROPEAN_PAINT_PALETTE.navy, {
+      dynamicLights: false,
+      includeBeam: false
     });
-    [[-0.92, -1.26], [0.92, -1.26], [-0.92, 1.26], [0.92, 1.26]].forEach(([wx, wz]) => {
-      put(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 14), mCarWheel, wx, 0.32, wz, car, [0, 0, Math.PI / 2]);
-      put(new THREE.CylinderGeometry(0.18, 0.18, 0.23, 12), mRim, wx, 0.32, wz, car, [0, 0, Math.PI / 2]);
-    });
-
-    const plateTex = makeTex(192, 48, (g, w, h) => {
-      g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h);
-      g.fillStyle = '#1d4ed8'; g.fillRect(0, 0, 26, h);
-      g.fillStyle = '#ffffff'; g.font = 'bold 18px sans-serif'; g.fillText('D', 7, 34);
-      g.fillStyle = '#0f172a'; g.font = 'bold 26px sans-serif'; g.fillText('B · IT 2026', 36, 33);
-    });
-    put(new THREE.PlaneGeometry(0.46, 0.11), bTrack({ map: plateTex }), 0, 0.42, -2.14, car, [0, Math.PI, 0]);
-    put(new THREE.PlaneGeometry(0.46, 0.11), bTrack({ map: plateTex }), 0, 0.42, 2.14, car);
+    parkedCarRig.group.position.copy(carPos);
+    parkedCarRig.group.rotation.y = Math.PI;
+    root.add(parkedCarRig.group);
+    root.userData._parkedCarGroup = parkedCarRig.group;
 
     addStation({
       id: 'parked_car',
@@ -652,6 +630,9 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       closeMeinWegModal();
       closeDaySummaryModal();
       promptWrap.remove();
+      if (root.userData._parkedCarGroup?.userData) {
+        root.userData._parkedCarGroup.userData._disposed = true;
+      }
       root.parent?.remove(root);
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());
