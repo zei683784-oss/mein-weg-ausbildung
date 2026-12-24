@@ -5,6 +5,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from './TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { dailyEventsSystem } from './DailyEventsSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 
 export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
 
@@ -313,9 +314,9 @@ class AusbildungSystem {
     const dayInCycle = ((day - 1) % CYCLE_DAYS) + 1;
     const daysUntilPayday = CYCLE_DAYS - dayInCycle + 1;
 
-    const rent = 420;
+    const rent = dynamicEconomyPulseSystem.getCurrentCycleRent();
     const ticket = 49;
-    const utilities = 55;
+    const utilities = Math.round(55 * dynamicEconomyPulseSystem.getPriceMultiplier('utilities'));
     const totalBills = rent + ticket + utilities;
     const net = rank.monthlySalary - totalBills;
 
@@ -415,7 +416,8 @@ class AusbildungSystem {
       return { ok: false, msg: '😴 تحتاج طاقة وتركيز أعلى لإنجاز مشروع برمجي.' };
     }
 
-    const pay = this.hasUpgrade('thinkpad') ? 75 : 48;
+    const basePay = this.hasUpgrade('thinkpad') ? 75 : 48;
+    const pay = Math.round(basePay * dynamicEconomyPulseSystem.getFreelanceRateMultiplier());
     const xp = this.hasUpgrade('thinkpad') ? 28 : 16;
 
     c.lastFreelanceDay = day;
@@ -778,6 +780,720 @@ class AusbildungSystem {
 export const ausbildungSystem = new AusbildungSystem();
 
 ==========================================
+=== FILE: src/systems/CareerPathSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+import { worldMemorySystem } from './WorldMemorySystem.js';
+import { socialGraphSystem } from './SocialGraphSystem.js';
+import { innerLifeSystem } from './InnerLifeSystem.js';
+
+/* ============================================================================
+ * CareerPathSystem.js
+ * Phase 3A: Branching Career Spine (Ausbildung -> Specialist / University /
+ * Freelance / Own Studio).
+ *  - Organic unlocks based on reputation circles, IT XP, German level,
+ *    savings, and SCHUFA — qualitative hints for locked paths.
+ *  - 2–3 tailored active path contracts/actions logging directly into Sparkasse.
+ *  - Records WorldMemory highlights & triggers reactive SocialGraph messages.
+ *  - Strictly event-driven; zero per-frame allocations.
+ * ============================================================================ */
+
+const CYCLE_DAYS = 7;
+
+export const CAREER_PATHS = {
+  ausbildung: {
+    id: 'ausbildung',
+    icon: '🎓',
+    titleAr: 'متدرب — TechNova IT (Ausbildung)',
+    titleDe: 'Azubi — TechNova IT',
+    badgeAr: 'المسار التأسيسي',
+    color: '#38bdf8',
+    bg: 'rgba(56, 189, 248, 0.16)',
+    border: 'rgba(56, 189, 248, 0.4)',
+    descAr: 'بناء الأساس التقني، الانضباط، واكتساب ثقة المكتب والحي.',
+    salaryBonus: 0,
+    actions: [
+      {
+        id: 'azubi_ticket_sprint',
+        icon: '🛠️',
+        titleAr: 'دعم فني إضافي (Tickets)',
+        descAr: 'مساعدة الفريق بحل تذاكر عاجلة خارج الدوام.',
+        basePay: 45,
+        xp: 22,
+        debt: 6,
+        energy: 14,
+        workRep: 2,
+        marketScaled: false,
+        mins: 45
+      },
+      {
+        id: 'azubi_linux_lab',
+        icon: '🐧',
+        titleAr: 'مختبر شبكات Linux مسائي',
+        descAr: 'تعميق مهاراتك في الأنظمة لفتح مسارات أسرع.',
+        basePay: 0,
+        xp: 35,
+        debt: 5,
+        energy: 12,
+        workRep: 1,
+        languageBonus: 0.03,
+        marketScaled: false,
+        mins: 45
+      }
+    ]
+  },
+  specialist: {
+    id: 'specialist',
+    icon: '🛡️',
+    titleAr: 'مختص شبكات وأنظمة',
+    titleDe: 'Fachinformatiker Specialist',
+    badgeAr: 'تخصص وظيفي مستقر',
+    color: '#4ade80',
+    bg: 'rgba(74, 222, 128, 0.16)',
+    border: 'rgba(74, 222, 128, 0.45)',
+    descAr: 'دور متقدم في TechNova IT براتب مستقر ومكانة مهنية عالية ومخاطرة منخفضة.',
+    salaryBonus: 650,
+    actions: [
+      {
+        id: 'spec_server_migration',
+        icon: '🗄️',
+        titleAr: 'ترحيل خوادم TechNova',
+        descAr: 'إشراف على نقل قواعد البيانات بدون توقف للخدمة.',
+        basePay: 140,
+        xp: 45,
+        debt: 8,
+        energy: 18,
+        workRep: 4,
+        marketScaled: false,
+        mins: 60
+      },
+      {
+        id: 'spec_security_audit',
+        icon: '🔒',
+        titleAr: 'تدقيق أمان الشبكة',
+        descAr: 'مراجعة الصلاحيات والجدار الناري في الشركة.',
+        basePay: 110,
+        xp: 36,
+        debt: 6,
+        energy: 14,
+        workRep: 3,
+        marketScaled: false,
+        mins: 50
+      },
+      {
+        id: 'spec_mentor_azubi',
+        icon: '🤝',
+        titleAr: 'تدريب متدرب جديد',
+        descAr: 'نقل خبرتك وبناء سمعة قيادية داخل المكتب.',
+        basePay: 80,
+        xp: 28,
+        debt: 3,
+        energy: 10,
+        workRep: 4,
+        socialRep: 3,
+        marketScaled: false,
+        mins: 40
+      }
+    ]
+  },
+  university: {
+    id: 'university',
+    icon: '🏛️',
+    titleAr: 'دراسة الهندسة المعلوماتية',
+    titleDe: 'Informatik Studium / Dual',
+    badgeAr: 'مسار أكاديمي نخبوي',
+    color: '#60a5fa',
+    bg: 'rgba(96, 165, 250, 0.16)',
+    border: 'rgba(96, 165, 250, 0.45)',
+    descAr: 'ميزانية متواضعة مقابل نمو سريع جداً في الألمانية والمهارة التقنية وأبواب مستقبلية كبرى.',
+    salaryBonus: -120,
+    actions: [
+      {
+        id: 'uni_exam_module',
+        icon: '📚',
+        titleAr: 'اجتياز وحدة دراسية (Modul)',
+        descAr: 'تحضير مركز يرفع لغتك الألمانية وخبرتك التقنية بسرعة.',
+        basePay: 0,
+        xp: 68,
+        debt: 11,
+        energy: 18,
+        workRep: 2,
+        languageBonus: 0.06,
+        marketScaled: false,
+        mins: 60
+      },
+      {
+        id: 'uni_werkstudent',
+        icon: '💼',
+        titleAr: 'مهمة Werkstudent مدفوعة',
+        descAr: 'عمل طلابي مرن لتغطية مصاريف الدراسة بسلاسة.',
+        basePay: 105,
+        xp: 30,
+        debt: 7,
+        energy: 16,
+        workRep: 2,
+        marketRep: 2,
+        marketScaled: true,
+        mins: 50
+      },
+      {
+        id: 'uni_research_lab',
+        icon: '🔬',
+        titleAr: 'مختبر أبحاث الجامعة',
+        descAr: 'مشاركة في مشروع برمجي أكاديمي مع أساتذة برلين.',
+        basePay: 55,
+        xp: 52,
+        debt: 6,
+        energy: 14,
+        socialRep: 2,
+        languageBonus: 0.04,
+        marketScaled: false,
+        mins: 45
+      }
+    ]
+  },
+  freelance: {
+    id: 'freelance',
+    icon: '🚀',
+    titleAr: 'عمل تقني مستقل (Freelancer)',
+    titleDe: 'IT-Freelancer / Kleingewerbe',
+    badgeAr: 'استقلالية ومرونة',
+    color: '#fbbf24',
+    bg: 'rgba(251, 191, 36, 0.16)',
+    border: 'rgba(251, 191, 36, 0.45)',
+    descAr: 'عقود عملاء مرنة تتأثر مباشرةً بنبض السوق وسمعتك — عائد أعلى مع ضغط مواعيد.',
+    salaryBonus: 180,
+    actions: [
+      {
+        id: 'free_client_setup',
+        icon: '🌐',
+        titleAr: 'إعداد بنية موقع لعميل',
+        descAr: 'مشروع سريع لشركة صغيرة في برلين يتأثر بطلب السوق.',
+        basePay: 175,
+        xp: 34,
+        debt: 11,
+        energy: 20,
+        marketRep: 4,
+        marketScaled: true,
+        mins: 60
+      },
+      {
+        id: 'free_bugfix_sprint',
+        icon: '⚡',
+        titleAr: 'إنقاذ نظام عميل (Bugfix)',
+        descAr: 'مهمة عاجلة بمكافأة قوية وضغط ذهني أعلى.',
+        basePay: 220,
+        xp: 38,
+        debt: 14,
+        energy: 22,
+        marketRep: 3,
+        marketScaled: true,
+        mins: 60
+      },
+      {
+        id: 'free_pitch_network',
+        icon: '🤝',
+        titleAr: 'لقاء وتوسيع شبكة العملاء',
+        descAr: 'تعزيز سمعتك في السوق لفتح عقود أكبر لاحقاً.',
+        basePay: -25,
+        xp: 18,
+        debt: 2,
+        energy: 10,
+        marketRep: 6,
+        socialRep: 3,
+        marketScaled: false,
+        mins: 35
+      }
+    ]
+  },
+  studio: {
+    id: 'studio',
+    icon: '🏢',
+    titleAr: 'مشروعك التقني الخاص (Studio)',
+    titleDe: 'Eigenes Tech-Studio',
+    badgeAr: 'ريادة أعمال',
+    color: '#c084fc',
+    bg: 'rgba(192, 132, 252, 0.16)',
+    border: 'rgba(192, 132, 252, 0.45)',
+    descAr: 'استوديو تقني مستقل يدرّ إيراداً أسبوعياً مقابل تكاليف تشغيلية — يتأثر بنبض السوق وسمعتك.',
+    salaryBonus: 0,
+    actions: [
+      {
+        id: 'studio_scale_retainer',
+        icon: '📈',
+        titleAr: 'توسيع عقود الصيانة الشهرية',
+        descAr: 'يرفع عملاء الاستوديو الدائمين والإيراد الأسبوعي.',
+        basePay: -120,
+        xp: 40,
+        debt: 9,
+        energy: 16,
+        marketRep: 5,
+        retainerDelta: 1,
+        marketScaled: false,
+        mins: 55
+      },
+      {
+        id: 'studio_deliver_milestone',
+        icon: '💻',
+        titleAr: 'تسليم دفعة مشروع لعميل',
+        descAr: 'عائد كبير يتضاعف في فترات الانتعاش التقني.',
+        basePay: 290,
+        xp: 48,
+        debt: 13,
+        energy: 22,
+        marketRep: 4,
+        workRep: 2,
+        marketScaled: true,
+        mins: 65
+      },
+      {
+        id: 'studio_optimize_ops',
+        icon: '🧭',
+        titleAr: 'تحسين العمليات وتقليل الضغط',
+        descAr: 'تنظيم عمل الفريق وخفض الإرهاق الذهني مع دعم السمعة.',
+        basePay: -45,
+        xp: 22,
+        debt: -8,
+        energy: 8,
+        workRep: 3,
+        marketScaled: false,
+        mins: 35
+      }
+    ]
+  }
+};
+
+export const BRANCH_ORDER = ['specialist', 'university', 'freelance', 'studio'];
+
+export function createDefaultCareerPath() {
+  return {
+    activePath: 'ausbildung',
+    unlockedPaths: ['ausbildung'],
+    pathSelectedDay: 1,
+    actionCooldowns: {},
+    studioRetainers: 2,
+    lastStudioPayoutCycle: 0,
+    contractsCompleted: 0,
+    history: [{ pathId: 'ausbildung', day: 1 }]
+  };
+}
+
+function addLedgerTransaction(title, amount) {
+  const c = gameState.state.career;
+  const day = Number(gameState.state.time?.day) || 1;
+  if (c && Array.isArray(c.transactions)) {
+    c.transactions.unshift({
+      day,
+      title,
+      amount: Math.round(amount * 100) / 100
+    });
+    if (c.transactions.length > 20) c.transactions.length = 20;
+  }
+}
+
+class CareerPathSystem {
+  constructor() {
+    this._bound = false;
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('time:newDay', ({ day }) => {
+      this._handleNewDay(day);
+    });
+
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+    });
+
+    eventBus.on('state:reset', () => {
+      this.ensure();
+    });
+  }
+
+  ensure() {
+    const st = gameState.state;
+    const base = createDefaultCareerPath();
+    if (!st.careerPath || typeof st.careerPath !== 'object') {
+      st.careerPath = base;
+    }
+
+    const cp = st.careerPath;
+    if (!CAREER_PATHS[cp.activePath]) cp.activePath = 'ausbildung';
+    if (!Array.isArray(cp.unlockedPaths)) cp.unlockedPaths = ['ausbildung'];
+    if (!cp.unlockedPaths.includes('ausbildung')) cp.unlockedPaths.unshift('ausbildung');
+    if (!cp.unlockedPaths.includes(cp.activePath)) cp.unlockedPaths.push(cp.activePath);
+    if (!cp.actionCooldowns || typeof cp.actionCooldowns !== 'object') cp.actionCooldowns = {};
+    if (!Number.isFinite(Number(cp.studioRetainers)) || cp.studioRetainers < 1) cp.studioRetainers = 2;
+    if (!Number.isFinite(Number(cp.lastStudioPayoutCycle))) cp.lastStudioPayoutCycle = 0;
+    if (!Number.isFinite(Number(cp.contractsCompleted))) cp.contractsCompleted = 0;
+    if (!Array.isArray(cp.history)) cp.history = [{ pathId: cp.activePath, day: Number(st.time?.day) || 1 }];
+    return cp;
+  }
+
+  getActivePathId() {
+    return this.ensure().activePath;
+  }
+
+  getActivePathMeta() {
+    const id = this.getActivePathId();
+    return CAREER_PATHS[id] || CAREER_PATHS.ausbildung;
+  }
+
+  getFoundationStage() {
+    const c = ausbildungSystem.ensure();
+    const workRep = worldMemorySystem.getCircleScore('work');
+    const shifts = Number(c.totalShifts) || 0;
+    const xp = Number(c.xp) || 0;
+
+    if (c.ihkPassed || (shifts >= 6 && xp >= 240 && workRep >= 66)) {
+      return {
+        id: 'abschlussbereit',
+        labelAr: 'جاهز للتخرج والتخصص (Abschlussbereit)',
+        labelDe: 'Abschlussbereit'
+      };
+    }
+    if (shifts >= 2 || xp >= 80 || workRep >= 60) {
+      return {
+        id: 'fortgeschritten',
+        labelAr: 'متدرب متقدم (Fortgeschrittener Azubi)',
+        labelDe: 'Fortgeschrittener Azubi'
+      };
+    }
+    return {
+      id: 'probezeit',
+      labelAr: 'فترة التجربة (Probezeit)',
+      labelDe: 'Probezeit'
+    };
+  }
+
+  getCareerSalaryModifier() {
+    const id = this.getActivePathId();
+    return CAREER_PATHS[id]?.salaryBonus || 0;
+  }
+
+  getBranchStatuses() {
+    const cp = this.ensure();
+    const c = ausbildungSystem.ensure();
+    const workRep = worldMemorySystem.getCircleScore('work');
+    const marketRep = worldMemorySystem.getCircleScore('market');
+    const schufa = Math.max(0, Math.min(100, Math.round(Number(gameState.state.economy?.schufa) || 72)));
+    const money = Number(gameState.state.player?.money) || 0;
+    const xp = Number(c.xp) || 0;
+    const shifts = Number(c.totalShifts) || 0;
+    const monthCount = Number(c.monthCount) || 1;
+    const deliveries = Number(gameState.state.meta?.deliveriesCompleted) || 0;
+    const hasThinkpad = ausbildungSystem.hasUpgrade('thinkpad');
+    const hasB2 = ausbildungSystem.hasUpgrade('deutsch_b2');
+    const germanProf = innerLifeSystem.getGermanProficiency();
+
+    const rules = {
+      specialist: {
+        unlocked: Boolean(c.ihkPassed) || ((shifts >= 4 || xp >= 120) && workRep >= 64),
+        hintAr: 'يُفتح عندما تثبت جدارتك في TechNova IT بثقة مهنية قوية وخبرة متراكمة.'
+      },
+      university: {
+        unlocked: xp >= 100 && (hasB2 || germanProf >= 0.45 || monthCount >= 2),
+        hintAr: 'يُفتح بتطوير لغتك الألمانية وجمع خبرة تقنية تأسيسية تؤهلك للدراسة الجامعية.'
+      },
+      freelance: {
+        unlocked: hasThinkpad || marketRep >= 56 || deliveries >= 2 || xp >= 80,
+        hintAr: 'يُفتح باكتساب جهاز عمل مناسب أو بناء سمعة نشطة في السوق والعمل الجانبي.'
+      },
+      studio: {
+        unlocked: money >= 1200 && marketRep >= 68 && schufa >= 76,
+        hintAr: 'يُفتح مع مدخرات متينة، سمعة قوية في السوق، وتصنيف SCHUFA موثوق.'
+      }
+    };
+
+    return BRANCH_ORDER.map((id) => {
+      const meta = CAREER_PATHS[id];
+      const rule = rules[id];
+      const unlocked = Boolean(rule?.unlocked || cp.unlockedPaths.includes(id));
+
+      if (unlocked && !cp.unlockedPaths.includes(id)) {
+        cp.unlockedPaths.push(id);
+      }
+
+      return {
+        ...meta,
+        unlocked,
+        active: cp.activePath === id,
+        hintAr: unlocked ? meta.descAr : rule.hintAr
+      };
+    });
+  }
+
+  getAvailableActions() {
+    const cp = this.ensure();
+    const meta = this.getActivePathMeta();
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const ecoMult = dynamicEconomyPulseSystem.getFreelanceRateMultiplier();
+    const demand = dynamicEconomyPulseSystem.getCurrentCycleMeta().demandLevel;
+
+    return meta.actions.map((act) => {
+      const doneToday = cp.actionCooldowns[act.id] === curDay;
+      const computedPay = act.marketScaled && act.basePay > 0
+        ? Math.round(act.basePay * ecoMult)
+        : act.basePay;
+
+      const tightNote = act.marketScaled && demand === 'tight'
+        ? ' (سوق تنافسي)'
+        : act.marketScaled && demand === 'high'
+          ? ' (طلب مرتفع +15%)'
+          : '';
+
+      return {
+        ...act,
+        computedPay,
+        doneToday,
+        tightNote
+      };
+    });
+  }
+
+  selectPath(pathId) {
+    if (!CAREER_PATHS[pathId]) return { ok: false, msg: 'مسار غير معروف' };
+    const cp = this.ensure();
+    if (cp.activePath === pathId) {
+      return { ok: false, msg: 'أنت بالفعل على هذا المسار.' };
+    }
+
+    if (pathId !== 'ausbildung') {
+      const statuses = this.getBranchStatuses();
+      const target = statuses.find((b) => b.id === pathId);
+      if (!target || !target.unlocked) {
+        return { ok: false, msg: `🔒 هذا المسار لم يُفتح بعد: ${target?.hintAr || ''}` };
+      }
+    }
+
+    const prevPathId = cp.activePath;
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const meta = CAREER_PATHS[pathId];
+
+    cp.activePath = pathId;
+    cp.pathSelectedDay = curDay;
+    if (!cp.unlockedPaths.includes(pathId)) cp.unlockedPaths.push(pathId);
+    cp.history.push({ pathId, day: curDay });
+
+    // 1. Major highlight in WorldMemorySystem
+    worldMemorySystem.recordMemory({
+      actorId: pathId === 'specialist' ? 'herr_schneider' : 'world',
+      circle: pathId === 'freelance' || pathId === 'studio' ? 'market' : 'work',
+      type: 'career_branch',
+      day: curDay,
+      location: 'Berlin',
+      sentiment: 'positive',
+      weight: 8,
+      summaryAr: `انتقلت في مسارك المهني إلى: ${meta.titleAr} (${meta.titleDe}).`,
+      summaryDe: `Karrierewechsel zu: ${meta.titleDe}.`,
+      tags: ['career_branch', pathId, 'milestone'],
+      dedupeKey: `career_branch_${pathId}_${curDay}`
+    });
+
+    if (pathId === 'specialist') worldMemorySystem.shiftCircle('work', 8, 'تخصص مهني في TechNova IT');
+    if (pathId === 'university') worldMemorySystem.shiftCircle('social', 5, 'بداية الدراسة الجامعية');
+    if (pathId === 'freelance') worldMemorySystem.shiftCircle('market', 7, 'بداية العمل التقني المستقل');
+    if (pathId === 'studio') worldMemorySystem.shiftCircle('market', 12, 'تأسيس الاستوديو التقني الخاص');
+
+    // 2. Authentic reactive NPC messages in SocialGraphSystem
+    this._sendPathReactionMessages(pathId);
+
+    // 3. Emit events so LifeCompass / HUD / Phone update organically
+    eventBus.emit('career:pathChanged', {
+      prevPathId,
+      pathId,
+      meta,
+      day: curDay
+    });
+    eventBus.emit('ui:toast', `🧭 مسارك الجديد: ${meta.icon} ${meta.titleAr}`);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+
+    return { ok: true, msg: `🎉 تم الانتقال إلى مسار: ${meta.titleAr}!` };
+  }
+
+  _sendPathReactionMessages(pathId) {
+    if (pathId === 'specialist') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'مبروك الترقية كمختص أنظمة في TechNova IT! من بداية فترة التجربة وأنا واثق بالتزامك. المسؤوليات أكبر الآن، ونحن نعتمد عليك.',
+        mood: 'proud'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'يا وحش! رسمياً صرت Specialist في الشركة 🔥 لا تنسَ تعزمني على قهوة.',
+        mood: 'excited'
+      });
+    } else if (pathId === 'university') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'قرار محترم بدراسة الهندسة المعلوماتية! سيبقى باب TechNova IT مفتوحاً لك إذا أردت عملاً طلابياً أو عودة لاحقاً.',
+        mood: 'warm'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'دخول الجامعة في برلين خطوة كبيرة! إذا احتجت ملخصات خوارزميات أو مراجعة، أنا موجود.',
+        mood: 'happy'
+      });
+    } else if (pathId === 'freelance') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'سمعت أنك تتجه للعمل المستقل (Freelance). قرار جريء — احرص على تنظيم وقتك ومراقبة ضغط السوق، وبالتوفيق!',
+        mood: 'respectful'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'حلو كتير شغل الـ Freelance! أول ما يطلع عندك مشروع كبير وتحتاج مساعدة، خبرني فوراً.',
+        mood: 'excited'
+      });
+    } else if (pathId === 'studio') {
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'مشروعك التقني الخاص في برلين؟! مو مصدق! فخور فيك جداً، إذا في مكان لمطور إضافي بالفريق أنا أول واحد 🚀',
+        mood: 'excited'
+      });
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'من Azubi إلى صاحب Tech-Studio خاص! إنجاز يُرفع له القبعة. إذا احتجت شريكاً تقنياً يوماً ما، تواصل معنا.',
+        mood: 'proud'
+      });
+    }
+  }
+
+  performPathAction(actionId) {
+    const cp = this.ensure();
+    const actions = this.getAvailableActions();
+    const act = actions.find((a) => a.id === actionId);
+    if (!act) return { ok: false, msg: 'الإجراء غير متاح لهذا المسار.' };
+
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    if (act.doneToday) {
+      return { ok: false, msg: '⏳ أنجزت هذه المهمة اليوم بالفعل — جرب غداً!' };
+    }
+
+    const player = gameState.state.player;
+    const money = Number(player?.money) || 0;
+    if (act.computedPay < 0 && money < Math.abs(act.computedPay)) {
+      return { ok: false, msg: `💸 رصيدك لا يكفي لهذه الخطوة (تحتاج ${Math.abs(act.computedPay)} €).` };
+    }
+
+    const needs = player?.needs;
+    if (needs && act.energy > 0 && (Number(needs.energy) || 0) < Math.max(12, act.energy)) {
+      return { ok: false, msg: '😴 طاقتك منخفضة الآن — ارتح قليلاً قبل بدء هذه المهمة.' };
+    }
+
+    cp.actionCooldowns[act.id] = curDay;
+    cp.contractsCompleted += 1;
+
+    if (act.computedPay !== 0) {
+      player.money = Math.round((money + act.computedPay) * 100) / 100;
+      addLedgerTransaction(`${act.icon} ${act.titleAr}`, act.computedPay);
+    }
+
+    const c = ausbildungSystem.ensure();
+    if (act.xp) {
+      c.xp += act.xp;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    }
+
+    if (act.retainerDelta) {
+      cp.studioRetainers = Math.min(8, Math.max(1, (cp.studioRetainers || 2) + act.retainerDelta));
+    }
+
+    if (act.workRep) worldMemorySystem.shiftCircle('work', act.workRep, act.titleAr);
+    if (act.marketRep) worldMemorySystem.shiftCircle('market', act.marketRep, act.titleAr);
+    if (act.socialRep) worldMemorySystem.shiftCircle('social', act.socialRep, act.titleAr);
+
+    if (act.languageBonus) {
+      const il = innerLifeSystem.ensure();
+      il.languageProgressBonus = Math.min(0.6, (Number(il.languageProgressBonus) || 0) + act.languageBonus);
+    }
+
+    if (act.debt > 0) {
+      innerLifeSystem.addCognitiveDebt(act.debt, `career_${act.id}`);
+    } else if (act.debt < 0) {
+      innerLifeSystem.relieveCognitiveDebt(Math.abs(act.debt), `career_${act.id}`);
+    }
+
+    if (needs) {
+      if (act.energy) needs.energy = Math.max(5, (Number(needs.energy) || 80) - act.energy);
+      needs.mood = Math.min(100, (Number(needs.mood) || 75) + (act.computedPay >= 0 ? 5 : 2));
+    }
+
+    if (act.mins) timeSystem.advanceMinutes(act.mins);
+
+    eventBus.emit('career:pathActionCompleted', {
+      pathId: cp.activePath,
+      actionId: act.id,
+      pay: act.computedPay,
+      xp: act.xp || 0
+    });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+
+    const payText = act.computedPay > 0
+      ? `+${act.computedPay} €`
+      : act.computedPay < 0
+        ? `${act.computedPay} €`
+        : 'بدون تكلفة';
+
+    return {
+      ok: true,
+      msg: `${act.icon} أنجزت: ${act.titleAr} (${payText}${act.xp ? ` · +${act.xp} XP` : ''})`
+    };
+  }
+
+  getStudioFinanceSnapshot() {
+    const cp = this.ensure();
+    const marketRep = worldMemorySystem.getCircleScore('market');
+    const ecoMult = dynamicEconomyPulseSystem.getFreelanceRateMultiplier();
+    const overheadMult = dynamicEconomyPulseSystem.getPriceMultiplier('studioOverhead');
+    const retainers = Math.max(1, Number(cp.studioRetainers) || 2);
+    const repBonus = 1 + Math.max(0, marketRep - 50) * 0.008;
+    const revenue = Math.round(retainers * 260 * ecoMult * repBonus);
+    const overhead = Math.round((280 + retainers * 35) * overheadMult);
+    const net = revenue - overhead;
+
+    return {
+      retainers,
+      revenue,
+      overhead,
+      net
+    };
+  }
+
+  _handleNewDay(newDay) {
+    const cp = this.ensure();
+    // Auto-check unlocks gently so player gets notified when a door opens naturally
+    this.getBranchStatuses();
+
+    // Weekly recurring Studio revenue minus overhead on day 1 of each billing cycle
+    if (cp.activePath !== 'studio') return;
+    const curDay = Math.max(1, Math.floor(Number(newDay) || 1));
+    const cycleNum = Math.floor((curDay - 1) / CYCLE_DAYS) + 1;
+    const dayInCycle = ((curDay - 1) % CYCLE_DAYS) + 1;
+
+    if (dayInCycle === 1 && cycleNum > 1 && cp.lastStudioPayoutCycle < cycleNum) {
+      cp.lastStudioPayoutCycle = cycleNum;
+      const snap = this.getStudioFinanceSnapshot();
+      const player = gameState.state.player;
+      player.money = Math.round(((Number(player.money) || 0) + snap.net) * 100) / 100;
+      addLedgerTransaction(`🏢 صافي الاستوديو (${snap.retainers} عملاء)`, snap.net);
+
+      eventBus.emit('career:studioPayout', { cycleNum, ...snap });
+      eventBus.emit(
+        'ui:toast',
+        `🏢 دورة الاستوديو: إيراد +${snap.revenue} € · تكاليف -${snap.overhead} € · الصافي ${snap.net >= 0 ? '+' : ''}${snap.net} €`
+      );
+      eventBus.emit('hud:refresh');
+      eventBus.emit('phone:badge');
+    }
+  }
+}
+
+export const careerPathSystem = new CareerPathSystem();
+
+==========================================
 === FILE: src/systems/CinematicPostFX.js ===
 ==========================================
 import * as THREE from 'three';
@@ -1011,756 +1727,4 @@ export function attachCinematicPostFX(scene, renderer, { preset = 'interior' } =
     }
   };
 }
-
-==========================================
-=== FILE: src/systems/CrosshairAimSystem.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * CrosshairAimSystem.js
- * True 3D crosshair gaze targeting (yaw + pitch ray-to-volume test)
- * + lightweight reactive reticle HUD (glowing ring + subtle aim label).
- * Zero per-frame allocations — mobile 120fps friendly.
- * ============================================================================ */
-
-const _camPos = new THREE.Vector3();
-const _camDir = new THREE.Vector3();
-
-/**
- * Picks the single best interactable target that the center crosshair ray is
- * actively aimed at in 3D space.
- *
- * Each target should define:
- *   { id, x, y, z, maxDist?, radius?, hitRadius?, minDot?, priority? }
- */
-export function pickCrosshairTarget(camera, targets) {
-  if (!camera || !Array.isArray(targets) || targets.length === 0) return null;
-
-  camera.getWorldPosition(_camPos);
-  camera.getWorldDirection(_camDir);
-
-  let best = null;
-  let bestScore = Infinity;
-
-  for (let i = 0; i < targets.length; i++) {
-    const t = targets[i];
-    if (!t) continue;
-
-    const tx = Number(t.x);
-    const ty = Number.isFinite(Number(t.y)) ? Number(t.y) : 1.1;
-    const tz = Number(t.z);
-    if (!Number.isFinite(tx) || !Number.isFinite(tz)) continue;
-
-    const dx = tx - _camPos.x;
-    const dy = ty - _camPos.y;
-    const dz = tz - _camPos.z;
-
-    const horizDist = Math.hypot(dx, dz);
-    const maxDist = Number(t.maxDist ?? t.radius ?? 2.8);
-    if (horizDist > maxDist) continue;
-
-    const dist3D = Math.hypot(dx, dy, dz);
-    const invD = dist3D > 0.0001 ? 1 / dist3D : 0;
-    const dot = dist3D > 0.0001 ? (dx * _camDir.x + dy * _camDir.y + dz * _camDir.z) * invD : 1;
-
-    // Must be clearly in front of the player's gaze
-    if (dot < 0.72) continue;
-
-    // Perpendicular distance from the center crosshair ray to the target's 3D center
-    const proj = dx * _camDir.x + dy * _camDir.y + dz * _camDir.z;
-    const perpDist = Math.sqrt(Math.max(0, dist3D * dist3D - proj * proj));
-
-    const hitRadius = Number(t.hitRadius ?? 0.78);
-    const minDot = Number(t.minDot ?? 0.9);
-
-    // Hit if tightly centered by angle OR ray passes inside the object's physical 3D volume
-    const aimed = dot >= minDot || (dot >= 0.76 && perpDist <= hitRadius);
-    if (!aimed) continue;
-
-    // Tightest angle & closest perpendicular alignment to the crosshair center wins
-    const priorityBonus = Number(t.priority) || 0;
-    const score = (1 - dot) * 4.5 + (perpDist / Math.max(0.25, hitRadius)) * 0.45 + dist3D * 0.05 - priorityBonus;
-
-    if (score < bestScore) {
-      bestScore = score;
-      best = t;
-    }
-  }
-
-  return best;
-}
-
-/**
- * Checks whether the player's camera is aimed at a single 3D point/volume.
- */
-export function isAimedAtPoint(camera, { x, y = 1.15, z, maxDist = 3.0, hitRadius = 0.85, minDot = 0.88 }) {
-  return Boolean(pickCrosshairTarget(camera, [{ id: '_pt', x, y, z, maxDist, hitRadius, minDot }]));
-}
-
-/* ---------------- Reactive Crosshair & Floating Target Label ---------------- */
-
-function injectCrosshairStyles() {
-  if (document.getElementById('azubi-aim-hud-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-aim-hud-styles';
-  s.textContent = `
-    .aim-reticle {
-      position: fixed;
-      top: 50%;
-      left: 50%;
-      width: 7px;
-      height: 7px;
-      margin: -3.5px 0 0 -3.5px;
-      border-radius: 50%;
-      background: rgba(255, 255, 255, 0.86);
-      border: 1.5px solid transparent;
-      box-shadow: 0 0 6px rgba(0, 0, 0, 0.65);
-      pointer-events: none;
-      z-index: 48;
-      transition: width 0.12s ease, height 0.12s ease, margin 0.12s ease,
-                  background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
-    }
-    .aim-reticle.locked {
-      width: 15px;
-      height: 15px;
-      margin: -7.5px 0 0 -7.5px;
-      background: rgba(56, 189, 248, 0.18);
-      border-color: var(--aim-accent, #38bdf8);
-      box-shadow: 0 0 12px var(--aim-accent, #38bdf8), inset 0 0 4px rgba(255, 255, 255, 0.45);
-    }
-    .aim-label {
-      position: fixed;
-      top: calc(50% + 17px);
-      left: 50%;
-      transform: translateX(-50%) translateY(3px);
-      padding: 4px 11px;
-      border-radius: 999px;
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid var(--aim-accent, rgba(56, 189, 248, 0.55));
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.72rem;
-      font-weight: 800;
-      white-space: nowrap;
-      max-width: 72vw;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      pointer-events: none;
-      opacity: 0;
-      z-index: 48;
-      backdrop-filter: blur(6px);
-      transition: opacity 0.12s ease, transform 0.12s ease;
-    }
-    .aim-label.show {
-      opacity: 1;
-      transform: translateX(-50%) translateY(0);
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-/**
- * Mounts a sleek reactive crosshair + floating aim tag into a parent container
- * (or attaches onto an existing crosshair element cleanly).
- */
-export function createCrosshairHUD({ parent = document.body, existingDot = null, zIndex = 48 } = {}) {
-  injectCrosshairStyles();
-
-  let dot = existingDot;
-  let ownsDot = false;
-  if (!dot) {
-    dot = document.createElement('div');
-    dot.className = 'aim-reticle';
-    dot.style.zIndex = String(zIndex);
-    parent.appendChild(dot);
-    ownsDot = true;
-  } else {
-    dot.classList.add('aim-reticle');
-    dot.style.zIndex = String(zIndex);
-  }
-
-  const label = document.createElement('div');
-  label.className = 'aim-label';
-  label.dir = 'rtl';
-  label.style.zIndex = String(zIndex);
-  parent.appendChild(label);
-
-  let lastText = '';
-  let lastAccent = '';
-  let lastLocked = false;
-
-  return {
-    setTarget(text = '', accent = '#38bdf8') {
-      const locked = Boolean(text);
-      if (locked === lastLocked && text === lastText && accent === lastAccent) return;
-      lastLocked = locked;
-      lastText = text;
-      lastAccent = accent;
-
-      dot.style.setProperty('--aim-accent', accent);
-      label.style.setProperty('--aim-accent', accent);
-
-      if (locked) {
-        dot.classList.add('locked');
-        label.textContent = text;
-        label.classList.add('show');
-      } else {
-        dot.classList.remove('locked');
-        label.classList.remove('show');
-      }
-    },
-    setVisible(v) {
-      const disp = v ? '' : 'none';
-      dot.style.display = disp;
-      label.style.display = disp;
-    },
-    destroy() {
-      label.remove();
-      if (ownsDot) dot.remove();
-      else dot.classList.remove('aim-reticle', 'locked');
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/DailyEventsSystem.js ===
-==========================================
-/* ============================================================================
- * DailyEventsSystem.js
- * Dynamic, context-aware German life & IT Ausbildung events engine.
- * Zero circular imports — receives current state snapshot and returns events.
- * ============================================================================ */
-
-const EVENT_POOL = [
-  /* -------------------- 1. Health & Survival (Contextual) -------------------- */
-  {
-    id: 'krankmeldung',
-    priority: 100,
-    condition: ({ sched, needs }) =>
-      !sched.isWeekend && ((needs.energy ?? 80) <= 45 || (needs.stress ?? 15) >= 65),
-    build: ({ sched }) => ({
-      from: '🏥 نصيحة صحية (Krankmeldung)',
-      text: `طاقتك منخفضة أو توترك عالي صباح ${sched.dayNameAr}. بألمانيا فيك تروح للطبيب (Hausarzt) وتبعت إجازة مرضية رسمية (AU) للشركة وترتاح اليوم بدون خسارة ثقة.`,
-      choices: [
-        {
-          label: '🏥 إجازة مرضية رسمية اليوم (إعفاء دوام · +35 طاقة · -22 توتر)',
-          excuseToday: true,
-          energy: 35,
-          stress: -22,
-          mood: 10,
-          advanceMins: 45,
-          resultText: '🏥 تم إرسال الـ AU للشركة — يومك معفى رسمياً، ارتح واستعد طاقتك!'
-        },
-        {
-          label: '💪 رح أتحمّل وأداوم اليوم (+4 ثقة · -8 طاقة)',
-          trust: 4,
-          energy: -8,
-          stress: 5,
-          resultText: '💪 عزيمة قوية! Herr Schneider لاحظ التزامك (+4 ثقة).'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 2. Haus Nr. 14 & Nachbarn -------------------- */
-  {
-    id: 'dhl_neighbor_parcel',
-    priority: 10,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '📦 الجارة Frau Müller (3. OG)',
-      text: 'مرحباً يا جار! عامل DHL وصل وطردي ثقيل وأنا بالشغل — ممكن تستلمه عندك لالمسا؟',
-      choices: [
-        {
-          label: '📦 أكيد، بستلمه بكل سرور (+10 مزاج · +15 شبع هدية كيك)',
-          mood: 10,
-          hunger: 15,
-          stress: -4,
-          resultText: '🍰 استلمت الطرد وFrau Müller جابتلك قطعة كيك ألماني شكراً لك!'
-        },
-        {
-          label: '🚪 آسف، طالع مستعجل هلق (-3 مزاج)',
-          mood: -3,
-          resultText: '📦 الجارة رح تضطر تجيب الطرد بكرا من Paketshop.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'kehrwoche_stairs',
-    priority: 15,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '🧹 لوحة العمارة (Kehrwoche)',
-      text: 'دور شقة رقم 14 هالأسبوع بتنظيف بيت الدرج (Treppenhaus putzen)! شو بتعمل؟',
-      choices: [
-        {
-          label: '🧹 بنضّفه بنفسي (-14 طاقة · 40 د · +8 مزاج · +3 ثقة)',
-          energy: -14,
-          hygiene: -6,
-          mood: 8,
-          trust: 3,
-          advanceMins: 40,
-          resultText: '✨ بيت الدرج صار يلمع! الجيران وصاحب البيت مبسوطين منك.'
-        },
-        {
-          label: '💶 أدفع لجار يعملها عني (-12 € · بدون تعب)',
-          money: -12,
-          mood: 2,
-          resultText: '🧹 اتفقت مع جارك وخلصت موضوع الـ Kehrwoche بهدوء (-12 €).'
-        },
-        {
-          label: '🙈 بتجاهل الورقة (مخالفة من صاحب البيت -20 € · -8 مزاج)',
-          money: -20,
-          allowDebt: true,
-          mood: -8,
-          stress: 8,
-          resultText: '⚠️ صاحب البيت حطّ غرامة خدمة تنظيف (-20 €) على الشقة!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'muelltrennung_notice',
-    priority: 8,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '♻️ إدارة العمارة (Mülltrennung)',
-      text: 'تنبيه جديد على الـ Schwarzes Brett: البلدية شدّدت على فرز البلاستيك (Gelber Sack) والورق (Altpapier) قبل الثلاثاء.',
-      choices: [
-        {
-          label: '♻️ أفرز نفايات الشقة صح (-6 طاقة · +10 XP · +6 مزاج)',
-          energy: -6,
-          xp: 10,
-          mood: 6,
-          hygiene: 5,
-          resultText: '♻️ فرزت الكل صح — اندماج ألماني 100%!'
-        },
-        {
-          label: '⏳ بأجّلها لبعدين (-4 مزاج · +4 توتر)',
-          mood: -4,
-          stress: 4,
-          resultText: '♻️ أجّلت الفرز بس الورقة لسا عالباب.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'heizung_check',
-    priority: 7,
-    condition: ({ day }) => day >= 5,
-    build: () => ({
-      from: '🔧 فني التدفئة (Heizungsablesung)',
-      text: 'موعد فحص عدّاد التدفئة السنوي بالشقة — الفني محتاج 20 دقيقة بس.',
-      choices: [
-        {
-          label: '🔑 أستقبله وأرتّب الأمور (20 د · +28 € توفير تدفئة)',
-          money: 28,
-          advanceMins: 20,
-          mood: 7,
-          resultText: '🔥 استهلاكك للتدفئة كان اقتصادي ورجعلك فرق (+28 €)!'
-        },
-        {
-          label: '📅 أطلب موعد تاني برسوم بسيطة (-10 €)',
-          money: -10,
-          stress: 3,
-          resultText: '📅 تم تأجيل فحص العداد مقابل رسوم موعد بديل (-10 €).'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 3. TechNova IT & Berufsschule -------------------- */
-  {
-    id: 'overtime_migration',
-    priority: 22,
-    condition: ({ sched, day }) => sched.type === 'work' && day >= 2,
-    build: () => ({
-      from: '🏢 Herr Schneider (TechNova IT)',
-      text: 'عندنا نقل قاعدة بيانات عاجل لعميل كبير اليوم — تقدر تشتغل ساعتين إضافيتين (Überstunden) بمكافأة فورية؟',
-      choices: [
-        {
-          label: '⚡ موافق! (+55 € · +24 XP · +7 ثقة · -22 طاقة · +10 توتر)',
-          money: 55,
-          xp: 24,
-          trust: 7,
-          energy: -22,
-          stress: 10,
-          advanceMins: 60,
-          resultText: '🔥 نقلت القاعدة بدون ولا خطأ! المدير مبسوط وحوّل المكافأة (+55 €).'
-        },
-        {
-          label: '🕒 آسف، عندي دراسة ألماني المساء (+5 تركيز · -2 ثقة)',
-          focus: 5,
-          trust: -2,
-          mood: 3,
-          resultText: '📚 حافظت على وقت دراستك وتوازن يومك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'team_lunch_doener',
-    priority: 12,
-    condition: ({ sched }) => !sched.isWeekend,
-    build: () => ({
-      from: '🥙 Lukas & فريق TechNova',
-      text: 'الشباب طالعين استراحة غداء على محل الدونر الجديد — بتيجي معنا؟',
-      choices: [
-        {
-          label: '🥙 أكيد! (-9 € · +32 شبع · +12 مزاج · +4 ثقة فريق)',
-          money: -9,
-          hunger: 32,
-          mood: 12,
-          stress: -8,
-          trust: 4,
-          resultText: '🥙 أحلى غداء مع الفريق وتعرّفت عليهم أكتر!'
-        },
-        {
-          label: '🥪 بوفر المصاري وبآكل أكل البيت (+4 تركيز)',
-          focus: 4,
-          mood: 1,
-          resultText: '💶 وفّرت 9 € لهدفك الشهري.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'weekend_hotfix',
-    priority: 25,
-    condition: ({ sched, career }) => sched.isWeekend && (career.trust ?? 60) >= 55,
-    build: () => ({
-      from: '🚨 طوارئ TechNova (Wochenende)',
-      text: 'سيرفر عميل وقف بالعطلة! تقدر تعمل إصلاح سريع (Remote Hotfix) من البيت مقابل مكافأة عطلة؟',
-      choices: [
-        {
-          label: '💻 أدخل SSH وأصلّحه (+65 € · +30 XP · +8 ثقة · -18 طاقة)',
-          money: 65,
-          xp: 30,
-          trust: 8,
-          energy: -18,
-          stress: 9,
-          advanceMins: 50,
-          resultText: '🚀 أنقذت السيرفر خلال نص ساعة — مكافأة العطلة (+65 €) نزلت بحسابك!'
-        },
-        {
-          label: '🌿 العطلة للراحة (Feierabend ist heilig) (+10 مزاج · -8 توتر)',
-          mood: 10,
-          stress: -8,
-          resultText: '🌿 بألمانيا حقك بالراحة بالعطلة محفوظ — المدير تفهّم!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'berufsschule_study_group',
-    priority: 16,
-    condition: ({ sched }) => sched.type === 'school' || sched.isWeekend,
-    build: () => ({
-      from: '📚 Mia & Youssef (Berufsschule)',
-      text: 'عملنا جلسة مراجعة شبكات وC++ قبل الاختبار القادم (Klassenarbeit)، بتفوت معنا؟',
-      choices: [
-        {
-          label: '💻 يلا نراجع سوا (+28 XP · +12 تركيز · -12 طاقة · 45 د)',
-          xp: 28,
-          focus: 12,
-          energy: -12,
-          mood: 6,
-          advanceMins: 45,
-          resultText: '📘 راجعتوا الـ Subnetting والمؤشرات وصرت جاهز للاختبار (+28 XP)!'
-        },
-        {
-          label: '☕ براجع لحالي بعدين (+5 طاقة)',
-          energy: 5,
-          resultText: '☕ أخدت نفس وقررت تراجع على مهلك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'github_open_source',
-    priority: 11,
-    condition: ({ hasUpgrade }) => hasUpgrade('dual_monitor') || hasUpgrade('thinkpad'),
-    build: () => ({
-      from: '🐙 GitHub Notification',
-      text: 'مطور ألماني شاف كودك وعرض عليك تصلّح Bug صغير بمكتبة مفتوحة المصدر مقابل رعاية (Sponsor)!',
-      choices: [
-        {
-          label: '⚡ أصلّح الـ Bug وأرفع PR (+45 € · +32 XP · -14 طاقة)',
-          money: 45,
-          xp: 32,
-          energy: -14,
-          mood: 10,
-          advanceMins: 45,
-          resultText: '🎉 الـ Pull Request انقبل ونزلك دعم (+45 € · +32 XP)!'
-        },
-        {
-          label: '⏳ ما في وقت هالأسبوع',
-          mood: 0,
-          resultText: '📌 حفظت المشروع للمستقبل.'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 4. German Bureaucracy & Money -------------------- */
-  {
-    id: 'rundfunkbeitrag_gez',
-    priority: 24,
-    condition: ({ day }) => day >= 4 && day % 5 === 0,
-    build: () => ({
-      from: '🏛️ Rundfunkbeitrag (ARD/ZDF)',
-      text: 'وصلت الرسالة الألمانية الشهيرة بالبريد! مساهمة البث (GEZ) بقيمة 18,36 € للشقة.',
-      choices: [
-        {
-          label: '🤝 أقسمها مع شركاء السكن (WG) (-9 € · +5 مزاج)',
-          money: -9,
-          mood: 5,
-          resultText: '✅ دفعت نصيبك فقط (-9 €) وسجّلت رقم الـ Beitragsnummer!'
-        },
-        {
-          label: '💶 أدفعها كاملة فوراً (-18,36 €)',
-          money: -18.36,
-          stress: -3,
-          resultText: '✅ تم تسديد الـ Rundfunkbeitrag بدون أي وجع راس.'
-        },
-        {
-          label: '📥 أؤجلها مع فواتير الشهر (+18,36 € متأخرات)',
-          addOverdue: 18.36,
-          stress: 6,
-          resultText: '⚠️ أضيفت 18,36 € لقسم الفواتير المتأخرة بالميزانية.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'edeka_weekly_deal',
-    priority: 18,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '🛒 عروض EDEKA الأسبوعية',
-      text: 'تخفيض 40% اليوم على سلة طبخ أسبوعية + قنينتين عصير بـ Pfand بسعر 13 € فقط!',
-      choices: [
-        {
-          label: '🛒 اشتري سلة التوفير (-13 € · +3 وجبات بالثلاجة · +2 قنينة Pfand)',
-          money: -13,
-          addMeals: 3,
-          addPfand: 2,
-          mood: 7,
-          resultText: '🧊 ثلاجتك اتعبّت (+3 وجبات بيتية) ومعك +2 قنينة للـ Pfand!'
-        },
-        {
-          label: '❌ ما بحتاج مشتريات هلق',
-          mood: 0,
-          resultText: '🛒 تخطّيت عرض اليوم.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'bus42_delay',
-    priority: 12,
-    condition: ({ sched }) => !sched.isWeekend,
-    build: () => ({
-      from: '🚌 تطبيق المواصلات (VVS / Bus 42)',
-      text: 'تنبيه: خط الباص 42 متأخر 12 دقيقة بسبب أعمال صيانة بوسط المدينة!',
-      choices: [
-        {
-          label: '🥨 أستغل الوقت بفطور سريع بـ Bäckerei (-3,50 € · +18 شبع · +10 طاقة)',
-          money: -3.5,
-          hunger: 18,
-          energy: 10,
-          mood: 7,
-          resultText: '🥨 قهوة وبريتزل سخن خففوا عليك ضغط التأخير!'
-        },
-        {
-          label: '🎧 أسمع بودكاست ألماني أثناء الانتظار (+12 XP · +5 تركيز)',
-          xp: 12,
-          focus: 5,
-          mood: 4,
-          resultText: '🇩🇪 استغليت وقت الانتظار وحسّنت ألمانيتك (+12 XP)!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'strom_refund',
-    priority: 10,
-    condition: ({ day }) => day >= 6,
-    build: () => ({
-      from: '⚡ شركة الكهرباء (Stadtwerke)',
-      text: 'خبر حلو! مراجعة عدادك أظهرت توفير ممتاز بالكهرباء وإلك رصيد مسترد (Guthaben).',
-      choices: [
-        {
-          label: '💶 تحويل المبلغ لحسابي (+34 € · +10 مزاج)',
-          money: 34,
-          mood: 10,
-          stress: -6,
-          resultText: '🎉 نزل +34 € بحسابك البنكي!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'flohmarkt_book',
-    priority: 9,
-    condition: ({ sched }) => sched.isWeekend,
-    build: () => ({
-      from: '📚 سوق المستعمل (Flohmarkt)',
-      text: 'لقيت كتاب تحضير لامتحان IHK Fachinformatiker بحالة ممتازة بـ 14 € بس!',
-      choices: [
-        {
-          label: '📘 أشتريه فوراً (-14 € · +30 XP · +10 تركيز)',
-          money: -14,
-          xp: 30,
-          focus: 10,
-          mood: 8,
-          resultText: '📘 صفقة ممتازة! رح يفيدك كتير بامتحان الـ IHK (+30 XP).'
-        },
-        {
-          label: '🚶 بتفرّج بس وبكمّل مشي (+6 مزاج)',
-          mood: 6,
-          stress: -5,
-          resultText: '☀️ جولة حلوة بالسوق بدون مصاريف.'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 5. Family & Social -------------------- */
-  {
-    id: 'mama_video_call',
-    priority: 13,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '❤️ Mama (مكالمة فيديو)',
-      text: 'يا روحي صارلك يومين ما اتصلت! طمّني عنك وعن شغلك وأكلك بألمانيا.',
-      choices: [
-        {
-          label: '📞 نحكي نص ساعة رواق (30 د · +18 مزاج · -15 توتر)',
-          mood: 18,
-          stress: -15,
-          advanceMins: 30,
-          resultText: '❤️ مكالمة الأهل رجّعتلك روحك ومعنوياتك فوق!'
-        },
-        {
-          label: '🎁 أبعتلها حوالة هدية صغيرة (-30 € · +24 مزاج · -18 توتر)',
-          money: -30,
-          mood: 24,
-          stress: -18,
-          resultText: '❤️ فرحت أمك كتير ودعتلك بالتوفيق بألمانيا!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'wg_cooking_night',
-    priority: 11,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '🍝 زملاء السكن (WG-Küche)',
-      text: 'عم نعمل طبخة معكرونة وسلطة جماعية بالمطبخ — تشاركنا بالتكلفة ونأكل سوا؟',
-      choices: [
-        {
-          label: '🍝 أكيد! (-7 € · +35 شبع · +14 مزاج · -10 توتر)',
-          money: -7,
-          hunger: 35,
-          mood: 14,
-          stress: -10,
-          addPfand: 1,
-          resultText: '🍝 سهرة طبخ وضحك مع زملاء الـ WG (+قنينة Pfand)!'
-        },
-        {
-          label: '💻 عندي شغل عاللابتوب اليوم (+8 تركيز)',
-          focus: 8,
-          resultText: '💻 استغليت المساء بهدوء بغرفتك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'rain_umbrella',
-    priority: 9,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '🌧️ نشرة الطقس (Wetterwarnung)',
-      text: 'الجو الألماني قلب فجأة ومطر قوي نازل اليوم! ما معك شمسية بالشنطة.',
-      choices: [
-        {
-          label: '☂️ أشتري شمسية جيب من المحطة (-9 € · +5 مزاج)',
-          money: -9,
-          mood: 5,
-          hygiene: 4,
-          resultText: '☂️ شمسية خفيفة أنقذتك من المطر!'
-        },
-        {
-          label: '🏃 أركض تحت المطر (-8 طاقة · -6 نظافة · +4 مزاج مغامرة)',
-          energy: -8,
-          hygiene: -6,
-          mood: 4,
-          resultText: '🌧️ وصلت مبلول شوي بس وفّرت 9 €!'
-        }
-      ]
-    })
-  }
-];
-
-class DailyEventsSystem {
-  /**
-   * Generates 1–2 fresh, non-repeating contextual events for a newly started day.
-   * Mutates career.seenEvents to prevent repeating recent events.
-   */
-  generateForDay({ day, sched, state, career, hasUpgrade }) {
-    const needs = state?.player?.needs || {};
-    const money = Number(state?.player?.money) || 0;
-    const seen = Array.isArray(career.seenEvents) ? career.seenEvents : (career.seenEvents = []);
-
-    const ctx = { day, sched, state, career, needs, money, hasUpgrade };
-    const results = [];
-
-    // 1. Always check high-priority contextual health event (Krankmeldung)
-    const krank = EVENT_POOL.find((e) => e.id === 'krankmeldung');
-    if (krank && krank.condition(ctx) && !seen.slice(-2).includes('krankmeldung')) {
-      results.push({ eventId: krank.id, ...krank.build(ctx) });
-      seen.push(krank.id);
-    }
-
-    // 2. Pick 1 fresh general German life / career event avoiding recent 6 events
-    const recent = new Set(seen.slice(-6));
-    let candidates = EVENT_POOL.filter(
-      (e) => e.id !== 'krankmeldung' && !recent.has(e.id) && e.condition(ctx)
-    );
-
-    if (candidates.length === 0) {
-      // Fallback if player played many days: allow older events
-      candidates = EVENT_POOL.filter((e) => e.id !== 'krankmeldung' && e.condition(ctx));
-    }
-
-    if (candidates.length > 0) {
-      // Weighted pick using priority + subtle randomness
-      const totalW = candidates.reduce((acc, e) => acc + (e.priority || 10), 0);
-      let roll = Math.random() * totalW;
-      let picked = candidates[0];
-      for (const c of candidates) {
-        roll -= c.priority || 10;
-        if (roll <= 0) {
-          picked = c;
-          break;
-        }
-      }
-      results.push({ eventId: picked.id, ...picked.build(ctx) });
-      seen.push(picked.id);
-    }
-
-    // Keep history compact
-    if (seen.length > 24) {
-      career.seenEvents = seen.slice(-16);
-    }
-
-    return results;
-  }
-}
-
-export const dailyEventsSystem = new DailyEventsSystem();
 

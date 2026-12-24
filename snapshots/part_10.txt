@@ -117,6 +117,32 @@ function createDefaultOpportunitiesState() {
   };
 }
 
+function createDefaultDynamicEconomyState() {
+  return {
+    cycleId: 'stable',
+    cycleStartDay: 1,
+    nextShiftDay: 9,
+    cycleSeq: 1,
+    housingTier: 'wg_room',
+    signedLeaseRent: 420,
+    leaseSignedDay: null,
+    lastHousingComfortDay: 0
+  };
+}
+
+function createDefaultCareerPathState() {
+  return {
+    activePath: 'ausbildung',
+    unlockedPaths: ['ausbildung'],
+    pathSelectedDay: 1,
+    actionCooldowns: {},
+    studioRetainers: 2,
+    lastStudioPayoutCycle: 0,
+    contractsCompleted: 0,
+    history: [{ pathId: 'ausbildung', day: 1 }]
+  };
+}
+
 function createDefaultState() {
   return {
     meta: {
@@ -174,7 +200,9 @@ function createDefaultState() {
     npcLifeLoop: createDefaultNPCLifeLoopState(),
     innerLife: createDefaultInnerLifeState(),
     seasonCalendar: createDefaultSeasonCalendarState(),
-    opportunities: createDefaultOpportunitiesState()
+    opportunities: createDefaultOpportunitiesState(),
+    dynamicEconomy: createDefaultDynamicEconomyState(),
+    careerPath: createDefaultCareerPathState()
   };
 }
 
@@ -367,6 +395,61 @@ class GameState {
           history: Array.isArray(raw.history) ? raw.history : [],
           lastSpawnDay: Number.isFinite(Number(raw.lastSpawnDay)) ? Math.max(0, Number(raw.lastSpawnDay)) : 0,
           seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Math.floor(Number(raw.seq)) : 1
+        };
+      })(),
+      dynamicEconomy: (() => {
+        const raw = data.dynamicEconomy && typeof data.dynamicEconomy === 'object' ? data.dynamicEconomy : {};
+        const validCycles = ['stable', 'boom', 'inflation', 'tight_market'];
+        const validTiers = ['wg_room', 'modern_studio'];
+        const day = Math.max(1, Math.floor(Number(data.time?.day) || 1));
+        const housingTier = validTiers.includes(raw.housingTier) ? raw.housingTier : 'wg_room';
+        return {
+          cycleId: validCycles.includes(raw.cycleId) ? raw.cycleId : 'stable',
+          cycleStartDay: Number.isFinite(Number(raw.cycleStartDay)) && Number(raw.cycleStartDay) >= 1
+            ? Math.floor(Number(raw.cycleStartDay))
+            : day,
+          nextShiftDay: Number.isFinite(Number(raw.nextShiftDay)) && Number(raw.nextShiftDay) >= 1
+            ? Math.floor(Number(raw.nextShiftDay))
+            : day + 8,
+          cycleSeq: Number.isFinite(Number(raw.cycleSeq)) && Number(raw.cycleSeq) >= 1
+            ? Math.floor(Number(raw.cycleSeq))
+            : 1,
+          housingTier,
+          signedLeaseRent: Number.isFinite(Number(raw.signedLeaseRent)) && Number(raw.signedLeaseRent) >= 200
+            ? Number(raw.signedLeaseRent)
+            : (housingTier === 'modern_studio' ? 640 : 420),
+          leaseSignedDay: Number.isFinite(Number(raw.leaseSignedDay)) ? Math.floor(Number(raw.leaseSignedDay)) : null,
+          lastHousingComfortDay: Number.isFinite(Number(raw.lastHousingComfortDay)) ? Math.floor(Number(raw.lastHousingComfortDay)) : 0
+        };
+      })(),
+      careerPath: (() => {
+        const raw = data.careerPath && typeof data.careerPath === 'object' ? data.careerPath : {};
+        const validPaths = ['ausbildung', 'specialist', 'university', 'freelance', 'studio'];
+        const activePath = validPaths.includes(raw.activePath) ? raw.activePath : 'ausbildung';
+        const unlocked = Array.isArray(raw.unlockedPaths)
+          ? raw.unlockedPaths.filter((p) => validPaths.includes(p))
+          : ['ausbildung'];
+        if (!unlocked.includes('ausbildung')) unlocked.unshift('ausbildung');
+        if (!unlocked.includes(activePath)) unlocked.push(activePath);
+        return {
+          activePath,
+          unlockedPaths: Array.from(new Set(unlocked)),
+          pathSelectedDay: Number.isFinite(Number(raw.pathSelectedDay)) && Number(raw.pathSelectedDay) >= 1
+            ? Math.floor(Number(raw.pathSelectedDay))
+            : 1,
+          actionCooldowns: raw.actionCooldowns && typeof raw.actionCooldowns === 'object' ? { ...raw.actionCooldowns } : {},
+          studioRetainers: Number.isFinite(Number(raw.studioRetainers)) && Number(raw.studioRetainers) >= 1
+            ? Math.floor(Number(raw.studioRetainers))
+            : 2,
+          lastStudioPayoutCycle: Number.isFinite(Number(raw.lastStudioPayoutCycle))
+            ? Math.max(0, Math.floor(Number(raw.lastStudioPayoutCycle)))
+            : 0,
+          contractsCompleted: Number.isFinite(Number(raw.contractsCompleted))
+            ? Math.max(0, Math.floor(Number(raw.contractsCompleted)))
+            : 0,
+          history: Array.isArray(raw.history) && raw.history.length > 0
+            ? raw.history
+            : [{ pathId: activePath, day: Math.max(1, Math.floor(Number(data.time?.day) || 1)) }]
         };
       })()
     };
@@ -1346,6 +1429,8 @@ import { npcLifeLoopSystem } from './systems/NPCLifeLoopSystem.js';
 import { innerLifeSystem } from './systems/InnerLifeSystem.js';
 import { seasonAndCalendarSystem } from './systems/SeasonAndCalendarSystem.js';
 import { opportunityWindowSystem } from './systems/OpportunityWindowSystem.js';
+import { dynamicEconomyPulseSystem } from './systems/DynamicEconomyPulseSystem.js';
+import { careerPathSystem } from './systems/CareerPathSystem.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -1446,6 +1531,8 @@ class App {
     innerLifeSystem.applyVisualState();
     seasonAndCalendarSystem.ensure();
     opportunityWindowSystem.ensure();
+    dynamicEconomyPulseSystem.ensure();
+    careerPathSystem.ensure();
 
     this.navigate('menu');
     this._startLoop();
