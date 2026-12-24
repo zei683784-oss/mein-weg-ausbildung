@@ -13,6 +13,7 @@ import { launchDoorCommute, destroyDoorCommute } from '../commute/WorkdayModule.
 import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { addFridgeMeals, addPfandBottles, getFridgeMeals, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
+import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
 import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
 import { HeldItemRig, ApartmentPropsManager } from '../systems/HeldItemAndPropsModule.js';
 import { Fridge3DController } from '../apartment/Fridge3DController.js';
@@ -642,6 +643,9 @@ export class BedroomScene {
     }
 
     if (targetId === 'espresso') {
+      if (germanEconomySystem.isRuhezeit()) {
+        germanEconomySystem.triggerRuhezeitNoise('espresso');
+      }
       const today = Number(gameState.state.time?.day) || 1;
       const meta = (gameState.state.meta = gameState.state.meta || {});
       if (meta.lastEspressoDay === today) {
@@ -1020,6 +1024,9 @@ export class BedroomScene {
     }
 
     if (item.kind === 'meal') {
+      if (germanEconomySystem.isRuhezeit()) {
+        germanEconomySystem.triggerRuhezeitNoise('cooking');
+      }
       const recipeIdx = typeof item.recipeIdx === 'number' ? item.recipeIdx : 0;
       audioAndPhone.playTone('fridgeClose');
       this._closeFridgeInspection(true);
