@@ -67,6 +67,38 @@ function createDefaultLifeCompassState() {
   };
 }
 
+function createDefaultNPCLifeLoopState() {
+  return {
+    npcStates: {},
+    activeCrises: {},
+    resolvedCrises: {},
+    lastRippleDay: 0,
+    lastClueToastDay: 0,
+    perks: {
+      bakeryStammgast: false,
+      doenerVip: false,
+      beckerAlly: false
+    }
+  };
+}
+
+function createDefaultInnerLifeState() {
+  return {
+    cognitiveDebt: 10,
+    habitCounters: {
+      punctuality: 0,
+      overwork: 0,
+      neighborCare: 0,
+      hustle: 0,
+      socialWarmth: 0
+    },
+    activeHabits: [],
+    lastReminderDay: 0,
+    lastObservedDeliveries: 0,
+    languageProgressBonus: 0
+  };
+}
+
 function createDefaultState() {
   return {
     meta: {
@@ -120,7 +152,9 @@ function createDefaultState() {
     economy: createDefaultEconomyState(),
     worldMemory: createDefaultWorldMemoryState(),
     socialGraph: createDefaultSocialGraphState(),
-    lifeCompass: createDefaultLifeCompassState()
+    lifeCompass: createDefaultLifeCompassState(),
+    npcLifeLoop: createDefaultNPCLifeLoopState(),
+    innerLife: createDefaultInnerLifeState()
   };
 }
 
@@ -246,6 +280,46 @@ class GameState {
           activeAspirations: Array.isArray(raw.activeAspirations)
             ? raw.activeAspirations.slice(0, 3)
             : [...base.lifeCompass.activeAspirations]
+        };
+      })(),
+      npcLifeLoop: (() => {
+        const raw = data.npcLifeLoop && typeof data.npcLifeLoop === 'object' ? data.npcLifeLoop : {};
+        const rawPerks = raw.perks && typeof raw.perks === 'object' ? raw.perks : {};
+        return {
+          npcStates: raw.npcStates && typeof raw.npcStates === 'object' ? raw.npcStates : {},
+          activeCrises: raw.activeCrises && typeof raw.activeCrises === 'object' ? raw.activeCrises : {},
+          resolvedCrises: raw.resolvedCrises && typeof raw.resolvedCrises === 'object' ? raw.resolvedCrises : {},
+          lastRippleDay: Number.isFinite(Number(raw.lastRippleDay)) ? Number(raw.lastRippleDay) : 0,
+          lastClueToastDay: Number.isFinite(Number(raw.lastClueToastDay)) ? Number(raw.lastClueToastDay) : 0,
+          perks: {
+            bakeryStammgast: Boolean(rawPerks.bakeryStammgast),
+            doenerVip: Boolean(rawPerks.doenerVip),
+            beckerAlly: Boolean(rawPerks.beckerAlly)
+          }
+        };
+      })(),
+      innerLife: (() => {
+        const raw = data.innerLife && typeof data.innerLife === 'object' ? data.innerLife : {};
+        const rawHabits = raw.habitCounters && typeof raw.habitCounters === 'object' ? raw.habitCounters : {};
+        return {
+          cognitiveDebt: Number.isFinite(Number(raw.cognitiveDebt))
+            ? Math.max(0, Math.min(100, Number(raw.cognitiveDebt)))
+            : base.innerLife.cognitiveDebt,
+          habitCounters: {
+            punctuality: Number.isFinite(Number(rawHabits.punctuality)) ? Number(rawHabits.punctuality) : 0,
+            overwork: Number.isFinite(Number(rawHabits.overwork)) ? Number(rawHabits.overwork) : 0,
+            neighborCare: Number.isFinite(Number(rawHabits.neighborCare)) ? Number(rawHabits.neighborCare) : 0,
+            hustle: Number.isFinite(Number(rawHabits.hustle)) ? Number(rawHabits.hustle) : 0,
+            socialWarmth: Number.isFinite(Number(rawHabits.socialWarmth)) ? Number(rawHabits.socialWarmth) : 0
+          },
+          activeHabits: Array.isArray(raw.activeHabits) ? raw.activeHabits.slice(0, 3) : [],
+          lastReminderDay: Number.isFinite(Number(raw.lastReminderDay)) ? Number(raw.lastReminderDay) : 0,
+          lastObservedDeliveries: Number.isFinite(Number(raw.lastObservedDeliveries))
+            ? Math.max(0, Number(raw.lastObservedDeliveries))
+            : Math.max(0, Number(data.meta?.deliveriesCompleted ?? data.career?.deliveriesCompleted) || 0),
+          languageProgressBonus: Number.isFinite(Number(raw.languageProgressBonus))
+            ? Math.max(0, Number(raw.languageProgressBonus))
+            : 0
         };
       })()
     };
@@ -1221,6 +1295,8 @@ import { mailboxSystem } from './systems/MailboxSystem.js';
 import { worldMemorySystem } from './systems/WorldMemorySystem.js';
 import { socialGraphSystem } from './systems/SocialGraphSystem.js';
 import { lifeCompassSystem } from './systems/LifeCompassSystem.js';
+import { npcLifeLoopSystem } from './systems/NPCLifeLoopSystem.js';
+import { innerLifeSystem } from './systems/InnerLifeSystem.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -1316,6 +1392,9 @@ class App {
     worldMemorySystem.ensure();
     socialGraphSystem.ensure();
     lifeCompassSystem.ensure();
+    npcLifeLoopSystem.ensure();
+    innerLifeSystem.ensure();
+    innerLifeSystem.applyVisualState();
 
     this.navigate('menu');
     this._startLoop();

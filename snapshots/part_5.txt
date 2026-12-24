@@ -35,6 +35,8 @@ import { audioAndPhone } from '../systems/AudioAndPhone.js';
 import { getFridgeMeals, addFridgeMeals } from '../systems/LifeEconomyModule.js';
 import { ScooterRideSystem } from '../systems/ScooterRideSystem.js';
 import { DeliveryGigSystem } from '../systems/DeliveryGigSystem.js';
+import { npcLifeLoopSystem } from '../systems/NPCLifeLoopSystem.js';
+import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
 
 const HOME_BUS_STOP_X = 10.6;
 const DEST_BUS_STOP_X = 152.0;
@@ -2179,6 +2181,12 @@ export class GermanStreetScene {
       mailboxSystem.openLetterViewerModal();
       return;
     } else if (id === 'bakery') {
+      if (npcLifeLoopSystem.isBakeryEarlyClosed()) {
+        this._sfx('warn');
+        this._toast(this._tr('🚪 Bäckerei مغلق باكراً اليوم — لافتة على الباب: "Ofen defekt". تفقد رسائل Frau Müller.', '🚪 Bäckerei heute früher zu — Ofen defekt.', '🚪 Bakery closed early today — oven issue.'));
+        npcLifeLoopSystem.maybeShowStreetClue();
+        return;
+      }
       if (germanEconomySystem.isSunday() && !germanEconomySystem.isBakeryOpen()) {
         this._sfx('warn');
         this._toast(this._tr('🚫 مخبز Bäckerei مغلق الآن (يفتح الأحد صباحاً فقط 07:00–12:00)', '🚫 Bäckerei sonntags nur 07:00–12:00 geöffnet', '🚫 Bakery is closed (Sunday morning 07:00–12:00 only)'));
@@ -2188,20 +2196,21 @@ export class GermanStreetScene {
         this._toast(this._tr('☕ اشتريت فطورك الصباحي بالفعل!', '☕ Du hast schon gefrühstückt!', '☕ Already grabbed breakfast!'));
         return;
       }
-      if (gameState.state.player.money < 4) {
+      const bakeryCost = npcLifeLoopSystem.getBakeryPrice(4);
+      if (gameState.state.player.money < bakeryCost) {
         this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 4 €)', '💸 Nicht genug Geld (4 €)', '💸 Not enough money (4 €)'));
+        this._toast(this._tr(`💸 رصيدك لا يكفي (تحتاج ${bakeryCost} €)`, `💸 Nicht genug Geld (${bakeryCost} €)`, `💸 Not enough money (${bakeryCost} €)`));
         return;
       }
       this._boughtCoffee = true;
-      gameState.state.player.money -= 4;
+      gameState.state.player.money -= bakeryCost;
       n.hunger = Math.min(100, (n.hunger || 50) + 22);
       n.energy = Math.min(100, (n.energy || 50) + 15);
       n.mood = Math.min(100, (n.mood || 60) + 10);
       this._sfx('buy');
       eventBus.emit('world:bakeryBought');
       this._updateHudStats();
-      this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
+      this._toast(this._tr(`🥨☕ صحة! (+طاقة +شبع · -${bakeryCost} €)`, `🥨☕ Guten Appetit! (+Energie -${bakeryCost} €)`, `🥨☕ Enjoy! (+Energy -${bakeryCost} €)`));
     } else if (id === 'spaeti') {
       const isSun = germanEconomySystem.isSunday();
       const price = isSun ? 2.4 : 2.0;
@@ -2242,7 +2251,7 @@ export class GermanStreetScene {
       this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
     } else if (id === 'doener') {
       const isSun = germanEconomySystem.isSunday();
-      const doenerPrice = isSun ? 7 : 6;
+      const doenerPrice = npcLifeLoopSystem.getDoenerPrice(isSun ? 7 : 6);
       if (this._boughtDoener) {
         this._toast(this._tr('🥙 أكلت دونر اليوم — صحتين!', '🥙 Du hast heute schon Döner gegessen!', '🥙 Already had Döner today!'));
         return;
@@ -2261,6 +2270,7 @@ export class GermanStreetScene {
       eventBus.emit('world:doenerBought');
       this._updateHudStats();
       this._toast(this._tr(`🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -${doenerPrice} €)`, `🥙 Lecker Döner! (+Satt +Laune · -${doenerPrice} €)`, `🥙 Best Döner in town! (+Hunger +Mood)`));
+      npcLifeLoopSystem.maybeShowStreetClue();
     } else if (id === 'cafe') {
       if (this._boughtCafe) {
         this._toast(this._tr('☕ شربت قهوتك بالمقهى اليوم بالفعل', '☕ Du warst heute schon im Café', '☕ Already visited the café today'));
@@ -2276,9 +2286,10 @@ export class GermanStreetScene {
       n.energy = Math.min(100, (n.energy || 50) + 25);
       n.focus = Math.min(100, (n.focus || 60) + 18);
       n.mood = Math.min(100, (n.mood || 60) + 12);
+      eventBus.emit('innerLife:calmBreak', { relief: 14, reason: 'cafe_pause' });
       this._sfx('buy');
       this._updateHudStats();
-      this._toast(this._tr('☕🍰 إسبريسو وكيك رائع! (+طاقة +تركيز · -4,50 €)', '☕🍰 Perfekter Espresso! (+Energie +Fokus)', '☕🍰 Great espresso & cake! (+Energy +Focus)'));
+      this._toast(this._tr('☕🍰 إسبريسو وكيك رائع! (+طاقة +صفاء ذهني · -4,50 €)', '☕🍰 Perfekter Espresso! (+Energie +Fokus)', '☕🍰 Great espresso & cake! (+Energy +Focus)'));
     } else if (id === 'edeka') {
       if (germanEconomySystem.isSunday()) {
         this._sfx('warn');

@@ -1,4 +1,454 @@
 ==========================================
+=== FILE: src/systems/InnerLifeSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+
+/* ============================================================================
+ * InnerLifeSystem.js
+ * Phase 2A: Perceptual Language Filter, Emergent Habits & Cognitive Debt
+ *  - Purely qualitative, felt-reality design: no raw stat spam over 3D view.
+ *  - applyLanguageFilter(germanText, arabicHint): masks complex bureaucratic
+ *    idioms early on and clears up gradually as real German/XP grows.
+ *  - Tracks silent behavioral patterns to emerge 1–3 authentic player habits.
+ *  - Models cognitiveDebt (0–100) with subtle CSS desaturation & vignette.
+ *  - Zero per-frame allocations; strictly event-driven.
+ * ============================================================================ */
+
+const HARD_GERMAN_TERMS = [
+  'Kündigungsfrist',
+  'Mahngebühr',
+  'Nebenkostenabrechnung',
+  'Sozialversicherung',
+  'Betriebskosten',
+  'Ausbildungsvergütung',
+  'Zwischenprüfung',
+  'Zahlungsverzug',
+  'Hausordnung',
+  'Stromnachzahlung',
+  'Ruhezeiten',
+  'Verzugszinsen',
+  'Pflichtversicherung',
+  'Fristgerecht',
+  'Nachzahlung'
+];
+
+export const HABIT_CATALOG = [
+  {
+    id: 'puenktlich',
+    icon: '⏱️',
+    titleAr: 'دقيق بمواعيده',
+    titleDe: 'Pünktlich',
+    descAr: 'تحترم المواعيد وتلتزم بالدوام والفواتير دون تأخير.',
+    check: (c) => (c.punctuality || 0) >= 3
+  },
+  {
+    id: 'arbeitstier',
+    icon: '⚡',
+    titleAr: 'شغّيل لا يهدأ',
+    titleDe: 'Arbeitstier',
+    descAr: 'تجمع بين الدوام والعمل الجانبي بإصرار — تذكّر أن ترتاح أحياناً.',
+    check: (c) => (c.overwork || 0) >= 3 || (c.hustle || 0) >= 4
+  },
+  {
+    id: 'guter_nachbar',
+    icon: '🏡',
+    titleAr: 'ابن حارة محترم',
+    titleDe: 'Guter Nachbar',
+    descAr: 'تعتني بالبناية وتفرز النفايات وتتواصل بلطف مع جيرانك.',
+    check: (c) => (c.neighborCare || 0) >= 2 && (c.socialWarmth || 0) >= 2
+  },
+  {
+    id: 'zurueckgezogen',
+    icon: '🎧',
+    titleAr: 'منعزل قليلاً',
+    titleDe: 'Zurückgezogen',
+    descAr: 'تفضّل الهدوء وإنجاز أمورك وحدك عن التواصل اليومي.',
+    check: (c) => (c.socialWarmth || 0) <= -2 || ((c.overwork || 0) >= 4 && (c.socialWarmth || 0) === 0)
+  }
+];
+
+const MAX_ACTIVE_HABITS = 3;
+
+export function createDefaultInnerLife() {
+  return {
+    cognitiveDebt: 10,
+    habitCounters: {
+      punctuality: 0,
+      overwork: 0,
+      neighborCare: 0,
+      hustle: 0,
+      socialWarmth: 0
+    },
+    activeHabits: [],
+    lastReminderDay: 0,
+    lastObservedDeliveries: 0,
+    languageProgressBonus: 0
+  };
+}
+
+function clamp(v, min = 0, max = 100) {
+  return Math.max(min, Math.min(max, v));
+}
+
+class InnerLifeSystem {
+  constructor() {
+    this._bound = false;
+    this._vignetteEl = null;
+    this.init();
+  }
+
+  init() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+      this.applyVisualState();
+    });
+    eventBus.on('state:reset', () => {
+      this.ensure();
+      this.applyVisualState();
+    });
+
+    // Behavior & habit signals from real gameplay events
+    eventBus.on('career:shiftCompleted', ({ destination, score }) => {
+      this._bumpHabit('punctuality', (score || 0) >= 2 ? 1 : 0);
+      this._bumpHabit('overwork', destination === 'work' ? 1 : 0);
+      this.addCognitiveDebt(destination === 'work' ? 9 : 6, 'shift');
+    });
+
+    eventBus.on('career:shiftSkipped', () => {
+      this._bumpHabit('punctuality', -1);
+      this.addCognitiveDebt(4, 'stress_skip');
+    });
+
+    eventBus.on('career:freelanceCompleted', () => {
+      this._bumpHabit('hustle', 2);
+      this._bumpHabit('overwork', 1);
+      this.addCognitiveDebt(10, 'freelance');
+    });
+
+    eventBus.on('economy:billPaid', ({ bill }) => {
+      if ((bill?.mahnstufe || 0) === 0) {
+        this._bumpHabit('punctuality', 1);
+      }
+    });
+
+    eventBus.on('economy:ruhezeitNoise', () => {
+      this._bumpHabit('neighborCare', -2);
+    });
+
+    eventBus.on('world:trashSorted', () => {
+      this._bumpHabit('neighborCare', 1);
+    });
+
+    eventBus.on('world:bakeryBought', () => {
+      this._bumpHabit('socialWarmth', 1);
+      this.relieveCognitiveDebt(5, 'bakery');
+    });
+
+    eventBus.on('world:doenerBought', () => {
+      this._bumpHabit('socialWarmth', 1);
+      this.relieveCognitiveDebt(6, 'doener');
+    });
+
+    eventBus.on('social:replied', ({ actorId }) => {
+      this._bumpHabit('socialWarmth', 1);
+      if (actorId === 'lukas' || actorId === 'anna') {
+        this.relieveCognitiveDebt(8, `chat_${actorId}`);
+      } else {
+        this.relieveCognitiveDebt(3, `chat_${actorId}`);
+      }
+    });
+
+    eventBus.on('innerLife:calmBreak', ({ relief = 12, reason = 'rest' } = {}) => {
+      this.relieveCognitiveDebt(relief, reason);
+    });
+
+    eventBus.on('time:newDay', ({ day }) => {
+      this._syncDeliveries();
+      this._onNewDay(day);
+    });
+
+    eventBus.on('hud:refresh', () => {
+      this._syncDeliveries();
+    });
+  }
+
+  ensure() {
+    const st = gameState.state;
+    const base = createDefaultInnerLife();
+    if (!st.innerLife || typeof st.innerLife !== 'object') {
+      st.innerLife = base;
+    }
+
+    const il = st.innerLife;
+    il.cognitiveDebt = Number.isFinite(Number(il.cognitiveDebt))
+      ? clamp(Number(il.cognitiveDebt))
+      : base.cognitiveDebt;
+
+    if (!il.habitCounters || typeof il.habitCounters !== 'object') {
+      il.habitCounters = { ...base.habitCounters };
+    }
+    for (const k of Object.keys(base.habitCounters)) {
+      const v = Number(il.habitCounters[k]);
+      il.habitCounters[k] = Number.isFinite(v) ? v : 0;
+    }
+
+    if (!Array.isArray(il.activeHabits)) {
+      il.activeHabits = [];
+    }
+    if (!Number.isFinite(Number(il.lastReminderDay))) il.lastReminderDay = 0;
+    if (!Number.isFinite(Number(il.lastObservedDeliveries))) {
+      il.lastObservedDeliveries = Math.max(0, Number(st.meta?.deliveriesCompleted) || 0);
+    }
+    if (!Number.isFinite(Number(il.languageProgressBonus))) il.languageProgressBonus = 0;
+
+    return il;
+  }
+
+  /**
+   * Computes real German proficiency (0.0 to 1.0) from existing game state.
+   */
+  getGermanProficiency() {
+    const st = gameState.state;
+    const il = this.ensure();
+    const xp = Math.max(0, Number(st.career?.xp) || 0);
+    const day = Math.max(1, Number(st.time?.day) || 1);
+    const upgrades = Array.isArray(st.career?.upgrades) ? st.career.upgrades : [];
+    const hasB2 = upgrades.includes('deutsch_b2');
+    const bonus = Math.max(0, Number(il.languageProgressBonus) || 0);
+
+    const score =
+      0.18 +
+      Math.min(0.45, xp / 380) +
+      Math.min(0.22, (day - 1) * 0.018) +
+      (hasB2 ? 0.25 : 0) +
+      bonus;
+    return clamp(score * 100, 12, 100) / 100;
+  }
+
+  getLanguageTierLabel() {
+    const p = this.getGermanProficiency();
+    if (p >= 0.8) return { code: 'B2+', labelAr: 'تفهم الفروق الدقيقة بسلاسة', color: '#4ade80' };
+    if (p >= 0.58) return { code: 'B1', labelAr: 'اللغة تتضح يوماً بعد يوم', color: '#38bdf8' };
+    if (p >= 0.36) return { code: 'A2', labelAr: 'تفهم المعنى العام مع بعض الغموض', color: '#fbbf24' };
+    return { code: 'A1', labelAr: 'بعض التعابير الرسمية لا تزال غير واضحة', color: '#f87171' };
+  }
+
+  /**
+   * Perceptual Language Filter:
+   * Subtly masks complex German bureaucratic/idiomatic terms early on,
+   * leaving core UI & Arabic hints 100% readable.
+   */
+  applyLanguageFilter(germanText = '', arabicHint = '') {
+    const text = String(germanText || '');
+    if (!text) return '';
+    const prof = this.getGermanProficiency();
+    if (prof >= 0.78) return text;
+
+    let out = text;
+    if (prof < 0.62) {
+      for (const term of HARD_GERMAN_TERMS) {
+        if (out.includes(term)) {
+          const masked = prof < 0.34
+            ? '[...؟]'
+            : `${term.slice(0, 4)}…؟`;
+          out = out.split(term).join(masked);
+        }
+      }
+    }
+
+    // Subtle hint when still learning complex phrasing
+    if (prof < 0.42 && arabicHint && !out.includes(arabicHint)) {
+      return `${out} (${arabicHint})`;
+    }
+    return out;
+  }
+
+  /* ---------------- Emergent Habits ---------------- */
+
+  _bumpHabit(key, delta) {
+    const il = this.ensure();
+    if (!(key in il.habitCounters) || !delta) return;
+    il.habitCounters[key] = (Number(il.habitCounters[key]) || 0) + delta;
+    this._recomputeHabits();
+  }
+
+  _recomputeHabits() {
+    const il = this.ensure();
+    const matched = HABIT_CATALOG
+      .filter((h) => h.check(il.habitCounters))
+      .map((h) => h.id)
+      .slice(0, MAX_ACTIVE_HABITS);
+
+    const prevKey = il.activeHabits.join(',');
+    il.activeHabits = matched;
+    const nextKey = matched.join(',');
+
+    if (prevKey !== nextKey && matched.length > 0) {
+      const latest = HABIT_CATALOG.find((h) => h.id === matched[matched.length - 1]);
+      if (latest) {
+        eventBus.emit('innerLife:habitEmerged', latest);
+        eventBus.emit('ui:toast', `🧭 تشكلت لديك عادة جديدة: ${latest.icon} ${latest.titleAr}`);
+      }
+    }
+  }
+
+  getActiveHabits() {
+    const il = this.ensure();
+    const ids = new Set(il.activeHabits);
+    return HABIT_CATALOG.filter((h) => ids.has(h.id));
+  }
+
+  /* ---------------- Cognitive Debt (Silent Burnout) ---------------- */
+
+  getCognitiveDebt() {
+    return this.ensure().cognitiveDebt;
+  }
+
+  getMentalStateDescriptor() {
+    const debt = this.getCognitiveDebt();
+    if (debt >= 72) {
+      return {
+        tier: 'exhausted',
+        labelAr: 'ذهنك مثقل ومنهك جداً',
+        hintAr: 'خذ استراحة حقيقية اليوم — قهوة هادئة، دردشة مع Lukas، أو راحة الأحد.',
+        color: '#f87171',
+        bg: 'rgba(248, 113, 113, 0.16)'
+      };
+    }
+    if (debt >= 45) {
+      return {
+        tier: 'heavy',
+        labelAr: 'تراكم ذهني واضح',
+        hintAr: 'تشعر بثقل الأيام المتتالية. خفّف الـ Nebenjobs قليلاً.',
+        color: '#fbbf24',
+        bg: 'rgba(251, 191, 36, 0.16)'
+      };
+    }
+    if (debt >= 24) {
+      return {
+        tier: 'tired_mild',
+        labelAr: 'إرهاق خفيف مقبول',
+        hintAr: 'إيقاعك معقول، لكن استراحة قصيرة تحافظ على صفاء ذهنك.',
+        color: '#38bdf8',
+        bg: 'rgba(56, 189, 248, 0.16)'
+      };
+    }
+    return {
+      tier: 'clear',
+      labelAr: 'صفاء ذهني وتوازن جيد',
+      hintAr: 'أنت متوازن بين شغلك وحياتك الشخصية حالياً.',
+      color: '#4ade80',
+      bg: 'rgba(74, 222, 128, 0.16)'
+    };
+  }
+
+  addCognitiveDebt(amount, reason = 'work') {
+    const il = this.ensure();
+    const prev = il.cognitiveDebt;
+    const next = clamp(prev + Math.max(0, Number(amount) || 0));
+    il.cognitiveDebt = next;
+
+    // Gentle stress drift when carrying heavy cognitive debt
+    if (next >= 55 && gameState.state.player?.needs) {
+      gameState.state.player.needs.stress = Math.min(100, (Number(gameState.state.player.needs.stress) || 0) + 3);
+    }
+
+    if (Math.floor(prev / 15) !== Math.floor(next / 15)) {
+      eventBus.emit('innerLife:debtChanged', { prev, next, reason });
+    }
+    this.applyVisualState();
+    return next;
+  }
+
+  relieveCognitiveDebt(amount, reason = 'rest') {
+    const il = this.ensure();
+    const prev = il.cognitiveDebt;
+    const next = clamp(prev - Math.max(0, Number(amount) || 0));
+    il.cognitiveDebt = next;
+
+    if (Math.floor(prev / 15) !== Math.floor(next / 15)) {
+      eventBus.emit('innerLife:debtChanged', { prev, next, reason });
+    }
+    this.applyVisualState();
+    return next;
+  }
+
+  _syncDeliveries() {
+    const il = this.ensure();
+    const cur = Math.max(0, Number(gameState.state.meta?.deliveriesCompleted) || 0);
+    if (cur <= il.lastObservedDeliveries) return;
+    const delta = cur - il.lastObservedDeliveries;
+    il.lastObservedDeliveries = cur;
+    this._bumpHabit('hustle', delta);
+    this.addCognitiveDebt(Math.min(18, delta * 6), 'delivery');
+  }
+
+  _onNewDay(dayOverride = null) {
+    const il = this.ensure();
+    const curDay = Number.isFinite(Number(dayOverride))
+      ? Number(dayOverride)
+      : (Number(gameState.state.time?.day) || 1);
+
+    const dow = timeSystem.getDayOfWeek(curDay);
+    // Sunday genuine rest lowers cognitive debt noticeably
+    if (dow === 0) {
+      this.relieveCognitiveDebt(16, 'sunday_rest');
+    } else {
+      // Natural gentle daily decay if balanced
+      this.relieveCognitiveDebt(4, 'sleep_recovery');
+    }
+
+    // Subtle organic phone reminder if debt stays high
+    if (il.cognitiveDebt >= 58 && curDay - il.lastReminderDay >= 2) {
+      il.lastReminderDay = curDay;
+      eventBus.emit('ui:toast', '🫧 تحتاج استراحة حقيقية، ذهنك مثقل منذ أيام.');
+    }
+
+    this.applyVisualState();
+  }
+
+  /**
+   * Subtle, non-annoying sensory feedback for cognitive debt:
+   * gentle CSS desaturation + faint warm/grey vignette over viewport.
+   */
+  applyVisualState() {
+    if (typeof document === 'undefined') return;
+    const debt = this.getCognitiveDebt();
+    const intensity = debt <= 35 ? 0 : Math.min(1, (debt - 35) / 65);
+
+    const canvas = document.getElementById('game-canvas');
+    if (canvas) {
+      if (intensity > 0.02) {
+        const sat = (1 - intensity * 0.34).toFixed(3);
+        const bright = (1 - intensity * 0.07).toFixed(3);
+        canvas.style.filter = `saturate(${sat}) brightness(${bright})`;
+      } else {
+        canvas.style.filter = '';
+      }
+    }
+
+    if (intensity > 0.02) {
+      if (!this._vignetteEl) {
+        this._vignetteEl = document.createElement('div');
+        this._vignetteEl.id = 'inner-life-vignette';
+        this._vignetteEl.className = 'inner-life-vignette';
+        document.body.appendChild(this._vignetteEl);
+      }
+      this._vignetteEl.style.opacity = (intensity * 0.62).toFixed(3);
+    } else if (this._vignetteEl) {
+      this._vignetteEl.style.opacity = '0';
+    }
+  }
+}
+
+export const innerLifeSystem = new InnerLifeSystem();
+
+==========================================
 === FILE: src/systems/KitchenCook3DMode.js ===
 ==========================================
 import * as THREE from 'three';
@@ -1045,485 +1495,5 @@ export function openKitchenCook3D(opts = {}) {
   closeKitchenCook3D();
   activeCook3D = new KitchenCook3DSession(opts);
   return activeCook3D;
-}
-
-==========================================
-=== FILE: src/systems/KitchenCookBench.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
-import { getFridgeMeals, addFridgeMeals } from './LifeEconomyModule.js';
-
-/* ============================================================================
- * KitchenCookBench.js
- * Tactile Interactive German WG Stove Cooking Mini-Game:
- *  - Pick a dish (Pasta Pesto, Käse-Omelett, Hähnchen-Pfanne) using 1 fridge meal
- *  - Turn on the electric stove -> procedural sizzle sound + rising steam
- *  - Flip/stir to keep heat steady and lift the pan right in the Golden Zone!
- *  - Perfect timing = Chef Meal (+55 Hunger, +20 Energy, +14 Mood, +10 XP)
- * Zero edits to ApartmentModule.js or BedroomScene.js.
- * ============================================================================ */
-
-let activeCookEl = null;
-
-const RECIPES = [
-  { id: 'pasta',  icon: '🍝', nameAr: 'باستا بيستو ألمانية',   speed: 24, sweetMin: 64, sweetMax: 84 },
-  { id: 'omelet', icon: '🍳', nameAr: 'أومليت بالجبنة والأعشاب', speed: 29, sweetMin: 68, sweetMax: 85 },
-  { id: 'pfanne', icon: '🥘', nameAr: 'مقلاة دجاج وخضار (Pfanne)', speed: 33, sweetMin: 70, sweetMax: 86 }
-];
-
-function injectCookStyles() {
-  if (document.getElementById('azubi-cookbench-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-cookbench-styles';
-  s.textContent = `
-    .kc-btn {
-      position: fixed;
-      left: 14px;
-      top: 198px;
-      z-index: 44;
-      height: 34px;
-      padding: 0 11px;
-      border-radius: 11px;
-      border: 1px solid rgba(251, 146, 60, 0.58);
-      background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(8px);
-      color: #ffedd5;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.73rem;
-      font-weight: 800;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-      white-space: nowrap;
-    }
-    body.azubi-clean-hud .kc-btn {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-    }
-
-    .kc-backdrop {
-      position: fixed; inset: 0; z-index: 9735;
-      background: rgba(2, 6, 23, 0.86);
-      backdrop-filter: blur(9px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 12px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .kc-backdrop * { box-sizing: border-box; }
-    .kc-card {
-      width: min(480px, 96vw);
-      background: linear-gradient(155deg, #0b1120 0%, #1c1917 100%);
-      border: 1.5px solid rgba(251, 146, 60, 0.52);
-      border-radius: 18px;
-      padding: 14px 16px;
-      box-shadow: 0 26px 66px rgba(0, 0, 0, 0.84);
-    }
-    .kc-recipes {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
-      margin-bottom: 10px;
-    }
-    .kc-rec {
-      background: rgba(15, 23, 42, 0.82);
-      border: 1.5px solid #334155;
-      border-radius: 11px; padding: 7px 5px;
-      color: #e2e8f0; text-align: center;
-      font-size: 0.69rem; font-weight: 800;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .kc-rec.on {
-      border-color: #fb923c;
-      background: rgba(154, 52, 18, 0.32);
-      color: #ffedd5;
-    }
-
-    /* Interactive Frying Pan Visual */
-    .kc-stove {
-      position: relative;
-      height: 158px;
-      background: radial-gradient(circle at 50% 58%, #292524 0%, #0c0a09 75%);
-      border: 2px solid #44403c;
-      border-radius: 14px;
-      display: flex; align-items: center; justify-content: center;
-      overflow: hidden;
-      margin-bottom: 10px;
-    }
-    .kc-burner {
-      width: 124px; height: 124px; border-radius: 50%;
-      background: radial-gradient(circle, #1c1917 30%, #44403c 68%, #1c1917 100%);
-      border: 3px solid #57534e;
-      display: flex; align-items: center; justify-content: center;
-      transition: box-shadow 0.25s ease, border-color 0.25s ease;
-    }
-    .kc-burner.hot {
-      border-color: #f97316;
-      box-shadow: 0 0 32px rgba(249, 115, 22, 0.72), inset 0 0 24px rgba(239, 68, 68, 0.55);
-    }
-    .kc-pan {
-      width: 96px; height: 96px; border-radius: 50%;
-      background: radial-gradient(circle at 38% 35%, #334155 0%, #0f172a 78%);
-      border: 4px solid #64748b;
-      display: flex; align-items: center; justify-content: center;
-      font-size: 2.3rem;
-      position: relative;
-      transition: transform 0.14s ease;
-    }
-    .kc-pan.flip { transform: scale(1.12) rotate(-14deg); }
-    .kc-steam {
-      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
-      font-size: 1.25rem; opacity: 0; pointer-events: none;
-    }
-    .kc-stove.cooking .kc-steam {
-      animation: kcSteam 1.1s ease-out infinite;
-    }
-    @keyframes kcSteam {
-      0%   { opacity: 0; transform: translate(-50%, 16px) scale(0.7); }
-      45%  { opacity: 0.85; }
-      100% { opacity: 0; transform: translate(-50%, -26px) scale(1.35); }
-    }
-
-    /* Doneness Progress Bar with Golden Sweet Spot */
-    .kc-bar-wrap {
-      position: relative;
-      height: 22px;
-      background: #0f172a;
-      border: 1.5px solid #475569;
-      border-radius: 999px;
-      overflow: hidden;
-      margin-bottom: 10px;
-    }
-    .kc-sweet {
-      position: absolute; top: 0; bottom: 0;
-      background: rgba(34, 197, 94, 0.34);
-      border-left: 2px solid #4ade80;
-      border-right: 2px solid #4ade80;
-      z-index: 2;
-    }
-    .kc-burn {
-      position: absolute; top: 0; bottom: 0; right: 0;
-      background: rgba(239, 68, 68, 0.28);
-      z-index: 1;
-    }
-    .kc-fill {
-      position: absolute; top: 0; bottom: 0; left: 0;
-      width: 0%;
-      background: linear-gradient(90deg, #38bdf8, #fbbf24, #f97316);
-      z-index: 3;
-      transition: width 0.04s linear;
-    }
-
-    .kc-actions { display: flex; gap: 8px; }
-    .kc-act-btn {
-      flex: 1; border: none; border-radius: 11px;
-      padding: 10px 12px; font-weight: 900; font-size: 0.82rem;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .kc-act-btn:disabled { opacity: 0.45; cursor: default; }
-  `;
-  document.head.appendChild(s);
-}
-
-export function closeKitchenCookModal() {
-  if (activeCookEl) {
-    activeCookEl._cleanup?.();
-    activeCookEl.remove();
-    activeCookEl = null;
-  }
-}
-
-export function openKitchenCookModal() {
-  closeKitchenCookModal();
-  injectCookStyles();
-  ausbildungSystem.ensure();
-
-  let selectedIdx = 0;
-  let cooking = false;
-  let finished = false;
-  let progress = 0; // 0..100
-  let rafId = null;
-  let lastNow = 0;
-  let resultMsg = '';
-
-  let audioCtx = null;
-  let sizzleSrc = null;
-  let sizzleGain = null;
-
-  const stopSizzle = () => {
-    if (sizzleSrc) {
-      try { sizzleSrc.stop(); } catch { /* ignore */ }
-      sizzleSrc = null;
-    }
-    if (audioCtx) {
-      audioCtx.close().catch(() => {});
-      audioCtx = null;
-    }
-  };
-
-  const startSizzle = () => {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx = new Ctx();
-      const len = Math.floor(audioCtx.sampleRate * 2);
-      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
-      const d = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.25;
-
-      sizzleSrc = audioCtx.createBufferSource();
-      sizzleSrc.buffer = buf;
-      sizzleSrc.loop = true;
-
-      const hp = audioCtx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 2600;
-
-      sizzleGain = audioCtx.createGain();
-      sizzleGain.gain.value = 0.08;
-
-      sizzleSrc.connect(hp).connect(sizzleGain).connect(audioCtx.destination);
-      sizzleSrc.start();
-    } catch {
-      // Ignore audio errors
-    }
-  };
-
-  const playChime = (ok) => {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      const c = new Ctx();
-      const now = c.currentTime;
-      const o = c.createOscillator();
-      const g = c.createGain();
-      o.type = ok ? 'triangle' : 'sawtooth';
-      o.frequency.setValueAtTime(ok ? 660 : 200, now);
-      o.frequency.exponentialRampToValueAtTime(ok ? 1046 : 130, now + 0.2);
-      g.gain.setValueAtTime(0.08, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      o.connect(g).connect(c.destination);
-      o.start(now);
-      o.stop(now + 0.24);
-      setTimeout(() => c.close().catch(() => {}), 300);
-    } catch {
-      // Ignore
-    }
-  };
-
-  const backdrop = document.createElement('div');
-  backdrop.className = 'kc-backdrop';
-  backdrop._cleanup = () => {
-    if (rafId) cancelAnimationFrame(rafId);
-    stopSizzle();
-  };
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop && !cooking) closeKitchenCookModal();
-  });
-
-  const card = document.createElement('div');
-  card.className = 'kc-card';
-  card.dir = 'rtl';
-  backdrop.appendChild(card);
-  document.body.appendChild(backdrop);
-  activeCookEl = backdrop;
-
-  const finishDish = (burnt = false) => {
-    cooking = false;
-    finished = true;
-    if (rafId) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-    stopSizzle();
-
-    const rec = RECIPES[selectedIdx];
-    const p = gameState.state.player;
-    const needs = p.needs || {};
-    const c = ausbildungSystem.ensure();
-
-    if (burnt || progress >= 98) {
-      playChime(false);
-      needs.mood = Math.max(0, (needs.mood ?? 75) - 6);
-      resultMsg = '🔥 احترقت الوجبة! راحت وجبة من الثلاجة — انتبه للتوقيت بالمرة الجاية.';
-    } else if (progress >= rec.sweetMin && progress <= rec.sweetMax) {
-      playChime(true);
-      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 55);
-      needs.energy = Math.min(100, (needs.energy ?? 75) + 20);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 14);
-      needs.stress = Math.max(0, (needs.stress ?? 15) - 8);
-      c.xp += 10;
-      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      resultMsg = `👨‍🍳 وجبة شيف ممتازة! (+55 شبع · +20 طاقة · +14 مزاج · +10 XP)`;
-    } else if (progress < rec.sweetMin) {
-      playChime(true);
-      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 28);
-      needs.energy = Math.min(100, (needs.energy ?? 75) + 8);
-      resultMsg = '🍽️ استوت نص استواء — مقبولة (+28 شبع · +8 طاقة).';
-    } else {
-      playChime(true);
-      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 34);
-      needs.energy = Math.min(100, (needs.energy ?? 75) + 10);
-      resultMsg = '🍳 تحمّصت شوي زيادة بس طيبة (+34 شبع · +10 طاقة).';
-    }
-
-    timeSystem.advanceMinutes(18);
-    eventBus.emit('hud:refresh');
-    eventBus.emit('ui:toast', resultMsg);
-    render();
-  };
-
-  const loop = (now) => {
-    if (!cooking) return;
-    rafId = requestAnimationFrame(loop);
-    const dt = Math.min((now - lastNow) / 1000, 0.05);
-    lastNow = now;
-
-    const rec = RECIPES[selectedIdx];
-    progress = Math.min(100, progress + rec.speed * dt);
-
-    const fillEl = card.querySelector('#kc-fill');
-    if (fillEl) fillEl.style.width = `${progress.toFixed(1)}%`;
-
-    if (progress >= 100) {
-      finishDish(true);
-    }
-  };
-
-  const render = () => {
-    const rec = RECIPES[selectedIdx];
-    const meals = getFridgeMeals();
-    const burnWidth = Math.max(6, 100 - rec.sweetMax);
-
-    card.innerHTML = `
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
-        <div>
-          <strong style="font-size:0.94rem; color:#fdba74;">🍳 مطبخ الغاز التفاعلي (WG Küche)</strong>
-          <div style="font-size:0.7rem; color:#94a3b8;">وجبات الثلاجة المتاحة: <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} 🥘</strong></div>
-        </div>
-        <button type="button" id="kc-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
-      </div>
-
-      <div class="kc-recipes">
-        ${RECIPES.map(
-          (r, i) => `
-          <button type="button" class="kc-rec ${i === selectedIdx ? 'on' : ''}" data-rec="${i}" ${cooking ? 'disabled' : ''}>
-            <div style="font-size:1.25rem;">${r.icon}</div>
-            <div style="margin-top:2px;">${r.nameAr}</div>
-          </button>
-        `
-        ).join('')}
-      </div>
-
-      <div class="kc-stove ${cooking ? 'cooking' : ''}">
-        <div class="kc-steam">💨 ♨️ 💨</div>
-        <div class="kc-burner ${cooking ? 'hot' : ''}">
-          <div class="kc-pan" id="kc-pan">${rec.icon}</div>
-        </div>
-      </div>
-
-      <div style="font-size:0.7rem; color:#cbd5e1; margin-bottom:4px; display:flex; justify-content:space-between;">
-        <span>مؤشر النضج — ارفع المقلاة عند <strong style="color:#4ade80;">المنطقة الخضراء</strong>!</span>
-        <span style="color:#f87171;">🔥 احتراق</span>
-      </div>
-      <div class="kc-bar-wrap" dir="ltr">
-        <div class="kc-sweet" style="left:${rec.sweetMin}%; width:${rec.sweetMax - rec.sweetMin}%;"></div>
-        <div class="kc-burn" style="width:${burnWidth}%;"></div>
-        <div class="kc-fill" id="kc-fill" style="width:${progress.toFixed(1)}%;"></div>
-      </div>
-
-      <div class="kc-actions">
-        ${
-          !cooking && !finished
-            ? `<button type="button" class="kc-act-btn" id="kc-start" ${meals <= 0 ? 'disabled' : ''} style="background:linear-gradient(135deg,#f97316,#ea580c); color:#fff;">
-                ${meals > 0 ? '🔥 تشغيل الغاز وبدء الطبخ (1 وجبة)' : '🧊 الثلاجة فاضية — تسوّق من EDEKA'}
-              </button>`
-            : cooking
-              ? `<button type="button" class="kc-act-btn" id="kc-flip" style="background:#1e293b; border:1px solid #64748b; color:#f8fafc;">🥄 تقليب المقلاة</button>
-                 <button type="button" class="kc-act-btn" id="kc-serve" style="background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">🍽️ رفع وتقديم الآن!</button>`
-              : `<button type="button" class="kc-act-btn" id="kc-again" style="background:linear-gradient(135deg,#38bdf8,#0284c7); color:#020617;">✅ تمام (إغلاق)</button>`
-        }
-      </div>
-
-      ${resultMsg ? `<div style="margin-top:9px; text-align:center; font-size:0.77rem; font-weight:800; color:#fde047;">${resultMsg}</div>` : ''}
-    `;
-
-    card.querySelector('#kc-close')?.addEventListener('click', closeKitchenCookModal);
-    card.querySelector('#kc-again')?.addEventListener('click', closeKitchenCookModal);
-
-    card.querySelectorAll('[data-rec]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (cooking) return;
-        selectedIdx = Number(btn.dataset.rec);
-        finished = false;
-        progress = 0;
-        resultMsg = '';
-        render();
-      });
-    });
-
-    card.querySelector('#kc-start')?.addEventListener('click', () => {
-      if (getFridgeMeals() <= 0 || cooking) return;
-      addFridgeMeals(-1);
-      cooking = true;
-      finished = false;
-      progress = 0;
-      resultMsg = '';
-      startSizzle();
-      render();
-      lastNow = performance.now();
-      rafId = requestAnimationFrame(loop);
-    });
-
-    card.querySelector('#kc-flip')?.addEventListener('click', () => {
-      if (!cooking) return;
-      const pan = card.querySelector('#kc-pan');
-      pan?.classList.add('flip');
-      setTimeout(() => pan?.classList.remove('flip'), 150);
-      progress = Math.max(0, progress - 6);
-    });
-
-    card.querySelector('#kc-serve')?.addEventListener('click', () => {
-      if (!cooking) return;
-      finishDish(false);
-    });
-  };
-
-  render();
-}
-
-export function attachKitchenCookHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene || preset !== 'interior') return { dispose() {} };
-
-  injectCookStyles();
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'kc-btn';
-  btn.dir = 'rtl';
-  btn.textContent = '🍳 طبخ عالغاز';
-  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openKitchenCookModal();
-  });
-  hostParent.appendChild(btn);
-
-  return {
-    dispose() {
-      closeKitchenCookModal();
-      btn.remove();
-    }
-  };
 }
 
