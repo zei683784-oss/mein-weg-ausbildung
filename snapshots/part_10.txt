@@ -1,4 +1,741 @@
 ==========================================
+=== FILE: src/commute/WorkdayModule.js ===
+==========================================
+import { GermanStreetScene } from './GermanStreetScene.js';
+import { WorkdayInteriorScene } from './WorkdayInteriorScene.js';
+import { EdekaShopScene } from './EdekaShopScene.js';
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { i18n } from '../systems/I18nSystem.js';
+import { eventBus } from '../core/EventBus.js';
+import { ausbildungSystem } from '../systems/AusbildungSystem.js';
+import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
+import { enhanceStreetScene } from '../systems/LifeEconomyModule.js';
+import { HeldItemRig } from '../systems/HeldItemAndPropsModule.js';
+import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
+import {
+  playFeierabend,
+  spawnFloatingPop,
+  cleanupFloatingPops
+} from '../systems/JuiceFeedbackSystem.js';
+import {
+  runTicketTriageMode,
+  runLiveIncidentMode,
+  runSpotTheFaultMode,
+  cleanupActiveMiniGame
+} from './WorkdayMiniGames.js';
+
+let activeStreet = null;
+let activeInterior = null;
+let activeInteriorVisual = null;
+let activeOverlay = null;
+let activeAutoTimer = null;
+
+const STREET_DEPS = { EdekaShopScene, HeldItemRig, applyVisualUpgrade };
+
+/* Station task descriptors — zero dry textbook trivia; WorkdayMiniGames handles the 3 fun modes */
+const SCHOOL_STATIONS = [
+  { station: 'netLab', titleAr: 'لوحة الشبكة البصرية', titleDe: 'Netzwerk-Check', titleEn: 'Network Visual Check' },
+  { station: 'studentDesk', titleAr: 'فرز مواقف المعهد', titleDe: 'Berufsschule Triage', titleEn: 'School Ticket Triage' },
+  { station: 'teacher', titleAr: 'طارئ عملي (25 ثانية)', titleDe: 'Praxis-Notfall (25s)', titleEn: 'Live Drill (25s)' }
+];
+
+const WORK_STATIONS = [
+  { station: 'weber', titleAr: 'فحص بصري — Frau Weber', titleDe: 'Check: Frau Weber', titleEn: 'Spot Fault: Weber' },
+  { station: 'server', titleAr: 'طارئ سيرفر حي (25 ثانية)', titleDe: 'Server-Notfall (25s)', titleEn: 'Live Server Incident' },
+  { station: 'manager', titleAr: 'فرز تذاكر Herr Schneider', titleDe: 'Tickets: Schneider', titleEn: 'Ticket Triage' },
+  { station: 'azubi', titleAr: 'مهمة دعم سريعة', titleDe: 'Azubi Support', titleEn: 'Quick Support' }
+];
+
+function getLang() {
+  const sample = String(i18n.t?.('creation.title') || '');
+  if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
+  const raw = String(
+    i18n.lang ||
+    i18n.currentLang ||
+    (typeof document !== 'undefined' ? document.documentElement?.lang : '') ||
+    gameState.state?.settings?.language ||
+    'ar'
+  ).toLowerCase();
+  if (raw.startsWith('ar') || (typeof document !== 'undefined' && document.documentElement?.dir === 'rtl')) return 'ar';
+  if (raw.startsWith('de')) return 'de';
+  return 'en';
+}
+
+function tr(ar, de, en) {
+  const l = getLang();
+  return l === 'de' ? de : l === 'en' ? en : ar;
+}
+
+function injectWorkdayStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById('azubi-workday-styles-v2')) return;
+  document.getElementById('azubi-workday-styles')?.remove();
+  const s = document.createElement('style');
+  s.id = 'azubi-workday-styles-v2';
+  s.textContent = `
+    .wd-backdrop {
+      position: fixed; inset: 0; z-index: 9600;
+      background: radial-gradient(circle at 50% 25%, rgba(15, 23, 42, 0.94), rgba(2, 6, 23, 0.97));
+      display: flex; align-items: center; justify-content: center;
+      padding: 12px; pointer-events: auto !important;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc; user-select: none; -webkit-user-select: none;
+    }
+    .wd-backdrop * { box-sizing: border-box; }
+    .wd-card {
+      width: min(500px, 95vw); max-height: 92dvh; overflow-y: auto;
+      background: linear-gradient(155deg, #0f172a 0%, #16223a 100%);
+      border: 1.5px solid rgba(56, 189, 248, 0.42);
+      border-radius: 20px; padding: 14px 16px;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+    }
+    .wd-stamp-card {
+      position: relative;
+      border-color: rgba(251, 191, 36, 0.62);
+      text-align: center;
+      animation: wdStampIn 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes wdStampIn {
+      0% { opacity: 0; transform: scale(0.92) translateY(10px); }
+      100% { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .wd-rank-stamp {
+      display: inline-block;
+      margin: 4px auto 8px;
+      padding: 6px 16px;
+      border-radius: 12px;
+      border: 2.5px solid #fbbf24;
+      background: rgba(251, 191, 36, 0.14);
+      color: #fef08a;
+      font-size: 1.05rem;
+      font-weight: 900;
+      letter-spacing: 0.2px;
+      transform: rotate(-2deg);
+    }
+    .wd-rank-stamp.hero {
+      border-color: #4ade80;
+      background: rgba(34, 197, 94, 0.16);
+      color: #bbf7d0;
+    }
+    .wd-rank-stamp.warn {
+      border-color: #f87171;
+      background: rgba(239, 68, 68, 0.16);
+      color: #fecaca;
+    }
+    .wd-stamp-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 6px; font-size: 0.76rem; color: #94a3b8; font-weight: 800;
+    }
+    .wd-summary-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0;
+    }
+    .wd-stat {
+      background: rgba(2, 6, 23, 0.65); border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 11px; padding: 7px 4px; text-align: center;
+    }
+    .wd-stat-val { font-size: 0.9rem; font-weight: 900; color: #38bdf8; direction: ltr; }
+    .wd-stat-val.pos { color: #4ade80; }
+    .wd-stat-val.warn { color: #fca5a5; }
+    .wd-stat-val.gold { color: #fbbf24; }
+    .wd-stat-lbl { font-size: 0.62rem; color: #94a3b8; margin-top: 2px; font-weight: 700; }
+    .wd-quote {
+      background: rgba(30, 41, 59, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      border-radius: 12px;
+      padding: 8px 11px;
+      font-size: 0.8rem;
+      font-weight: 800;
+      color: #e2e8f0;
+      line-height: 1.38;
+      margin: 8px 0 11px;
+    }
+    .wd-actions { display: flex; gap: 8px; margin-top: 6px; }
+    .wd-btn {
+      flex: 1; border: none; border-radius: 12px; padding: 11px 14px;
+      min-height: 46px; font-size: 0.86rem; font-weight: 900;
+      cursor: pointer; pointer-events: auto !important; touch-action: manipulation;
+    }
+    .wd-btn-pri {
+      background: linear-gradient(135deg, #f59e0b, #ea580c);
+      color: #0f172a;
+      box-shadow: 0 6px 18px rgba(245, 158, 11, 0.34);
+    }
+    .wd-btn-pri:active { transform: scale(0.97); }
+    .wd-auto-bar {
+      height: 4px; border-radius: 999px; background: rgba(30, 41, 59, 0.9);
+      overflow: hidden; margin-top: 8px;
+    }
+    .wd-auto-fill {
+      height: 100%; width: 100%;
+      background: linear-gradient(90deg, #fbbf24, #38bdf8);
+      transform-origin: right center;
+      animation: wdAutoDrain 3.5s linear forwards;
+    }
+    @keyframes wdAutoDrain {
+      0% { transform: scaleX(1); }
+      100% { transform: scaleX(0); }
+    }
+    @media (max-height: 480px) {
+      .wd-card { padding: 11px 13px; }
+      .wd-rank-stamp { font-size: 0.96rem; padding: 4px 13px; }
+      .wd-summary-grid { gap: 5px; margin: 7px 0; }
+      .wd-stat { padding: 5px 3px; }
+      .wd-stat-val { font-size: 0.82rem; }
+      .wd-quote { font-size: 0.74rem; padding: 6px 9px; margin: 6px 0 8px; }
+      .wd-btn { min-height: 40px; padding: 8px 12px; font-size: 0.8rem; }
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+function advanceTimeSafe(mins) {
+  if (typeof timeSystem.advanceMinutes === 'function') {
+    timeSystem.advanceMinutes(mins);
+  } else if (typeof timeSystem.advanceHours === 'function') {
+    timeSystem.advanceHours(mins / 60);
+  }
+}
+
+function clearActiveOverlay() {
+  cleanupActiveMiniGame();
+  if (activeAutoTimer) {
+    clearTimeout(activeAutoTimer);
+    activeAutoTimer = null;
+  }
+  if (activeOverlay) {
+    try { activeOverlay.remove(); } catch { /* ignore */ }
+    activeOverlay = null;
+  }
+}
+
+/**
+ * Pure, testable generator for the Feierabend Stamp Card rank, deltas, and
+ * fatigue-aware NPC quote. Safely handles missing or null inputs.
+ */
+export function computeFeierabendReport(payload = {}) {
+  const safe = payload && typeof payload === 'object' ? payload : {};
+  const isWork = safe.destination !== 'school';
+  const score = Math.max(0, Math.min(3, Number(safe.score) || 0));
+  const bonusOk = safe.bonusResult ? Boolean(safe.bonusResult.ok) : null;
+  const bonusMoney = Math.max(0, Number(safe.bonusResult?.bonusMoney) || 0);
+  const debt = Math.max(0, Math.min(100, Number(safe.cognitiveDebt) || 0));
+  const repNow = Math.max(0, Math.min(100, Number.isFinite(Number(safe.repNow)) ? Number(safe.repNow) : 55));
+  const earnedMoney = Math.max(0, Math.round((Number(safe.earnedMoney) || 0) + bonusMoney));
+  const earnedXp = Math.max(0, Math.round(Number(safe.earnedXp) || 0));
+  const moodDelta = Number.isFinite(Number(safe.moodDelta))
+    ? Number(safe.moodDelta)
+    : (score >= 2 ? 8 : -5);
+  const debtDelta = Number.isFinite(Number(safe.debtDelta))
+    ? Number(safe.debtDelta)
+    : (score === 3 ? 4 : 9);
+
+  let rankKey = 'clean';
+  let rankLabel = '👍 دوام نظيف';
+  let gradeShort = '2,0';
+
+  if (score >= 3 && bonusOk !== false) {
+    rankKey = 'hero';
+    rankLabel = '⚡ بطل السيرفر';
+    gradeShort = '1,0';
+  } else if (score <= 1 || (score === 2 && bonusOk === false)) {
+    rankKey = 'warn';
+    rankLabel = '😅 نجاة بأعجوبة';
+    gradeShort = '3,5';
+  }
+
+  let speaker = 'Herr Schneider';
+  let quote = '';
+  if (debt >= 65) {
+    speaker = rankKey === 'hero' ? 'Frau Weber' : 'Lukas';
+    quote = rankKey === 'hero'
+      ? 'Frau Weber: "شغلك أسطوري بس عيونك تعبانة… خدلك قهوة ونام بدري!"'
+      : 'Lukas: "مخك شغال على 10% اليوم! روّح ريّح حالك، بكرا أحسن."';
+  } else if (rankKey === 'hero') {
+    speaker = isWork ? 'Herr Schneider' : 'Lukas';
+    quote = isWork
+      ? 'Herr Schneider: "أداء ممتاز! بهالهمّة رح تجتاز الـ Probezeit بابتسامة."'
+      : 'Lukas: "يا كبير المعهد! الكلاس كله عم يحكي عن شطارتك اليوم."';
+  } else if (rankKey === 'clean') {
+    speaker = 'Frau Weber';
+    quote = isWork
+      ? 'Frau Weber: "دوام مرتب وبدون أزمات! Feierabend سعيد يا بطل."'
+      : 'Frau Weber: "خطوة ثابتة بالأوسبيلدونغ! المهم الاستمرار."'
+    ;
+  } else {
+    speaker = 'Herr Schneider';
+    quote = isWork
+      ? 'Herr Schneider: "يوم صعب ونجينا منه… بكرا ركّز أكتر وتابع الإشارات!"'
+      : 'Lukas: "ولا يهمك، حتى المحترفين عندهم أيام معلّقة. استرجع طاقتك!"';
+  }
+
+  return {
+    rankKey,
+    rankLabel,
+    gradeShort,
+    speaker,
+    quote,
+    earnedMoney,
+    earnedXp,
+    moodDelta,
+    debtDelta,
+    repNow,
+    cognitiveDebt: debt
+  };
+}
+
+export function destroyDoorCommute() {
+  clearActiveOverlay();
+  cleanupFloatingPops();
+  if (activeStreet) {
+    activeStreet.destroy();
+    activeStreet = null;
+  }
+  if (activeInteriorVisual) {
+    activeInteriorVisual.dispose();
+    activeInteriorVisual = null;
+  }
+  if (activeInterior) {
+    activeInterior.destroy();
+    activeInterior = null;
+  }
+}
+
+export function launchDoorCommute({
+  initialYaw = null,
+  initialPitch = null,
+  onClose = () => {}
+} = {}) {
+  destroyDoorCommute();
+  ausbildungSystem.ensure();
+
+  const sched = ausbildungSystem.getTodaySchedule();
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  const workedToday = meta.workedDay === sched.day;
+  const isFree = sched.isWeekend || workedToday;
+  const destination = sched.type === 'school' ? 'school' : 'work';
+
+  activeStreet = enhanceStreetScene(
+    new GermanStreetScene({
+      mode: isFree ? 'freewalk' : 'morning',
+      destination,
+      spawnNearHome: true,
+      fromDoor: true,
+      initialYaw,
+      initialPitch,
+      onReturnHome: () => {
+        activeStreet = null;
+        onClose({ worked: false, returnedHome: true });
+      },
+      onArrive: (dest) => {
+        activeStreet = null;
+        openWorkdaySession(dest, onClose);
+      }
+    }),
+    STREET_DEPS
+  );
+
+  if (sched.isWeekend) {
+    eventBus.emit('ui:toast', `🌿 ${sched.dayNameAr} — عطلة نهاية الأسبوع! استمتع بجولتك بالشارع`);
+  }
+}
+
+function openWorkdaySession(destination, onClose) {
+  const isWork = destination === 'work';
+  const pool = isWork ? WORK_STATIONS : SCHOOL_STATIONS;
+  const day = gameState.state.time?.day || 1;
+  const startIdx = (day - 1) % pool.length;
+  const tasks = [0, 1, 2].map((i) => pool[(startIdx + i) % pool.length]);
+
+  activeInterior = new WorkdayInteriorScene({
+    destination,
+    tasks,
+    onComplete: ({ score = 0 } = {}) => {
+      activeInteriorVisual?.dispose?.();
+      activeInteriorVisual = null;
+      activeInterior = null;
+      handleShiftWrapUp(destination, score, onClose);
+    }
+  });
+
+  if (activeInterior._scene) {
+    activeInteriorVisual = applyVisualUpgrade(
+      activeInterior._scene,
+      activeInterior._renderer || null,
+      { preset: 'office' }
+    );
+  }
+}
+
+function handleShiftWrapUp(destination, score, onClose) {
+  const isWork = destination === 'work';
+  const day = Number(gameState.state.time?.day) || 1;
+
+  // On Betrieb workdays where the player finished at least 1 3D fault, trigger one snappy
+  // character-driven IT round (alternating Mode A/B/C) inside .wd-backdrop (pauses 3D behind it!)
+  if (isWork && score >= 1 && typeof document !== 'undefined' && document.body) {
+    injectWorkdayStyles();
+    clearActiveOverlay();
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'wd-backdrop';
+    backdrop.dir = getLang() === 'ar' ? 'rtl' : 'ltr';
+    const card = document.createElement('div');
+    card.className = 'wd-card';
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+    activeOverlay = backdrop;
+
+    const finishRound = (bonusResult) => {
+      clearActiveOverlay();
+      renderFeierabendSummary(destination, score, onClose, bonusResult || {});
+    };
+
+    const modeIdx = day % 3;
+    if (modeIdx === 0) {
+      runTicketTriageMode({ cardEl: card, destination: 'work', badge: 'ختام الدوام', cardCount: 2, seed: day, onFinish: finishRound });
+    } else if (modeIdx === 1) {
+      runLiveIncidentMode({ cardEl: card, badge: 'LIVE 25s', durationSec: 25, seed: day, onFinish: finishRound });
+    } else {
+      runSpotTheFaultMode({ cardEl: card, badge: 'فحص أخير', seed: day, onFinish: finishRound });
+    }
+    return;
+  }
+
+  renderFeierabendSummary(destination, score, onClose, null);
+}
+
+function showFeierabendStampCard(report, onContinue) {
+  clearActiveOverlay();
+  if (typeof document === 'undefined' || !document.body) {
+    onContinue?.();
+    return;
+  }
+
+  injectWorkdayStyles();
+  playFeierabend();
+  if (report.earnedMoney > 0) {
+    spawnFloatingPop(`+${report.earnedMoney} € · +${report.earnedXp} XP`, { tone: 'gold', y: 92 });
+  }
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'wd-backdrop';
+  backdrop.id = 'wd-feierabend-card';
+  backdrop.dir = getLang() === 'ar' ? 'rtl' : 'ltr';
+
+  const moodSign = report.moodDelta >= 0 ? '+' : '';
+  const debtSign = report.debtDelta >= 0 ? '+' : '';
+  const stampCls = report.rankKey === 'hero' ? 'hero' : report.rankKey === 'warn' ? 'warn' : '';
+
+  backdrop.innerHTML = `
+    <div class="wd-card wd-stamp-card">
+      <div class="wd-stamp-head">
+        <span>🌅 Feierabend!</span>
+        <span style="direction:ltr;">Note ${report.gradeShort}</span>
+      </div>
+      <div class="wd-rank-stamp ${stampCls}">${report.rankLabel}</div>
+
+      <div class="wd-summary-grid">
+        <div class="wd-stat">
+          <div class="wd-stat-val gold">+${report.earnedMoney} €</div>
+          <div class="wd-stat-lbl">المكافأة</div>
+        </div>
+        <div class="wd-stat">
+          <div class="wd-stat-val pos">+${report.earnedXp}</div>
+          <div class="wd-stat-lbl">XP</div>
+        </div>
+        <div class="wd-stat">
+          <div class="wd-stat-val ${report.moodDelta >= 0 ? 'pos' : 'warn'}">${moodSign}${report.moodDelta}</div>
+          <div class="wd-stat-lbl">المزاج</div>
+        </div>
+        <div class="wd-stat">
+          <div class="wd-stat-val ${report.debtDelta <= 4 ? '' : 'warn'}">${debtSign}${report.debtDelta}</div>
+          <div class="wd-stat-lbl">إرهاق ذهني</div>
+        </div>
+      </div>
+
+      <div class="wd-quote">${report.quote}</div>
+
+      <div class="wd-actions">
+        <button type="button" class="wd-btn wd-btn-pri" id="wd-go-street">${tr('انطلق للشارع 🌅', 'Ab auf die Straße 🌅', 'Step Outside 🌅')}</button>
+      </div>
+      <div class="wd-auto-bar"><div class="wd-auto-fill"></div></div>
+    </div>
+  `;
+
+  let done = false;
+  const proceed = () => {
+    if (done) return;
+    done = true;
+    clearActiveOverlay();
+    onContinue?.();
+  };
+
+  backdrop.querySelector('#wd-go-street')?.addEventListener('click', proceed);
+  document.body.appendChild(backdrop);
+  activeOverlay = backdrop;
+  activeAutoTimer = setTimeout(proceed, 3500);
+}
+
+function renderFeierabendSummary(destination, score, onClose, bonusResult = null) {
+  const isWork = destination === 'work';
+  const sched = ausbildungSystem.getTodaySchedule();
+
+  advanceTimeSafe(390);
+
+  const baseXp = 20 + score * 15;
+  const baseMoney = isWork ? 28 + score * 6 : 12 + score * 4;
+  const res = ausbildungSystem.recordShiftResult({
+    destination,
+    score,
+    baseMoney,
+    baseXp
+  });
+
+  // Track cognitive debt gently from shift intensity
+  const debtBump = score >= 3 ? 4 : score === 2 ? 7 : 10;
+  try { innerLifeSystem?.addCognitiveDebt?.(debtBump, isWork ? 'work_shift' : 'school_shift'); } catch { /* ignore */ }
+  const cognitiveDebt = Number(innerLifeSystem?.getCognitiveDebt?.() ?? 15);
+  const repNow = Number(gameState.state.career?.workReputation ?? 55);
+  const warnNow = Number(gameState.state.career?.probezeitWarnings ?? 0);
+
+  const report = computeFeierabendReport({
+    destination,
+    score,
+    bonusResult,
+    cognitiveDebt,
+    repNow,
+    earnedMoney: res?.earnedMoney || baseMoney,
+    earnedXp: res?.earnedXp || baseXp,
+    moodDelta: score >= 2 ? 8 : -5,
+    debtDelta: debtBump
+  });
+
+  const trustSign = (res?.trustDelta ?? 0) >= 0 ? '+' : '';
+  const reportDueFriday = sched.isFriday && !ausbildungSystem.isBerichtsheftDoneThisWeek();
+  const fridayLine = reportDueFriday
+    ? '\n📝 تذكير الجمعة: لا تنسَ تسليم تقرير Berichtsheft من تبويب المسار قبل النوم!'
+    : '';
+
+  ausbildungSystem.pushMessage({
+    from: isWork ? '🏢 تقرير الدوام (TechNova IT)' : '🏫 تقرير اليوم (Berufsschule IT)',
+    text:
+      `🎉 نهاية دوام ${sched.dayNameAr} — ${report.rankLabel}\n` +
+      `✅ المهام: ${score} / 3 · التقييم: ${report.gradeShort}\n` +
+      `💶 +${report.earnedMoney} € · ⚡ +${report.earnedXp} XP · 🤝 ${trustSign}${res?.trustDelta ?? 0}% ثقة\n` +
+      `🏛️ سمعة Probezeit: ${repNow}% · تحذيرات: ${warnNow}/3\n` +
+      `${report.quote}${fridayLine}`,
+    answered: true,
+    outcome: '📋 تم حفظ التقرير اليومي تلقائياً.'
+  });
+
+  // Alive Feierabend Stamp Card (.wd-backdrop pauses 3D behind it!), then step onto sunset street
+  showFeierabendStampCard(report, () => {
+    activeStreet = enhanceStreetScene(
+      new GermanStreetScene({
+        mode: 'return',
+        destination,
+        spawnNearHome: false,
+        onReturnHome: () => {
+          activeStreet = null;
+          eventBus.emit('ui:toast', tr(
+            `🏠 وصلت شقتك بالسلامة (+${report.earnedMoney} € · +${report.earnedXp} XP)`,
+            `🏠 Sicher zuhause! (+${report.earnedMoney} €)`,
+            `🏠 Safe at home! (+${report.earnedMoney} €)`
+          ));
+          onClose({ worked: true, returnedHome: true });
+        }
+      }),
+      STREET_DEPS
+    );
+  });
+}
+
+==========================================
+=== FILE: src/core/Engine.js ===
+==========================================
+import * as THREE from 'three';
+import { eventBus } from './EventBus.js';
+
+export class Engine {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.activeScene = null;
+    this.isRunning = false;
+    this._rafId = null;
+    this._lastTime = 0;
+
+    // FPS tracking
+    this._fpsEl = document.getElementById('fps-counter');
+    this._fpsFrames = 0;
+    this._fpsTimer = 0;
+    this._showFps = false;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas: this.canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false
+    });
+
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this._quality = 'medium';
+    this._applyQuality(this._quality);
+    this._resize();
+
+    window.addEventListener('resize', () => this._resize());
+    eventBus.on('settings:changed', (settings) => this._onSettingsChanged(settings));
+  }
+
+  _onSettingsChanged(settings) {
+    if (!settings) return;
+    if (settings.graphicsQuality && settings.graphicsQuality !== this._quality) {
+      this._applyQuality(settings.graphicsQuality);
+    }
+    if (typeof settings.showFps === 'boolean') {
+      this._showFps = settings.showFps;
+      if (this._fpsEl) {
+        this._fpsEl.classList.toggle('hidden', !this._showFps);
+      }
+    }
+  }
+
+  _applyQuality(quality) {
+    this._quality = quality;
+    const dpr = window.devicePixelRatio || 1;
+
+    if (quality === 'low') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1));
+      this.renderer.shadowMap.enabled = false;
+    } else if (quality === 'high') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.75));
+      this.renderer.shadowMap.enabled = true;
+    } else {
+      // medium
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.shadowMap.enabled = true;
+    }
+    this._resize();
+  }
+
+  _resize() {
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    this.renderer.setSize(width, height, false);
+    if (this.activeScene && typeof this.activeScene.onResize === 'function') {
+      this.activeScene.onResize(width, height);
+    }
+  }
+
+  setScene(sceneController) {
+    if (this.activeScene && typeof this.activeScene.dispose === 'function') {
+      this.activeScene.dispose();
+    }
+    this.activeScene = sceneController;
+    if (this.activeScene && typeof this.activeScene.onResize === 'function') {
+      this.activeScene.onResize(window.innerWidth, window.innerHeight);
+    }
+  }
+
+  start() {
+    if (this.isRunning) return;
+    this.isRunning = true;
+    this._lastTime = performance.now();
+    this._loop(this._lastTime);
+  }
+
+  stop() {
+    this.isRunning = false;
+    if (this._rafId !== null) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+  }
+
+  _loop(now) {
+    if (!this.isRunning) return;
+    this._rafId = requestAnimationFrame((t) => this._loop(t));
+
+    const dt = Math.min((now - this._lastTime) / 1000, 0.1);
+    this._lastTime = now;
+
+    if (document.hidden) return;
+
+    if (this.activeScene) {
+      if (typeof this.activeScene.update === 'function') {
+        this.activeScene.update(dt);
+      }
+      if (this.activeScene.scene && this.activeScene.camera) {
+        this.renderer.render(this.activeScene.scene, this.activeScene.camera);
+      }
+    }
+
+    if (this._showFps && this._fpsEl) {
+      this._fpsFrames++;
+      this._fpsTimer += dt;
+      if (this._fpsTimer >= 0.5) {
+        const fps = Math.round(this._fpsFrames / this._fpsTimer);
+        this._fpsEl.textContent = `${fps} FPS`;
+        this._fpsFrames = 0;
+        this._fpsTimer = 0;
+      }
+    }
+  }
+}
+
+==========================================
+=== FILE: src/core/EventBus.js ===
+==========================================
+export class EventBus {
+  constructor() {
+    this._listeners = new Map();
+  }
+
+  on(event, callback) {
+    if (!this._listeners.has(event)) {
+      this._listeners.set(event, new Set());
+    }
+    this._listeners.get(event).add(callback);
+    return () => this.off(event, callback);
+  }
+
+  once(event, callback) {
+    const unsubscribe = this.on(event, (payload) => {
+      unsubscribe();
+      callback(payload);
+    });
+    return unsubscribe;
+  }
+
+  off(event, callback) {
+    const set = this._listeners.get(event);
+    if (set) {
+      set.delete(callback);
+      if (set.size === 0) this._listeners.delete(event);
+    }
+  }
+
+  emit(event, payload) {
+    const set = this._listeners.get(event);
+    if (!set) return;
+    for (const cb of set) {
+      try {
+        cb(payload);
+      } catch (err) {
+        console.error(`[EventBus] Error in listener for "${event}":`, err);
+      }
+    }
+  }
+}
+
+export const eventBus = new EventBus();
+
+==========================================
 === FILE: src/core/GameState.js ===
 ==========================================
 import { eventBus } from './EventBus.js';
@@ -912,943 +1649,4 @@ export function disposeRendererPMREM(renderer) {
   perPreset.clear();
   _pmremCacheByRenderer.delete(renderer);
 }
-
-==========================================
-=== FILE: src/core/ModelAssetManager.js ===
-==========================================
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { markShared } from './GraphicsCache.js';
-
-/* ============================================================================
- * ModelAssetManager.js
- * Session-cached GLB asset loader & normalizer tailored for mobile FPS:
- *  - Fetches & parses each `<base>/models/<filename>.glb` ONCE per session.
- *  - Validates the 4-byte binary glTF header ('glTF') to skip HTML 404s safely.
- *  - Marks all cached geometries, materials, and texture maps with
- *    `userData._sharedCache = true` so per-scene dispose() never frees them.
- *  - Shares geometries and materials across clones for minimal GPU memory &
- *    lean draw calls.
- *  - Reuses scratch Box3/Vector3 objects during normalization.
- * ============================================================================ */
-
-const gltfLoader = new GLTFLoader();
-const assetPromises = new Map();
-const assetCache = new Map();
-const prototypeCache = new Map();
-const failedModels = new Set();
-
-// Reusable scratch math objects (zero allocations across repeated clones)
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-const _center = new THREE.Vector3();
-
-const GLB_MAGIC_BYTES = [0x67, 0x6c, 0x54, 0x46]; // 'glTF'
-
-export function getModelsBaseUrl() {
-  const base =
-    typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL
-      ? import.meta.env.BASE_URL
-      : './';
-  const normalized = base.endsWith('/') ? base : `${base}/`;
-  return `${normalized}models/`;
-}
-
-function normalizeFilename(filename) {
-  const raw = String(filename || '').trim();
-  if (!raw) return '';
-  return raw.toLowerCase().endsWith('.glb') ? raw : `${raw}.glb`;
-}
-
-function hasValidGlbHeader(buffer) {
-  if (!buffer || buffer.byteLength < 12) return false;
-  const view = new Uint8Array(buffer, 0, 4);
-  for (let i = 0; i < 4; i++) {
-    if (view[i] !== GLB_MAGIC_BYTES[i]) return false;
-  }
-  return true;
-}
-
-function markPrototypeShared(root) {
-  const visitedMats = new Set();
-  root.traverse((obj) => {
-    if (!obj || !obj.isMesh) return;
-    obj.frustumCulled = true;
-    if (obj.geometry) markShared(obj.geometry);
-    if (!obj.material) return;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (let i = 0; i < mats.length; i++) {
-      const m = mats[i];
-      if (!m || visitedMats.has(m)) continue;
-      visitedMats.add(m);
-      markShared(m);
-      ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'bumpMap'].forEach((k) => {
-        if (m[k]) markShared(m[k]);
-      });
-    }
-  });
-}
-
-function logLoadErrorOnce(filename, reason) {
-  if (failedModels.has(filename)) return;
-  failedModels.add(filename);
-  console.warn(`[ModelAssetManager] Could not load "${filename}": ${reason}`);
-}
-
-/**
- * Fetches, validates, parses, and caches a `.glb` asset `{ scene, animations, extras }`
- * once per session. Resolves to `null` on failure.
- */
-export function loadModelAsset(filename) {
-  const clean = normalizeFilename(filename);
-  if (!clean || failedModels.has(clean)) return Promise.resolve(null);
-
-  if (assetCache.has(clean)) {
-    return Promise.resolve(assetCache.get(clean));
-  }
-  if (assetPromises.has(clean)) {
-    return assetPromises.get(clean);
-  }
-
-  const url = `${getModelsBaseUrl()}${clean}`;
-  const promise = (async () => {
-    try {
-      const resp = await fetch(url);
-      if (!resp.ok) {
-        logLoadErrorOnce(clean, `HTTP ${resp.status}`);
-        return null;
-      }
-      const buffer = await resp.arrayBuffer();
-      if (!hasValidGlbHeader(buffer)) {
-        logLoadErrorOnce(clean, 'invalid binary glTF header');
-        return null;
-      }
-      const gltf = await new Promise((resolve, reject) => {
-        gltfLoader.parse(buffer, '', resolve, reject);
-      });
-      const root = gltf?.scene;
-      if (!root) {
-        logLoadErrorOnce(clean, 'empty glTF scene');
-        return null;
-      }
-      markPrototypeShared(root);
-      const entry = {
-        scene: root,
-        animations: Array.isArray(gltf.animations) ? gltf.animations : [],
-        extras: gltf.parser?.json?.extras || null
-      };
-      assetCache.set(clean, entry);
-      prototypeCache.set(clean, root);
-      return entry;
-    } catch (err) {
-      logLoadErrorOnce(clean, err?.message || String(err));
-      return null;
-    } finally {
-      assetPromises.delete(clean);
-    }
-  })();
-
-  assetPromises.set(clean, promise);
-  return promise;
-}
-
-/**
- * Fetches, validates, parses, and caches a `.glb` prototype once per session.
- * Resolves to the cached `THREE.Group` prototype, or `null` on failure.
- */
-export async function loadModelPrototype(filename) {
-  const asset = await loadModelAsset(filename);
-  return asset ? asset.scene : null;
-}
-
-/**
- * Preloads a batch of `.glb` filenames in parallel without blocking rendering.
- */
-export function preloadModels(filenames = []) {
-  return Promise.all(filenames.map((f) => loadModelPrototype(f)));
-}
-
-function buildNormalizedWrapper(prototype, {
-  targetHeight = null,
-  targetWidth = null,
-  targetLength = null,
-  alignBottom = true,
-  rotationY = 0,
-  maxEnvIntensity = 0.45,
-  maxMetalness = null,
-  minRoughness = null,
-  castShadow = false,
-  receiveShadow = true
-} = {}) {
-  const wrapper = new THREE.Group();
-  wrapper.userData._isGlbWrapper = true;
-
-  // Deep-clone hierarchy while sharing geometries & materials with the cache
-  const instance = prototype.clone(true);
-  if (rotationY) {
-    instance.rotation.y = rotationY;
-  }
-  instance.updateMatrixWorld(true);
-
-  _box.setFromObject(instance);
-  _box.getSize(_size);
-
-  let scale = 1;
-  if (typeof targetHeight === 'number' && targetHeight > 0 && _size.y > 1e-4) {
-    scale = targetHeight / _size.y;
-  } else if (typeof targetLength === 'number' && targetLength > 0) {
-    const longest = Math.max(_size.x, _size.z);
-    if (longest > 1e-4) scale = targetLength / longest;
-  } else if (typeof targetWidth === 'number' && targetWidth > 0 && _size.x > 1e-4) {
-    scale = targetWidth / _size.x;
-  }
-
-  instance.scale.multiplyScalar(scale);
-  instance.updateMatrixWorld(true);
-
-  _box.setFromObject(instance);
-  _box.getCenter(_center);
-
-  instance.position.x -= _center.x;
-  instance.position.z -= _center.z;
-  if (alignBottom !== false) {
-    instance.position.y -= _box.min.y;
-  } else {
-    instance.position.y -= _center.y;
-  }
-
-  const visitedMats = new Set();
-  instance.traverse((obj) => {
-    if (!obj || !obj.isMesh) return;
-    obj.frustumCulled = true;
-    obj.castShadow = Boolean(castShadow);
-    obj.receiveShadow = Boolean(receiveShadow);
-    if (!obj.material) return;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    for (let i = 0; i < mats.length; i++) {
-      const m = mats[i];
-      if (!m || visitedMats.has(m)) continue;
-      visitedMats.add(m);
-      if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) {
-        const curEnv = Number.isFinite(m.envMapIntensity) ? m.envMapIntensity : 1;
-        if (curEnv > maxEnvIntensity) m.envMapIntensity = maxEnvIntensity;
-        if (typeof maxMetalness === 'number' && m.metalness > maxMetalness) {
-          m.metalness = maxMetalness;
-        }
-        if (typeof minRoughness === 'number' && m.roughness < minRoughness) {
-          m.roughness = minRoughness;
-        }
-        m.userData = m.userData || {};
-        m.userData._pbrUpgraded = true;
-        m.needsUpdate = true;
-      }
-    }
-  });
-
-  wrapper.add(instance);
-  return wrapper;
-}
-
-/**
- * Synchronous helper for models already warmed via `preloadModels` / prior loads.
- * Returns a normalized clone `THREE.Group`, or `null` if not cached yet.
- */
-export function getCachedNormalizedClone(filename, options = {}) {
-  const clean = normalizeFilename(filename);
-  const proto = prototypeCache.get(clean);
-  if (!proto) return null;
-  return buildNormalizedWrapper(proto, options);
-}
-
-/**
- * Loads (or reuses cached) `.glb` and returns a normalized `THREE.Group` clone
- * scaled to requested dimensions, centered in X/Z, and grounded at y = 0.
- * Returns `null` if the model fails to load.
- */
-export async function loadNormalizedClone(filename, options = {}) {
-  const proto = await loadModelPrototype(filename);
-  if (!proto) return null;
-  return buildNormalizedWrapper(proto, options);
-}
-
-==========================================
-=== FILE: src/core/PBRTextureLoader.js ===
-==========================================
-import * as THREE from 'three';
-
-const _loader = new THREE.TextureLoader();
-const _cache = new Map();
-
-function getBaseUrl() {
-  const base =
-    typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.BASE_URL
-      ? import.meta.env.BASE_URL
-      : './';
-  return base.endsWith('/') ? base : `${base}/`;
-}
-
-export function loadCachedTexture(file, { srgb = false, repeatX = 1, repeatY = 1, anisotropy = 4 } = {}) {
-  const key = `${file}|${srgb ? 'srgb' : 'lin'}|${repeatX}x${repeatY}`;
-  if (_cache.has(key)) return _cache.get(key);
-
-  const url = `${getBaseUrl()}textures/${file}`;
-  const tex = _loader.load(url, (loaded) => {
-    loaded.needsUpdate = true;
-  });
-  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = anisotropy;
-  tex.userData = { ...(tex.userData || {}), _sharedCache: true };
-
-  _cache.set(key, tex);
-  return tex;
-}
-
-/**
- * Loads a cached CC0 1K PBR texture set (diffuse + OpenGL normal + roughness)
- * from `public/textures/${prefix}_{diff,nor,rough}.jpg`.
- */
-export function loadPBRSet(prefix, { repeatX = 1, repeatY = 1, anisotropy = 4 } = {}) {
-  return {
-    map: loadCachedTexture(`${prefix}_diff.jpg`, { srgb: true, repeatX, repeatY, anisotropy }),
-    normalMap: loadCachedTexture(`${prefix}_nor.jpg`, { srgb: false, repeatX, repeatY, anisotropy }),
-    roughnessMap: loadCachedTexture(`${prefix}_rough.jpg`, { srgb: false, repeatX, repeatY, anisotropy })
-  };
-}
-
-/**
- * Applies a cached CC0 1K PBR texture set directly to a MeshStandardMaterial
- * and marks `userData._realPbr = true` so procedural PBR patches do not override it.
- */
-export function applyPBRToMaterial(
-  mat,
-  prefix,
-  { repeatX = 1, repeatY = 1, anisotropy = 4, normalScale = 0.65, roughness = 1.0, metalness = null } = {}
-) {
-  if (!mat) return mat;
-  const set = loadPBRSet(prefix, { repeatX, repeatY, anisotropy });
-  mat.map = set.map;
-  mat.normalMap = set.normalMap;
-  mat.roughnessMap = set.roughnessMap;
-  if (mat.normalScale && typeof mat.normalScale.set === 'function') {
-    mat.normalScale.set(normalScale, normalScale);
-  }
-  mat.roughness = roughness;
-  if (typeof metalness === 'number') mat.metalness = metalness;
-  mat.userData = { ...(mat.userData || {}), _realPbr: true, _germanPbrDone: true };
-  mat.needsUpdate = true;
-  return mat;
-}
-
-==========================================
-=== FILE: src/core/SceneRegistry.js ===
-==========================================
-import { eventBus } from './EventBus.js';
-
-export const SCENE_ANCHORS = {
-  interior: {
-    mailbox:      { x: -0.97, y: 1.34, z: 1.55, ry: Math.PI / 2 },
-    stovePan:     { x: 3.12,  y: 0.915, z: 3.31, ry: Math.PI },
-    meinWegBoard: { x: 3.36,  y: 1.54, z: 0.35, ry: -Math.PI / 2 },
-    studioTablet: { x: 2.98,  y: 0.762, z: -0.72, ry: -Math.PI / 2 },
-
-    dhlStart:     { x: 0.22,  y: 0.01, z: 2.86, ry: -0.25 },
-    dhlTarget:    { x: 2.50,  y: 0.762, z: -1.82, ry: -Math.PI / 2 },
-    mugStart:     { x: 2.48,  y: 0.902, z: 3.04, ry: 0 },
-    mugTarget:    { x: 2.58,  y: 0.762, z: -0.80, ry: -0.4 },
-
-    isTileFloor: (x, z) => (x >= 0.85 && z >= 0.2) || (x <= -1.05 && z >= 0.7)
-  },
-
-  street: {
-    scooter:      { x: -11.2, y: 0.14, z: 4.95, ry: -Math.PI / 2 },
-    car:          { x: -5.5,  y: 0.0,  z: -5.25, ry: Math.PI / 2 },
-    lampXs:       [-32, -20, -9, 1, 17, 27, 38],
-    lampHeadZ:    1.33,
-    lampHeadY:    4.56
-  },
-
-  office: {
-    pcBench:      { x: 3.25,  y: 0.0,  z: 5.25, ry: Math.PI },
-    serverRack:   { x: -1.96, y: 0.0,  z: -6.70, ry: 0 },
-    crateStart:   { x: -2.85, y: 0.01, z: 4.35, ry: 0 },
-    crateTarget:  { x: 2.18,  y: 0.01, z: 5.20, ry: Math.PI }
-  },
-
-  shop: {
-    crateStart:   { x: -0.15, y: 0.01, z: -4.6, ry: 0 },
-    crateTarget:  { x: 2.95,  y: 0.01, z: -1.1, ry: 0 }
-  }
-};
-
-const BLOCKING_SELECTORS = [
-  '.pc3d-root',
-  '.sp3d-root',
-  '.kc3d-root',
-  '.mb3d-root',
-  '.vd-drive-root',
-  '.lh-backdrop',
-  '.le-backdrop',
-  '.ihk-backdrop',
-  '.wd-backdrop',
-  '.sfx-sum-bg',
-  '.spb-backdrop',
-  '.pcb-backdrop',
-  '.mw-backdrop',
-  '.mb-backdrop',
-  '.kc-backdrop',
-  '.rd-backdrop',
-  '#azubi-os-overlay',
-  '#cc-studio-root',
-  '.gs-modal.open',
-  '.wi-modal.open'
-].join(', ');
-
-export function ensureGlobalUILayers() {
-  if (document.getElementById('azubi-core-layers')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-core-layers';
-  s.textContent = `
-    .toast {
-      z-index: 9920 !important;
-      pointer-events: none !important;
-    }
-    /* Keep street & shop toasts cleanly below the top compass bar */
-    .gs-toast,
-    .ed-toast,
-    .wi-toast {
-      top: calc(84px + env(safe-area-inset-top, 0px)) !important;
-    }
-    /* Single unified stack above the 5 radial gauges — zero button collisions */
-    .azubi-action-stack {
-      position: fixed;
-      left: 50%;
-      bottom: calc(64px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      z-index: 26;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 6px;
-      pointer-events: none;
-    }
-    body.azubi-menu-open #fps-inv-btn,
-    body.azubi-menu-open #fps-inv-panel,
-    body.azubi-menu-open .sch-dock,
-    body.azubi-menu-open .azubi-action-stack,
-    body.azubi-menu-open .gp-carry-chip {
-      display: none !important;
-      opacity: 0 !important;
-      visibility: hidden !important;
-      pointer-events: none !important;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function getActionStack(hostParent = document.body) {
-  ensureGlobalUILayers();
-  const root = hostParent || document.body;
-  let stack = root.querySelector(':scope > .azubi-action-stack');
-  if (!stack) {
-    stack = document.createElement('div');
-    stack.className = 'azubi-action-stack';
-    stack.dataset.wsOwn = '1';
-    stack.dataset.gpOwn = '1';
-    root.appendChild(stack);
-  }
-  return stack;
-}
-
-function isOwnEl(el, ownEls) {
-  if (!el || !ownEls) return false;
-  if (ownEls instanceof Set) return ownEls.has(el);
-  if (Array.isArray(ownEls)) return ownEls.includes(el);
-  return el === ownEls;
-}
-
-export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = null) {
-  ensureGlobalUILayers();
-
-  const hasMenuScreen = Boolean(document.querySelector('#ui-root .screen'));
-  document.body.classList.toggle('azubi-menu-open', hasMenuScreen);
-
-  if (hasMenuScreen) return true;
-
-  if (preset === 'interior') {
-    if (!document.getElementById('hud-interact-btn')) return true;
-    if (document.querySelector('.gs-root, .st-root, .wi-root, .ed-root')) return true;
-  }
-
-  if (document.querySelector(BLOCKING_SELECTORS)) return true;
-
-  const vw = window.innerWidth || 360;
-  const vh = window.innerHeight || 640;
-  const roots = [document.body];
-  if (hostParent && hostParent !== document.body) roots.push(hostParent);
-
-  for (const r of roots) {
-    if (!r || !r.children) continue;
-    for (const child of r.children) {
-      if (!child || child.nodeType !== 1 || isOwnEl(child, ownEls)) continue;
-      if (child.dataset?.gpOwn === '1' || child.dataset?.schOwn === '1' || child.dataset?.wsOwn === '1') continue;
-      if (child.id === 'ui-root' || child.id === 'fps-inv-btn' || child.id === 'fps-inv-panel') continue;
-      if (child.classList?.contains('azubi-action-stack')) continue;
-
-      const tag = child.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
-      if (
-        child.classList?.contains('sim-compass') ||
-        child.classList?.contains('sfx-layer') ||
-        child.classList?.contains('cf-zoom-veil') ||
-        child.classList?.contains('toast') ||
-        (child.id && child.id.startsWith('azubi-cinematic-vig-'))
-      ) {
-        continue;
-      }
-      if (child.querySelector?.('canvas')) continue;
-
-      const cs = window.getComputedStyle(child);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') <= 0.08) continue;
-      if (cs.pointerEvents === 'none') continue;
-
-      const rect = child.getBoundingClientRect();
-      if (rect.width >= vw * 0.42 && rect.height >= vh * 0.42 && (child.textContent || '').trim().length >= 4) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-let _sceneToastTimer = null;
-export function showSceneToast(msg, durationMs = 2900) {
-  ensureGlobalUILayers();
-  const text = String(msg || '');
-  if (!text) return;
-
-  const activeLocal =
-    document.querySelector('.ed-root #ed-toast') ||
-    document.querySelector('.wi-root #wi-toast') ||
-    document.querySelector('.gs-root #gs-toast') ||
-    document.querySelector('.st-root #st-toast');
-
-  if (activeLocal) {
-    activeLocal.textContent = text;
-    activeLocal.classList.add('show');
-    clearTimeout(_sceneToastTimer);
-    _sceneToastTimer = setTimeout(() => activeLocal.classList.remove('show'), durationMs);
-    return;
-  }
-
-  eventBus.emit('ui:toast', text);
-}
-
-==========================================
-=== FILE: src/main.js ===
-==========================================
-import * as THREE from 'three';
-import './ui/styles.css';
-
-import { eventBus } from './core/EventBus.js';
-import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from './systems/SettingsSystem.js';
-import { i18n } from './systems/I18nSystem.js';
-import { saveSystem } from './systems/SaveSystem.js';
-import { gameState } from './core/GameState.js';
-import { BedroomScene } from './scenes/BedroomScene.js';
-import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
-import { MainMenu } from './ui/MainMenu.js';
-import { SettingsScreen } from './ui/SettingsScreen.js';
-import { CharacterCreation } from './ui/CharacterCreation.js';
-import { HUD } from './ui/HUD.js';
-import { feedback } from './ui/Feedback.js';
-import { polish } from './ui/Polish.js';
-import { autoSave } from './ui/AutoSave.js';
-import { muellTrennung } from './systems/MuellTrennungModule.js';
-import { pfandModule } from './systems/PfandModule.js';
-import { germanLifeModule } from './systems/GermanLifeModule.js';
-import { germanEconomySystem } from './systems/GermanEconomySystem.js';
-import { mailboxSystem } from './systems/MailboxSystem.js';
-import { worldMemorySystem } from './systems/WorldMemorySystem.js';
-import { socialGraphSystem } from './systems/SocialGraphSystem.js';
-import { lifeCompassSystem } from './systems/LifeCompassSystem.js';
-import { npcLifeLoopSystem } from './systems/NPCLifeLoopSystem.js';
-import { innerLifeSystem } from './systems/InnerLifeSystem.js';
-import { seasonAndCalendarSystem } from './systems/SeasonAndCalendarSystem.js';
-import { opportunityWindowSystem } from './systems/OpportunityWindowSystem.js';
-import { dynamicEconomyPulseSystem } from './systems/DynamicEconomyPulseSystem.js';
-import { careerPathSystem } from './systems/CareerPathSystem.js';
-import {
-  getRendererThermalConfig,
-  isFullScreenUIOverlayOpen,
-  shouldRenderFrame
-} from './systems/SmartThermalOptimizer.js';
-
-function isMobileDevice() {
-  if (typeof navigator === 'undefined') return false;
-  return (
-    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ||
-    (navigator.maxTouchPoints || 0) > 1
-  );
-}
-
-class App {
-  constructor() {
-    this.canvas = document.getElementById('game-canvas');
-    this.uiRoot = document.getElementById('ui-root');
-
-    const thermalCfg = getRendererThermalConfig();
-    this.renderer = new THREE.WebGLRenderer({
-      canvas: this.canvas,
-      antialias: thermalCfg.antialias,
-      powerPreference: thermalCfg.powerPreference
-    });
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
-
-    this.activeScene = null;
-    this.activeUI = null;
-    this._currentScreen = 'menu';
-    this._paused = false;
-    this._pauseOverlayEl = null;
-    this._pauseSettings = null;
-
-    this._fpsLimit = 60;
-    this._frameIntervalMs = 1000 / 60;
-    this._lastTime = performance.now();
-    this._lastRenderTime = this._lastTime;
-    this._rafId = null;
-
-    this._fpsEl = null;
-    this._fpsFrames = 0;
-    this._fpsLastUpdate = performance.now();
-  }
-
-  async init() {
-    const loaded = await settingsSystem.load();
-    const s = settingsSystem.settings || loaded || {
-      language: 'de',
-      graphicsQuality: 'medium',
-      fpsLimit: 60,
-      showFps: false
-    };
-    i18n.setLanguage(s.language || 'de');
-    this._applyGraphicsSettings(s);
-
-    window.addEventListener('resize', () => this._onResize());
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        this._stopLoop();
-      } else {
-        this._startLoop();
-      }
-    });
-
-    eventBus.on('settings:changed', (next) => this._applyGraphicsSettings(next));
-
-    eventBus.on('ui:navigate', ({ screen, returnTo }) => {
-      this.navigate(screen, { returnTo });
-    });
-
-    eventBus.on('ui:pause', () => {
-      this._openPauseMenu();
-    });
-
-    eventBus.on('ui:resume', () => {
-      this._closePauseMenu();
-    });
-
-    eventBus.on('creation:appearanceChanged', (appearance) => {
-      if (this.activeScene && typeof this.activeScene.updateAppearance === 'function') {
-        this.activeScene.updateAppearance(appearance);
-      }
-    });
-
-    feedback.start();
-    polish.start();
-    autoSave.start();
-    muellTrennung.init();
-    pfandModule.init();
-    germanLifeModule.init();
-    germanEconomySystem.ensure();
-    mailboxSystem.ensure();
-    worldMemorySystem.ensure();
-    socialGraphSystem.ensure();
-    lifeCompassSystem.ensure();
-    npcLifeLoopSystem.ensure();
-    innerLifeSystem.ensure();
-    innerLifeSystem.applyVisualState();
-    seasonAndCalendarSystem.ensure();
-    opportunityWindowSystem.ensure();
-    dynamicEconomyPulseSystem.ensure();
-    careerPathSystem.ensure();
-
-    this.navigate('menu');
-    this._startLoop();
-  }
-
-  _applyGraphicsSettings(settings) {
-    const s = settings || {};
-    const thermalCfg = getRendererThermalConfig(s.graphicsQuality || 'medium', s.fpsLimit);
-    this.renderer.setPixelRatio(thermalCfg.pixelRatio);
-    this.renderer.shadowMap.enabled = thermalCfg.shadowsEnabled;
-
-    this._fpsLimit = normalizeFpsLimit(s.fpsLimit);
-    this._frameIntervalMs = 1000 / this._fpsLimit;
-
-    if (s.showFps) {
-      if (!this._fpsEl) {
-        this._fpsEl = document.createElement('div');
-        this._fpsEl.className = 'fps-badge';
-        this._fpsEl.textContent = 'FPS: --';
-        document.body.appendChild(this._fpsEl);
-      }
-    } else if (this._fpsEl) {
-      this._fpsEl.remove();
-      this._fpsEl = null;
-    }
-  }
-
-  _stopLoop() {
-    if (this._rafId !== null) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-  }
-
-  _startLoop() {
-    if (this._rafId !== null || document.hidden || this._paused) return;
-    const now = performance.now();
-    this._lastTime = now;
-    this._lastRenderTime = now;
-    this._rafId = requestAnimationFrame((t) => this._loop(t));
-  }
-
-  _clearPauseOverlay() {
-    if (this._pauseSettings) {
-      this._pauseSettings.destroy();
-      this._pauseSettings = null;
-    }
-    if (this._pauseOverlayEl) {
-      this._pauseOverlayEl.remove();
-      this._pauseOverlayEl = null;
-    }
-  }
-
-  _openPauseMenu() {
-    if (this._currentScreen !== 'gameplay' || !this.activeScene) {
-      this.navigate('menu');
-      return;
-    }
-    if (this._paused) return;
-
-    this.activeScene._savePosition?.();
-    autoSave.save(true);
-
-    this._paused = true;
-    this._stopLoop();
-    this._renderPauseOverlay();
-  }
-
-  _closePauseMenu() {
-    this._clearPauseOverlay();
-    this._paused = false;
-    this._startLoop();
-  }
-
-  _renderPauseOverlay() {
-    this._clearPauseOverlay();
-
-    const overlay = document.createElement('div');
-    overlay.id = 'pause-overlay';
-    overlay.className = 'pause-overlay';
-    document.body.appendChild(overlay);
-    this._pauseOverlayEl = overlay;
-
-    const activeFps = normalizeFpsLimit(settingsSystem.settings?.fpsLimit);
-    const fpsButtonsHtml = FPS_OPTIONS.map(
-      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
-    ).join('');
-
-    overlay.innerHTML = `
-      <div class="screen overlay-bg">
-        <div class="card">
-          <h2 class="title">${i18n.t('hud.menu')}</h2>
-
-          <div class="field" style="margin-top: 10px;">
-            <label>${i18n.t('settings.fpsLimit')}</label>
-            <div class="fps-selector" id="pause-fps-limit">${fpsButtonsHtml}</div>
-          </div>
-
-          <div class="btn-stack" style="margin-top: 14px;">
-            <button type="button" class="btn btn-primary" id="pause-continue">${i18n.t('menu.continue')}</button>
-            <button type="button" class="btn" id="pause-save">${i18n.t('hud.save')}</button>
-            <button type="button" class="btn" id="pause-settings">${i18n.t('menu.settings')}</button>
-            <button type="button" class="btn btn-danger" id="pause-main-menu">${i18n.t('menu.exit')}</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    overlay.querySelectorAll('#pause-fps-limit [data-fps]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const fps = Number(btn.getAttribute('data-fps'));
-        overlay.querySelectorAll('#pause-fps-limit [data-fps]').forEach((b) => {
-          b.classList.toggle('active', b === btn);
-        });
-        await settingsSystem.update({ fpsLimit: fps });
-      });
-    });
-
-    overlay.querySelector('#pause-continue').addEventListener('click', () => {
-      this._closePauseMenu();
-    });
-
-    overlay.querySelector('#pause-save').addEventListener('click', async () => {
-      this.activeScene?._savePosition?.();
-      const slot = gameState.state.meta?.saveSlot || 1;
-      await saveSystem.save(slot);
-      eventBus.emit('ui:toast', i18n.t('hud.saved'));
-    });
-
-    overlay.querySelector('#pause-settings').addEventListener('click', () => {
-      this._pauseSettings = new SettingsScreen(overlay, 'gameplay', {
-        onClose: () => {
-          this._renderPauseOverlay();
-        }
-      });
-    });
-
-    overlay.querySelector('#pause-main-menu').addEventListener('click', async () => {
-      this.activeScene?._savePosition?.();
-      await autoSave.save(true);
-      this._clearPauseOverlay();
-      this._paused = false;
-      this.navigate('menu');
-      this._startLoop();
-    });
-  }
-
-  _clearActive() {
-    this._clearPauseOverlay();
-    this._paused = false;
-    if (this.activeUI) {
-      this.activeUI.destroy();
-      this.activeUI = null;
-    }
-    if (this.activeScene) {
-      this.activeScene.dispose();
-      this.activeScene = null;
-    }
-  }
-
-  navigate(screen, options = {}) {
-    const aliases = { game: 'gameplay', play: 'gameplay', continue: 'gameplay', newgame: 'creation' };
-    screen = aliases[screen] || screen;
-
-    if (!['menu', 'settings', 'creation', 'gameplay'].includes(screen)) {
-      console.error('[App] Unknown screen:', screen);
-      screen = 'menu';
-    }
-
-    // If paused during active gameplay and returning to gameplay, resume without resetting!
-    if (screen === 'gameplay' && this._paused && this._currentScreen === 'gameplay' && this.activeScene) {
-      this._closePauseMenu();
-      return;
-    }
-
-    this._clearActive();
-    this._currentScreen = screen;
-
-    if (screen === 'menu') {
-      this.activeScene = new BedroomScene(this.renderer);
-      this.activeUI = new MainMenu(this.uiRoot);
-      this.activeUI.render();
-    } else if (screen === 'settings') {
-      this.activeScene = new BedroomScene(this.renderer);
-      this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
-      this.activeUI.render();
-    } else if (screen === 'creation') {
-      this.activeUI = new CharacterCreation(this.uiRoot);
-      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
-      this.activeUI.render();
-    } else if (screen === 'gameplay') {
-      this.activeScene = new BedroomScene(this.renderer);
-      this.activeUI = new HUD(this.uiRoot);
-      this.activeUI.render();
-    }
-
-    this._startLoop();
-  }
-
-  _onResize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    this.renderer.setSize(w, h);
-    if (this.activeScene) {
-      this.activeScene.onResize(w, h);
-    }
-  }
-
-  _isOverlayWebGLActive() {
-    return Boolean(
-      document.getElementById('cc-studio-root') ||
-      document.querySelector(
-        '.gs-root, .st-root, .wi-root, .ed-root, .vd-drive-root, .pc3d-root, .sp3d-root, .kc3d-root, .mb3d-root'
-      )
-    );
-  }
-
-  _loop(now = performance.now()) {
-    if (document.hidden || this._paused) {
-      this._stopLoop();
-      return;
-    }
-
-    this._rafId = requestAnimationFrame((t) => this._loop(t));
-
-    if (isFullScreenUIOverlayOpen()) {
-      this._lastTime = now;
-      return;
-    }
-
-    if (!shouldRenderFrame(this._lastRenderTime, now, this._fpsLimit)) {
-      return;
-    }
-    const elapsedSinceRender = now - this._lastRenderTime;
-    this._lastRenderTime =
-      this._frameIntervalMs > 0 && elapsedSinceRender <= this._frameIntervalMs * 2
-        ? now - (elapsedSinceRender % this._frameIntervalMs)
-        : now;
-
-    const dt = Math.min((now - this._lastTime) / 1000, 0.1);
-    this._lastTime = now;
-
-    if (this.activeScene && !this._isOverlayWebGLActive()) {
-      this.activeScene.update(dt);
-      polish.update(this.activeScene, dt);
-      this.renderer.render(this.activeScene.scene, this.activeScene.camera);
-    }
-
-    if (this._fpsEl) {
-      this._fpsFrames++;
-      if (now - this._fpsLastUpdate >= 500) {
-        const fps = Math.round((this._fpsFrames * 1000) / (now - this._fpsLastUpdate));
-        this._fpsEl.textContent = `FPS: ${fps}`;
-        this._fpsFrames = 0;
-        this._fpsLastUpdate = now;
-      }
-    }
-  }
-}
-
-const app = new App();
-app.init();
 

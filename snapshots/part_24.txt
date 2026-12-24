@@ -1,4 +1,1146 @@
 ==========================================
+=== FILE: src/systems/LaptopHubModule.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
+
+let activeLaptopEl = null;
+let sharedCtx = null;
+
+function playLapSfx(type) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!sharedCtx) sharedCtx = new Ctx();
+    if (sharedCtx.state === 'suspended') sharedCtx.resume();
+    const ctx = sharedCtx;
+    const now = ctx.currentTime;
+
+    const tone = (freq, dur, vol = 0.07, wave = 'sine', delay = 0) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = wave;
+      osc.frequency.setValueAtTime(freq, now + delay);
+      g.gain.setValueAtTime(0.0001, now + delay);
+      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
+
+    if (type === 'ok') {
+      tone(587, 0.09, 0.08, 'triangle', 0);
+      tone(880, 0.16, 0.08, 'triangle', 0.08);
+    } else if (type === 'cash') {
+      tone(659, 0.08, 0.08, 'triangle', 0);
+      tone(880, 0.09, 0.08, 'triangle', 0.07);
+      tone(1174, 0.18, 0.09, 'triangle', 0.15);
+    } else if (type === 'wrong') {
+      tone(220, 0.16, 0.08, 'sawtooth', 0);
+    } else {
+      tone(740, 0.05, 0.05, 'sine', 0);
+    }
+  } catch {
+    // Ignore audio errors
+  }
+}
+
+/* ============================================================================
+ * Study & Freelance Content Pools
+ * ============================================================================ */
+
+const GERMAN_IT_DRILLS = [
+  {
+    q: 'المدير قالك: "Schick mir bitte das Protokoll bis Feierabend." — شو المقصود بـ Feierabend؟',
+    opts: [
+      { txt: 'نهاية ساعات الدوام الرسمي', ok: true },
+      { txt: 'استراحة الغداء', ok: false },
+      { txt: 'إجازة مرضية', ok: false }
+    ]
+  },
+  {
+    q: 'شو معنى المصطلح التقني الألماني "Datensicherung"؟',
+    opts: [
+      { txt: 'حذف قاعدة البيانات', ok: false },
+      { txt: 'نسخ احتياطي للبيانات (Backup)', ok: true },
+      { txt: 'سرعة الإنترنت', ok: false }
+    ]
+  },
+  {
+    q: 'مرضت الصبح وما بتقدر تداوم بألمانيا — شو اسم الإجراء الرسمي؟',
+    opts: [
+      { txt: 'Krankmeldung + Arbeitsunfähigkeitsbescheinigung (AU)', ok: true },
+      { txt: 'Kehrwoche', ok: false },
+      { txt: 'Abmahnung', ok: false }
+    ]
+  },
+  {
+    q: 'شو معنى "Schnittstelle" بمشاريع البرمجة الألمانية؟',
+    opts: [
+      { txt: 'واجهة برمجية / نقطة ربط (Interface / API)', ok: true },
+      { txt: 'كلمة السر', ok: false },
+      { txt: 'شاشة الكمبيوتر', ok: false }
+    ]
+  },
+  {
+    q: 'شو يعني "Probezeit" بعقد الأوسبيلدونغ؟',
+    opts: [
+      { txt: 'فترة التجربة (أول 1–4 أشهر)', ok: true },
+      { txt: 'العطلة السنوية', ok: false },
+      { txt: 'ساعات العمل الإضافية', ok: false }
+    ]
+  },
+  {
+    q: 'لما تقرأ على السيرفر "Wartungsarbeiten" — شو عم يصير؟',
+    opts: [
+      { txt: 'أعمال صيانة وتحديث للنظام', ok: true },
+      { txt: 'هجوم اختراق', ok: false },
+      { txt: 'توظيف جديد', ok: false }
+    ]
+  },
+  {
+    q: 'زميلك قالك "Können wir kurz eine Übergabe machen?" — شو بدو؟',
+    opts: [
+      { txt: 'تسليم واستلام المهام بينكما (Handover)', ok: true },
+      { txt: 'نروح نشرب قهوة', ok: false },
+      { txt: 'نفرمت السيرفر', ok: false }
+    ]
+  },
+  {
+    q: 'شو معنى "Verschlüsselung" بأمن المعلومات؟',
+    opts: [
+      { txt: 'التشفير (Encryption)', ok: true },
+      { txt: 'ضغط الملفات', ok: false },
+      { txt: 'تحديث المتصفح', ok: false }
+    ]
+  }
+];
+
+const IT_TECH_DRILLS = [
+  {
+    q: 'في C++، لما تحجز مصفوفة ديناميكياً عبر int* a = new int[10]; كيف بتحررها صح؟',
+    opts: [
+      { txt: 'delete[] a;', ok: true },
+      { txt: 'delete a;', ok: false },
+      { txt: 'free(a[10]);', ok: false }
+    ]
+  },
+  {
+    q: 'أي منفذ (Port) افتراضي يستخدمه بروتوكول SSH للاتصال الآمن بالسيرفر؟',
+    opts: [
+      { txt: 'Port 22', ok: true },
+      { txt: 'Port 80', ok: false },
+      { txt: 'Port 53', ok: false }
+    ]
+  },
+  {
+    q: 'أي أمر Linux بيعرض المساحة المتبقية على القرص الصلب بشكل مقروء؟',
+    opts: [
+      { txt: 'df -h', ok: true },
+      { txt: 'mkdir -p', ok: false },
+      { txt: 'cat /etc/hosts', ok: false }
+    ]
+  },
+  {
+    q: 'شو وظيفة بروتوكول DHCP بالشبكة المحلية؟',
+    opts: [
+      { txt: 'توزيع عناوين IP تلقائياً للأجهزة', ok: true },
+      { txt: 'تشفير صفحات الويب', ok: false },
+      { txt: 'ترجمة الكود إلى لغة آلة', ok: false }
+    ]
+  },
+  {
+    q: 'كود الحالة HTTP 502 Bad Gateway عادةً بيدل على شو؟',
+    opts: [
+      { txt: 'مشكلة اتصال بين الـ Proxy/Nginx والسيرفر الخلفي', ok: true },
+      { txt: 'كلمة المرور خاطئة', ok: false },
+      { txt: 'تم حفظ الملف بنجاح', ok: false }
+    ]
+  },
+  {
+    q: 'في Git، أي أمر بيورّجيك الفروقات (التعديلات) قبل ما تعمل commit؟',
+    opts: [
+      { txt: 'git diff', ok: true },
+      { txt: 'git clone', ok: false },
+      { txt: 'git init', ok: false }
+    ]
+  },
+  {
+    q: 'شو الفرق الجوهري بين const int* p و int* const p في C++؟',
+    opts: [
+      { txt: 'الأول القيمة ثابتة والمؤشر يتغير، والثاني المؤشر ثابت', ok: true },
+      { txt: 'ما في أي فرق بينهما', ok: false },
+      { txt: 'الاثنين بيمنعوا طباعة القيمة', ok: false }
+    ]
+  },
+  {
+    q: 'لإعادة تشغيل خدمة nginx على خادم Ubuntu Linux شو الأمر الصحيح؟',
+    opts: [
+      { txt: 'sudo systemctl restart nginx', ok: true },
+      { txt: 'ping nginx --restart', ok: false },
+      { txt: 'rm -rf /etc/nginx', ok: false }
+    ]
+  }
+];
+
+const BERICHT_ENTRIES = [
+  'فحص وإصلاح أعطال الشبكة وتذاكر الدعم الفني (Helpdesk)',
+  'مراقبة سجلات السيرفرات وتطبيق تحديثات Linux الآمنة',
+  'تطوير ومراجعة كود C++ / JavaScript وإدارة Git Pull Requests',
+  'توعية أمن المعلومات وفحص رسائل التصيّد (Phishing)',
+  'حضور حصص Berufsschule: شبكات TCP/IP وأنظمة التشغيل'
+];
+
+const FREELANCE_CONTRACTS = [
+  {
+    id: 'landing_page',
+    tier: 'مبتدئ',
+    icon: '🌐',
+    title: 'صفحة ويب لمقهى ألماني (Café Landing Page)',
+    client: 'Café am Markt · Lindenstraße',
+    pay: 52,
+    xp: 18,
+    energy: 20,
+    mins: 80,
+    reqText: 'متاح بعطلة نهاية الأسبوع (أو يومياً بعد شراء ThinkPad)',
+    canUnlock: ({ sched, has }) => sched.isWeekend || has('thinkpad'),
+    question: 'صاحب المقهى بدو الموقع يفتح بسرعة عالموبايل والصور ثقيلة (8MB). شو الحل الاحترافي؟',
+    opts: [
+      { txt: 'ضغط الصور لصيغة WebP وتفعيل Lazy Loading', ok: true },
+      { txt: 'حذف كل الصور من الموقع', ok: false },
+      { txt: 'تكبير حجم الخط بس', ok: false }
+    ]
+  },
+  {
+    id: 'shop_speedup',
+    tier: 'متوسط · Dual Monitor',
+    icon: '🖥️',
+    title: 'تسريع قاعدة بيانات متجر إلكتروني',
+    client: 'Bäckerei & Shop Online GmbH',
+    pay: 95,
+    xp: 32,
+    energy: 25,
+    mins: 100,
+    reqText: '🔒 يتطلب شراء الشاشة التانية (Dual Monitor) من المتجر',
+    canUnlock: ({ has }) => has('dual_monitor'),
+    question: 'بحث المنتجات بالمتجر بياخد 4 ثواني لأن جدول الطلبات فيه مليون سطر. شو أول حل هندسي؟',
+    opts: [
+      { txt: 'إضافة Index على أعمدة البحث وتفعيل Caching للاستعلامات المتكررة', ok: true },
+      { txt: 'مسح طلبات الزبائن القديمة كلها', ok: false },
+      { txt: 'تغيير لون خلفية المتجر', ok: false }
+    ]
+  },
+  {
+    id: 'docker_deploy',
+    tier: 'احترافي · ThinkPad + 150 XP',
+    icon: '🚀',
+    title: 'نشر سيرفر Linux + Docker + HTTPS لعميل',
+    client: 'NordCloud Startups Berlin',
+    pay: 145,
+    xp: 48,
+    energy: 28,
+    mins: 120,
+    reqText: '🔒 يتطلب لابتوب ThinkPad + خبرة 150 XP على الأقل',
+    canUnlock: ({ has, xp }) => has('thinkpad') && xp >= 150,
+    question: 'عم ترفع API للشركة على VPS جديد بـ Ubuntu. شو خطوة الأمان الأساسية قبل الفتح للعملاء؟',
+    opts: [
+      { txt: 'تفعيل Firewall (UFW) + شهادة SSL/HTTPS عبر Nginx ومنع دخول root بكلمة سر', ok: true },
+      { txt: 'فتح كل المنافذ 1–65535 للجميع', ok: false },
+      { txt: 'حفظ كلمات المرور بملف نصي عام عالويب', ok: false }
+    ]
+  }
+];
+
+/* ============================================================================
+ * Styles & Helpers
+ * ============================================================================ */
+
+function injectLaptopStyles() {
+  if (document.getElementById('azubi-laptop-hub-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-laptop-hub-styles';
+  s.textContent = `
+    .lh-backdrop {
+      position: fixed; inset: 0; z-index: 9650;
+      background: rgba(2, 6, 23, 0.84);
+      backdrop-filter: blur(10px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 10px;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .lh-backdrop * { box-sizing: border-box; }
+    .lh-shell {
+      width: min(620px, 97vw);
+      max-height: 91dvh;
+      display: flex; flex-direction: column;
+      background: linear-gradient(160deg, #0b1220 0%, #111c33 100%);
+      border: 2px solid rgba(56, 189, 248, 0.42);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.78);
+    }
+    .lh-bar {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 9px 14px;
+      background: #060b16;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 0.78rem;
+    }
+    .lh-bar-left { display: flex; align-items: center; gap: 8px; font-weight: 800; color: #38bdf8; }
+    .lh-bar-right { display: flex; align-items: center; gap: 8px; color: #cbd5e1; font-weight: 700; }
+    .lh-close {
+      background: rgba(239, 68, 68, 0.24); color: #fecaca;
+      border: 1px solid rgba(239, 68, 68, 0.48);
+      border-radius: 8px; padding: 4px 10px; font-weight: 800; cursor: pointer;
+    }
+    .lh-tabs {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
+      padding: 8px 12px;
+      background: rgba(15, 23, 42, 0.72);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .lh-tab {
+      position: relative;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: #162032; color: #cbd5e1;
+      border-radius: 9px; padding: 7px 4px;
+      font-size: 0.74rem; font-weight: 800;
+      cursor: pointer; touch-action: manipulation;
+    }
+    .lh-tab.active {
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      border-color: #38bdf8; color: #fff;
+    }
+    .lh-dot {
+      position: absolute; top: 4px; left: 5px;
+      width: 7px; height: 7px; border-radius: 50%; background: #ef4444;
+    }
+    .lh-body {
+      padding: 12px 14px 14px;
+      overflow-y: auto; flex: 1;
+    }
+    .lh-card {
+      background: rgba(15, 23, 42, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 13px; padding: 11px 12px; margin-bottom: 9px;
+    }
+    .lh-card.hl {
+      border-color: rgba(56, 189, 248, 0.5);
+      background: rgba(8, 47, 73, 0.34);
+    }
+    .lh-card.ok {
+      border-color: rgba(74, 222, 128, 0.5);
+      background: rgba(20, 83, 45, 0.24);
+    }
+    .lh-title { font-size: 0.9rem; font-weight: 800; color: #f8fafc; margin-bottom: 4px; }
+    .lh-desc { font-size: 0.76rem; color: #94a3b8; line-height: 1.45; }
+    .lh-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 9px; }
+    .lh-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 9px; }
+    .lh-stat {
+      background: rgba(2, 6, 23, 0.6);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 10px; padding: 8px 6px; text-align: center;
+    }
+    .lh-stat-v { font-size: 0.92rem; font-weight: 900; color: #38bdf8; }
+    .lh-stat-l { font-size: 0.68rem; color: #94a3b8; margin-top: 2px; }
+
+    .lh-check {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 10px; border-radius: 10px; margin-bottom: 6px;
+      background: rgba(2, 6, 23, 0.52);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 0.78rem; cursor: pointer;
+    }
+    .lh-check.on {
+      border-color: #38bdf8; background: rgba(14, 165, 233, 0.18); color: #e0f2fe;
+    }
+    .lh-btn {
+      width: 100%; border: none; border-radius: 10px; padding: 10px 12px;
+      font-size: 0.82rem; font-weight: 800; cursor: pointer;
+      touch-action: manipulation; pointer-events: auto !important;
+      transition: transform 0.1s ease, opacity 0.15s ease;
+    }
+    .lh-btn:active { transform: scale(0.98); }
+    .lh-btn:disabled { opacity: 0.48; cursor: default; }
+    .lh-btn-pri { background: linear-gradient(135deg, #38bdf8, #0284c7); color: #020617; }
+    .lh-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
+    .lh-btn-sec {
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      color: #e2e8f0;
+    }
+    .lh-opt {
+      width: 100%; text-align: start; margin-bottom: 7px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #f8fafc; padding: 10px 12px; border-radius: 10px;
+      font-size: 0.81rem; font-weight: 700; cursor: pointer;
+    }
+    .lh-opt.correct { background: rgba(22, 163, 74, 0.34); border-color: #4ade80; color: #dcfce7; }
+    .lh-opt.wrong { background: rgba(220, 38, 38, 0.34); border-color: #f87171; color: #fee2e2; }
+    .lh-note {
+      margin-top: 8px; text-align: center; font-size: 0.78rem;
+      font-weight: 700; color: #7dd3fc; min-height: 18px;
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+function getXpMultiplier() {
+  let m = 1.0;
+  if (ausbildungSystem.hasUpgrade('dual_monitor')) m += 0.2;
+  if (ausbildungSystem.hasUpgrade('thinkpad')) m += 0.35;
+  return m;
+}
+
+function getStudyStateToday() {
+  const today = Number(gameState.state.time?.day) || 1;
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (meta.laptopStudyDay !== today) {
+    meta.laptopStudyDay = today;
+    meta.laptopStudyCount = 0;
+  }
+  return { today, count: Number(meta.laptopStudyCount) || 0, max: 2 };
+}
+
+export function closeLaptopHubModal() {
+  if (activeLaptopEl) {
+    activeLaptopEl.remove();
+    activeLaptopEl = null;
+  }
+}
+
+/* ============================================================================
+ * Main AzubiOS Laptop Hub
+ * ============================================================================ */
+
+export function openLaptopHubModal({
+  initialTab = 'study',
+  onTaskCompleted = () => {},
+  onOpenShop = null,
+  onClose = () => {}
+} = {}) {
+  closeLaptopHubModal();
+  injectLaptopStyles();
+  ausbildungSystem.ensure();
+
+  let activeTab = initialTab;
+  let selectedReportLines = new Set([0, 2]);
+  let activeQuiz = null; // { mode: 'german'|'tech'|'freelance', contract?, items, idx, score, locked }
+  let noteMsg = '';
+
+  const finishClose = () => {
+    closeLaptopHubModal();
+    onClose();
+  };
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'lh-backdrop';
+  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) finishClose();
+  });
+
+  const shell = document.createElement('div');
+  shell.className = 'lh-shell';
+  shell.dir = 'rtl';
+  backdrop.appendChild(shell);
+  document.body.appendChild(backdrop);
+  activeLaptopEl = backdrop;
+
+  const startStudyDrill = (track) => {
+    const study = getStudyStateToday();
+    if (study.count >= study.max) {
+      playLapSfx('wrong');
+      noteMsg = '⏳ أنجزت جلستي الدراسة اليوم (الحد الأقصى 2/يوم) — ارتح أو كمّل بكرا!';
+      render();
+      return;
+    }
+    const needs = gameState.state.player?.needs;
+    if (needs && (needs.energy ?? 80) < 18) {
+      playLapSfx('wrong');
+      noteMsg = '😴 طاقتك منخفضة جداً للدراسة — اشرب قهوة أو نم أولاً.';
+      render();
+      return;
+    }
+
+    const pool = track === 'german' ? GERMAN_IT_DRILLS : IT_TECH_DRILLS;
+    const offset = ((study.today - 1) * 3 + study.count * 2) % pool.length;
+    const items = [0, 1, 2].map((i) => pool[(offset + i) % pool.length]);
+    activeQuiz = { mode: track, items, idx: 0, score: 0, locked: false };
+    noteMsg = '';
+    playLapSfx('click');
+    render();
+  };
+
+  const startFreelanceContract = (contract) => {
+    const c = ausbildungSystem.ensure();
+    const today = Number(gameState.state.time?.day) || 1;
+    if (c.lastFreelanceDay === today) {
+      playLapSfx('wrong');
+      noteMsg = '⏳ أنجزت عقد Freelance اليوم بالفعل — جرّب مجدداً غداً!';
+      render();
+      return;
+    }
+    const needs = gameState.state.player?.needs;
+    if (needs && ((needs.energy ?? 80) < contract.energy || (needs.focus ?? 70) < 20)) {
+      playLapSfx('wrong');
+      noteMsg = `😴 تحتاج طاقة (${contract.energy}%+) وتركيز (20%+) لإنجاز هذا العقد.`;
+      render();
+      return;
+    }
+
+    activeQuiz = {
+      mode: 'freelance',
+      contract,
+      items: [{ q: contract.question, opts: contract.opts }],
+      idx: 0,
+      score: 0,
+      locked: false
+    };
+    noteMsg = '';
+    playLapSfx('click');
+    render();
+  };
+
+  const finishActiveQuiz = () => {
+    const qz = activeQuiz;
+    activeQuiz = null;
+    const c = ausbildungSystem.ensure();
+    const p = gameState.state.player;
+    const needs = p.needs;
+    const mult = getXpMultiplier();
+
+    if (qz.mode === 'freelance') {
+      const ct = qz.contract;
+      const perfect = qz.score >= 1;
+      const pay = perfect ? ct.pay : Math.round(ct.pay * 0.6);
+      const xpGain = Math.round((perfect ? ct.xp : Math.round(ct.xp * 0.5)) * mult);
+
+      c.lastFreelanceDay = Number(gameState.state.time?.day) || 1;
+      c.xp += xpGain;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+      p.money = Math.round(((p.money || 0) + pay) * 100) / 100;
+      ausbildungSystem.addTransaction(`💻 Freelance: ${ct.title.split('(')[0].trim()}`, pay);
+
+      if (needs) {
+        needs.energy = Math.max(5, (needs.energy ?? 80) - ct.energy);
+        needs.focus = Math.max(10, (needs.focus ?? 70) - 14);
+        needs.stress = Math.min(100, (needs.stress ?? 15) + 7);
+        needs.mood = Math.min(100, (needs.mood ?? 75) + (perfect ? 8 : 2));
+      }
+      timeSystem.advanceMinutes(ct.mins);
+      onTaskCompleted();
+      eventBus.emit('hud:refresh');
+      eventBus.emit('phone:badge');
+      playLapSfx('cash');
+      noteMsg = perfect
+        ? `🎉 العميل مبسوط! سلّمت المشروع وحوّل لك +${pay} € (+${xpGain} XP)`
+        : `✅ سلّمت المشروع مع تعديل بسيط (+${pay} € · +${xpGain} XP)`;
+      eventBus.emit('ui:toast', noteMsg);
+      render();
+      return;
+    }
+
+    // Study session completion
+    const study = getStudyStateToday();
+    gameState.state.meta.laptopStudyCount = study.count + 1;
+
+    const baseXp = 10 + qz.score * 9;
+    const b2Extra = qz.mode === 'german' && ausbildungSystem.hasUpgrade('deutsch_b2') ? 1.2 : 1.0;
+    const xpGain = Math.round(baseXp * mult * b2Extra);
+    const trustGain = qz.score === 3 ? 3 : qz.score === 2 ? 1 : 0;
+
+    c.xp += xpGain;
+    c.trust = Math.min(100, c.trust + trustGain);
+    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+
+    if (needs) {
+      needs.energy = Math.max(5, (needs.energy ?? 80) - 12);
+      needs.focus = Math.min(100, (needs.focus ?? 70) + (qz.score >= 2 ? 12 : 4));
+      needs.mood = Math.min(100, (needs.mood ?? 75) + (qz.score >= 2 ? 6 : 1));
+    }
+    timeSystem.advanceMinutes(35);
+    onTaskCompleted();
+    eventBus.emit('hud:refresh');
+    playLapSfx('ok');
+
+    const trTxt = trustGain ? ` · +${trustGain}% ثقة` : '';
+    noteMsg = `🎓 أنهيت جلسة الدراسة (${qz.score}/3)! +${xpGain} XP${trTxt}`;
+    eventBus.emit('ui:toast', noteMsg);
+    render();
+  };
+
+  const renderQuizView = () => {
+    const qz = activeQuiz;
+    const cur = qz.items[qz.idx];
+    const title =
+      qz.mode === 'german'
+        ? '🇩🇪 تدريب الألماني المهني (Deutsch für IT)'
+        : qz.mode === 'tech'
+          ? '💻 تدريب IHK والبرمجة'
+          : `${qz.contract.icon} ${qz.contract.title}`;
+
+    return `
+      <div class="lh-card hl">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+          <strong style="font-size:0.88rem; color:#38bdf8;">${title}</strong>
+          <span style="font-size:0.74rem; color:#cbd5e1; font-weight:800;">${qz.idx + 1} / ${qz.items.length}</span>
+        </div>
+        <div style="font-size:0.9rem; font-weight:700; line-height:1.5; margin-bottom:12px;">${cur.q}</div>
+        ${cur.opts
+          .map((o, i) => `<button type="button" class="lh-opt" data-qopt="${i}">${o.txt}</button>`)
+          .join('')}
+      </div>
+      <button type="button" class="lh-btn lh-btn-sec" id="lh-cancel-quiz">إلغاء والعودة</button>
+    `;
+  };
+
+  const renderStudyTab = () => {
+    const study = getStudyStateToday();
+    const multPct = Math.round((getXpMultiplier() - 1) * 100);
+    const rank = ausbildungSystem.getRankInfo();
+
+    return `
+      <div class="lh-grid3">
+        <div class="lh-stat">
+          <div class="lh-stat-v">${study.count} / ${study.max}</div>
+          <div class="lh-stat-l">جلسات اليوم</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#4ade80;">${rank.xp} XP</div>
+          <div class="lh-stat-l">خبرتك الكلية</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#fbbf24;">+${multPct}%</div>
+          <div class="lh-stat-l">مضاعف العتاد</div>
+        </div>
+      </div>
+
+      <div class="lh-card hl">
+        <div class="lh-title">🇩🇪 Deutsch für IT & Arbeitsplatz (ألماني مهني)</div>
+        <div class="lh-desc" style="margin-bottom:10px;">
+          3 مواقف ومصطلحات ألمانية تسمعها يومياً بالشركة · 35 دقيقة · +XP +تركيز +ثقة الشركة.
+          ${ausbildungSystem.hasUpgrade('deutsch_b2') ? '<br><strong style="color:#4ade80;">✓ شهادة B2 نشطة (+20% خبرة إضافية)</strong>' : ''}
+        </div>
+        <button type="button" class="lh-btn lh-btn-pri" id="lh-study-de" ${study.count >= study.max ? 'disabled' : ''}>
+          ▶ بدء جلسة الألماني المهني
+        </button>
+      </div>
+
+      <div class="lh-card">
+        <div class="lh-title">💻 IHK Praxis: C++ / Netzwerke / Linux</div>
+        <div class="lh-desc" style="margin-bottom:10px;">
+          3 أسئلة تقنية عملية تحضّرك لامتحان الـ IHK وتقوّي مستواك المهني · 35 دقيقة · +XP +تركيز.
+        </div>
+        <button type="button" class="lh-btn lh-btn-grn" id="lh-study-it" ${study.count >= study.max ? 'disabled' : ''}>
+          ▶ بدء جلسة الـ IT والبرمجة
+        </button>
+      </div>
+    `;
+  };
+
+  const renderBerichtTab = () => {
+    const week = ausbildungSystem.getCurrentWeek();
+    const done = ausbildungSystem.isBerichtsheftDoneThisWeek();
+    const hasDual = ausbildungSystem.hasUpgrade('dual_monitor');
+
+    return `
+      <div class="lh-card ${done ? 'ok' : 'hl'}">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <strong style="font-size:0.9rem;">📝 Ausbildungsnachweis — الأسبوع ${week}</strong>
+          <span style="font-size:0.74rem; font-weight:800; color:${done ? '#4ade80' : '#fbbf24'};">
+            ${done ? '✓ موقّع من Herr Schneider' : '⏳ مطلوب قبل نهاية الجمعة'}
+          </span>
+        </div>
+        <div class="lh-desc">
+          اختر مهمتين أنجزتهما هالأسبوع لإعداد ملف الـ PDF وإرساله للمدير عبر نظام الشركة:
+        </div>
+      </div>
+
+      <div style="margin-bottom:10px;">
+        ${BERICHT_ENTRIES.map((txt, idx) => {
+          const on = selectedReportLines.has(idx);
+          return `
+            <div class="lh-check ${on ? 'on' : ''}" data-bline="${idx}">
+              <span>${on ? '☑️' : '⬜'}</span>
+              <span>${txt}</span>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      <button type="button" class="lh-btn lh-btn-grn" id="lh-submit-bericht" ${done ? 'disabled' : ''}>
+        ${
+          done
+            ? '✅ تم إرسال وتوقيع Berichtsheft لهذا الأسبوع'
+            : `📤 إرسال التقرير لتوقيع المدير (+6% ثقة · +${hasDual ? '24' : '18'} XP)`
+        }
+      </button>
+    `;
+  };
+
+  const renderFreelanceTab = () => {
+    const c = ausbildungSystem.ensure();
+    const sched = ausbildungSystem.getTodaySchedule();
+    const doneToday = c.lastFreelanceDay === sched.day;
+    const has = (id) => ausbildungSystem.hasUpgrade(id);
+
+    const listHtml = FREELANCE_CONTRACTS.map((ct) => {
+      const unlocked = ct.canUnlock({ sched, has, xp: c.xp });
+      return `
+        <div class="lh-card ${unlocked && !doneToday ? 'hl' : ''}">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
+            <strong style="font-size:0.86rem;">${ct.icon} ${ct.title}</strong>
+            <span style="color:#4ade80; font-weight:900; font-size:0.85rem; white-space:nowrap;">+${ct.pay} €</span>
+          </div>
+          <div class="lh-desc" style="margin-bottom:8px;">
+            العميل: ${ct.client} · <strong>${ct.tier}</strong> · ⏱️ ${ct.mins} د · +${Math.round(ct.xp * getXpMultiplier())} XP<br>
+            ${unlocked ? '✅ جاهز للتنفيذ' : ct.reqText}
+          </div>
+          <button type="button" class="lh-btn ${unlocked ? 'lh-btn-pri' : 'lh-btn-sec'}" data-ct="${ct.id}" ${(!unlocked || doneToday) ? 'disabled' : ''}>
+            ${doneToday ? '✓ أنجزت مشروعاً اليوم' : unlocked ? `⚡ قبول وتنفيذ العقد (+${ct.pay} €)` : '🔒 مقفل — طوّر عتادك'}
+          </button>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="lh-desc" style="margin-bottom:8px;">
+        اختر مشروعاً جانبياً لتزيد دخلك الشهري (عقد واحد باليوم — التطويرات تفتح عقوداً بأجر أعلى!):
+      </div>
+      ${listHtml}
+    `;
+  };
+
+  const renderSetupTab = () => {
+    const has = (id) => ausbildungSystem.hasUpgrade(id);
+    const multPct = Math.round((getXpMultiplier() - 1) * 100);
+    const ownedCount = UPGRADES_CATALOG.filter((u) => has(u.id)).length;
+
+    const listHtml = UPGRADES_CATALOG.map((u) => {
+      const owned = has(u.id);
+      return `
+        <div class="lh-card ${owned ? 'ok' : ''}" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div>
+            <div class="lh-title" style="font-size:0.83rem;">${u.icon} ${u.nameAr}</div>
+            <div class="lh-desc">${u.descAr}</div>
+          </div>
+          <span style="font-size:0.74rem; font-weight:800; color:${owned ? '#4ade80' : '#64748b'}; white-space:nowrap;">
+            ${owned ? '✓ مُفعّل' : `${u.price} €`}
+          </span>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="lh-grid3">
+        <div class="lh-stat">
+          <div class="lh-stat-v">${ownedCount} / ${UPGRADES_CATALOG.length}</div>
+          <div class="lh-stat-l">تطويرات مملوكة</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#4ade80;">+${multPct}%</div>
+          <div class="lh-stat-l">بونص الخبرة XP</div>
+        </div>
+        <div class="lh-stat">
+          <div class="lh-stat-v" style="color:#fbbf24;">${has('espresso') ? '-25%' : '0%'}</div>
+          <div class="lh-stat-l">تخفيف تعب الشغل</div>
+        </div>
+      </div>
+
+      ${listHtml}
+
+      ${
+        typeof onOpenShop === 'function'
+          ? `<button type="button" class="lh-btn lh-btn-pri" id="lh-go-shop">🛒 فتح متجر التطويرات للشراء</button>`
+          : ''
+      }
+    `;
+  };
+
+  const render = () => {
+    const hasThinkPad = ausbildungSystem.hasUpgrade('thinkpad');
+    const hasDual = ausbildungSystem.hasUpgrade('dual_monitor');
+    const osTitle = hasThinkPad ? 'ThinkPad X1 · AzubiOS Pro' : 'AzubiOS Workstation';
+    const reportPending = !ausbildungSystem.isBerichtsheftDoneThisWeek();
+    const money = Number(gameState.state.player?.money || 0).toFixed(2).replace('.00', '');
+
+    const tabs = [
+      { id: 'study', label: '🎓 الدراسة', dot: false },
+      { id: 'bericht', label: '📝 Berichtsheft', dot: reportPending },
+      { id: 'freelance', label: '💼 Freelance', dot: false },
+      { id: 'setup', label: '⚙️ جهازي', dot: false }
+    ];
+
+    let contentHtml = '';
+    if (activeQuiz) {
+      contentHtml = renderQuizView();
+    } else if (activeTab === 'study') {
+      contentHtml = renderStudyTab();
+    } else if (activeTab === 'bericht') {
+      contentHtml = renderBerichtTab();
+    } else if (activeTab === 'freelance') {
+      contentHtml = renderFreelanceTab();
+    } else {
+      contentHtml = renderSetupTab();
+    }
+
+    shell.innerHTML = `
+      <div class="lh-bar">
+        <div class="lh-bar-left">
+          <span>💻 ${osTitle}</span>
+          ${hasDual ? '<span style="font-size:0.68rem; background:#0284c7; color:#fff; padding:2px 6px; border-radius:6px;">2×27"</span>' : ''}
+        </div>
+        <div class="lh-bar-right">
+          <span>💶 ${money} €</span>
+          <span>🕒 ${timeSystem.getFormattedTime()}</span>
+          <button type="button" class="lh-close" id="lh-close">✕</button>
+        </div>
+      </div>
+
+      <div class="lh-tabs">
+        ${tabs.map((t) => `
+          <button type="button" class="lh-tab ${activeTab === t.id ? 'active' : ''}" data-ltab="${t.id}">
+            ${t.label}
+            ${t.dot ? '<span class="lh-dot"></span>' : ''}
+          </button>
+        `).join('')}
+      </div>
+
+      <div class="lh-body">
+        ${contentHtml}
+        <div class="lh-note">${noteMsg}</div>
+      </div>
+    `;
+
+    shell.querySelector('#lh-close')?.addEventListener('click', finishClose);
+
+    shell.querySelectorAll('[data-ltab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeQuiz = null;
+        activeTab = btn.dataset.ltab;
+        noteMsg = '';
+        playLapSfx('click');
+        render();
+      });
+    });
+
+    // Quiz answer handlers
+    if (activeQuiz) {
+      shell.querySelector('#lh-cancel-quiz')?.addEventListener('click', () => {
+        activeQuiz = null;
+        noteMsg = '';
+        render();
+      });
+      shell.querySelectorAll('[data-qopt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (!activeQuiz || activeQuiz.locked) return;
+          activeQuiz.locked = true;
+          const cur = activeQuiz.items[activeQuiz.idx];
+          const chosen = cur.opts[Number(btn.dataset.qopt)];
+          if (chosen?.ok) {
+            activeQuiz.score++;
+            btn.classList.add('correct');
+            playLapSfx('ok');
+          } else {
+            btn.classList.add('wrong');
+            playLapSfx('wrong');
+            const rightIdx = cur.opts.findIndex((o) => o.ok);
+            shell.querySelector(`[data-qopt="${rightIdx}"]`)?.classList.add('correct');
+          }
+
+          setTimeout(() => {
+            if (!activeLaptopEl || !activeQuiz) return;
+            activeQuiz.idx++;
+            activeQuiz.locked = false;
+            if (activeQuiz.idx >= activeQuiz.items.length) {
+              finishActiveQuiz();
+            } else {
+              render();
+            }
+          }, 780);
+        });
+      });
+      return;
+    }
+
+    // Study buttons
+    shell.querySelector('#lh-study-de')?.addEventListener('click', () => startStudyDrill('german'));
+    shell.querySelector('#lh-study-it')?.addEventListener('click', () => startStudyDrill('tech'));
+
+    // Berichtsheft checklist & submit
+    shell.querySelectorAll('[data-bline]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const idx = Number(el.dataset.bline);
+        if (selectedReportLines.has(idx)) selectedReportLines.delete(idx);
+        else selectedReportLines.add(idx);
+        playLapSfx('click');
+        render();
+      });
+    });
+
+    shell.querySelector('#lh-submit-bericht')?.addEventListener('click', () => {
+      if (selectedReportLines.size < 2) {
+        playLapSfx('wrong');
+        noteMsg = '📝 اختر مهمتين على الأقل لإكمال تقرير الأسبوع!';
+        render();
+        return;
+      }
+      const res = ausbildungSystem.submitBerichtsheft();
+      if (res.ok) {
+        if (ausbildungSystem.hasUpgrade('dual_monitor')) {
+          const c = ausbildungSystem.ensure();
+          c.xp += 6;
+          if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+        }
+        onTaskCompleted();
+        playLapSfx('cash');
+      } else {
+        playLapSfx('wrong');
+      }
+      noteMsg = res.msg;
+      eventBus.emit('ui:toast', res.msg);
+      render();
+    });
+
+    // Freelance contract buttons
+    shell.querySelectorAll('[data-ct]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ct = FREELANCE_CONTRACTS.find((x) => x.id === btn.dataset.ct);
+        if (ct) startFreelanceContract(ct);
+      });
+    });
+
+    // Direct jump to Phone Upgrade Shop
+    shell.querySelector('#lh-go-shop')?.addEventListener('click', () => {
+      closeLaptopHubModal();
+      if (typeof onOpenShop === 'function') onOpenShop();
+    });
+  };
+
+  render();
+}
+
+==========================================
+=== FILE: src/systems/LifeCompassSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { worldMemorySystem } from './WorldMemorySystem.js';
+import { socialGraphSystem } from './SocialGraphSystem.js';
+
+/* ============================================================================
+ * LifeCompassSystem.js
+ * Self-Directed Aspirations ("طموحاتي"), Organic Open Doors ("الأبواب المفتوحة"),
+ * and Living Timeline ("محطات حياتي").
+ *  - No rigid linear checklist; player picks up to 3 personal aspirations.
+ *  - Evaluates memories, circle reputations, social trust, and economy state
+ *    organically on-demand (zero per-frame overhead).
+ * ============================================================================ */
+
+export const MAX_ACTIVE_ASPIRATIONS = 3;
+
+export const ASPIRATIONS_CATALOG = [
+  {
+    id: 'stable_finances',
+    icon: '🏦',
+    titleAr: 'الاستقرار المالي وبناء SCHUFA قوية',
+    titleDe: 'Finanzielle Stabilität & SCHUFA',
+    hintAr: 'سداد الإيجار والفواتير في وقتها وبناء أمان مالي هادئ.'
+  },
+  {
+    id: 'ausbildung_mastery',
+    icon: '🎓',
+    titleAr: 'إثبات الجدارة في الـ Ausbildung',
+    titleDe: 'Ausbildung meistern',
+    hintAr: 'الالتزام بالدوام وتقارير Berichtsheft وكسب ثقة TechNova IT.'
+  },
+  {
+    id: 'neighborhood_trust',
+    icon: '🏠',
+    titleAr: 'بناء شبكة ثقة وصداقات في الحي',
+    titleDe: 'Vertrauen in Nachbarschaft & Kreis',
+    hintAr: 'احترام هدوء البناية والتواصل الدافئ مع الجيران والأصدقاء.'
+  },
+  {
+    id: 'independent_income',
+    icon: '🛵',
+    titleAr: 'تطوير دخل جانبي مستقل',
+    titleDe: 'Nebeneinkommen aufbauen',
+    hintAr: 'الجمع بين توصيلات Liefer-Blitz ومشاريع Freelance التقنية.'
+  },
+  {
+    id: 'better_apartment',
+    icon: '🔑',
+    titleAr: 'الاستعداد للانتقال لشقة أفضل',
+    titleDe: 'Eigene bessere Wohnung',
+    hintAr: 'تصنيف SCHUFA ممتاز + سمعة سكن نظيفة + مدخرات مريحة.'
+  }
+];
+
+const VALID_IDS = new Set(ASPIRATIONS_CATALOG.map((a) => a.id));
+
+export function createDefaultLifeCompass() {
+  return {
+    activeAspirations: ['stable_finances', 'ausbildung_mastery']
+  };
+}
+
+class LifeCompassSystem {
+  ensure() {
+    const st = gameState.state;
+    if (!st.lifeCompass || typeof st.lifeCompass !== 'object') {
+      st.lifeCompass = createDefaultLifeCompass();
+    }
+    const lc = st.lifeCompass;
+    if (!Array.isArray(lc.activeAspirations)) {
+      lc.activeAspirations = [...createDefaultLifeCompass().activeAspirations];
+    }
+    lc.activeAspirations = lc.activeAspirations
+      .filter((id, idx, arr) => VALID_IDS.has(id) && arr.indexOf(id) === idx)
+      .slice(0, MAX_ACTIVE_ASPIRATIONS);
+    return lc;
+  }
+
+  getCatalog() {
+    return ASPIRATIONS_CATALOG;
+  }
+
+  getActiveIds() {
+    return [...this.ensure().activeAspirations];
+  }
+
+  getActiveAspirations() {
+    const active = new Set(this.getActiveIds());
+    return ASPIRATIONS_CATALOG.filter((a) => active.has(a.id));
+  }
+
+  toggleAspiration(id) {
+    if (!VALID_IDS.has(id)) return { ok: false, msg: 'طموح غير معروف' };
+    const lc = this.ensure();
+    const idx = lc.activeAspirations.indexOf(id);
+
+    if (idx >= 0) {
+      lc.activeAspirations.splice(idx, 1);
+      eventBus.emit('lifeCompass:changed', { activeAspirations: [...lc.activeAspirations] });
+      return { ok: true, added: false, msg: 'تمت إزالة الطموح من بوصلتك' };
+    }
+
+    if (lc.activeAspirations.length >= MAX_ACTIVE_ASPIRATIONS) {
+      return { ok: false, msg: `يمكنك تفعيل ${MAX_ACTIVE_ASPIRATIONS} طموحات كحد أقصى — أزل واحداً أولاً` };
+    }
+
+    lc.activeAspirations.push(id);
+    eventBus.emit('lifeCompass:changed', { activeAspirations: [...lc.activeAspirations] });
+    return { ok: true, added: true, msg: '✨ أُضيف الطموح إلى بوصلة حياتك' };
+  }
+
+  /**
+   * Evaluates real world state organically and returns unlocked life doors
+   * using qualitative storytelling labels (no raw numeric progress bars).
+   */
+  getOpenDoors() {
+    const st = gameState.state;
+    const work = worldMemorySystem.getCircleScore('work');
+    const neighborhood = worldMemorySystem.getCircleScore('neighborhood');
+    const market = worldMemorySystem.getCircleScore('market');
+    const social = worldMemorySystem.getCircleScore('social');
+
+    const schufa = Number(st.economy?.schufa) || 72;
+    const money = Number(st.player?.money) || 0;
+    const deliveries = Number(st.meta?.deliveriesCompleted) || 0;
+    const schneiderTrust = socialGraphSystem.getContactState('herr_schneider')?.trust || 60;
+    const beckerTrust = socialGraphSystem.getContactState('herr_becker')?.trust || 50;
+    const hasTrashMem = worldMemorySystem.hasMemoryTag('muelltrennung');
+    const hasFreelanceMem = worldMemorySystem.hasMemoryTag('freelance');
+    const hasRentOnTime = worldMemorySystem.hasMemoryTag('on_time', 'herr_becker');
+
+    const hasAltbau = st.dynamicEconomy?.housingTier === 'modern_studio';
+    const activeCareerPath = st.careerPath?.activePath || 'ausbildung';
+    const unlockedBranches = Array.isArray(st.careerPath?.unlockedPaths) ? st.careerPath.unlockedPaths : [];
+
+    const doors = [
+      {
+        id: 'door_neighborhood_face',
+        icon: '🏘️',
+        titleAr: 'أصبحت وجهاً مألوفاً في الحي',
+        descAr: 'أهل شارع Lindenstraße صاروا يعرفونك ويتعاملون معك بودّ أكثر.',
+        open: neighborhood >= 60 || (hasTrashMem && beckerTrust >= 58)
+      },
+      {
+        id: 'door_work_trust',
+        icon: '💼',
+        titleAr: 'ثقة المكتب بك تقرّبك من مسؤوليات أكبر',
+        descAr: 'التزامك في TechNova IT لفت نظر Herr Schneider وزملائك.',
+        open: work >= 66 || schneiderTrust >= 72
+      },
+      {
+        id: 'door_market_rep',
+        icon: '🚀',
+        titleAr: 'سمعتك بالسوق تفتح لك فرص عمل حر',
+        descAr: 'نشاطك في التوصيل والعمل الجانبي يعزز استقلاليتك المالية.',
+        open: market >= 58 || deliveries >= 2 || hasFreelanceMem
+      },
+      {
+        id: 'door_social_circle',
+        icon: '☕',
+        titleAr: 'دائرة صداقاتك تمنحك دعماً حقيقياً في الغربة',
+        descAr: 'لديك الآن أشخاص يطمئنون عليك ويشاركونك تفاصيل الحياة في برلين.',
+        open: social >= 60
+      },
+      {
+        id: 'door_trusted_tenant',
+        icon: '🧾',
+        titleAr: 'سجل سكن نظيف يبني ثقة المؤجرين',
+        descAr: 'التزامك بالإيجار والهدوء يرفع فرصك في الحصول على شقق أفضل مستقبلاً.',
+        open: hasRentOnTime && schufa >= 75 && beckerTrust >= 60
+      },
+      {
+        id: 'door_better_flat',
+        icon: '🔑',
+        titleAr: hasAltbau ? 'تسكن الآن في شقتك 2-Zimmer Altbau' : 'الانتقال لشقة مستقلة أصبح قريباً',
+        descAr: hasAltbau
+          ? 'حققت استقلاليتك السكنية وتستمتع براحة ذهنية يومية.'
+          : 'توازنك بين SCHUFA القوية والمدخرات يضعك على عتبة شقتك الخاصة.',
+        open: hasAltbau || (schufa >= 78 && money >= 650)
+      },
+      {
+        id: 'door_career_branch',
+        icon: '🧭',
+        titleAr: 'انفتاح مسارات تخصصك المهني',
+        descAr: activeCareerPath !== 'ausbildung'
+          ? 'خطوتك الجريئة نحو مسار مهني مستقل بدأت ترسم مستقبلك في برلين.'
+          : 'أصبح بإمكانك التخصص وظيفياً، الدراسة الجامعية، أو العمل الحر.',
+        open: activeCareerPath !== 'ausbildung' || unlockedBranches.length > 1
+      },
+      {
+        id: 'door_studio_founder',
+        icon: '🏢',
+        titleAr: 'تأسيس مشروعك التقني الخاص',
+        descAr: 'الجمع بين رأس المال، SCHUFA القوية، وسمعة السوق يفتح باب ريادة الأعمال.',
+        open: activeCareerPath === 'studio' || unlockedBranches.includes('studio')
+      }
+    ];
+
+    return doors;
+  }
+
+  getTimelineHighlights(limit = 10) {
+    return worldMemorySystem.getHighlightMemories(limit);
+  }
+}
+
+export const lifeCompassSystem = new LifeCompassSystem();
+
+==========================================
 === FILE: src/systems/LifeEconomyModule.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
@@ -555,1130 +1697,4 @@ export function enhanceStreetScene(street, deps = {}) {
 
   return street;
 }
-
-==========================================
-=== FILE: src/systems/LivingWorldEnhancer.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
-import {
-  getSharedContactShadowTexture,
-  safeDisposeGeo,
-  safeDisposeMat,
-  safeDisposeTex
-} from '../core/GraphicsCache.js';
-import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
-
-/* ============================================================================
- * LivingWorldEnhancer.js
- * Brings every 3D scene to life with ZERO edits to existing scene files:
- *  - EDEKA ('shop'): Roaming German shoppers carrying yellow baskets,
- *    pausing to inspect shelves, animated walking limbs & moving shadows
- *  - TechNova / Berufsschule ('office'): Roaming colleague carrying a tablet
- *    along the collision-free central walkway + delicate light dust motes
- *  - Apartment ('interior'): Warm sunlit drifting dust motes in the room
- *  - Street ('street'): Circling animated sky birds + slow drifting clouds
- * ============================================================================ */
-
-function makeGlowMoteTex() {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const g = c.getContext('2d');
-  const r = g.createRadialGradient(16, 16, 1, 16, 16, 15);
-  r.addColorStop(0, 'rgba(255, 252, 235, 0.95)');
-  r.addColorStop(0.5, 'rgba(255, 248, 220, 0.42)');
-  r.addColorStop(1, 'rgba(255, 248, 220, 0.0)');
-  g.fillStyle = r;
-  g.fillRect(0, 0, 32, 32);
-  return new THREE.CanvasTexture(c);
-}
-
-function createRoamingNPC(
-  { jacketCol, pantsCol, hairCol, skinCol = '#ebc3a1', prop = 'basket' },
-  pool
-) {
-  const rig = buildStylizedNPC({
-    shirtCol: jacketCol,
-    pantsCol,
-    hairCol,
-    skinCol,
-    hasTablet: prop === 'tablet',
-    hasLaptopBag: prop === 'tablet',
-    hairStyle: prop === 'tablet' ? 1 : 2,
-    includeShadow: true
-  });
-
-  if (prop === 'basket') {
-    const mYel = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.48 });
-    const mBlue = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.5 });
-    const mVeg = new THREE.MeshStandardMaterial({ color: '#16a34a', roughness: 0.72 });
-    const gTub = new RoundedBoxGeometry(0.22, 0.18, 0.32, 2, 0.02);
-    const gHandle = new THREE.BoxGeometry(0.24, 0.025, 0.03);
-    const gItem = new THREE.BoxGeometry(0.12, 0.14, 0.14);
-    pool.mats.push(mYel, mBlue, mVeg);
-    pool.geos.push(gTub, gHandle, gItem);
-    const basket = new THREE.Group();
-    basket.position.set(0, -0.56, 0.06);
-    const tub = new THREE.Mesh(gTub, mYel);
-    const handle = new THREE.Mesh(gHandle, mBlue);
-    handle.position.y = 0.11;
-    const item = new THREE.Mesh(gItem, mVeg);
-    item.position.set(0, 0.05, -0.04);
-    basket.add(tub, handle, item);
-    rig.armR.add(basket);
-  }
-
-  return {
-    root: rig.group,
-    body: rig.torso,
-    legL: rig.legL,
-    legR: rig.legR,
-    armL: rig.armL,
-    armR: rig.armR,
-    headPivot: rig.headPivot,
-    baseTorsoY: rig.baseY,
-    hasProp: prop
-  };
-}
-
-/* ---------------- Floating Sunbeam / Ambient Dust Motes ---------------- */
-
-function createAmbientMotes(scene, bounds, count, colorHex, opacity, pool) {
-  const positions = new Float32Array(count * 3);
-  const phases = new Float32Array(count);
-
-  for (let i = 0; i < count; i++) {
-    positions[i * 3 + 0] = bounds.minX + Math.random() * (bounds.maxX - bounds.minX);
-    positions[i * 3 + 1] = bounds.minY + Math.random() * (bounds.maxY - bounds.minY);
-    positions[i * 3 + 2] = bounds.minZ + Math.random() * (bounds.maxZ - bounds.minZ);
-    phases[i] = Math.random() * Math.PI * 2;
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  pool.geos.push(geo);
-
-  const tex = makeGlowMoteTex();
-  pool.texs.push(tex);
-  const mat = new THREE.PointsMaterial({
-    map: tex,
-    color: colorHex,
-    size: 0.055,
-    transparent: true,
-    opacity,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending
-  });
-  pool.mats.push(mat);
-
-  const points = new THREE.Points(geo, mat);
-  points.frustumCulled = false;
-  scene.add(points);
-
-  return {
-    points,
-    update(dt, t) {
-      const attr = geo.attributes.position;
-      const arr = attr.array;
-      for (let i = 0; i < count; i++) {
-        const idx = i * 3;
-        const ph = phases[i];
-        arr[idx + 0] += Math.sin(t * 0.45 + ph) * 0.045 * dt;
-        arr[idx + 1] += Math.cos(t * 0.38 + ph * 1.3) * 0.03 * dt;
-        arr[idx + 2] += Math.sin(t * 0.32 + ph * 0.7) * 0.045 * dt;
-      }
-      attr.needsUpdate = true;
-    }
-  };
-}
-
-/* ---------------- Street Sky Birds & Drifting Clouds ---------------- */
-
-function createStreetSkyLife(scene, pool) {
-  const group = new THREE.Group();
-  scene.add(group);
-
-  // 1. Soft low-poly drifting German daytime clouds
-  const cloudMat = new THREE.MeshBasicMaterial({
-    color: '#ffffff',
-    transparent: true,
-    opacity: 0.58,
-    depthWrite: false
-  });
-  pool.mats.push(cloudMat);
-  const puffGeo = new THREE.SphereGeometry(1, 10, 8);
-  pool.geos.push(puffGeo);
-
-  const clouds = [];
-  for (let i = 0; i < 6; i++) {
-    const cg = new THREE.Group();
-    const cx = -34 + i * 13.5;
-    const cy = 23 + (i % 3) * 2.8;
-    const cz = -22 + (i % 2) * 32;
-    cg.position.set(cx, cy, cz);
-
-    const offsets = [
-      [-1.8, 0, 0, 2.2, 0.9, 1.5],
-      [0, 0.4, 0.2, 2.9, 1.25, 1.9],
-      [2.0, -0.05, -0.1, 2.1, 0.85, 1.4]
-    ];
-    for (const [ox, oy, oz, sx, sy, sz] of offsets) {
-      const m = new THREE.Mesh(puffGeo, cloudMat);
-      m.position.set(ox, oy, oz);
-      m.scale.set(sx, sy, sz);
-      cg.add(m);
-    }
-    group.add(cg);
-    clouds.push({ mesh: cg, speed: 0.45 + (i % 3) * 0.16 });
-  }
-
-  // 2. Circling animated birds high above Lindenstraße
-  const birdMat = new THREE.MeshBasicMaterial({ color: '#1e293b', side: THREE.DoubleSide });
-  pool.mats.push(birdMat);
-  const wingGeo = new THREE.PlaneGeometry(0.42, 0.14);
-  wingGeo.translate(0.21, 0, 0);
-  pool.geos.push(wingGeo);
-
-  const birds = [];
-  for (let i = 0; i < 5; i++) {
-    const bg = new THREE.Group();
-    const wR = new THREE.Mesh(wingGeo, birdMat);
-    wR.rotation.x = -Math.PI / 2;
-    const wL = new THREE.Mesh(wingGeo, birdMat);
-    wL.rotation.x = -Math.PI / 2;
-    wL.scale.x = -1;
-    bg.add(wL, wR);
-    group.add(bg);
-
-    birds.push({
-      mesh: bg,
-      wL,
-      wR,
-      angle: i * 1.25,
-      radius: 13 + (i % 3) * 4.5,
-      height: 14.5 + (i % 3) * 1.8,
-      speed: 0.26 + (i % 2) * 0.08,
-      flapPhase: i * 1.4
-    });
-  }
-
-  return {
-    group,
-    update(dt, t) {
-      for (const c of clouds) {
-        c.mesh.position.x += c.speed * dt;
-        if (c.mesh.position.x > 42) c.mesh.position.x = -42;
-      }
-      for (const b of birds) {
-        b.angle += b.speed * dt;
-        const nx = Math.cos(b.angle) * b.radius;
-        const nz = Math.sin(b.angle) * b.radius * 0.72 + 2;
-        const heading = Math.atan2(-Math.sin(b.angle) * b.radius, Math.cos(b.angle) * b.radius * 0.72);
-        b.mesh.position.set(nx, b.height + Math.sin(t * 1.3 + b.flapPhase) * 0.35, nz);
-        b.mesh.rotation.y = heading;
-
-        const flap = Math.sin(t * 7.5 + b.flapPhase) * 0.58;
-        b.wR.rotation.z = flap;
-        b.wL.rotation.z = -flap;
-      }
-    }
-  };
-}
-
-/* ---------------- Main Entrypoint ---------------- */
-
-export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  let disposed = false;
-  let rafId = null;
-  let lastNow = performance.now();
-  let elapsed = 0;
-
-  const pool = {
-    geos: [],
-    mats: [],
-    texs: [],
-    shadowTex: getSharedContactShadowTexture()
-  };
-
-  const rootGroup = new THREE.Group();
-  rootGroup.name = `azubi-living-world-${preset}`;
-  scene.add(rootGroup);
-
-  const walkers = [];
-  let motes = null;
-  let skyLife = null;
-
-  const addWalker = (appearance, waypoints, speed = 1.05) => {
-    const npc = createRoamingNPC(appearance, pool);
-    const start = waypoints[0];
-    npc.root.position.set(start.x, 0, start.z);
-    rootGroup.add(npc.root);
-    walkers.push({
-      npc,
-      waypoints,
-      wpIdx: 1 % waypoints.length,
-      speed,
-      waitTimer: Math.random() * 1.8,
-      stride: Math.random() * Math.PI * 2,
-      curYaw: 0
-    });
-  };
-
-  if (preset === 'shop') {
-    // 2 Collision-free German EDEKA Shoppers patrolling aisles & inspecting shelves!
-    addWalker(
-      { jacketCol: '#0f766e', pantsCol: '#1e293b', hairCol: '#5c3a21', prop: 'basket' },
-      [
-        { x: -0.1, z: 1.5, pause: 1.2, lookYaw: -1.5 },
-        { x: -0.1, z: -3.7, pause: 3.4, lookYaw: 0.0 },    // inspects Backshop
-        { x: -4.15, z: -3.7, pause: 2.2, lookYaw: -1.57 },
-        { x: -4.15, z: -1.5, pause: 3.6, lookYaw: -1.57 }, // inspects Chilled Wall
-        { x: -4.15, z: 1.45, pause: 2.6, lookYaw: 1.4 }    // inspects Produce
-      ],
-      1.02
-    );
-
-    addWalker(
-      { jacketCol: '#9a3412', pantsCol: '#334155', hairCol: '#1f2937', prop: 'basket' },
-      [
-        { x: 4.05, z: -3.85, pause: 2.4, lookYaw: 1.57 },
-        { x: 4.05, z: -2.2, pause: 3.8, lookYaw: 1.57 },   // inspects Kaffee & Schoko
-        { x: 4.05, z: -0.15, pause: 2.8, lookYaw: -1.57 }, // inspects Drinks Aisle
-        { x: 0.35, z: 0.95, pause: 2.2, lookYaw: -1.57 },
-        { x: 0.35, z: -3.85, pause: 3.2, lookYaw: 0.0 }    // inspects Backshop
-      ],
-      0.96
-    );
-  } else if (preset === 'office') {
-    // Collision-free central aisle colleague (works cleanly in BOTH TechNova IT & Berufsschule!)
-    addWalker(
-      { jacketCol: '#334155', pantsCol: '#0f172a', hairCol: '#451a03', prop: 'tablet' },
-      [
-        { x: 0.25, z: 2.85, pause: 3.2, lookYaw: Math.PI },
-        { x: 0.25, z: -0.4, pause: 2.8, lookYaw: 1.57 },
-        { x: 0.25, z: -2.45, pause: 3.6, lookYaw: 0.0 },
-        { x: -0.75, z: -2.45, pause: 2.4, lookYaw: -1.57 },
-        { x: -0.75, z: 1.55, pause: 3.0, lookYaw: 1.57 }
-      ],
-      0.95
-    );
-  } else if (preset === 'interior') {
-    // Floating additive dust dots intentionally disabled for clean mobile indoor lighting
-  } else if (preset === 'street') {
-    skyLife = createStreetSkyLife(rootGroup, pool);
-  }
-
-  const updateWalkers = (dt, t) => {
-    for (let i = 0; i < walkers.length; i++) {
-      const w = walkers[i];
-      const n = w.npc;
-
-      if (w.waitTimer > 0) {
-        w.waitTimer -= dt;
-        const prevWp = w.waypoints[(w.wpIdx - 1 + w.waypoints.length) % w.waypoints.length];
-        if (typeof prevWp.lookYaw === 'number') {
-          const dAng = Math.atan2(Math.sin(prevWp.lookYaw - w.curYaw), Math.cos(prevWp.lookYaw - w.curYaw));
-          w.curYaw += dAng * Math.min(1, dt * 3.5);
-          n.root.rotation.y = w.curYaw;
-        }
-        // Smooth return to standing pose + gentle curious head look
-        const relax = Math.min(1, dt * 7);
-        n.legL.rotation.x *= 1 - relax;
-        n.legR.rotation.x *= 1 - relax;
-        n.armL.rotation.x *= 1 - relax;
-        n.armR.rotation.x += ((n.hasProp === 'tablet' ? -0.55 : 0) - n.armR.rotation.x) * relax;
-        n.body.position.y = n.baseTorsoY + Math.sin(t * 1.9 + i) * 0.008;
-        n.headPivot.rotation.y = Math.sin(t * 1.1 + i * 2.0) * 0.28;
-        continue;
-      }
-
-      const target = w.waypoints[w.wpIdx];
-      const dx = target.x - n.root.position.x;
-      const dz = target.z - n.root.position.z;
-      const dist = Math.hypot(dx, dz);
-
-      if (dist < 0.14) {
-        w.waitTimer = target.pause || 2.5;
-        w.wpIdx = (w.wpIdx + 1) % w.waypoints.length;
-        continue;
-      }
-
-      const step = Math.min(dist, w.speed * dt);
-      n.root.position.x += (dx / dist) * step;
-      n.root.position.z += (dz / dist) * step;
-
-      const targetYaw = Math.atan2(dx, dz);
-      const dAng = Math.atan2(Math.sin(targetYaw - w.curYaw), Math.cos(targetYaw - w.curYaw));
-      w.curYaw += dAng * Math.min(1, dt * 6.5);
-      n.root.rotation.y = w.curYaw;
-
-      // Walking limb swing & stride bounce
-      w.stride += dt * w.speed * 5.6;
-      const swing = Math.sin(w.stride);
-      const bob = Math.abs(Math.cos(w.stride)) * 0.024;
-      n.legL.rotation.x = swing * 0.44;
-      n.legR.rotation.x = -swing * 0.44;
-      n.armL.rotation.x = -swing * 0.34;
-      n.armR.rotation.x = n.hasProp === 'tablet' ? -0.55 + swing * 0.06 : swing * 0.22;
-      n.body.position.y = n.baseTorsoY + bob;
-      n.headPivot.rotation.y *= Math.max(0, 1 - dt * 5);
-    }
-  };
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-    if (document.hidden || isFullScreenUIOverlayOpen() || (preset === 'street' && document.querySelector('.ed-root'))) {
-      lastNow = now;
-      return;
-    }
-    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
-    lastNow = now;
-    elapsed += dt;
-
-    if (walkers.length) updateWalkers(dt, elapsed);
-    if (motes) motes.update(dt, elapsed);
-    if (skyLife) skyLife.update(dt, elapsed);
-  };
-
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      rootGroup.parent?.remove(rootGroup);
-      pool.geos.forEach((g) => safeDisposeGeo(g));
-      pool.mats.forEach((m) => safeDisposeMat(m));
-      pool.texs.forEach((t) => safeDisposeTex(t));
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/MailboxSystem.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import { innerLifeSystem } from './InnerLifeSystem.js';
-
-/* ============================================================================
- * MailboxSystem.js
- * Interactive German Briefkasten (Building Nr. 14 at -16.8, 5.4):
- *  - Official bills: Warmmiete, Stadtwerke Strom/WLAN, ARD ZDF GEZ
- *  - Mahnung late notices: 1. Mahnung, 2. Mahnung, Vermieter Abmahnung
- *  - Sparkasse monthly account statements
- *  - Living world flavor letters: Herr Becker welcome note, EDEKA weekend flyer
- *  - Crisp Arabic RTL Letter Viewer modal with authentic DIN-5008 letterhead
- *  - Direct actions: Pay via SEPA Überweisung, Save to Bills, Archive
- * ============================================================================ */
-
-let activeLetterModal = null;
-let mailboxAudioCtx = null;
-
-function getMailAudioCtx() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!mailboxAudioCtx) mailboxAudioCtx = new Ctx();
-    if (mailboxAudioCtx.state === 'suspended') mailboxAudioCtx.resume();
-    return mailboxAudioCtx;
-  } catch {
-    return null;
-  }
-}
-
-function playPaperSfx(type) {
-  const ctx = getMailAudioCtx();
-  if (!ctx) return;
-  const now = ctx.currentTime;
-
-  try {
-    if (type === 'tear') {
-      const len = Math.floor(ctx.sampleRate * 0.24);
-      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-      }
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const flt = ctx.createBiquadFilter();
-      flt.type = 'bandpass';
-      flt.frequency.setValueAtTime(2100, now);
-      flt.frequency.exponentialRampToValueAtTime(3600, now + 0.22);
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.09, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-      src.connect(flt).connect(g).connect(ctx.destination);
-      src.start(now);
-    } else if (type === 'stamp') {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.type = 'triangle';
-      o.frequency.setValueAtTime(540, now);
-      o.frequency.exponentialRampToValueAtTime(120, now + 0.16);
-      g.gain.setValueAtTime(0.12, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      o.connect(g).connect(ctx.destination);
-      o.start(now);
-      o.stop(now + 0.2);
-    }
-  } catch {
-    // Ignore audio errors
-  }
-}
-
-function injectMailboxStyles() {
-  if (document.getElementById('azubi-mailbox-system-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-mailbox-system-styles';
-  s.textContent = `
-    @keyframes mb-pulse-glow {
-      0%, 100% { box-shadow: 0 0 10px rgba(251, 191, 36, 0.45), 0 0 20px rgba(251, 191, 36, 0.25); }
-      50% { box-shadow: 0 0 22px rgba(251, 191, 36, 0.85), 0 0 36px rgba(251, 191, 36, 0.5); }
-    }
-    .mb-indicator-pulse {
-      animation: mb-pulse-glow 1.8s infinite ease-in-out;
-      border-color: #fbbf24 !important;
-    }
-
-    .mb-modal-backdrop {
-      position: fixed; inset: 0; z-index: 9750;
-      background: rgba(2, 6, 23, 0.86);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 12px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .mb-modal-backdrop * { box-sizing: border-box; }
-
-    .mb-shell {
-      width: min(580px, 96vw);
-      max-height: 92dvh;
-      display: flex; flex-direction: column;
-      background: linear-gradient(155deg, #0b1324 0%, #15223c 100%);
-      border: 1.5px solid rgba(251, 191, 36, 0.55);
-      border-radius: 20px;
-      overflow: hidden;
-      box-shadow: 0 26px 70px rgba(0, 0, 0, 0.85);
-    }
-    .mb-topbar {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: 11px 16px;
-      background: #060b16;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
-    }
-    .mb-content-list {
-      padding: 12px 14px;
-      overflow-y: auto;
-      flex: 1;
-      display: flex; flex-direction: column; gap: 10px;
-    }
-
-    /* Deutsche Post Envelope */
-    .mb-env-card {
-      background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
-      color: #0f172a;
-      border: 2px solid #cbd5e1;
-      border-radius: 14px;
-      padding: 12px 14px;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
-      transition: transform 0.15s ease, border-color 0.15s ease;
-    }
-    .mb-env-card.unread {
-      border-color: #f59e0b;
-      box-shadow: 0 6px 20px rgba(245, 158, 11, 0.25);
-    }
-    .mb-env-card.archived {
-      opacity: 0.65;
-      background: #1e293b;
-      color: #94a3b8;
-      border-color: #334155;
-    }
-
-    .mb-postage-stamp {
-      display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
-      padding: 3px 7px;
-      border: 1.5px dashed rgba(255, 255, 255, 0.88);
-      border-radius: 5px;
-      color: #ffffff;
-      font-size: 0.58rem;
-      font-weight: 900;
-      line-height: 1.15;
-      direction: ltr;
-      text-align: center;
-    }
-
-    /* Official DIN-5008 German Paper Letter */
-    .mb-din-letter {
-      background: #fffefb;
-      color: #0f172a;
-      border: 2px solid #94a3b8;
-      border-radius: 12px;
-      padding: 16px;
-      box-shadow: 0 8px 24px rgba(0,0,0,0.22);
-    }
-    .mb-din-head {
-      border-bottom: 2px solid #1e3a8a;
-      padding-bottom: 8px;
-      margin-bottom: 10px;
-      display: flex; justify-content: space-between; align-items: flex-start;
-      direction: ltr;
-    }
-    .mb-din-sender {
-      font-size: 0.76rem;
-      font-weight: 900;
-      color: #1e3a8a;
-    }
-    .mb-din-subsender {
-      font-size: 0.68rem;
-      color: #475569;
-    }
-    .mb-din-recipient {
-      background: #f1f5f9;
-      padding: 6px 9px;
-      border-radius: 6px;
-      font-size: 0.68rem;
-      color: #334155;
-      margin-bottom: 10px;
-      direction: ltr;
-    }
-    .mb-bill-badge {
-      display: inline-flex; align-items: center; gap: 5px;
-      padding: 4px 10px;
-      border-radius: 8px;
-      font-size: 0.74rem;
-      font-weight: 800;
-    }
-    .mb-action-row {
-      display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap;
-    }
-    .mb-act-btn {
-      flex: 1; min-width: 120px;
-      padding: 9px 12px;
-      border-radius: 9px;
-      border: none;
-      font-weight: 800;
-      font-size: 0.77rem;
-      cursor: pointer;
-      touch-action: manipulation;
-      text-align: center;
-      transition: opacity 0.15s ease;
-    }
-    .mb-act-btn:disabled { opacity: 0.5; cursor: default; }
-    .mb-act-sepa {
-      background: linear-gradient(135deg, #16a34a, #15803d);
-      color: #ffffff;
-    }
-    .mb-act-save {
-      background: linear-gradient(135deg, #0284c7, #0369a1);
-      color: #ffffff;
-    }
-    .mb-act-archive {
-      background: #334155;
-      color: #cbd5e1;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-class MailboxSystem {
-  constructor() {
-    this._bound = false;
-    this._bindEvents();
-  }
-
-  _bindEvents() {
-    if (this._bound) return;
-    this._bound = true;
-
-    eventBus.on('time:newDay', (payload) => {
-      const { day } = payload || {};
-      this._onNewDay(day);
-    });
-  }
-
-  _onNewDay(day) {
-    const unread = this.getUnreadCount();
-    if (unread > 0) {
-      eventBus.emit(
-        'ui:toast',
-        `📬 بريد جديد في صندوق Lindenstraße 14: لديك ${unread} رسالة/فاتورة بانتظارك!`
-      );
-    }
-  }
-
-  _ensureState() {
-    germanEconomySystem.ensure();
-    const eco = gameState.state.economy;
-    if (!Array.isArray(eco.mailbox)) eco.mailbox = [];
-    return eco.mailbox;
-  }
-
-  ensure() {
-    return this._ensureState();
-  }
-
-  getAllLetters() {
-    const curDay = Number(gameState.state.time?.day) || 1;
-    const playerName = gameState.state.player?.name || 'Azubi';
-    const letters = [];
-
-    // 1. Welcome Letter from Herr Becker (Always present from Day 1)
-    letters.push({
-      id: 'letter_welcome_becker',
-      category: 'flavor',
-      senderDe: 'Hausgemeinschaft Lindenstraße 14 · Herr Becker',
-      subjectDe: 'Willkommen im Haus & Hausordnung (Ruhezeit)',
-      subjectAr: 'رسالة ترحيب من الجيران وقواعد السكن (Ruhezeit)',
-      stampColor: '#1d4ed8',
-      icon: '🏠',
-      unlockDay: 1,
-      bodyAr: `أهلاً بك في البناية رقم 14 بشارع Lindenstraße! بصفتي ممثل سكان البناية، يسعدنا وجودك معنا في الـ WG.
-يرجى الانتباه لنقطتين أساسيتين في الحياة الألمانية:
-1. ساعات الهدوء (Ruhezeit): من الساعة 22:00 ليلاً حتى 07:00 صباحاً يُمنع إحداث أي ضجة أو تشغيل أجهزة عالية الصوت حتى نحافظ على راحة الجميع.
-2. فرز النفايات (Mülltrennung): نرجو الالتزام بفرز البلاستيك (Gelber Sack) والورق وبقية النفايات بدقة.
-نتمنى لك تدريباً مهنياً موفقاً ومسيرة ممتازة!`,
-      isBill: false
-    });
-
-    // 2. Letters for Active & Historical Bills
-    const bills = germanEconomySystem.getBills();
-    bills.forEach((bill) => {
-      const isPaid = bill.status === 'paid';
-      const isOverdue = bill.mahnstufe > 0;
-      const totalDue = bill.amount + (bill.lateFee || 0);
-
-      // Main Bill Letter
-      let stampColor = '#0f766e';
-      if (bill.category === 'rent') stampColor = '#1e3a8a';
-      else if (bill.category === 'gez') stampColor = '#dc2626';
-
-      letters.push({
-        id: `letter_${bill.id}`,
-        billId: bill.id,
-        category: 'bill',
-        senderDe: bill.senderDe,
-        subjectDe: bill.titleDe,
-        subjectAr: bill.titleAr,
-        stampColor,
-        icon: bill.category === 'rent' ? '🏠' : bill.category === 'gez' ? '📺' : '⚡',
-        unlockDay: bill.issuedDay,
-        amount: bill.amount,
-        lateFee: bill.lateFee,
-        totalDue,
-        dueDay: bill.dueDay,
-        isBill: true,
-        billStatus: bill.status,
-        bodyAr: this._getBillExplanation(bill)
-      });
-
-      // Escalation Mahnung Letters
-      if (bill.mahnstufe >= 1) {
-        letters.push({
-          id: `letter_mahnung1_${bill.id}`,
-          billId: bill.id,
-          category: 'mahnung',
-          senderDe: bill.senderDe + ' — Mahnwesen',
-          subjectDe: `1. Mahnung: Zahlungserinnerung für ${bill.titleDe}`,
-          subjectAr: `إنذار تأخير (1. Mahnung) مع غرامة 5,00 €`,
-          stampColor: '#ea580c',
-          icon: '⚠️',
-          unlockDay: bill.dueDay + 1,
-          amount: bill.amount,
-          lateFee: bill.lateFee,
-          totalDue,
-          dueDay: bill.dueDay,
-          isBill: true,
-          billStatus: bill.status,
-          bodyAr: `تنبيه سداد رسمي: فاتورة ${bill.titleAr} تجاوزت موعد الاستحقاق (يوم ${bill.dueDay}).
-أُضيفت غرامة تأخير قدرها 5,00 € وتأثر تقييم SCHUFA الخاص بك سلباً (-5 نقاط).
-يرجى المبادرة بالسداد الفوري عبر SEPA لتجنب التحويل إلى 2. Mahnung والرسوم الإضافية.`
-        });
-      }
-
-      if (bill.mahnstufe >= 2) {
-        letters.push({
-          id: `letter_mahnung2_${bill.id}`,
-          billId: bill.id,
-          category: 'mahnung',
-          senderDe: bill.senderDe + ' — Rechtsabteilung',
-          subjectDe: `2. Mahnung: Letzte Zahlungsaufforderung`,
-          subjectAr: `إنذار أخير شديد اللهجة (2. Mahnung) مع غرامة 15,00 €`,
-          stampColor: '#dc2626',
-          icon: '🚨',
-          unlockDay: bill.dueDay + 3,
-          amount: bill.amount,
-          lateFee: bill.lateFee,
-          totalDue,
-          dueDay: bill.dueDay,
-          isBill: true,
-          billStatus: bill.status,
-          bodyAr: `تحذير نهائي صارم: لم يتم استلام مستحقات ${bill.titleAr}!
-تمت مضاعفة الغرامة إلى 15,00 € وتسجيل قيد سلبي شديد لدى وكالة الائتمان SCHUFA (-8 نقاط).
-في حال عدم السداد الفوري، سيتم تحويل الملف إلى مكتب تحصيل الديون (Inkasso) مع تحميلك كامل المصاريف القانونية.`
-        });
-      }
-
-      if (bill.mahnstufe >= 3 && bill.category === 'rent') {
-        letters.push({
-          id: `letter_abmahnung_${bill.id}`,
-          billId: bill.id,
-          category: 'abmahnung',
-          senderDe: 'Hausverwaltung Lindenstraße 14 — Vermieter',
-          subjectDe: `Abmahnung wegen Mietrückstands (Fristlose Kündigung droht)`,
-          subjectAr: `إنذار رسمي خطير من المؤجر (Abmahnung vom Vermieter)`,
-          stampColor: '#7f1d1d',
-          icon: '⛔',
-          unlockDay: bill.dueDay + 5,
-          amount: bill.amount,
-          lateFee: bill.lateFee,
-          totalDue,
-          dueDay: bill.dueDay,
-          isBill: true,
-          billStatus: bill.status,
-          bodyAr: `إنذار رسمي نهائي (Abmahnung): لم يتم تسديد إيجار الشقة (Warmmiete)!
-بموجب القانون الإيجاري الألماني (BGB § 543)، يحق للمؤجر فسخ عقد الإيجار فوراً (Fristlose Kündigung) والإخلاء في حال استمرار التخلف عن دفع الإيجار.
-تم فرض عقوبة SCHUFA قاسية (-15 نقطة) وانهيار سمعة السكن. سدّد الإيجار فوراً من تطبيق Sparkasse!`
-        });
-      }
-    });
-
-    // 3. EDEKA Weekend Offers Flyer
-    if (curDay >= 3) {
-      letters.push({
-        id: 'letter_edeka_flyer',
-        category: 'flavor',
-        senderDe: 'EDEKA Markt Lindenstraße',
-        subjectDe: 'Wochenangebote & Frische-Gutschein (-2,00 €)',
-        subjectAr: 'عروض EDEKA الأسبوعية وقسيمة خصم 2,00 €',
-        stampColor: '#eab308',
-        icon: '🛒',
-        unlockDay: 3,
-        bodyAr: `عروض التوفير الأسبوعية لدى سوبرماركت EDEKA!
-استمتع بخصومات على الخضار والفواكه ومستلزمات الطبخ لشقتك.
-تذكير مهم: سوبرماركت EDEKA مغلق يوم الأحد تطبيقاً لقانون إغلاق المحلات (Sonntagsruhe)، لذا احرص على التسوق قبل مساء السبت!`,
-        isBill: false,
-        couponValue: 2.00
-      });
-    }
-
-    // 4. Sparkasse Welcome & Girokonto Overview
-    letters.push({
-      id: 'letter_sparkasse_welcome',
-      category: 'flavor',
-      senderDe: 'Berliner Sparkasse — Filiale Alexanderplatz',
-      subjectDe: 'Ihr Girokonto & SCHUFA-Bonitätsauskunft',
-      subjectAr: 'كشف الحساب البنكي الأولي ومعلومات تصنيف SCHUFA',
-      stampColor: '#dc2626',
-      icon: '🏦',
-      unlockDay: 1,
-      bodyAr: `أهلاً بك لدى Berliner Sparkasse!
-تم تفعيل حسابك الجاري (Girokonto) بنجاح برقم آيبان ألماني DE89 1005 0000 1234 5678 00.
-نصائح بنكية:
-- سداد الفواتير والإيجار في مواعيدها يحافظ على تصنيف SCHUFA مرتفعاً ويمنحك تسهيلات مستقبلية.
-- يمكنك استخدام خاصية التحويل الفوري SEPA Überweisung من تطبيق هاتفك لتسديد أي التزام بضغطة واحدة.`,
-      isBill: false
-    });
-
-    // Filter by unlockDay
-    return letters.filter((l) => curDay >= (l.unlockDay || 1));
-  }
-
-  _getBillExplanation(bill) {
-    if (bill.category === 'rent') {
-      return `فاتورة إيجار الشقة الشهري (Warmmiete) متضمنة تكاليف التدفئة والخدمات العامة للبناية.
-يجب تحويل الإيجار إلى المؤجر في الأيام الأولى من كل شهر لتجنب إنذارات التأخير (Mahnungen) وحماية عقد السكن.`;
-    }
-    if (bill.category === 'strom') {
-      return `فاتورة الكهرباء والإنترنت السريع المنزلي (DSL / Glasfaser).
-الاستهلاك الاقتصادي يمنحك رصيداً مسترجعاً (Guthaben) في نهاية العام، بينما التأخر يترتب عليه غرامات وقطع للخدمة.`;
-    }
-    if (bill.category === 'gez') {
-      return `رسوم البث العام الإذاعي والتلفزيوني الإلزامية في ألمانيا (ARD, ZDF, Deutschlandradio).
-الرسم 18,36 € شهرياً لكل شقة ككل، وبما أنك تسكن في سكن مشترك (WG) يمكنك مشاركة الحساب أو دفعه لحماية سجلك الضريبي.`;
-    }
-    return `فاتورة دورية مستحقة للسداد عبر التحويل البنكي SEPA.`;
-  }
-
-  getUnreadCount() {
-    const list = this._ensureState();
-    const readSet = new Set(list);
-    const available = this.getAllLetters();
-    return available.filter((l) => !readSet.has(l.id)).length;
-  }
-
-  markAsRead(letterId) {
-    const list = this._ensureState();
-    if (!list.includes(letterId)) {
-      list.push(letterId);
-    }
-    eventBus.emit('mailbox:changed');
-    eventBus.emit('hud:refresh');
-  }
-
-  closeModal() {
-    if (activeLetterModal) {
-      activeLetterModal.remove();
-      activeLetterModal = null;
-    }
-  }
-
-  openLetterViewerModal() {
-    this.closeModal();
-    injectMailboxStyles();
-
-    const backdrop = document.createElement('div');
-    backdrop.className = 'mb-modal-backdrop';
-    backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-    backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) this.closeModal();
-    });
-
-    const shell = document.createElement('div');
-    shell.className = 'mb-shell';
-    shell.dir = 'rtl';
-    backdrop.appendChild(shell);
-    document.body.appendChild(backdrop);
-    activeLetterModal = backdrop;
-
-    let selectedLetterId = null;
-
-    const render = () => {
-      const readList = this._ensureState();
-      const readSet = new Set(readList);
-      const allLetters = this.getAllLetters();
-      const playerName = gameState.state.player?.name || 'Azubi';
-      const pMoney = Number(gameState.state.player?.money || 0);
-
-      if (selectedLetterId) {
-        const letter = allLetters.find((l) => l.id === selectedLetterId);
-        if (!letter) {
-          selectedLetterId = null;
-          render();
-          return;
-        }
-
-        const isRead = readSet.has(letter.id);
-        const relatedBill = letter.billId
-          ? germanEconomySystem.getBills().find((b) => b.id === letter.billId)
-          : null;
-        const isPaid = relatedBill ? relatedBill.status === 'paid' : false;
-        const totalAmount = relatedBill ? relatedBill.amount + (relatedBill.lateFee || 0) : letter.amount;
-
-        shell.innerHTML = `
-          <div class="mb-topbar">
-            <div>
-              <strong style="color:#fde047; font-size:0.92rem;">✉️ ${letter.subjectAr}</strong>
-              <div style="font-size:0.67rem; color:#94a3b8;" dir="ltr">${letter.senderDe}</div>
-            </div>
-            <button type="button" id="mb-back-btn" style="background:#1e293b; color:#e2e8f0; border:1px solid #475569; border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">← العودة للصندوق</button>
-          </div>
-          <div class="mb-content-list">
-            <div class="mb-din-letter">
-              <div class="mb-din-head">
-                <div>
-                  <div class="mb-din-sender">${letter.senderDe}</div>
-                  <div class="mb-din-subsender">${letter.subjectDe}</div>
-                </div>
-                <span class="mb-postage-stamp" style="background:${letter.stampColor};">
-                  DEUTSCHE POST<br>0,85 €
-                </span>
-              </div>
-
-              <div class="mb-din-recipient">
-                <strong>Empfänger:</strong> ${playerName} · Lindenstraße 14 · 10115 Berlin (WG 2. OG)
-              </div>
-
-              ${(() => {
-                const decodedSub = innerLifeSystem.applyLanguageFilterWithMeta(letter.subjectAr);
-                const decodedBody = innerLifeSystem.applyLanguageFilterWithMeta(letter.bodyAr);
-                const totalTerms = decodedSub.totalFound + decodedBody.totalFound;
-                const unlockedTerms = decodedSub.decodedTerms.length + decodedBody.decodedTerms.length;
-                const tierInfo = decodedBody.tier || innerLifeSystem.getLanguageTierLabel();
-                const pct = Math.round((Number(decodedBody.proficiency) || 0) * 100);
-                const barHtml = `
-                  <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:7px; padding:4px 8px; margin-bottom:8px; font-size:0.63rem; color:#334155;">
-                    <span>🗣️ فهم الألمانية: <strong style="color:${tierInfo.color === '#f87171' ? '#b91c1c' : tierInfo.color === '#fbbf24' ? '#b45309' : '#15803d'};">${tierInfo.code} (${pct}%)</strong>${tierInfo.isUniversity ? ' · <strong style="color:#1d4ed8;">🏛️ تسريع الجامعة نشط</strong>' : ''}</span>
-                    ${totalTerms > 0 ? `<span style="font-weight:800; color:#0f766e;">✓ ${unlockedTerms}/${totalTerms} مصطلحات مفهومة</span>` : ''}
-                  </div>
-                `;
-                return `
-                  ${barHtml}
-                  <div style="font-size:0.86rem; font-weight:900; margin-bottom:6px; color:#1e293b;">
-                    ${letter.icon} ${decodedSub.html}
-                  </div>
-                  <div style="font-size:0.77rem; color:#334155; line-height:1.68; white-space:pre-line; margin-bottom:12px;">
-                    ${decodedBody.html}
-                  </div>
-                `;
-              })()}
-
-              ${
-                letter.isBill
-                  ? `
-                <div style="background:#f8fafc; border:1.5px solid ${isPaid ? '#22c55e' : letter.lateFee > 0 ? '#ef4444' : '#38bdf8'}; border-radius:10px; padding:10px; margin-bottom:12px;">
-                  <div style="display:flex; justify-content:space-between; align-items:center;">
-                    <div>
-                      <div style="font-size:0.68rem; color:#64748b;">المبلغ الإجمالي المستحق:</div>
-                      <div style="font-size:1.15rem; font-weight:900; color:${isPaid ? '#16a34a' : '#0f172a'};">${Number(totalAmount || 0).toFixed(2)} €</div>
-                      ${letter.lateFee > 0 ? `<div style="font-size:0.66rem; color:#ef4444; font-weight:800;">(يتضمن ${Number(letter.lateFee || 0).toFixed(2)} € غرامة تأخير Mahngebühr)</div>` : ''}
-                    </div>
-                    <div style="text-align:left;">
-                      <div style="font-size:0.68rem; color:#64748b;">تاريخ الاستحقاق:</div>
-                      <div style="font-size:0.85rem; font-weight:800; color:#1e293b;">يوم ${letter.dueDay}</div>
-                      <span class="mb-bill-badge" style="background:${isPaid ? '#dcfce7; color:#15803d;' : '#fee2e2; color:#b91c1c;'} margin-top:3px;">
-                        ${isPaid ? '✓ مسددة بالكامل' : letter.lateFee > 0 ? '⚠️ متأخرة (Mahnung)' : 'بانتظار السداد'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              `
-                  : ''
-              }
-
-              <div class="mb-action-row">
-                ${
-                  letter.isBill && !isPaid
-                    ? `
-                  <button type="button" class="mb-act-btn mb-act-sepa" id="mb-pay-now-btn">
-                    💳 دفع الآن عبر SEPA (${Number(totalAmount || 0).toFixed(2)} €)
-                  </button>
-                  <button type="button" class="mb-act-btn mb-act-save" id="mb-save-bill-btn">
-                    📥 حفظ في فواتير Sparkasse
-                  </button>
-                `
-                    : ''
-                }
-                <button type="button" class="mb-act-btn mb-act-archive" id="mb-archive-btn">
-                  ${isRead ? '✓ مؤرشفة' : '📁 أرشفة وقراءة'}
-                </button>
-              </div>
-            </div>
-          </div>
-        `;
-
-        shell.querySelector('#mb-back-btn')?.addEventListener('click', () => {
-          selectedLetterId = null;
-          render();
-        });
-
-        shell.querySelector('#mb-pay-now-btn')?.addEventListener('click', () => {
-          if (!letter.billId) return;
-          const res = germanEconomySystem.payBill(letter.billId);
-          eventBus.emit('ui:toast', res.msg);
-          if (res.ok) {
-            playPaperSfx('stamp');
-            this.markAsRead(letter.id);
-            render();
-          }
-        });
-
-        shell.querySelector('#mb-save-bill-btn')?.addEventListener('click', () => {
-          this.markAsRead(letter.id);
-          playPaperSfx('stamp');
-          eventBus.emit('ui:toast', '📥 تم حفظ الفاتورة في تطبيق Sparkasse!');
-          selectedLetterId = null;
-          render();
-        });
-
-        shell.querySelector('#mb-archive-btn')?.addEventListener('click', () => {
-          this.markAsRead(letter.id);
-          playPaperSfx('stamp');
-          eventBus.emit('ui:toast', '📁 تم أرشفة الرسالة بنجاح.');
-          selectedLetterId = null;
-          render();
-        });
-
-        return;
-      }
-
-      // Mailbox Letters List
-      const lettersHtml = allLetters
-        .slice()
-        .reverse()
-        .map((l) => {
-          const isRead = readSet.has(l.id);
-          const relatedBill = l.billId
-            ? germanEconomySystem.getBills().find((b) => b.id === l.billId)
-            : null;
-          const isPaid = relatedBill ? relatedBill.status === 'paid' : false;
-
-          return `
-            <div class="mb-env-card ${!isRead ? 'unread' : 'archived'}" data-open-letter="${l.id}" style="cursor:pointer;">
-              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
-                <div style="flex:1;">
-                  <div style="display:flex; align-items:center; gap:6px;">
-                    <span style="font-size:1.1rem;">${l.icon}</span>
-                    <strong style="font-size:0.84rem; color:${!isRead ? '#0f172a' : '#cbd5e1'};">${l.subjectAr}</strong>
-                    ${!isRead ? '<span style="background:#ef4444; color:#fff; font-size:0.6rem; font-weight:900; padding:1px 6px; border-radius:999px;">جديد</span>' : ''}
-                  </div>
-                  <div style="font-size:0.68rem; color:#64748b; margin-top:3px;" dir="ltr">${l.senderDe}</div>
-                  ${
-                    l.isBill
-                      ? `<div style="font-size:0.73rem; font-weight:800; color:${isPaid ? '#16a34a' : '#dc2626'}; margin-top:4px;">
-                          ${isPaid ? '✓ مسددة' : `المطلوب: ${Number(l?.totalDue ?? l?.amount ?? 0).toFixed(2)} € (استحقاق: يوم ${l.dueDay})`}
-                        </div>`
-                      : ''
-                  }
-                </div>
-                <span class="mb-postage-stamp" style="background:${l.stampColor};">
-                  DEUTSCHE POST<br>0,85 €
-                </span>
-              </div>
-              <div style="margin-top:8px; display:flex; justify-content:flex-end;">
-                <button type="button" style="border:none; background:transparent; color:#0284c7; font-weight:800; font-size:0.75rem; cursor:pointer;">
-                  ✉️ فتح الظرف وقراءة المستند ←
-                </button>
-              </div>
-            </div>
-          `;
-        })
-        .join('');
-
-      shell.innerHTML = `
-        <div class="mb-topbar">
-          <div>
-            <strong style="font-size:0.92rem; color:#fde047;">📬 صندوق بريد البناية 14 (Briefkasten)</strong>
-            <div style="font-size:0.68rem; color:#94a3b8;">Lindenstraße 14 · ${timeSystem.getFormattedDate()}</div>
-          </div>
-          <button type="button" id="mb-close-btn" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕ إغلاق</button>
-        </div>
-        <div class="mb-content-list">
-          ${lettersHtml || '<div style="text-align:center; color:#94a3b8; padding:32px;">صندوق البريد فارغ حالياً — لا توجد رسائل جديدة اليوم!</div>'}
-        </div>
-      `;
-
-      shell.querySelector('#mb-close-btn')?.addEventListener('click', () => this.closeModal());
-
-      shell.querySelectorAll('[data-open-letter]').forEach((el) => {
-        el.addEventListener('click', () => {
-          selectedLetterId = el.dataset.openLetter;
-          playPaperSfx('tear');
-          render();
-        });
-      });
-    };
-
-    render();
-  }
-}
-
-export const mailboxSystem = new MailboxSystem();
 

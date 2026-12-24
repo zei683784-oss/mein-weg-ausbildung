@@ -50,6 +50,7 @@ src/systems/I18nSystem.js
 src/systems/IHKExamModule.js
 src/systems/ImmersionRealismSystem.js
 src/systems/InnerLifeSystem.js
+src/systems/JuiceFeedbackSystem.js
 src/systems/KitchenCook3DMode.js
 src/systems/KitchenCookBench.js
 src/systems/LaptopHubModule.js
@@ -138,21 +139,21 @@ src/world/WeatherModule.js
 [part_8.txt] (80.3 KB):
   - src/commute/WorkdayInteriorScene.js
 
-[part_9.txt] (56.3 KB):
+[part_9.txt] (51.6 KB):
   - src/commute/WorkdayMiniGames.js
+
+[part_10.txt] (56.4 KB):
   - src/commute/WorkdayModule.js
   - src/core/Engine.js
   - src/core/EventBus.js
-
-[part_10.txt] (61.6 KB):
   - src/core/GameState.js
   - src/core/GraphicsCache.js
+
+[part_11.txt] (51.8 KB):
   - src/core/ModelAssetManager.js
   - src/core/PBRTextureLoader.js
   - src/core/SceneRegistry.js
   - src/main.js
-
-[part_11.txt] (21.9 KB):
   - src/player/FPSHandsModule.js
   - src/player/HeldItems.js
   - src/player/InventoryModule.js
@@ -165,7 +166,7 @@ src/world/WeatherModule.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
 
-[part_14.txt] (88.0 KB):
+[part_14.txt] (88.8 KB):
   - src/systems/AudioAndPhone.js
 
 [part_15.txt] (53.5 KB):
@@ -184,7 +185,7 @@ src/world/WeatherModule.js
   - src/systems/GermanEconomySystem.js
   - src/systems/GermanLifeModule.js
 
-[part_18.txt] (63.1 KB):
+[part_18.txt] (61.1 KB):
   - src/systems/GermanMailbox3DMode.js
   - src/systems/GermanMailboxSystem.js
 
@@ -203,77 +204,80 @@ src/world/WeatherModule.js
   - src/systems/IHKExamModule.js
   - src/systems/ImmersionRealismSystem.js
 
-[part_22.txt] (58.9 KB):
+[part_22.txt] (31.7 KB):
   - src/systems/InnerLifeSystem.js
-  - src/systems/KitchenCook3DMode.js
+  - src/systems/JuiceFeedbackSystem.js
 
-[part_23.txt] (60.5 KB):
+[part_23.txt] (55.5 KB):
+  - src/systems/KitchenCook3DMode.js
   - src/systems/KitchenCookBench.js
+
+[part_24.txt] (62.1 KB):
   - src/systems/LaptopHubModule.js
   - src/systems/LifeCompassSystem.js
-
-[part_24.txt] (60.7 KB):
   - src/systems/LifeEconomyModule.js
+
+[part_25.txt] (42.3 KB):
   - src/systems/LivingWorldEnhancer.js
   - src/systems/MailboxSystem.js
 
-[part_25.txt] (35.5 KB):
+[part_26.txt] (35.5 KB):
   - src/systems/MeinWegJourneySystem.js
   - src/systems/MuellTrennungModule.js
 
-[part_26.txt] (60.3 KB):
+[part_27.txt] (60.3 KB):
   - src/systems/NPCLifeLoopSystem.js
   - src/systems/OpportunityWindowSystem.js
 
-[part_27.txt] (43.9 KB):
+[part_28.txt] (42.6 KB):
   - src/systems/PCBench3DMode.js
 
-[part_28.txt] (40.2 KB):
+[part_29.txt] (40.2 KB):
   - src/systems/PCBenchMiniGame.js
   - src/systems/PfandModule.js
 
-[part_29.txt] (44.9 KB):
+[part_30.txt] (43.7 KB):
   - src/systems/PhysicalITWorkSystem.js
   - src/systems/RoomDepthAOSystem.js
 
-[part_30.txt] (56.7 KB):
+[part_31.txt] (56.7 KB):
   - src/systems/RoomLifestyleSystem.js
   - src/systems/SaveSystem.js
   - src/systems/ScooterRideSystem.js
 
-[part_31.txt] (63.4 KB):
+[part_32.txt] (62.1 KB):
   - src/systems/SeasonAndCalendarSystem.js
   - src/systems/ServerPatch3DMode.js
 
-[part_32.txt] (61.0 KB):
+[part_33.txt] (61.0 KB):
   - src/systems/ServerPatchBench.js
   - src/systems/SettingsSystem.js
   - src/systems/SimulatorCameraFeel.js
   - src/systems/SimulatorCleanHUD.js
   - src/systems/SimulatorCompassHUD.js
 
-[part_33.txt] (25.8 KB):
+[part_34.txt] (25.8 KB):
   - src/systems/SimulatorEffectsSystem.js
   - src/systems/SmartThermalOptimizer.js
 
-[part_34.txt] (62.7 KB):
+[part_35.txt] (62.7 KB):
   - src/systems/SocialGraphSystem.js
 
-[part_35.txt] (55.3 KB):
+[part_36.txt] (55.3 KB):
   - src/systems/TimeSystem.js
   - src/systems/VehicleDriveSystem.js
   - src/systems/VisualUpgradePipeline.js
 
-[part_36.txt] (36.1 KB):
+[part_37.txt] (36.1 KB):
   - src/systems/WorldMemorySystem.js
   - src/systems/WorldStationsSystem.js
   - src/ui/AutoSave.js
 
-[part_37.txt] (57.3 KB):
+[part_38.txt] (57.3 KB):
   - src/ui/CharacterCreation.js
   - src/ui/Feedback.js
 
-[part_38.txt] (54.6 KB):
+[part_39.txt] (54.6 KB):
   - src/ui/HUD.js
   - src/ui/LaptopUI.js
   - src/ui/MainMenu.js
@@ -281,26 +285,26 @@ src/world/WeatherModule.js
   - src/ui/SettingsScreen.js
   - src/ui/styles.css
 
-[part_39.txt] (42.4 KB):
+[part_40.txt] (42.4 KB):
   - src/world/AtmosphereModule.js
   - src/world/AudioModule.js
   - src/world/GermanArchitecture.js
 
-[part_40.txt] (40.4 KB):
+[part_41.txt] (40.4 KB):
   - src/world/GermanBuildingsV2.js
 
-[part_41.txt] (63.2 KB):
+[part_42.txt] (63.2 KB):
   - src/world/GermanStreetModule.js
 
-[part_42.txt] (53.7 KB):
+[part_43.txt] (53.7 KB):
   - src/world/GermanWorldTextures.js
   - src/world/StairwellModule.js
   - src/world/StreetClutterModule.js
 
-[part_43.txt] (48.7 KB):
+[part_44.txt] (48.7 KB):
   - src/world/StreetLivingTraffic.js
 
-[part_44.txt] (55.8 KB):
+[part_45.txt] (55.8 KB):
   - src/world/StreetPedestrians.js
   - src/world/StreetProps.js
   - src/world/StylizedNPCBuilder.js

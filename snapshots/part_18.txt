@@ -11,6 +11,13 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from './SmartThermalOptimizer.js';
+import {
+  playSnap,
+  playPaper,
+  playSuccess,
+  playCash,
+  spawnFloatingPop
+} from './JuiceFeedbackSystem.js';
 
 /* ============================================================================
  * GermanMailbox3DMode.js
@@ -406,63 +413,13 @@ class GermanMailbox3DSession {
   }
 
   _sfx(type) {
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      if (!this._audioCtx) this._audioCtx = new Ctx();
-      if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
-      const ctx = this._audioCtx;
-      const now = ctx.currentTime;
-
-      if (type === 'unlock') {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = 'square';
-        o.frequency.setValueAtTime(620, now);
-        o.frequency.exponentialRampToValueAtTime(280, now + 0.09);
-        g.gain.setValueAtTime(0.08, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-        o.connect(g).connect(ctx.destination);
-        o.start(now); o.stop(now + 0.12);
-      } else if (type === 'tear') {
-        const len = Math.floor(ctx.sampleRate * 0.22);
-        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const d = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        const flt = ctx.createBiquadFilter();
-        flt.type = 'bandpass';
-        flt.frequency.setValueAtTime(1850, now);
-        flt.frequency.exponentialRampToValueAtTime(3400, now + 0.2);
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.09, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-        src.connect(flt).connect(g).connect(ctx.destination);
-        src.start(now);
-      } else if (type === 'stamp') {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.type = 'triangle';
-        o.frequency.setValueAtTime(240, now);
-        o.frequency.exponentialRampToValueAtTime(85, now + 0.11);
-        g.gain.setValueAtTime(0.12, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-        o.connect(g).connect(ctx.destination);
-        o.start(now); o.stop(now + 0.14);
-
-        const o2 = ctx.createOscillator();
-        const g2 = ctx.createGain();
-        o2.type = 'triangle';
-        o2.frequency.setValueAtTime(587, now + 0.08);
-        o2.frequency.exponentialRampToValueAtTime(880, now + 0.22);
-        g2.gain.setValueAtTime(0.07, now + 0.08);
-        g2.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-        o2.connect(g2).connect(ctx.destination);
-        o2.start(now + 0.08); o2.stop(now + 0.26);
-      }
-    } catch {
-      // Ignore audio errors
+    if (type === 'unlock') {
+      playSnap();
+    } else if (type === 'tear') {
+      playPaper();
+    } else if (type === 'stamp') {
+      playSnap();
+      playSuccess();
     }
   }
 
@@ -924,6 +881,7 @@ class GermanMailbox3DSession {
     }
 
     this._sfx('stamp');
+    if (deltaMoney > 0) playCash();
     this._stage = 'stamped';
     this._drawLetterSheetTexture(letter, true);
 
@@ -931,7 +889,9 @@ class GermanMailbox3DSession {
     eventBus.emit('phone:badge');
     const moneyTxt = deltaMoney > 0 ? `+${deltaMoney} €` : deltaMoney < 0 ? `${deltaMoney} €` : '';
     const xpTxt = ch.xp ? `+${ch.xp} XP` : '';
-    eventBus.emit('ui:toast', `📬 تمت معالجة رسالة ${letter.senderDe} (${[moneyTxt, xpTxt].filter(Boolean).join(' · ')})`);
+    const popTxt = [moneyTxt, xpTxt].filter(Boolean).join(' · ');
+    if (popTxt) spawnFloatingPop(popTxt, { tone: deltaMoney > 0 ? 'cash' : deltaMoney < 0 ? 'err' : 'ok', y: 108 });
+    eventBus.emit('ui:toast', `📬 تمت معالجة رسالة ${letter.senderDe} (${popTxt})`);
     this._refreshStackAndUI();
   }
 
