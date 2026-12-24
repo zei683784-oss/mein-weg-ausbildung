@@ -4,16 +4,19 @@ import { buildStylizedNPC } from './StylizedNPCBuilder.js';
 import { loadModelAsset } from '../core/ModelAssetManager.js';
 import { markShared, safeDisposeGeo, safeDisposeMat } from '../core/GraphicsCache.js';
 
-const NPC_NAMES = [
+const FEMALE_NPC_NAMES = [
   'Frau Müller',
+  'Anna',
+  'Frau Klein',
+  'Sofia'
+];
+
+const MALE_NPC_NAMES = [
   'Herr Becker',
   'Lukas (Azubi)',
-  'Anna',
   'Herr Weber',
   'Jonas',
-  'Frau Klein',
   'Markus',
-  'Sofia',
   'Herr Hoffmann'
 ];
 
