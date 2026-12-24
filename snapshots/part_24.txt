@@ -1,1700 +1,1535 @@
 ==========================================
-=== FILE: src/systems/LaptopHubModule.js ===
+=== FILE: src/systems/KitchenCook3DMode.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+import { getFridgeMeals, addFridgeMeals } from './LifeEconomyModule.js';
+import {
+  getRendererThermalConfig,
+  isFullScreenUIOverlayOpen,
+  shouldRenderFrame
+} from './SmartThermalOptimizer.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
+import {
+  playSnap,
+  playSizzle,
+  playSuccess,
+  playError,
+  spawnFloatingPop
+} from './JuiceFeedbackSystem.js';
+
+/* ============================================================================
+ * KitchenCook3DMode.js
+ * True 3D Interactive German WG Ceranfeld Stove Cooking (Replaces 2D Modal!):
+ *  - Drag 1 finger to orbit around the Ceranfeld glass cooktop & cast-iron pan
+ *  - Tap 3D Ingredient Bowls (left) to swap recipe (Pasta / Omelett / Pfanne)
+ *  - Tap the physical 3D Rotary Stove Knob to ignite the red radiant burner
+ *  - Watch 3D food pieces visibly brown from raw -> golden -> charred + 3D steam
+ *    and a physical 3D analog Doneness Gauge beside the stove!
+ *  - Tap the 3D Frying Pan to toss/flip food mid-air & regulate heat
+ *  - Tap the glowing 3D Ceramic Plate (right) in the Green Zone to serve!
+ *  - Uses class 'kc-backdrop' so SmartThermalOptimizer pauses background shadows.
+ * ============================================================================ */
+
+let activeCook3D = null;
+
+const RECIPES = [
+  {
+    id: 'pasta',
+    nameAr: 'باستا بيستو',
+    shortDe: 'PASTA',
+    speed: 22,
+    sweetMin: 64,
+    sweetMax: 84,
+    rawColor: '#f5e6b3',
+    cookedColor: '#d99b38',
+    burntColor: '#1f1612',
+    accentColor: '#22c55e',
+    bowlColor: '#16a34a'
+  },
+  {
+    id: 'omelet',
+    nameAr: 'أومليت جبنة',
+    shortDe: 'OMELETT',
+    speed: 26,
+    sweetMin: 68,
+    sweetMax: 85,
+    rawColor: '#fef08a',
+    cookedColor: '#eab308',
+    burntColor: '#291711',
+    accentColor: '#f97316',
+    bowlColor: '#eab308'
+  },
+  {
+    id: 'pfanne',
+    nameAr: 'دجاج وخضار',
+    shortDe: 'PFANNE',
+    speed: 30,
+    sweetMin: 70,
+    sweetMax: 86,
+    rawColor: '#f3d1bf',
+    cookedColor: '#b45309',
+    burntColor: '#1c1412',
+    accentColor: '#dc2626',
+    bowlColor: '#ea580c'
+  }
+];
+
+const _tmpCol = new THREE.Color();
+const _rawCol = new THREE.Color();
+const _cookedCol = new THREE.Color();
+const _burntCol = new THREE.Color();
+
+function injectCook3DStyles() {
+  if (document.getElementById('azubi-kc3d-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-kc3d-styles';
+  s.textContent = `
+    .kc3d-root {
+      position: fixed;
+      inset: 0;
+      z-index: 9757;
+      background: #0d0c0b;
+      overflow: hidden;
+      pointer-events: auto !important;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .kc3d-canvas { position: absolute; inset: 0; z-index: 1; }
+    .kc3d-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
+
+    .kc3d-top {
+      position: absolute;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: 12px;
+      right: 12px;
+      z-index: 5;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .kc3d-pill {
+      background: rgba(12, 10, 9, 0.86);
+      border: 1px solid rgba(251, 146, 60, 0.5);
+      border-radius: 12px;
+      padding: 6px 12px;
+      font-size: 0.76rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      pointer-events: auto;
+      white-space: nowrap;
+    }
+    .kc3d-btn {
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      background: rgba(24, 24, 27, 0.90);
+      color: #f8fafc;
+      border-radius: 11px;
+      padding: 7px 12px;
+      font-size: 0.76rem;
+      font-weight: 800;
+      cursor: pointer;
+      pointer-events: auto;
+      touch-action: manipulation;
+    }
+    .kc3d-btn:active { transform: scale(0.95); }
+    .kc3d-btn.danger {
+      background: rgba(185, 28, 28, 0.84);
+      border-color: rgba(248, 113, 113, 0.65);
+    }
+    .kc3d-btn.success {
+      background: linear-gradient(135deg, #22c55e, #15803d);
+      border-color: #86efac;
+      color: #022c22;
+      padding: 9px 15px;
+      font-size: 0.81rem;
+    }
+
+    .kc3d-bottom {
+      position: absolute;
+      left: 50%;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+      pointer-events: none;
+      width: min(540px, 94vw);
+    }
+    .kc3d-hint {
+      background: rgba(12, 10, 9, 0.88);
+      border: 1.5px solid rgba(251, 146, 60, 0.62);
+      border-radius: 999px;
+      padding: 7px 15px;
+      font-size: 0.77rem;
+      font-weight: 800;
+      text-align: center;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+    }
+    .kc3d-hint.good { border-color: #4ade80; color: #86efac; }
+    .kc3d-hint.burn { border-color: #ef4444; color: #fca5a5; }
+    .kc3d-actions {
+      display: none;
+      gap: 8px;
+      pointer-events: auto;
+    }
+    .kc3d-actions.show { display: inline-flex; }
+  `;
+  document.head.appendChild(s);
+}
+
+class KitchenCook3DSession {
+  constructor({ onClose = () => {}, recipeIdx = null } = {}) {
+    this.onClose = onClose;
+    this._active = true;
+    this._geos = [];
+    this._mats = [];
+    this._texs = [];
+
+    this._recipeIdx =
+      typeof recipeIdx === 'number' && recipeIdx >= 0 && recipeIdx < RECIPES.length
+        ? recipeIdx
+        : 0;
+    this._state = 'ready'; // 'ready' | 'cooking' | 'served' | 'burnt'
+    this._progress = 0; // 0..100
+    this._flipAnim = 0;
+    this._serveAnim = 0;
+    this._burnerGlow = 0;
+
+    // Smooth camera orbit
+    this._yaw = 0.06;
+    this._pitch = 0.56;
+    this._dist = 1.28;
+    this._targetYaw = 0.06;
+    this._targetPitch = 0.56;
+    this._targetDist = 1.28;
+    this._lookAt = new THREE.Vector3(0.02, 0.14, 0.0);
+    this._targetLookAt = new THREE.Vector3(0.02, 0.14, 0.0);
+
+    this._interactables = [];
+    this._bowlRefs = [];
+    this._steamPuffs = [];
+    this._foodPieces = [];
+
+    this._raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
+    this._clock = new THREE.Clock();
+
+    this._audioCtx = null;
+    this._sizzleSrc = null;
+    this._sizzleGain = null;
+
+    this._mount();
+  }
+
+  _g(geo) { this._geos.push(geo); return geo; }
+  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
+  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
+
+  _makeTex(w, h, draw) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(t);
+    return t;
+  }
+
+  _put(geo, mat, x, y, z, parent, rot = null) {
+    const mesh = new THREE.Mesh(this._g(geo), mat);
+    mesh.position.set(x, y, z);
+    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  _tagHit(mesh, payload) {
+    mesh.userData.hit = payload;
+    this._interactables.push(mesh);
+    return mesh;
+  }
+
+  _startSizzle() {
+    try {
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx || ctx.state === 'closed') return;
+      this._audioCtx = ctx;
+
+      const len = Math.floor(ctx.sampleRate * 1.5);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.24;
+
+      this._sizzleSrc = ctx.createBufferSource();
+      this._sizzleSrc.buffer = buf;
+      this._sizzleSrc.loop = true;
+
+      const hp = ctx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 2400;
+
+      this._sizzleGain = ctx.createGain();
+      this._sizzleGain.gain.value = 0.065;
+
+      this._sizzleFilter = hp;
+      this._sizzleSrc.connect(hp).connect(this._sizzleGain).connect(ctx.destination);
+      this._sizzleSrc.start();
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  _stopSizzle() {
+    if (this._sizzleSrc) {
+      try { this._sizzleSrc.stop(); } catch { /* ignore */ }
+      try { this._sizzleSrc.disconnect(); } catch { /* ignore */ }
+      this._sizzleSrc = null;
+    }
+    if (this._sizzleFilter) {
+      try { this._sizzleFilter.disconnect(); } catch { /* ignore */ }
+      this._sizzleFilter = null;
+    }
+    if (this._sizzleGain) {
+      try { this._sizzleGain.disconnect(); } catch { /* ignore */ }
+      this._sizzleGain = null;
+    }
+  }
+
+  _sfx(type) {
+    if (type === 'knob') {
+      playSnap();
+      playSizzle();
+    } else if (type === 'bowl') {
+      playSnap();
+    } else if (type === 'flip') {
+      playSizzle();
+    } else if (type === 'serve') {
+      playSuccess();
+    } else if (type === 'burn') {
+      playError();
+    }
+  }
+
+  _mount() {
+    injectCook3DStyles();
+    ausbildungSystem.ensure();
+
+    this.root = document.createElement('div');
+    // Includes 'kc-backdrop' so SmartThermalOptimizer pauses background shadows
+    this.root.className = 'kc3d-root kc-backdrop';
+    this.root.dir = 'rtl';
+    this.root.innerHTML = `
+      <div class="kc3d-canvas" id="kc3d-canvas"></div>
+
+      <div class="kc3d-top">
+        <div class="kc3d-pill">
+          <span style="color:#fdba74;">🍳 مطبخ الغاز</span>
+          <span>·</span>
+          <span id="kc3d-meals"></span>
+          <span>·</span>
+          <span id="kc3d-recname" style="color:#fde047;"></span>
+        </div>
+        <button type="button" class="kc3d-btn danger" id="kc3d-exit">✕ خروج</button>
+      </div>
+
+      <div class="kc3d-bottom">
+        <div class="kc3d-hint" id="kc3d-hint"></div>
+        <div class="kc3d-actions" id="kc3d-actions">
+          <button type="button" class="kc3d-btn success" id="kc3d-again">🔥 طبخ وجبة أخرى</button>
+          <button type="button" class="kc3d-btn" id="kc3d-done-exit">✅ العودة للشقة</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(this.root);
+
+    this._init3D();
+    this._bindEvents();
+    this._syncRecipeVisuals();
+    this._updateTopAndHint();
+
+    this._clock.start();
+    this._loop();
+  }
+
+  _init3D() {
+    const wrap = this.root.querySelector('#kc3d-canvas');
+    const w = Math.max(window.innerWidth, 320);
+    const h = Math.max(window.innerHeight, 240);
+
+    this._scene = new THREE.Scene();
+    this._scene.background = new THREE.Color('#14110f');
+    this._scene.fog = new THREE.Fog('#14110f', 2.8, 7.2);
+
+    this._camera = new THREE.PerspectiveCamera(44, w / h, 0.04, 18);
+    this._scene.add(this._camera);
+
+    const thermalCfg = getRendererThermalConfig();
+    this._renderer = new THREE.WebGLRenderer({
+      antialias: thermalCfg.antialias,
+      powerPreference: thermalCfg.powerPreference
+    });
+    this._renderer.setPixelRatio(thermalCfg.pixelRatio);
+    this._renderer.setSize(w, h);
+    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMappingExposure = 1.06;
+    wrap.appendChild(this._renderer.domElement);
+
+    // Warm German WG Kitchen Under-Cabinet Lighting
+    const amb = new THREE.AmbientLight('#fef3c7', 0.62);
+    const hemi = new THREE.HemisphereLight('#fff7ed', '#292524', 0.58);
+    const hoodLight = new THREE.DirectionalLight('#fff5db', 1.45);
+    hoodLight.position.set(0.6, 2.2, 1.4);
+    this._burnerPoint = new THREE.PointLight('#f97316', 0.0, 2.4, 1.8);
+    this._burnerPoint.position.set(0, 0.14, 0.04);
+    this._scene.add(amb, hemi, hoodLight, this._burnerPoint);
+
+    this._buildKitchenCounter();
+    this._buildCeranStoveAndKnob();
+    this._buildFryingPanAndFood();
+    this._buildIngredientBowls();
+    this._buildServingPlateAndGauge();
+  }
+
+  _buildKitchenCounter() {
+    // Warm German oak kitchen counter + white ceramic tiled backsplash
+    const woodTex = this._makeTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#8b6343'; g.fillRect(0, 0, w, h);
+      for (let y = 0; y < h; y += 32) {
+        g.fillStyle = y % 64 === 0 ? 'rgba(255,235,205,0.08)' : 'rgba(40,20,5,0.12)';
+        g.fillRect(0, y, w, 30);
+        g.fillStyle = 'rgba(30,15,5,0.28)';
+        g.fillRect(0, y + 30, w, 2);
+      }
+    });
+    const tileTex = this._makeTex(256, 256, (g, w, h) => {
+      g.fillStyle = '#e7e5e4'; g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#a8a29e'; g.lineWidth = 4;
+      for (let y = 0; y <= h; y += 64) {
+        g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke();
+        const off = (y / 64) % 2 === 0 ? 0 : 64;
+        for (let x = off; x <= w; x += 128) {
+          g.beginPath(); g.moveTo(x, y); g.lineTo(x, y + 64); g.stroke();
+        }
+      }
+    });
+
+    this._put(new THREE.BoxGeometry(2.8, 0.08, 1.3), this._m({ map: woodTex, roughness: 0.65 }), 0, -0.04, 0, this._scene);
+    this._put(new THREE.PlaneGeometry(3.2, 1.8), this._m({ map: tileTex, roughness: 0.42 }), 0, 0.85, -0.56, this._scene);
+  }
+
+  _buildCeranStoveAndKnob() {
+    const mSteel = this._m({ color: '#94a3b8', roughness: 0.26, metalness: 0.82 });
+    const mGlass = this._m({ color: '#09090b', roughness: 0.14, metalness: 0.35 });
+
+    // Authentic German Stainless-Trimmed Ceranfeld Electric Cooktop
+    this._put(new RoundedBoxGeometry(0.74, 0.022, 0.64, 2, 0.006), mSteel, 0, 0.011, -0.02, this._scene);
+    this._put(new THREE.BoxGeometry(0.70, 0.024, 0.60), mGlass, 0, 0.012, -0.02, this._scene);
+
+    // Secondary idle rear burner ring
+    const mIdleRing = this._bm({ color: '#52525b', transparent: true, opacity: 0.55, side: THREE.DoubleSide });
+    this._put(new THREE.RingGeometry(0.085, 0.095, 24), mIdleRing, -0.17, 0.026, -0.17, this._scene, [-Math.PI / 2, 0, 0]);
+    this._put(new THREE.RingGeometry(0.075, 0.085, 24), mIdleRing, 0.18, 0.026, -0.16, this._scene, [-Math.PI / 2, 0, 0]);
+
+    // Active Radiant Red Heating Element under the Frying Pan!
+    this._coilMat = this._m({
+      color: '#27272a',
+      emissive: '#ef4444',
+      emissiveIntensity: 0.0,
+      roughness: 0.35
+    });
+    this._put(new THREE.CylinderGeometry(0.165, 0.165, 0.004, 28), this._coilMat, 0, 0.024, 0.04, this._scene);
+    this._put(new THREE.RingGeometry(0.175, 0.184, 32), mIdleRing, 0, 0.026, 0.04, this._scene, [-Math.PI / 2, 0, 0]);
+
+    // Physical 3D Rotary Stove Control Knob on Front-Right of Ceranfeld
+    this._knobGroup = new THREE.Group();
+    this._knobGroup.position.set(0.27, 0.026, 0.22);
+    this._scene.add(this._knobGroup);
+
+    this._knobLedMat = this._m({ color: '#f97316', emissive: '#f97316', emissiveIntensity: 0.8 });
+    this._put(new THREE.CylinderGeometry(0.042, 0.046, 0.028, 20), mSteel, 0, 0.014, 0, this._knobGroup);
+    this._knobDial = new THREE.Group();
+    this._knobDial.position.y = 0.028;
+    this._knobGroup.add(this._knobDial);
+    this._put(new THREE.CylinderGeometry(0.036, 0.038, 0.024, 20), this._m({ color: '#18181b', roughness: 0.4 }), 0, 0.012, 0, this._knobDial);
+    this._put(new THREE.BoxGeometry(0.008, 0.012, 0.030), this._knobLedMat, 0, 0.022, -0.012, this._knobDial);
+
+    const knobLbl = this._makeTex(192, 64, (g, w, h) => {
+      g.fillStyle = '#09090b'; g.fillRect(0, 0, w, h);
+      g.fillStyle = '#fb923c'; g.font = 'bold 30px sans-serif'; g.textAlign = 'center';
+      g.fillText('🔥 START', w / 2, 42);
+    });
+    this._put(new THREE.PlaneGeometry(0.13, 0.045), this._bm({ map: knobLbl }), 0.27, 0.026, 0.285, this._scene, [-Math.PI / 2, 0, 0]);
+
+    const knobHit = this._put(new THREE.CylinderGeometry(0.085, 0.085, 0.12, 14), this._bm({ visible: false }), 0, 0.04, 0, this._knobGroup);
+    this._tagHit(knobHit, { kind: 'knob' });
+  }
+
+  _buildFryingPanAndFood() {
+    this._panHome = new THREE.Vector3(0, 0.032, 0.04);
+    this._panGroup = new THREE.Group();
+    this._panGroup.position.copy(this._panHome);
+    this._scene.add(this._panGroup);
+
+    const mIron = this._m({ color: '#1c1917', roughness: 0.44, metalness: 0.65 });
+    const mCopper = this._m({ color: '#b45309', roughness: 0.32, metalness: 0.72 });
+    const mHandle = this._m({ color: '#292524', roughness: 0.78 });
+
+    // Lathe Cast-Iron Skillet profile (sloped rim + recessed interior!)
+    const pts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.165, 0.0),
+      new THREE.Vector2(0.195, 0.048),
+      new THREE.Vector2(0.185, 0.052),
+      new THREE.Vector2(0.156, 0.012),
+      new THREE.Vector2(0.0, 0.012)
+    ];
+    this._put(new THREE.LatheGeometry(pts, 28), mIron, 0, 0, 0, this._panGroup);
+    // Copper rivet collar + ergonomic wooden/rubber pan handle facing front-left
+    this._put(new THREE.BoxGeometry(0.032, 0.018, 0.06), mCopper, 0, 0.042, 0.205, this._panGroup, [0.18, 0, 0]);
+    this._put(new RoundedBoxGeometry(0.034, 0.024, 0.21, 2, 0.008), mHandle, 0, 0.062, 0.31, this._panGroup, [0.16, 0, 0]);
+
+    // 3D Food Contents inside the pan
+    this._foodGroup = new THREE.Group();
+    this._foodGroup.position.y = 0.022;
+    this._panGroup.add(this._foodGroup);
+
+    this._foodMainMat = this._m({ color: '#f5e6b3', roughness: 0.58 });
+    this._foodAccentMat = this._m({ color: '#22c55e', roughness: 0.62 });
+
+    // Sizzling oil base disc
+    this._put(new THREE.CylinderGeometry(0.145, 0.145, 0.008, 22), this._foodMainMat, 0, 0.004, 0, this._foodGroup);
+
+    // 14 tactile 3D food chunks that jump mid-air when you flip the pan!
+    for (let i = 0; i < 14; i++) {
+      const angle = (i / 14) * Math.PI * 2 + (i % 3) * 0.2;
+      const rad = 0.028 + ((i * 37) % 10) * 0.010;
+      const px = Math.cos(angle) * rad;
+      const pz = Math.sin(angle) * rad;
+      const isAccent = i % 3 === 0;
+      const geo = isAccent
+        ? new THREE.SphereGeometry(0.016, 8, 6)
+        : new RoundedBoxGeometry(0.044, 0.018, 0.028, 2, 0.005);
+      const mesh = this._put(geo, isAccent ? this._foodAccentMat : this._foodMainMat, px, 0.016, pz, this._foodGroup, [0, angle, 0]);
+      this._foodPieces.push({ mesh, baseY: 0.016, phase: i * 0.7 });
+    }
+
+    // Rising 3D Steam Puffs
+    this._steamMat = this._m({ color: '#ffffff', transparent: true, opacity: 0.0, depthWrite: false });
+    for (let i = 0; i < 6; i++) {
+      const puff = this._put(new THREE.SphereGeometry(0.026, 8, 7), this._steamMat, 0, 0.08, 0, this._panGroup);
+      this._steamPuffs.push({ mesh: puff, offset: i / 6, ax: (i % 3 - 1) * 0.055, az: (Math.floor(i / 3) - 0.5) * 0.05 });
+    }
+
+    // Generous Pan Touch Hitbox (tap to flip/stir while cooking!)
+    const panHit = this._put(new THREE.CylinderGeometry(0.22, 0.22, 0.14, 16), this._bm({ visible: false }), 0, 0.06, 0.06, this._panGroup);
+    this._tagHit(panHit, { kind: 'pan' });
+  }
+
+  _buildIngredientBowls() {
+    // 3 tactile 3D Ingredient Bowls lined up on the left wooden counter
+    const bowlZs = [-0.22, 0.03, 0.28];
+    const mBowlOut = this._m({ color: '#f5f5f4', roughness: 0.24 });
+
+    RECIPES.forEach((rec, idx) => {
+      const grp = new THREE.Group();
+      grp.position.set(-0.56, 0.0, bowlZs[idx]);
+      this._scene.add(grp);
+
+      const pts = [
+        new THREE.Vector2(0.0, 0.0),
+        new THREE.Vector2(0.058, 0.0),
+        new THREE.Vector2(0.085, 0.056),
+        new THREE.Vector2(0.076, 0.058),
+        new THREE.Vector2(0.052, 0.012),
+        new THREE.Vector2(0.0, 0.012)
+      ];
+      this._put(new THREE.LatheGeometry(pts, 18), mBowlOut, 0, 0, 0, grp);
+      this._put(new THREE.SphereGeometry(0.062, 12, 8), this._m({ color: rec.rawColor, roughness: 0.65 }), 0, 0.042, 0, grp);
+      this._put(new THREE.SphereGeometry(0.022, 8, 6), this._m({ color: rec.accentColor, roughness: 0.6 }), 0.02, 0.078, 0.01, grp);
+
+      // Selection ring under active recipe bowl
+      const ringMat = this._bm({ color: '#fb923c', transparent: true, opacity: 0.0, side: THREE.DoubleSide });
+      this._put(new THREE.RingGeometry(0.088, 0.104, 22), ringMat, 0, 0.004, 0, grp, [-Math.PI / 2, 0, 0]);
+
+      // Small printed German label tag beside bowl
+      const lblTex = this._makeTex(192, 64, (g, w, h) => {
+        g.fillStyle = '#18181b'; g.fillRect(0, 0, w, h);
+        g.strokeStyle = rec.bowlColor; g.lineWidth = 5; g.strokeRect(3, 3, w - 6, h - 6);
+        g.fillStyle = '#ffffff'; g.font = 'bold 28px sans-serif'; g.textAlign = 'center';
+        g.fillText(rec.shortDe, w / 2, 42);
+      });
+      this._put(new THREE.PlaneGeometry(0.14, 0.046), this._bm({ map: lblTex }), 0, 0.005, 0.108, grp, [-Math.PI / 2, 0, 0]);
+
+      const hit = this._put(new THREE.CylinderGeometry(0.11, 0.11, 0.13, 12), this._bm({ visible: false }), 0, 0.05, 0, grp);
+      this._tagHit(hit, { kind: 'bowl', idx });
+
+      this._bowlRefs.push({ group: grp, ringMat });
+    });
+  }
+
+  _buildServingPlateAndGauge() {
+    // 1. White Porcelain Dinner Plate on the right counter (tap in Green Zone to serve!)
+    this._plateGroup = new THREE.Group();
+    this._plateGroup.position.set(0.58, 0.004, 0.12);
+    this._scene.add(this._plateGroup);
+
+    const mPlate = this._m({ color: '#f8fafc', roughness: 0.18, metalness: 0.05 });
+    const platePts = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.11, 0.0),
+      new THREE.Vector2(0.165, 0.022),
+      new THREE.Vector2(0.158, 0.026),
+      new THREE.Vector2(0.105, 0.008),
+      new THREE.Vector2(0.0, 0.008)
+    ];
+    this._put(new THREE.LatheGeometry(platePts, 28), mPlate, 0, 0, 0, this._plateGroup);
+
+    this._plateRingMat = this._bm({ color: '#4ade80', transparent: true, opacity: 0.0, side: THREE.DoubleSide });
+    this._put(new THREE.RingGeometry(0.172, 0.194, 28), this._plateRingMat, 0, 0.004, 0, this._plateGroup, [-Math.PI / 2, 0, 0]);
+
+    const serveTex = this._makeTex(256, 64, (g, w, h) => {
+      g.fillStyle = '#052e16'; g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#4ade80'; g.lineWidth = 4; g.strokeRect(3, 3, w - 6, h - 6);
+      g.fillStyle = '#86efac'; g.font = 'bold 28px sans-serif'; g.textAlign = 'center';
+      g.fillText('🍽️ SERVIEREN', w / 2, 42);
+    });
+    this._put(new THREE.PlaneGeometry(0.20, 0.052), this._bm({ map: serveTex }), 0, 0.005, 0.21, this._plateGroup, [-Math.PI / 2, 0, 0]);
+
+    const plateHit = this._put(new THREE.CylinderGeometry(0.20, 0.20, 0.14, 16), this._bm({ visible: false }), 0, 0.05, 0, this._plateGroup);
+    this._tagHit(plateHit, { kind: 'plate' });
+
+    // 2. Physical 3D Analog Kitchen Doneness Gauge standing behind-right of the Ceranfeld!
+    const gauge = new THREE.Group();
+    gauge.position.set(0.55, 0.18, -0.26);
+    gauge.rotation.y = -0.35;
+    this._scene.add(gauge);
+
+    const mChrome = this._m({ color: '#cbd5e1', roughness: 0.24, metalness: 0.85 });
+    this._put(new THREE.CylinderGeometry(0.05, 0.065, 0.02, 16), mChrome, 0, -0.17, 0, gauge);
+    this._put(new THREE.CylinderGeometry(0.012, 0.012, 0.12, 10), mChrome, 0, -0.11, 0, gauge);
+    this._put(new THREE.CylinderGeometry(0.145, 0.145, 0.036, 28), mChrome, 0, 0, 0, gauge, [Math.PI / 2, 0, 0]);
+
+    this._gaugeCanvas = document.createElement('canvas');
+    this._gaugeCanvas.width = 256;
+    this._gaugeCanvas.height = 256;
+    this._gaugeTex = new THREE.CanvasTexture(this._gaugeCanvas);
+    this._gaugeTex.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(this._gaugeTex);
+
+    this._put(new THREE.CircleGeometry(0.132, 28), this._bm({ map: this._gaugeTex }), 0, 0, 0.020, gauge);
+
+    // Physical 3D rotating gauge needle
+    this._needlePivot = new THREE.Group();
+    this._needlePivot.position.set(0, 0, 0.025);
+    gauge.add(this._needlePivot);
+    this._put(new THREE.BoxGeometry(0.010, 0.105, 0.006), this._m({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 0.6 }), 0, 0.044, 0, this._needlePivot);
+    this._put(new THREE.CylinderGeometry(0.016, 0.016, 0.012, 12), this._m({ color: '#0f172a', roughness: 0.3 }), 0, 0, 0, this._needlePivot, [Math.PI / 2, 0, 0]);
+  }
+
+  _redrawGaugeFace() {
+    if (!this._gaugeCanvas || !this._gaugeTex) return;
+    const rec = RECIPES[this._recipeIdx];
+    const g = this._gaugeCanvas.getContext('2d');
+    const cx = 128, cy = 128, r = 104;
+
+    g.clearRect(0, 0, 256, 256);
+    g.fillStyle = '#0f172a';
+    g.beginPath(); g.arc(cx, cy, 124, 0, Math.PI * 2); g.fill();
+
+    // Arc spans from -210 deg to +30 deg (240 deg total sweep)
+    const startA = Math.PI * 0.83;
+    const sweep = Math.PI * 1.34;
+    const toRad = (pct) => startA + (pct / 100) * sweep;
+
+    // Blue-Amber Raw/Warming Zone
+    g.lineWidth = 22;
+    g.strokeStyle = '#f59e0b';
+    g.beginPath(); g.arc(cx, cy, r, toRad(0), toRad(rec.sweetMin)); g.stroke();
+
+    // Bright Green Chef Golden Zone!
+    g.strokeStyle = '#22c55e';
+    g.beginPath(); g.arc(cx, cy, r, toRad(rec.sweetMin), toRad(rec.sweetMax)); g.stroke();
+
+    // Red Burn Zone
+    g.strokeStyle = '#ef4444';
+    g.beginPath(); g.arc(cx, cy, r, toRad(rec.sweetMax), toRad(100)); g.stroke();
+
+    g.fillStyle = '#f8fafc';
+    g.font = 'bold 24px sans-serif';
+    g.textAlign = 'center';
+    g.fillText('HITZE', cx, 186);
+    g.fillStyle = '#4ade80';
+    g.font = 'bold 20px sans-serif';
+    g.fillText('PERFEKT', cx, 214);
+
+    this._gaugeTex.needsUpdate = true;
+  }
+
+  _syncRecipeVisuals() {
+    const rec = RECIPES[this._recipeIdx];
+    this._bowlRefs.forEach((b, i) => {
+      b.ringMat.opacity = i === this._recipeIdx ? 0.92 : 0.0;
+    });
+    this._foodAccentMat.color.set(rec.accentColor);
+    this._updateFoodColor();
+    this._redrawGaugeFace();
+  }
+
+  _updateFoodColor() {
+    const rec = RECIPES[this._recipeIdx];
+    _rawCol.set(rec.rawColor);
+    _cookedCol.set(rec.cookedColor);
+    _burntCol.set(rec.burntColor);
+
+    const midSweet = (rec.sweetMin + rec.sweetMax) * 0.5;
+    if (this._progress <= midSweet) {
+      const f = Math.max(0, Math.min(1, this._progress / midSweet));
+      _tmpCol.copy(_rawCol).lerp(_cookedCol, f);
+    } else {
+      const f = Math.max(0, Math.min(1, (this._progress - midSweet) / (100 - midSweet)));
+      _tmpCol.copy(_cookedCol).lerp(_burntCol, f);
+    }
+    this._foodMainMat.color.copy(_tmpCol);
+  }
+
+  _updateTopAndHint(customMsg = '', mode = '') {
+    const meals = getFridgeMeals();
+    const rec = RECIPES[this._recipeIdx];
+    const mEl = this.root.querySelector('#kc3d-meals');
+    const rEl = this.root.querySelector('#kc3d-recname');
+    const hEl = this.root.querySelector('#kc3d-hint');
+    const actEl = this.root.querySelector('#kc3d-actions');
+
+    if (mEl) {
+      mEl.innerHTML = `الثلاجة: <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} 🥘</strong>`;
+    }
+    if (rEl) rEl.textContent = rec.nameAr;
+
+    if (hEl) {
+      hEl.classList.remove('good', 'burn');
+      if (mode) hEl.classList.add(mode);
+
+      if (customMsg) {
+        hEl.textContent = customMsg;
+      } else if (this._state === 'ready') {
+        hEl.textContent = meals > 0
+          ? '1️⃣ اختر وعاء المكونات (يسار) ثم اضغط مفتاح الغاز (🔥 START)'
+          : '🧊 الثلاجة فاضية — اشترِ وجبات من سوبرماركت EDEKA أولاً!';
+      } else if (this._state === 'cooking') {
+        hEl.textContent = '2️⃣ اضغط المقلاة للتقليب — واضغط الصحن (يمين) فور وصول العقرب للأخضر!';
+      }
+    }
+
+    actEl?.classList.toggle('show', this._state === 'served' || this._state === 'burnt');
+  }
+
+  _startCooking() {
+    if (this._state !== 'ready') return;
+    if (getFridgeMeals() <= 0) {
+      this._sfx('burn');
+      this._updateTopAndHint('🧊 لا توجد وجبات بالثلاجة — تسوّق من EDEKA أولاً!', 'burn');
+      return;
+    }
+
+    addFridgeMeals(-1);
+    this._state = 'cooking';
+    this._progress = 0;
+    this._sfx('knob');
+    this._startSizzle();
+    eventBus.emit('hud:refresh');
+    this._updateTopAndHint();
+  }
+
+  _finishCooking(burnt = false) {
+    if (this._state !== 'cooking') return;
+    this._stopSizzle();
+
+    const rec = RECIPES[this._recipeIdx];
+    const p = gameState.state.player;
+    const needs = p.needs || {};
+    const c = ausbildungSystem.ensure();
+
+    let msg = '';
+    let mode = '';
+
+    if (burnt || this._progress >= 97) {
+      this._state = 'burnt';
+      this._sfx('burn');
+      spawnFloatingPop('🔥 احترقت! -6 مزاج', { tone: 'err', y: 112 });
+      needs.mood = Math.max(0, (needs.mood ?? 75) - 6);
+      msg = '🔥 احترقت الوجبة بالمقلاة! انتبه لعقرب الحرارة بالمرة الجاية.';
+      mode = 'burn';
+    } else {
+      this._state = 'served';
+      this._serveAnim = 1.0;
+      this._sfx('serve');
+      // Visually transfer the 3D food into the ceramic plate!
+      this._plateGroup.add(this._foodGroup);
+      this._foodGroup.position.set(0, 0.016, 0);
+
+      if (this._progress >= rec.sweetMin && this._progress <= rec.sweetMax) {
+        needs.hunger = Math.min(100, (needs.hunger ?? 70) + 55);
+        needs.energy = Math.min(100, (needs.energy ?? 75) + 20);
+        needs.mood = Math.min(100, (needs.mood ?? 75) + 14);
+        needs.stress = Math.max(0, (needs.stress ?? 15) - 8);
+        c.xp += 10;
+        if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+        spawnFloatingPop('👨‍🍳 +55 شبع · +14 مزاج · +10 XP', { tone: 'ok', y: 108 });
+        msg = '👨‍🍳 وجبة شيف بالمنطقة الخضراء! (+55 شبع · +20 طاقة · +14 مزاج · +10 XP)';
+        mode = 'good';
+      } else if (this._progress < rec.sweetMin) {
+        needs.hunger = Math.min(100, (needs.hunger ?? 70) + 28);
+        needs.energy = Math.min(100, (needs.energy ?? 75) + 8);
+        spawnFloatingPop('🍽️ +28 شبع', { tone: 'info', y: 108 });
+        msg = '🍽️ استوت نص استواء (+28 شبع · +8 طاقة)';
+      } else {
+        needs.hunger = Math.min(100, (needs.hunger ?? 70) + 36);
+        needs.energy = Math.min(100, (needs.energy ?? 75) + 10);
+        spawnFloatingPop('🍳 +36 شبع', { tone: 'info', y: 108 });
+        msg = '🍳 تحمّصت شوي زيادة بس طيبة (+36 شبع · +10 طاقة)';
+      }
+    }
+
+    timeSystem.advanceMinutes(18);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('ui:toast', msg);
+    this._updateTopAndHint(msg, mode);
+  }
+
+  _resetForAnotherMeal() {
+    this._state = 'ready';
+    this._progress = 0;
+    this._flipAnim = 0;
+    this._serveAnim = 0;
+    this._panGroup.add(this._foodGroup);
+    this._foodGroup.position.set(0, 0.022, 0);
+    this._syncRecipeVisuals();
+    this._updateTopAndHint();
+  }
+
+  _handleHit(hit) {
+    if (!hit) return;
+
+    if (hit.kind === 'bowl' && this._state === 'ready') {
+      this._recipeIdx = hit.idx;
+      this._sfx('bowl');
+      this._syncRecipeVisuals();
+      this._updateTopAndHint();
+    } else if (hit.kind === 'knob' && this._state === 'ready') {
+      this._startCooking();
+    } else if (hit.kind === 'pan' && this._state === 'cooking') {
+      this._flipAnim = 1.0;
+      this._progress = Math.max(0, this._progress - 6.5);
+      this._sfx('flip');
+    } else if (hit.kind === 'plate' && this._state === 'cooking') {
+      this._finishCooking(false);
+    }
+  }
+
+  _bindEvents() {
+    const dom = this._renderer.domElement;
+    let pointerDown = false;
+    let downX = 0, downY = 0, lastX = 0, lastY = 0;
+    let moved = false;
+
+    const onDown = (e) => {
+      pointerDown = true;
+      moved = false;
+      downX = lastX = e.clientX;
+      downY = lastY = e.clientY;
+    };
+
+    const onMove = (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
+      if (moved) {
+        this._targetYaw = THREE.MathUtils.clamp(this._targetYaw - dx * 0.0055, -0.62, 0.62);
+        this._targetPitch = THREE.MathUtils.clamp(this._targetPitch + dy * 0.005, 0.24, 0.92);
+      }
+    };
+
+    const onUp = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      if (moved) return;
+
+      const rect = dom.getBoundingClientRect();
+      this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this._raycaster.setFromCamera(this._ndc, this._camera);
+
+      const hits = this._raycaster.intersectObjects(this._interactables, false);
+      if (hits.length > 0) this._handleHit(hits[0].object?.userData?.hit);
+    };
+
+    dom.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+
+    const onExit = () => this.destroy();
+    const onAgain = () => this._resetForAnotherMeal();
+    const onResize = () => {
+      if (!this._renderer || !this._camera) return;
+      const w = Math.max(window.innerWidth, 320);
+      const h = Math.max(window.innerHeight, 240);
+      this._camera.aspect = w / h;
+      this._camera.updateProjectionMatrix();
+      this._renderer.setSize(w, h);
+    };
+
+    this.root.querySelector('#kc3d-exit')?.addEventListener('click', onExit);
+    this.root.querySelector('#kc3d-done-exit')?.addEventListener('click', onExit);
+    this.root.querySelector('#kc3d-again')?.addEventListener('click', onAgain);
+    window.addEventListener('resize', onResize);
+
+    this._unbind = () => {
+      dom.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('resize', onResize);
+    };
+  }
+
+  _loop() {
+    if (!this._active) return;
+    this._rafId = requestAnimationFrame(() => this._loop());
+    const now = performance.now();
+    if (document.hidden || isFullScreenUIOverlayOpen(this.root)) {
+      this._clock.getDelta();
+      this._lastRenderTime = 0;
+      return;
+    }
+    if (!shouldRenderFrame(this._lastRenderTime || 0, now)) return;
+    this._lastRenderTime = now;
+
+    const dt = Math.min(this._clock.getDelta(), 0.05);
+    const t = this._clock.elapsedTime;
+    const rec = RECIPES[this._recipeIdx];
+
+    // 1. Smooth Camera Orbit
+    const lf = Math.min(1, dt * 8.0);
+    this._yaw += (this._targetYaw - this._yaw) * lf;
+    this._pitch += (this._targetPitch - this._pitch) * lf;
+    this._dist += (this._targetDist - this._dist) * lf;
+    this._lookAt.lerp(this._targetLookAt, lf);
+
+    const cx = this._lookAt.x + Math.sin(this._yaw) * Math.cos(this._pitch) * this._dist;
+    const cy = this._lookAt.y + Math.sin(this._pitch) * this._dist;
+    const cz = this._lookAt.z + Math.cos(this._yaw) * Math.cos(this._pitch) * this._dist;
+    this._camera.position.set(cx, cy, cz);
+    this._camera.lookAt(this._lookAt);
+
+    // 2. Cooking Heat Simulation
+    if (this._state === 'cooking') {
+      this._progress = Math.min(100, this._progress + rec.speed * dt);
+      this._updateFoodColor();
+      if (this._progress >= 100) this._finishCooking(true);
+    }
+
+    // 3. Radiant Red Ceranfeld Burner & Rotary Knob Angle
+    const targetGlow = this._state === 'cooking' ? 1.0 : 0.0;
+    this._burnerGlow += (targetGlow - this._burnerGlow) * Math.min(1, dt * 4.5);
+    this._coilMat.emissiveIntensity = this._burnerGlow * (1.85 + Math.sin(t * 7) * 0.2);
+    this._burnerPoint.intensity = this._burnerGlow * 2.2;
+
+    const targetKnobAngle = this._state === 'cooking' ? -1.9 : 0.0;
+    this._knobDial.rotation.y += (targetKnobAngle - this._knobDial.rotation.y) * Math.min(1, dt * 10);
+    this._knobLedMat.emissiveIntensity = this._state === 'ready' ? 0.6 + Math.sin(t * 5) * 0.5 : 1.6;
+
+    // 4. Physical 3D Pan Toss / Serve Tilt Animation
+    if (this._flipAnim > 0) {
+      this._flipAnim = Math.max(0, this._flipAnim - dt * 3.4);
+      const arc = Math.sin(this._flipAnim * Math.PI);
+      this._panGroup.position.set(this._panHome.x, this._panHome.y + arc * 0.095, this._panHome.z);
+      this._panGroup.rotation.x = -arc * 0.34;
+      for (let i = 0; i < this._foodPieces.length; i++) {
+        const fp = this._foodPieces[i];
+        fp.mesh.position.y = fp.baseY + arc * (0.09 + (i % 3) * 0.025);
+        fp.mesh.rotation.x = arc * 2.4;
+      }
+    } else if (this._serveAnim > 0) {
+      this._serveAnim = Math.max(0, this._serveAnim - dt * 2.4);
+      const arc = Math.sin(this._serveAnim * Math.PI);
+      this._panGroup.position.set(this._panHome.x + arc * 0.28, this._panHome.y + arc * 0.14, this._panHome.z + arc * 0.06);
+      this._panGroup.rotation.z = -arc * 0.55;
+    } else {
+      this._panGroup.position.copy(this._panHome);
+      this._panGroup.rotation.set(0, 0, 0);
+      // Subtle sizzling food vibration while hot
+      if (this._state === 'cooking') {
+        for (let i = 0; i < this._foodPieces.length; i++) {
+          const fp = this._foodPieces[i];
+          fp.mesh.position.y = fp.baseY + Math.abs(Math.sin(t * 16 + fp.phase)) * 0.004;
+        }
+      }
+    }
+
+    // 5. Rising 3D Steam Puffs
+    this._steamMat.opacity = this._state === 'cooking' ? 0.36 : 0.0;
+    if (this._state === 'cooking') {
+      for (let i = 0; i < this._steamPuffs.length; i++) {
+        const sp = this._steamPuffs[i];
+        const cyc = (t * 0.72 + sp.offset) % 1.0;
+        sp.mesh.position.set(sp.ax + Math.sin(t * 2 + i) * 0.018, 0.05 + cyc * 0.28, sp.az);
+        sp.mesh.scale.setScalar(0.55 + cyc * 1.15);
+      }
+    }
+
+    // 6. 3D Analog Gauge Needle & Glowing Plate Sweet-Spot Cue
+    // Needle sweeps from +120 deg (left, 0%) to -120 deg (right, 100%)
+    const needleAngle = (Math.PI * 0.67) - (this._progress / 100) * (Math.PI * 1.34);
+    this._needlePivot.rotation.z = needleAngle;
+
+    const inSweet = this._state === 'cooking' && this._progress >= rec.sweetMin && this._progress <= rec.sweetMax;
+    if (this._plateRingMat) {
+      if (inSweet) {
+        this._plateRingMat.color.set('#4ade80');
+        this._plateRingMat.opacity = 0.65 + Math.sin(t * 10) * 0.32;
+      } else if (this._state === 'cooking') {
+        this._plateRingMat.color.set('#fbbf24');
+        this._plateRingMat.opacity = 0.25;
+      } else {
+        this._plateRingMat.opacity = 0.0;
+      }
+    }
+
+    this._renderer.render(this._scene, this._camera);
+  }
+
+  destroy() {
+    if (!this._active) return;
+    this._active = false;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    this._unbind?.();
+    this._stopSizzle();
+    this._audioCtx = null;
+    this._geos.forEach((g) => g?.dispose?.());
+    this._mats.forEach((m) => m?.dispose?.());
+    this._texs.forEach((t) => t?.dispose?.());
+    if (this._renderer) {
+      this._renderer.dispose();
+      this._renderer.forceContextLoss();
+      this._renderer = null;
+    }
+    this.root?.remove();
+    if (activeCook3D === this) activeCook3D = null;
+    this.onClose?.();
+  }
+}
+
+export function closeKitchenCook3D() {
+  if (activeCook3D) {
+    activeCook3D.destroy();
+    activeCook3D = null;
+  }
+}
+
+export function openKitchenCook3D(opts = {}) {
+  closeKitchenCook3D();
+  activeCook3D = new KitchenCook3DSession(opts);
+  return activeCook3D;
+}
+
+==========================================
+=== FILE: src/systems/KitchenCookBench.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
-
-let activeLaptopEl = null;
-let sharedCtx = null;
-
-function playLapSfx(type) {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!sharedCtx) sharedCtx = new Ctx();
-    if (sharedCtx.state === 'suspended') sharedCtx.resume();
-    const ctx = sharedCtx;
-    const now = ctx.currentTime;
-
-    const tone = (freq, dur, vol = 0.07, wave = 'sine', delay = 0) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = wave;
-      osc.frequency.setValueAtTime(freq, now + delay);
-      g.gain.setValueAtTime(0.0001, now + delay);
-      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.012);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-      osc.connect(g).connect(ctx.destination);
-      osc.start(now + delay);
-      osc.stop(now + delay + dur + 0.02);
-    };
-
-    if (type === 'ok') {
-      tone(587, 0.09, 0.08, 'triangle', 0);
-      tone(880, 0.16, 0.08, 'triangle', 0.08);
-    } else if (type === 'cash') {
-      tone(659, 0.08, 0.08, 'triangle', 0);
-      tone(880, 0.09, 0.08, 'triangle', 0.07);
-      tone(1174, 0.18, 0.09, 'triangle', 0.15);
-    } else if (type === 'wrong') {
-      tone(220, 0.16, 0.08, 'sawtooth', 0);
-    } else {
-      tone(740, 0.05, 0.05, 'sine', 0);
-    }
-  } catch {
-    // Ignore audio errors
-  }
-}
+import { ausbildungSystem } from './AusbildungSystem.js';
+import { getFridgeMeals, addFridgeMeals } from './LifeEconomyModule.js';
 
 /* ============================================================================
- * Study & Freelance Content Pools
+ * KitchenCookBench.js
+ * Tactile Interactive German WG Stove Cooking Mini-Game:
+ *  - Pick a dish (Pasta Pesto, Käse-Omelett, Hähnchen-Pfanne) using 1 fridge meal
+ *  - Turn on the electric stove -> procedural sizzle sound + rising steam
+ *  - Flip/stir to keep heat steady and lift the pan right in the Golden Zone!
+ *  - Perfect timing = Chef Meal (+55 Hunger, +20 Energy, +14 Mood, +10 XP)
+ * Zero edits to ApartmentModule.js or BedroomScene.js.
  * ============================================================================ */
 
-const GERMAN_IT_DRILLS = [
-  {
-    q: 'المدير قالك: "Schick mir bitte das Protokoll bis Feierabend." — شو المقصود بـ Feierabend؟',
-    opts: [
-      { txt: 'نهاية ساعات الدوام الرسمي', ok: true },
-      { txt: 'استراحة الغداء', ok: false },
-      { txt: 'إجازة مرضية', ok: false }
-    ]
-  },
-  {
-    q: 'شو معنى المصطلح التقني الألماني "Datensicherung"؟',
-    opts: [
-      { txt: 'حذف قاعدة البيانات', ok: false },
-      { txt: 'نسخ احتياطي للبيانات (Backup)', ok: true },
-      { txt: 'سرعة الإنترنت', ok: false }
-    ]
-  },
-  {
-    q: 'مرضت الصبح وما بتقدر تداوم بألمانيا — شو اسم الإجراء الرسمي؟',
-    opts: [
-      { txt: 'Krankmeldung + Arbeitsunfähigkeitsbescheinigung (AU)', ok: true },
-      { txt: 'Kehrwoche', ok: false },
-      { txt: 'Abmahnung', ok: false }
-    ]
-  },
-  {
-    q: 'شو معنى "Schnittstelle" بمشاريع البرمجة الألمانية؟',
-    opts: [
-      { txt: 'واجهة برمجية / نقطة ربط (Interface / API)', ok: true },
-      { txt: 'كلمة السر', ok: false },
-      { txt: 'شاشة الكمبيوتر', ok: false }
-    ]
-  },
-  {
-    q: 'شو يعني "Probezeit" بعقد الأوسبيلدونغ؟',
-    opts: [
-      { txt: 'فترة التجربة (أول 1–4 أشهر)', ok: true },
-      { txt: 'العطلة السنوية', ok: false },
-      { txt: 'ساعات العمل الإضافية', ok: false }
-    ]
-  },
-  {
-    q: 'لما تقرأ على السيرفر "Wartungsarbeiten" — شو عم يصير؟',
-    opts: [
-      { txt: 'أعمال صيانة وتحديث للنظام', ok: true },
-      { txt: 'هجوم اختراق', ok: false },
-      { txt: 'توظيف جديد', ok: false }
-    ]
-  },
-  {
-    q: 'زميلك قالك "Können wir kurz eine Übergabe machen?" — شو بدو؟',
-    opts: [
-      { txt: 'تسليم واستلام المهام بينكما (Handover)', ok: true },
-      { txt: 'نروح نشرب قهوة', ok: false },
-      { txt: 'نفرمت السيرفر', ok: false }
-    ]
-  },
-  {
-    q: 'شو معنى "Verschlüsselung" بأمن المعلومات؟',
-    opts: [
-      { txt: 'التشفير (Encryption)', ok: true },
-      { txt: 'ضغط الملفات', ok: false },
-      { txt: 'تحديث المتصفح', ok: false }
-    ]
-  }
+let activeCookEl = null;
+
+const RECIPES = [
+  { id: 'pasta',  icon: '🍝', nameAr: 'باستا بيستو ألمانية',   speed: 24, sweetMin: 64, sweetMax: 84 },
+  { id: 'omelet', icon: '🍳', nameAr: 'أومليت بالجبنة والأعشاب', speed: 29, sweetMin: 68, sweetMax: 85 },
+  { id: 'pfanne', icon: '🥘', nameAr: 'مقلاة دجاج وخضار (Pfanne)', speed: 33, sweetMin: 70, sweetMax: 86 }
 ];
 
-const IT_TECH_DRILLS = [
-  {
-    q: 'في C++، لما تحجز مصفوفة ديناميكياً عبر int* a = new int[10]; كيف بتحررها صح؟',
-    opts: [
-      { txt: 'delete[] a;', ok: true },
-      { txt: 'delete a;', ok: false },
-      { txt: 'free(a[10]);', ok: false }
-    ]
-  },
-  {
-    q: 'أي منفذ (Port) افتراضي يستخدمه بروتوكول SSH للاتصال الآمن بالسيرفر؟',
-    opts: [
-      { txt: 'Port 22', ok: true },
-      { txt: 'Port 80', ok: false },
-      { txt: 'Port 53', ok: false }
-    ]
-  },
-  {
-    q: 'أي أمر Linux بيعرض المساحة المتبقية على القرص الصلب بشكل مقروء؟',
-    opts: [
-      { txt: 'df -h', ok: true },
-      { txt: 'mkdir -p', ok: false },
-      { txt: 'cat /etc/hosts', ok: false }
-    ]
-  },
-  {
-    q: 'شو وظيفة بروتوكول DHCP بالشبكة المحلية؟',
-    opts: [
-      { txt: 'توزيع عناوين IP تلقائياً للأجهزة', ok: true },
-      { txt: 'تشفير صفحات الويب', ok: false },
-      { txt: 'ترجمة الكود إلى لغة آلة', ok: false }
-    ]
-  },
-  {
-    q: 'كود الحالة HTTP 502 Bad Gateway عادةً بيدل على شو؟',
-    opts: [
-      { txt: 'مشكلة اتصال بين الـ Proxy/Nginx والسيرفر الخلفي', ok: true },
-      { txt: 'كلمة المرور خاطئة', ok: false },
-      { txt: 'تم حفظ الملف بنجاح', ok: false }
-    ]
-  },
-  {
-    q: 'في Git، أي أمر بيورّجيك الفروقات (التعديلات) قبل ما تعمل commit؟',
-    opts: [
-      { txt: 'git diff', ok: true },
-      { txt: 'git clone', ok: false },
-      { txt: 'git init', ok: false }
-    ]
-  },
-  {
-    q: 'شو الفرق الجوهري بين const int* p و int* const p في C++؟',
-    opts: [
-      { txt: 'الأول القيمة ثابتة والمؤشر يتغير، والثاني المؤشر ثابت', ok: true },
-      { txt: 'ما في أي فرق بينهما', ok: false },
-      { txt: 'الاثنين بيمنعوا طباعة القيمة', ok: false }
-    ]
-  },
-  {
-    q: 'لإعادة تشغيل خدمة nginx على خادم Ubuntu Linux شو الأمر الصحيح؟',
-    opts: [
-      { txt: 'sudo systemctl restart nginx', ok: true },
-      { txt: 'ping nginx --restart', ok: false },
-      { txt: 'rm -rf /etc/nginx', ok: false }
-    ]
-  }
-];
-
-const BERICHT_ENTRIES = [
-  'فحص وإصلاح أعطال الشبكة وتذاكر الدعم الفني (Helpdesk)',
-  'مراقبة سجلات السيرفرات وتطبيق تحديثات Linux الآمنة',
-  'تطوير ومراجعة كود C++ / JavaScript وإدارة Git Pull Requests',
-  'توعية أمن المعلومات وفحص رسائل التصيّد (Phishing)',
-  'حضور حصص Berufsschule: شبكات TCP/IP وأنظمة التشغيل'
-];
-
-const FREELANCE_CONTRACTS = [
-  {
-    id: 'landing_page',
-    tier: 'مبتدئ',
-    icon: '🌐',
-    title: 'صفحة ويب لمقهى ألماني (Café Landing Page)',
-    client: 'Café am Markt · Lindenstraße',
-    pay: 52,
-    xp: 18,
-    energy: 20,
-    mins: 80,
-    reqText: 'متاح بعطلة نهاية الأسبوع (أو يومياً بعد شراء ThinkPad)',
-    canUnlock: ({ sched, has }) => sched.isWeekend || has('thinkpad'),
-    question: 'صاحب المقهى بدو الموقع يفتح بسرعة عالموبايل والصور ثقيلة (8MB). شو الحل الاحترافي؟',
-    opts: [
-      { txt: 'ضغط الصور لصيغة WebP وتفعيل Lazy Loading', ok: true },
-      { txt: 'حذف كل الصور من الموقع', ok: false },
-      { txt: 'تكبير حجم الخط بس', ok: false }
-    ]
-  },
-  {
-    id: 'shop_speedup',
-    tier: 'متوسط · Dual Monitor',
-    icon: '🖥️',
-    title: 'تسريع قاعدة بيانات متجر إلكتروني',
-    client: 'Bäckerei & Shop Online GmbH',
-    pay: 95,
-    xp: 32,
-    energy: 25,
-    mins: 100,
-    reqText: '🔒 يتطلب شراء الشاشة التانية (Dual Monitor) من المتجر',
-    canUnlock: ({ has }) => has('dual_monitor'),
-    question: 'بحث المنتجات بالمتجر بياخد 4 ثواني لأن جدول الطلبات فيه مليون سطر. شو أول حل هندسي؟',
-    opts: [
-      { txt: 'إضافة Index على أعمدة البحث وتفعيل Caching للاستعلامات المتكررة', ok: true },
-      { txt: 'مسح طلبات الزبائن القديمة كلها', ok: false },
-      { txt: 'تغيير لون خلفية المتجر', ok: false }
-    ]
-  },
-  {
-    id: 'docker_deploy',
-    tier: 'احترافي · ThinkPad + 150 XP',
-    icon: '🚀',
-    title: 'نشر سيرفر Linux + Docker + HTTPS لعميل',
-    client: 'NordCloud Startups Berlin',
-    pay: 145,
-    xp: 48,
-    energy: 28,
-    mins: 120,
-    reqText: '🔒 يتطلب لابتوب ThinkPad + خبرة 150 XP على الأقل',
-    canUnlock: ({ has, xp }) => has('thinkpad') && xp >= 150,
-    question: 'عم ترفع API للشركة على VPS جديد بـ Ubuntu. شو خطوة الأمان الأساسية قبل الفتح للعملاء؟',
-    opts: [
-      { txt: 'تفعيل Firewall (UFW) + شهادة SSL/HTTPS عبر Nginx ومنع دخول root بكلمة سر', ok: true },
-      { txt: 'فتح كل المنافذ 1–65535 للجميع', ok: false },
-      { txt: 'حفظ كلمات المرور بملف نصي عام عالويب', ok: false }
-    ]
-  }
-];
-
-/* ============================================================================
- * Styles & Helpers
- * ============================================================================ */
-
-function injectLaptopStyles() {
-  if (document.getElementById('azubi-laptop-hub-styles')) return;
+function injectCookStyles() {
+  if (document.getElementById('azubi-cookbench-styles')) return;
   const s = document.createElement('style');
-  s.id = 'azubi-laptop-hub-styles';
+  s.id = 'azubi-cookbench-styles';
   s.textContent = `
-    .lh-backdrop {
-      position: fixed; inset: 0; z-index: 9650;
-      background: rgba(2, 6, 23, 0.84);
-      backdrop-filter: blur(10px);
+    .kc-btn {
+      position: fixed;
+      left: 14px;
+      top: 198px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(251, 146, 60, 0.58);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #ffedd5;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
+    }
+    body.azubi-clean-hud .kc-btn {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
+    }
+
+    .kc-backdrop {
+      position: fixed; inset: 0; z-index: 9735;
+      background: rgba(2, 6, 23, 0.86);
+      backdrop-filter: blur(9px);
       display: flex; align-items: center; justify-content: center;
-      padding: 10px;
+      padding: 12px;
       pointer-events: auto !important;
       user-select: none; -webkit-user-select: none;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc;
     }
-    .lh-backdrop * { box-sizing: border-box; }
-    .lh-shell {
-      width: min(620px, 97vw);
-      max-height: 91dvh;
-      display: flex; flex-direction: column;
-      background: linear-gradient(160deg, #0b1220 0%, #111c33 100%);
-      border: 2px solid rgba(56, 189, 248, 0.42);
+    .kc-backdrop * { box-sizing: border-box; }
+    .kc-card {
+      width: min(480px, 96vw);
+      background: linear-gradient(155deg, #0b1120 0%, #1c1917 100%);
+      border: 1.5px solid rgba(251, 146, 60, 0.52);
       border-radius: 18px;
-      overflow: hidden;
-      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.78);
+      padding: 14px 16px;
+      box-shadow: 0 26px 66px rgba(0, 0, 0, 0.84);
     }
-    .lh-bar {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      padding: 9px 14px;
-      background: #060b16;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
-      font-size: 0.78rem;
+    .kc-recipes {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+      margin-bottom: 10px;
     }
-    .lh-bar-left { display: flex; align-items: center; gap: 8px; font-weight: 800; color: #38bdf8; }
-    .lh-bar-right { display: flex; align-items: center; gap: 8px; color: #cbd5e1; font-weight: 700; }
-    .lh-close {
-      background: rgba(239, 68, 68, 0.24); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.48);
-      border-radius: 8px; padding: 4px 10px; font-weight: 800; cursor: pointer;
-    }
-    .lh-tabs {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px;
-      padding: 8px 12px;
-      background: rgba(15, 23, 42, 0.72);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
-    }
-    .lh-tab {
-      position: relative;
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      background: #162032; color: #cbd5e1;
-      border-radius: 9px; padding: 7px 4px;
-      font-size: 0.74rem; font-weight: 800;
+    .kc-rec {
+      background: rgba(15, 23, 42, 0.82);
+      border: 1.5px solid #334155;
+      border-radius: 11px; padding: 7px 5px;
+      color: #e2e8f0; text-align: center;
+      font-size: 0.69rem; font-weight: 800;
       cursor: pointer; touch-action: manipulation;
     }
-    .lh-tab.active {
-      background: linear-gradient(135deg, #0284c7, #0369a1);
-      border-color: #38bdf8; color: #fff;
+    .kc-rec.on {
+      border-color: #fb923c;
+      background: rgba(154, 52, 18, 0.32);
+      color: #ffedd5;
     }
-    .lh-dot {
-      position: absolute; top: 4px; left: 5px;
-      width: 7px; height: 7px; border-radius: 50%; background: #ef4444;
-    }
-    .lh-body {
-      padding: 12px 14px 14px;
-      overflow-y: auto; flex: 1;
-    }
-    .lh-card {
-      background: rgba(15, 23, 42, 0.84);
-      border: 1px solid rgba(148, 163, 184, 0.24);
-      border-radius: 13px; padding: 11px 12px; margin-bottom: 9px;
-    }
-    .lh-card.hl {
-      border-color: rgba(56, 189, 248, 0.5);
-      background: rgba(8, 47, 73, 0.34);
-    }
-    .lh-card.ok {
-      border-color: rgba(74, 222, 128, 0.5);
-      background: rgba(20, 83, 45, 0.24);
-    }
-    .lh-title { font-size: 0.9rem; font-weight: 800; color: #f8fafc; margin-bottom: 4px; }
-    .lh-desc { font-size: 0.76rem; color: #94a3b8; line-height: 1.45; }
-    .lh-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 9px; }
-    .lh-grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 9px; }
-    .lh-stat {
-      background: rgba(2, 6, 23, 0.6);
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      border-radius: 10px; padding: 8px 6px; text-align: center;
-    }
-    .lh-stat-v { font-size: 0.92rem; font-weight: 900; color: #38bdf8; }
-    .lh-stat-l { font-size: 0.68rem; color: #94a3b8; margin-top: 2px; }
 
-    .lh-check {
-      display: flex; align-items: center; gap: 8px;
-      padding: 8px 10px; border-radius: 10px; margin-bottom: 6px;
-      background: rgba(2, 6, 23, 0.52);
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      font-size: 0.78rem; cursor: pointer;
+    /* Interactive Frying Pan Visual */
+    .kc-stove {
+      position: relative;
+      height: 158px;
+      background: radial-gradient(circle at 50% 58%, #292524 0%, #0c0a09 75%);
+      border: 2px solid #44403c;
+      border-radius: 14px;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      margin-bottom: 10px;
     }
-    .lh-check.on {
-      border-color: #38bdf8; background: rgba(14, 165, 233, 0.18); color: #e0f2fe;
+    .kc-burner {
+      width: 124px; height: 124px; border-radius: 50%;
+      background: radial-gradient(circle, #1c1917 30%, #44403c 68%, #1c1917 100%);
+      border: 3px solid #57534e;
+      display: flex; align-items: center; justify-content: center;
+      transition: box-shadow 0.25s ease, border-color 0.25s ease;
     }
-    .lh-btn {
-      width: 100%; border: none; border-radius: 10px; padding: 10px 12px;
-      font-size: 0.82rem; font-weight: 800; cursor: pointer;
-      touch-action: manipulation; pointer-events: auto !important;
-      transition: transform 0.1s ease, opacity 0.15s ease;
+    .kc-burner.hot {
+      border-color: #f97316;
+      box-shadow: 0 0 32px rgba(249, 115, 22, 0.72), inset 0 0 24px rgba(239, 68, 68, 0.55);
     }
-    .lh-btn:active { transform: scale(0.98); }
-    .lh-btn:disabled { opacity: 0.48; cursor: default; }
-    .lh-btn-pri { background: linear-gradient(135deg, #38bdf8, #0284c7); color: #020617; }
-    .lh-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
-    .lh-btn-sec {
-      background: rgba(30, 41, 59, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.32);
-      color: #e2e8f0;
+    .kc-pan {
+      width: 96px; height: 96px; border-radius: 50%;
+      background: radial-gradient(circle at 38% 35%, #334155 0%, #0f172a 78%);
+      border: 4px solid #64748b;
+      display: flex; align-items: center; justify-content: center;
+      font-size: 2.3rem;
+      position: relative;
+      transition: transform 0.14s ease;
     }
-    .lh-opt {
-      width: 100%; text-align: start; margin-bottom: 7px;
-      background: rgba(30, 41, 59, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.3);
-      color: #f8fafc; padding: 10px 12px; border-radius: 10px;
-      font-size: 0.81rem; font-weight: 700; cursor: pointer;
+    .kc-pan.flip { transform: scale(1.12) rotate(-14deg); }
+    .kc-steam {
+      position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+      font-size: 1.25rem; opacity: 0; pointer-events: none;
     }
-    .lh-opt.correct { background: rgba(22, 163, 74, 0.34); border-color: #4ade80; color: #dcfce7; }
-    .lh-opt.wrong { background: rgba(220, 38, 38, 0.34); border-color: #f87171; color: #fee2e2; }
-    .lh-note {
-      margin-top: 8px; text-align: center; font-size: 0.78rem;
-      font-weight: 700; color: #7dd3fc; min-height: 18px;
+    .kc-stove.cooking .kc-steam {
+      animation: kcSteam 1.1s ease-out infinite;
     }
+    @keyframes kcSteam {
+      0%   { opacity: 0; transform: translate(-50%, 16px) scale(0.7); }
+      45%  { opacity: 0.85; }
+      100% { opacity: 0; transform: translate(-50%, -26px) scale(1.35); }
+    }
+
+    /* Doneness Progress Bar with Golden Sweet Spot */
+    .kc-bar-wrap {
+      position: relative;
+      height: 22px;
+      background: #0f172a;
+      border: 1.5px solid #475569;
+      border-radius: 999px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .kc-sweet {
+      position: absolute; top: 0; bottom: 0;
+      background: rgba(34, 197, 94, 0.34);
+      border-left: 2px solid #4ade80;
+      border-right: 2px solid #4ade80;
+      z-index: 2;
+    }
+    .kc-burn {
+      position: absolute; top: 0; bottom: 0; right: 0;
+      background: rgba(239, 68, 68, 0.28);
+      z-index: 1;
+    }
+    .kc-fill {
+      position: absolute; top: 0; bottom: 0; left: 0;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #fbbf24, #f97316);
+      z-index: 3;
+      transition: width 0.04s linear;
+    }
+
+    .kc-actions { display: flex; gap: 8px; }
+    .kc-act-btn {
+      flex: 1; border: none; border-radius: 11px;
+      padding: 10px 12px; font-weight: 900; font-size: 0.82rem;
+      cursor: pointer; touch-action: manipulation;
+    }
+    .kc-act-btn:disabled { opacity: 0.45; cursor: default; }
   `;
   document.head.appendChild(s);
 }
 
-function getXpMultiplier() {
-  let m = 1.0;
-  if (ausbildungSystem.hasUpgrade('dual_monitor')) m += 0.2;
-  if (ausbildungSystem.hasUpgrade('thinkpad')) m += 0.35;
-  return m;
-}
-
-function getStudyStateToday() {
-  const today = Number(gameState.state.time?.day) || 1;
-  const meta = (gameState.state.meta = gameState.state.meta || {});
-  if (meta.laptopStudyDay !== today) {
-    meta.laptopStudyDay = today;
-    meta.laptopStudyCount = 0;
-  }
-  return { today, count: Number(meta.laptopStudyCount) || 0, max: 2 };
-}
-
-export function closeLaptopHubModal() {
-  if (activeLaptopEl) {
-    activeLaptopEl.remove();
-    activeLaptopEl = null;
+export function closeKitchenCookModal() {
+  if (activeCookEl) {
+    activeCookEl._cleanup?.();
+    activeCookEl.remove();
+    activeCookEl = null;
   }
 }
 
-/* ============================================================================
- * Main AzubiOS Laptop Hub
- * ============================================================================ */
-
-export function openLaptopHubModal({
-  initialTab = 'study',
-  onTaskCompleted = () => {},
-  onOpenShop = null,
-  onClose = () => {}
-} = {}) {
-  closeLaptopHubModal();
-  injectLaptopStyles();
+export function openKitchenCookModal() {
+  closeKitchenCookModal();
+  injectCookStyles();
   ausbildungSystem.ensure();
 
-  let activeTab = initialTab;
-  let selectedReportLines = new Set([0, 2]);
-  let activeQuiz = null; // { mode: 'german'|'tech'|'freelance', contract?, items, idx, score, locked }
-  let noteMsg = '';
+  let selectedIdx = 0;
+  let cooking = false;
+  let finished = false;
+  let progress = 0; // 0..100
+  let rafId = null;
+  let lastNow = 0;
+  let resultMsg = '';
 
-  const finishClose = () => {
-    closeLaptopHubModal();
-    onClose();
+  let audioCtx = null;
+  let sizzleSrc = null;
+  let sizzleGain = null;
+
+  const stopSizzle = () => {
+    if (sizzleSrc) {
+      try { sizzleSrc.stop(); } catch { /* ignore */ }
+      sizzleSrc = null;
+    }
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+  };
+
+  const startSizzle = () => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      audioCtx = new Ctx();
+      const len = Math.floor(audioCtx.sampleRate * 2);
+      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * 0.25;
+
+      sizzleSrc = audioCtx.createBufferSource();
+      sizzleSrc.buffer = buf;
+      sizzleSrc.loop = true;
+
+      const hp = audioCtx.createBiquadFilter();
+      hp.type = 'highpass';
+      hp.frequency.value = 2600;
+
+      sizzleGain = audioCtx.createGain();
+      sizzleGain.gain.value = 0.08;
+
+      sizzleSrc.connect(hp).connect(sizzleGain).connect(audioCtx.destination);
+      sizzleSrc.start();
+    } catch {
+      // Ignore audio errors
+    }
+  };
+
+  const playChime = (ok) => {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const c = new Ctx();
+      const now = c.currentTime;
+      const o = c.createOscillator();
+      const g = c.createGain();
+      o.type = ok ? 'triangle' : 'sawtooth';
+      o.frequency.setValueAtTime(ok ? 660 : 200, now);
+      o.frequency.exponentialRampToValueAtTime(ok ? 1046 : 130, now + 0.2);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      o.connect(g).connect(c.destination);
+      o.start(now);
+      o.stop(now + 0.24);
+      setTimeout(() => c.close().catch(() => {}), 300);
+    } catch {
+      // Ignore
+    }
   };
 
   const backdrop = document.createElement('div');
-  backdrop.className = 'lh-backdrop';
+  backdrop.className = 'kc-backdrop';
+  backdrop._cleanup = () => {
+    if (rafId) cancelAnimationFrame(rafId);
+    stopSizzle();
+  };
   backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
   backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
   backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) finishClose();
+    if (e.target === backdrop && !cooking) closeKitchenCookModal();
   });
 
-  const shell = document.createElement('div');
-  shell.className = 'lh-shell';
-  shell.dir = 'rtl';
-  backdrop.appendChild(shell);
+  const card = document.createElement('div');
+  card.className = 'kc-card';
+  card.dir = 'rtl';
+  backdrop.appendChild(card);
   document.body.appendChild(backdrop);
-  activeLaptopEl = backdrop;
+  activeCookEl = backdrop;
 
-  const startStudyDrill = (track) => {
-    const study = getStudyStateToday();
-    if (study.count >= study.max) {
-      playLapSfx('wrong');
-      noteMsg = '⏳ أنجزت جلستي الدراسة اليوم (الحد الأقصى 2/يوم) — ارتح أو كمّل بكرا!';
-      render();
-      return;
+  const finishDish = (burnt = false) => {
+    cooking = false;
+    finished = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
     }
-    const needs = gameState.state.player?.needs;
-    if (needs && (needs.energy ?? 80) < 18) {
-      playLapSfx('wrong');
-      noteMsg = '😴 طاقتك منخفضة جداً للدراسة — اشرب قهوة أو نم أولاً.';
-      render();
-      return;
-    }
+    stopSizzle();
 
-    const pool = track === 'german' ? GERMAN_IT_DRILLS : IT_TECH_DRILLS;
-    const offset = ((study.today - 1) * 3 + study.count * 2) % pool.length;
-    const items = [0, 1, 2].map((i) => pool[(offset + i) % pool.length]);
-    activeQuiz = { mode: track, items, idx: 0, score: 0, locked: false };
-    noteMsg = '';
-    playLapSfx('click');
-    render();
-  };
-
-  const startFreelanceContract = (contract) => {
-    const c = ausbildungSystem.ensure();
-    const today = Number(gameState.state.time?.day) || 1;
-    if (c.lastFreelanceDay === today) {
-      playLapSfx('wrong');
-      noteMsg = '⏳ أنجزت عقد Freelance اليوم بالفعل — جرّب مجدداً غداً!';
-      render();
-      return;
-    }
-    const needs = gameState.state.player?.needs;
-    if (needs && ((needs.energy ?? 80) < contract.energy || (needs.focus ?? 70) < 20)) {
-      playLapSfx('wrong');
-      noteMsg = `😴 تحتاج طاقة (${contract.energy}%+) وتركيز (20%+) لإنجاز هذا العقد.`;
-      render();
-      return;
-    }
-
-    activeQuiz = {
-      mode: 'freelance',
-      contract,
-      items: [{ q: contract.question, opts: contract.opts }],
-      idx: 0,
-      score: 0,
-      locked: false
-    };
-    noteMsg = '';
-    playLapSfx('click');
-    render();
-  };
-
-  const finishActiveQuiz = () => {
-    const qz = activeQuiz;
-    activeQuiz = null;
-    const c = ausbildungSystem.ensure();
+    const rec = RECIPES[selectedIdx];
     const p = gameState.state.player;
-    const needs = p.needs;
-    const mult = getXpMultiplier();
+    const needs = p.needs || {};
+    const c = ausbildungSystem.ensure();
 
-    if (qz.mode === 'freelance') {
-      const ct = qz.contract;
-      const perfect = qz.score >= 1;
-      const pay = perfect ? ct.pay : Math.round(ct.pay * 0.6);
-      const xpGain = Math.round((perfect ? ct.xp : Math.round(ct.xp * 0.5)) * mult);
-
-      c.lastFreelanceDay = Number(gameState.state.time?.day) || 1;
-      c.xp += xpGain;
+    if (burnt || progress >= 98) {
+      playChime(false);
+      needs.mood = Math.max(0, (needs.mood ?? 75) - 6);
+      resultMsg = '🔥 احترقت الوجبة! راحت وجبة من الثلاجة — انتبه للتوقيت بالمرة الجاية.';
+    } else if (progress >= rec.sweetMin && progress <= rec.sweetMax) {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 55);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 20);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 14);
+      needs.stress = Math.max(0, (needs.stress ?? 15) - 8);
+      c.xp += 10;
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      p.money = Math.round(((p.money || 0) + pay) * 100) / 100;
-      ausbildungSystem.addTransaction(`💻 Freelance: ${ct.title.split('(')[0].trim()}`, pay);
-
-      if (needs) {
-        needs.energy = Math.max(5, (needs.energy ?? 80) - ct.energy);
-        needs.focus = Math.max(10, (needs.focus ?? 70) - 14);
-        needs.stress = Math.min(100, (needs.stress ?? 15) + 7);
-        needs.mood = Math.min(100, (needs.mood ?? 75) + (perfect ? 8 : 2));
-      }
-      timeSystem.advanceMinutes(ct.mins);
-      onTaskCompleted();
-      eventBus.emit('hud:refresh');
-      eventBus.emit('phone:badge');
-      playLapSfx('cash');
-      noteMsg = perfect
-        ? `🎉 العميل مبسوط! سلّمت المشروع وحوّل لك +${pay} € (+${xpGain} XP)`
-        : `✅ سلّمت المشروع مع تعديل بسيط (+${pay} € · +${xpGain} XP)`;
-      eventBus.emit('ui:toast', noteMsg);
-      render();
-      return;
+      resultMsg = `👨‍🍳 وجبة شيف ممتازة! (+55 شبع · +20 طاقة · +14 مزاج · +10 XP)`;
+    } else if (progress < rec.sweetMin) {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 28);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 8);
+      resultMsg = '🍽️ استوت نص استواء — مقبولة (+28 شبع · +8 طاقة).';
+    } else {
+      playChime(true);
+      needs.hunger = Math.min(100, (needs.hunger ?? 70) + 34);
+      needs.energy = Math.min(100, (needs.energy ?? 75) + 10);
+      resultMsg = '🍳 تحمّصت شوي زيادة بس طيبة (+34 شبع · +10 طاقة).';
     }
 
-    // Study session completion
-    const study = getStudyStateToday();
-    gameState.state.meta.laptopStudyCount = study.count + 1;
-
-    const baseXp = 10 + qz.score * 9;
-    const b2Extra = qz.mode === 'german' && ausbildungSystem.hasUpgrade('deutsch_b2') ? 1.2 : 1.0;
-    const xpGain = Math.round(baseXp * mult * b2Extra);
-    const trustGain = qz.score === 3 ? 3 : qz.score === 2 ? 1 : 0;
-
-    c.xp += xpGain;
-    c.trust = Math.min(100, c.trust + trustGain);
-    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-
-    if (needs) {
-      needs.energy = Math.max(5, (needs.energy ?? 80) - 12);
-      needs.focus = Math.min(100, (needs.focus ?? 70) + (qz.score >= 2 ? 12 : 4));
-      needs.mood = Math.min(100, (needs.mood ?? 75) + (qz.score >= 2 ? 6 : 1));
-    }
-    timeSystem.advanceMinutes(35);
-    onTaskCompleted();
+    timeSystem.advanceMinutes(18);
     eventBus.emit('hud:refresh');
-    playLapSfx('ok');
-
-    const trTxt = trustGain ? ` · +${trustGain}% ثقة` : '';
-    noteMsg = `🎓 أنهيت جلسة الدراسة (${qz.score}/3)! +${xpGain} XP${trTxt}`;
-    eventBus.emit('ui:toast', noteMsg);
+    eventBus.emit('ui:toast', resultMsg);
     render();
   };
 
-  const renderQuizView = () => {
-    const qz = activeQuiz;
-    const cur = qz.items[qz.idx];
-    const title =
-      qz.mode === 'german'
-        ? '🇩🇪 تدريب الألماني المهني (Deutsch für IT)'
-        : qz.mode === 'tech'
-          ? '💻 تدريب IHK والبرمجة'
-          : `${qz.contract.icon} ${qz.contract.title}`;
+  const loop = (now) => {
+    if (!cooking) return;
+    rafId = requestAnimationFrame(loop);
+    const dt = Math.min((now - lastNow) / 1000, 0.05);
+    lastNow = now;
 
-    return `
-      <div class="lh-card hl">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <strong style="font-size:0.88rem; color:#38bdf8;">${title}</strong>
-          <span style="font-size:0.74rem; color:#cbd5e1; font-weight:800;">${qz.idx + 1} / ${qz.items.length}</span>
-        </div>
-        <div style="font-size:0.9rem; font-weight:700; line-height:1.5; margin-bottom:12px;">${cur.q}</div>
-        ${cur.opts
-          .map((o, i) => `<button type="button" class="lh-opt" data-qopt="${i}">${o.txt}</button>`)
-          .join('')}
-      </div>
-      <button type="button" class="lh-btn lh-btn-sec" id="lh-cancel-quiz">إلغاء والعودة</button>
-    `;
-  };
+    const rec = RECIPES[selectedIdx];
+    progress = Math.min(100, progress + rec.speed * dt);
 
-  const renderStudyTab = () => {
-    const study = getStudyStateToday();
-    const multPct = Math.round((getXpMultiplier() - 1) * 100);
-    const rank = ausbildungSystem.getRankInfo();
+    const fillEl = card.querySelector('#kc-fill');
+    if (fillEl) fillEl.style.width = `${progress.toFixed(1)}%`;
 
-    return `
-      <div class="lh-grid3">
-        <div class="lh-stat">
-          <div class="lh-stat-v">${study.count} / ${study.max}</div>
-          <div class="lh-stat-l">جلسات اليوم</div>
-        </div>
-        <div class="lh-stat">
-          <div class="lh-stat-v" style="color:#4ade80;">${rank.xp} XP</div>
-          <div class="lh-stat-l">خبرتك الكلية</div>
-        </div>
-        <div class="lh-stat">
-          <div class="lh-stat-v" style="color:#fbbf24;">+${multPct}%</div>
-          <div class="lh-stat-l">مضاعف العتاد</div>
-        </div>
-      </div>
-
-      <div class="lh-card hl">
-        <div class="lh-title">🇩🇪 Deutsch für IT & Arbeitsplatz (ألماني مهني)</div>
-        <div class="lh-desc" style="margin-bottom:10px;">
-          3 مواقف ومصطلحات ألمانية تسمعها يومياً بالشركة · 35 دقيقة · +XP +تركيز +ثقة الشركة.
-          ${ausbildungSystem.hasUpgrade('deutsch_b2') ? '<br><strong style="color:#4ade80;">✓ شهادة B2 نشطة (+20% خبرة إضافية)</strong>' : ''}
-        </div>
-        <button type="button" class="lh-btn lh-btn-pri" id="lh-study-de" ${study.count >= study.max ? 'disabled' : ''}>
-          ▶ بدء جلسة الألماني المهني
-        </button>
-      </div>
-
-      <div class="lh-card">
-        <div class="lh-title">💻 IHK Praxis: C++ / Netzwerke / Linux</div>
-        <div class="lh-desc" style="margin-bottom:10px;">
-          3 أسئلة تقنية عملية تحضّرك لامتحان الـ IHK وتقوّي مستواك المهني · 35 دقيقة · +XP +تركيز.
-        </div>
-        <button type="button" class="lh-btn lh-btn-grn" id="lh-study-it" ${study.count >= study.max ? 'disabled' : ''}>
-          ▶ بدء جلسة الـ IT والبرمجة
-        </button>
-      </div>
-    `;
-  };
-
-  const renderBerichtTab = () => {
-    const week = ausbildungSystem.getCurrentWeek();
-    const done = ausbildungSystem.isBerichtsheftDoneThisWeek();
-    const hasDual = ausbildungSystem.hasUpgrade('dual_monitor');
-
-    return `
-      <div class="lh-card ${done ? 'ok' : 'hl'}">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-          <strong style="font-size:0.9rem;">📝 Ausbildungsnachweis — الأسبوع ${week}</strong>
-          <span style="font-size:0.74rem; font-weight:800; color:${done ? '#4ade80' : '#fbbf24'};">
-            ${done ? '✓ موقّع من Herr Schneider' : '⏳ مطلوب قبل نهاية الجمعة'}
-          </span>
-        </div>
-        <div class="lh-desc">
-          اختر مهمتين أنجزتهما هالأسبوع لإعداد ملف الـ PDF وإرساله للمدير عبر نظام الشركة:
-        </div>
-      </div>
-
-      <div style="margin-bottom:10px;">
-        ${BERICHT_ENTRIES.map((txt, idx) => {
-          const on = selectedReportLines.has(idx);
-          return `
-            <div class="lh-check ${on ? 'on' : ''}" data-bline="${idx}">
-              <span>${on ? '☑️' : '⬜'}</span>
-              <span>${txt}</span>
-            </div>
-          `;
-        }).join('')}
-      </div>
-
-      <button type="button" class="lh-btn lh-btn-grn" id="lh-submit-bericht" ${done ? 'disabled' : ''}>
-        ${
-          done
-            ? '✅ تم إرسال وتوقيع Berichtsheft لهذا الأسبوع'
-            : `📤 إرسال التقرير لتوقيع المدير (+6% ثقة · +${hasDual ? '24' : '18'} XP)`
-        }
-      </button>
-    `;
-  };
-
-  const renderFreelanceTab = () => {
-    const c = ausbildungSystem.ensure();
-    const sched = ausbildungSystem.getTodaySchedule();
-    const doneToday = c.lastFreelanceDay === sched.day;
-    const has = (id) => ausbildungSystem.hasUpgrade(id);
-
-    const listHtml = FREELANCE_CONTRACTS.map((ct) => {
-      const unlocked = ct.canUnlock({ sched, has, xp: c.xp });
-      return `
-        <div class="lh-card ${unlocked && !doneToday ? 'hl' : ''}">
-          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:4px;">
-            <strong style="font-size:0.86rem;">${ct.icon} ${ct.title}</strong>
-            <span style="color:#4ade80; font-weight:900; font-size:0.85rem; white-space:nowrap;">+${ct.pay} €</span>
-          </div>
-          <div class="lh-desc" style="margin-bottom:8px;">
-            العميل: ${ct.client} · <strong>${ct.tier}</strong> · ⏱️ ${ct.mins} د · +${Math.round(ct.xp * getXpMultiplier())} XP<br>
-            ${unlocked ? '✅ جاهز للتنفيذ' : ct.reqText}
-          </div>
-          <button type="button" class="lh-btn ${unlocked ? 'lh-btn-pri' : 'lh-btn-sec'}" data-ct="${ct.id}" ${(!unlocked || doneToday) ? 'disabled' : ''}>
-            ${doneToday ? '✓ أنجزت مشروعاً اليوم' : unlocked ? `⚡ قبول وتنفيذ العقد (+${ct.pay} €)` : '🔒 مقفل — طوّر عتادك'}
-          </button>
-        </div>
-      `;
-    }).join('');
-
-    return `
-      <div class="lh-desc" style="margin-bottom:8px;">
-        اختر مشروعاً جانبياً لتزيد دخلك الشهري (عقد واحد باليوم — التطويرات تفتح عقوداً بأجر أعلى!):
-      </div>
-      ${listHtml}
-    `;
-  };
-
-  const renderSetupTab = () => {
-    const has = (id) => ausbildungSystem.hasUpgrade(id);
-    const multPct = Math.round((getXpMultiplier() - 1) * 100);
-    const ownedCount = UPGRADES_CATALOG.filter((u) => has(u.id)).length;
-
-    const listHtml = UPGRADES_CATALOG.map((u) => {
-      const owned = has(u.id);
-      return `
-        <div class="lh-card ${owned ? 'ok' : ''}" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <div>
-            <div class="lh-title" style="font-size:0.83rem;">${u.icon} ${u.nameAr}</div>
-            <div class="lh-desc">${u.descAr}</div>
-          </div>
-          <span style="font-size:0.74rem; font-weight:800; color:${owned ? '#4ade80' : '#64748b'}; white-space:nowrap;">
-            ${owned ? '✓ مُفعّل' : `${u.price} €`}
-          </span>
-        </div>
-      `;
-    }).join('');
-
-    return `
-      <div class="lh-grid3">
-        <div class="lh-stat">
-          <div class="lh-stat-v">${ownedCount} / ${UPGRADES_CATALOG.length}</div>
-          <div class="lh-stat-l">تطويرات مملوكة</div>
-        </div>
-        <div class="lh-stat">
-          <div class="lh-stat-v" style="color:#4ade80;">+${multPct}%</div>
-          <div class="lh-stat-l">بونص الخبرة XP</div>
-        </div>
-        <div class="lh-stat">
-          <div class="lh-stat-v" style="color:#fbbf24;">${has('espresso') ? '-25%' : '0%'}</div>
-          <div class="lh-stat-l">تخفيف تعب الشغل</div>
-        </div>
-      </div>
-
-      ${listHtml}
-
-      ${
-        typeof onOpenShop === 'function'
-          ? `<button type="button" class="lh-btn lh-btn-pri" id="lh-go-shop">🛒 فتح متجر التطويرات للشراء</button>`
-          : ''
-      }
-    `;
+    if (progress >= 100) {
+      finishDish(true);
+    }
   };
 
   const render = () => {
-    const hasThinkPad = ausbildungSystem.hasUpgrade('thinkpad');
-    const hasDual = ausbildungSystem.hasUpgrade('dual_monitor');
-    const osTitle = hasThinkPad ? 'ThinkPad X1 · AzubiOS Pro' : 'AzubiOS Workstation';
-    const reportPending = !ausbildungSystem.isBerichtsheftDoneThisWeek();
-    const money = Number(gameState.state.player?.money || 0).toFixed(2).replace('.00', '');
+    const rec = RECIPES[selectedIdx];
+    const meals = getFridgeMeals();
+    const burnWidth = Math.max(6, 100 - rec.sweetMax);
 
-    const tabs = [
-      { id: 'study', label: '🎓 الدراسة', dot: false },
-      { id: 'bericht', label: '📝 Berichtsheft', dot: reportPending },
-      { id: 'freelance', label: '💼 Freelance', dot: false },
-      { id: 'setup', label: '⚙️ جهازي', dot: false }
-    ];
-
-    let contentHtml = '';
-    if (activeQuiz) {
-      contentHtml = renderQuizView();
-    } else if (activeTab === 'study') {
-      contentHtml = renderStudyTab();
-    } else if (activeTab === 'bericht') {
-      contentHtml = renderBerichtTab();
-    } else if (activeTab === 'freelance') {
-      contentHtml = renderFreelanceTab();
-    } else {
-      contentHtml = renderSetupTab();
-    }
-
-    shell.innerHTML = `
-      <div class="lh-bar">
-        <div class="lh-bar-left">
-          <span>💻 ${osTitle}</span>
-          ${hasDual ? '<span style="font-size:0.68rem; background:#0284c7; color:#fff; padding:2px 6px; border-radius:6px;">2×27"</span>' : ''}
+    card.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.22);">
+        <div>
+          <strong style="font-size:0.94rem; color:#fdba74;">🍳 مطبخ الغاز التفاعلي (WG Küche)</strong>
+          <div style="font-size:0.7rem; color:#94a3b8;">وجبات الثلاجة المتاحة: <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} 🥘</strong></div>
         </div>
-        <div class="lh-bar-right">
-          <span>💶 ${money} €</span>
-          <span>🕒 ${timeSystem.getFormattedTime()}</span>
-          <button type="button" class="lh-close" id="lh-close">✕</button>
-        </div>
+        <button type="button" id="kc-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
       </div>
 
-      <div class="lh-tabs">
-        ${tabs.map((t) => `
-          <button type="button" class="lh-tab ${activeTab === t.id ? 'active' : ''}" data-ltab="${t.id}">
-            ${t.label}
-            ${t.dot ? '<span class="lh-dot"></span>' : ''}
+      <div class="kc-recipes">
+        ${RECIPES.map(
+          (r, i) => `
+          <button type="button" class="kc-rec ${i === selectedIdx ? 'on' : ''}" data-rec="${i}" ${cooking ? 'disabled' : ''}>
+            <div style="font-size:1.25rem;">${r.icon}</div>
+            <div style="margin-top:2px;">${r.nameAr}</div>
           </button>
-        `).join('')}
+        `
+        ).join('')}
       </div>
 
-      <div class="lh-body">
-        ${contentHtml}
-        <div class="lh-note">${noteMsg}</div>
+      <div class="kc-stove ${cooking ? 'cooking' : ''}">
+        <div class="kc-steam">💨 ♨️ 💨</div>
+        <div class="kc-burner ${cooking ? 'hot' : ''}">
+          <div class="kc-pan" id="kc-pan">${rec.icon}</div>
+        </div>
       </div>
+
+      <div style="font-size:0.7rem; color:#cbd5e1; margin-bottom:4px; display:flex; justify-content:space-between;">
+        <span>مؤشر النضج — ارفع المقلاة عند <strong style="color:#4ade80;">المنطقة الخضراء</strong>!</span>
+        <span style="color:#f87171;">🔥 احتراق</span>
+      </div>
+      <div class="kc-bar-wrap" dir="ltr">
+        <div class="kc-sweet" style="left:${rec.sweetMin}%; width:${rec.sweetMax - rec.sweetMin}%;"></div>
+        <div class="kc-burn" style="width:${burnWidth}%;"></div>
+        <div class="kc-fill" id="kc-fill" style="width:${progress.toFixed(1)}%;"></div>
+      </div>
+
+      <div class="kc-actions">
+        ${
+          !cooking && !finished
+            ? `<button type="button" class="kc-act-btn" id="kc-start" ${meals <= 0 ? 'disabled' : ''} style="background:linear-gradient(135deg,#f97316,#ea580c); color:#fff;">
+                ${meals > 0 ? '🔥 تشغيل الغاز وبدء الطبخ (1 وجبة)' : '🧊 الثلاجة فاضية — تسوّق من EDEKA'}
+              </button>`
+            : cooking
+              ? `<button type="button" class="kc-act-btn" id="kc-flip" style="background:#1e293b; border:1px solid #64748b; color:#f8fafc;">🥄 تقليب المقلاة</button>
+                 <button type="button" class="kc-act-btn" id="kc-serve" style="background:linear-gradient(135deg,#4ade80,#16a34a); color:#022c22;">🍽️ رفع وتقديم الآن!</button>`
+              : `<button type="button" class="kc-act-btn" id="kc-again" style="background:linear-gradient(135deg,#38bdf8,#0284c7); color:#020617;">✅ تمام (إغلاق)</button>`
+        }
+      </div>
+
+      ${resultMsg ? `<div style="margin-top:9px; text-align:center; font-size:0.77rem; font-weight:800; color:#fde047;">${resultMsg}</div>` : ''}
     `;
 
-    shell.querySelector('#lh-close')?.addEventListener('click', finishClose);
+    card.querySelector('#kc-close')?.addEventListener('click', closeKitchenCookModal);
+    card.querySelector('#kc-again')?.addEventListener('click', closeKitchenCookModal);
 
-    shell.querySelectorAll('[data-ltab]').forEach((btn) => {
+    card.querySelectorAll('[data-rec]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        activeQuiz = null;
-        activeTab = btn.dataset.ltab;
-        noteMsg = '';
-        playLapSfx('click');
+        if (cooking) return;
+        selectedIdx = Number(btn.dataset.rec);
+        finished = false;
+        progress = 0;
+        resultMsg = '';
         render();
       });
     });
 
-    // Quiz answer handlers
-    if (activeQuiz) {
-      shell.querySelector('#lh-cancel-quiz')?.addEventListener('click', () => {
-        activeQuiz = null;
-        noteMsg = '';
-        render();
-      });
-      shell.querySelectorAll('[data-qopt]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          if (!activeQuiz || activeQuiz.locked) return;
-          activeQuiz.locked = true;
-          const cur = activeQuiz.items[activeQuiz.idx];
-          const chosen = cur.opts[Number(btn.dataset.qopt)];
-          if (chosen?.ok) {
-            activeQuiz.score++;
-            btn.classList.add('correct');
-            playLapSfx('ok');
-          } else {
-            btn.classList.add('wrong');
-            playLapSfx('wrong');
-            const rightIdx = cur.opts.findIndex((o) => o.ok);
-            shell.querySelector(`[data-qopt="${rightIdx}"]`)?.classList.add('correct');
-          }
-
-          setTimeout(() => {
-            if (!activeLaptopEl || !activeQuiz) return;
-            activeQuiz.idx++;
-            activeQuiz.locked = false;
-            if (activeQuiz.idx >= activeQuiz.items.length) {
-              finishActiveQuiz();
-            } else {
-              render();
-            }
-          }, 780);
-        });
-      });
-      return;
-    }
-
-    // Study buttons
-    shell.querySelector('#lh-study-de')?.addEventListener('click', () => startStudyDrill('german'));
-    shell.querySelector('#lh-study-it')?.addEventListener('click', () => startStudyDrill('tech'));
-
-    // Berichtsheft checklist & submit
-    shell.querySelectorAll('[data-bline]').forEach((el) => {
-      el.addEventListener('click', () => {
-        const idx = Number(el.dataset.bline);
-        if (selectedReportLines.has(idx)) selectedReportLines.delete(idx);
-        else selectedReportLines.add(idx);
-        playLapSfx('click');
-        render();
-      });
-    });
-
-    shell.querySelector('#lh-submit-bericht')?.addEventListener('click', () => {
-      if (selectedReportLines.size < 2) {
-        playLapSfx('wrong');
-        noteMsg = '📝 اختر مهمتين على الأقل لإكمال تقرير الأسبوع!';
-        render();
-        return;
-      }
-      const res = ausbildungSystem.submitBerichtsheft();
-      if (res.ok) {
-        if (ausbildungSystem.hasUpgrade('dual_monitor')) {
-          const c = ausbildungSystem.ensure();
-          c.xp += 6;
-          if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-        }
-        onTaskCompleted();
-        playLapSfx('cash');
-      } else {
-        playLapSfx('wrong');
-      }
-      noteMsg = res.msg;
-      eventBus.emit('ui:toast', res.msg);
+    card.querySelector('#kc-start')?.addEventListener('click', () => {
+      if (getFridgeMeals() <= 0 || cooking) return;
+      addFridgeMeals(-1);
+      cooking = true;
+      finished = false;
+      progress = 0;
+      resultMsg = '';
+      startSizzle();
       render();
+      lastNow = performance.now();
+      rafId = requestAnimationFrame(loop);
     });
 
-    // Freelance contract buttons
-    shell.querySelectorAll('[data-ct]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const ct = FREELANCE_CONTRACTS.find((x) => x.id === btn.dataset.ct);
-        if (ct) startFreelanceContract(ct);
-      });
+    card.querySelector('#kc-flip')?.addEventListener('click', () => {
+      if (!cooking) return;
+      const pan = card.querySelector('#kc-pan');
+      pan?.classList.add('flip');
+      setTimeout(() => pan?.classList.remove('flip'), 150);
+      progress = Math.max(0, progress - 6);
     });
 
-    // Direct jump to Phone Upgrade Shop
-    shell.querySelector('#lh-go-shop')?.addEventListener('click', () => {
-      closeLaptopHubModal();
-      if (typeof onOpenShop === 'function') onOpenShop();
+    card.querySelector('#kc-serve')?.addEventListener('click', () => {
+      if (!cooking) return;
+      finishDish(false);
     });
   };
 
   render();
 }
 
-==========================================
-=== FILE: src/systems/LifeCompassSystem.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { worldMemorySystem } from './WorldMemorySystem.js';
-import { socialGraphSystem } from './SocialGraphSystem.js';
+export function attachKitchenCookHUD(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || preset !== 'interior') return { dispose() {} };
 
-/* ============================================================================
- * LifeCompassSystem.js
- * Self-Directed Aspirations ("طموحاتي"), Organic Open Doors ("الأبواب المفتوحة"),
- * and Living Timeline ("محطات حياتي").
- *  - No rigid linear checklist; player picks up to 3 personal aspirations.
- *  - Evaluates memories, circle reputations, social trust, and economy state
- *    organically on-demand (zero per-frame overhead).
- * ============================================================================ */
+  injectCookStyles();
+  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
 
-export const MAX_ACTIVE_ASPIRATIONS = 3;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'kc-btn';
+  btn.dir = 'rtl';
+  btn.textContent = '🍳 طبخ عالغاز';
+  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openKitchenCookModal();
+  });
+  hostParent.appendChild(btn);
 
-export const ASPIRATIONS_CATALOG = [
-  {
-    id: 'stable_finances',
-    icon: '🏦',
-    titleAr: 'الاستقرار المالي وبناء SCHUFA قوية',
-    titleDe: 'Finanzielle Stabilität & SCHUFA',
-    hintAr: 'سداد الإيجار والفواتير في وقتها وبناء أمان مالي هادئ.'
-  },
-  {
-    id: 'ausbildung_mastery',
-    icon: '🎓',
-    titleAr: 'إثبات الجدارة في الـ Ausbildung',
-    titleDe: 'Ausbildung meistern',
-    hintAr: 'الالتزام بالدوام وتقارير Berichtsheft وكسب ثقة TechNova IT.'
-  },
-  {
-    id: 'neighborhood_trust',
-    icon: '🏠',
-    titleAr: 'بناء شبكة ثقة وصداقات في الحي',
-    titleDe: 'Vertrauen in Nachbarschaft & Kreis',
-    hintAr: 'احترام هدوء البناية والتواصل الدافئ مع الجيران والأصدقاء.'
-  },
-  {
-    id: 'independent_income',
-    icon: '🛵',
-    titleAr: 'تطوير دخل جانبي مستقل',
-    titleDe: 'Nebeneinkommen aufbauen',
-    hintAr: 'الجمع بين توصيلات Liefer-Blitz ومشاريع Freelance التقنية.'
-  },
-  {
-    id: 'better_apartment',
-    icon: '🔑',
-    titleAr: 'الاستعداد للانتقال لشقة أفضل',
-    titleDe: 'Eigene bessere Wohnung',
-    hintAr: 'تصنيف SCHUFA ممتاز + سمعة سكن نظيفة + مدخرات مريحة.'
-  }
-];
-
-const VALID_IDS = new Set(ASPIRATIONS_CATALOG.map((a) => a.id));
-
-export function createDefaultLifeCompass() {
   return {
-    activeAspirations: ['stable_finances', 'ausbildung_mastery']
-  };
-}
-
-class LifeCompassSystem {
-  ensure() {
-    const st = gameState.state;
-    if (!st.lifeCompass || typeof st.lifeCompass !== 'object') {
-      st.lifeCompass = createDefaultLifeCompass();
-    }
-    const lc = st.lifeCompass;
-    if (!Array.isArray(lc.activeAspirations)) {
-      lc.activeAspirations = [...createDefaultLifeCompass().activeAspirations];
-    }
-    lc.activeAspirations = lc.activeAspirations
-      .filter((id, idx, arr) => VALID_IDS.has(id) && arr.indexOf(id) === idx)
-      .slice(0, MAX_ACTIVE_ASPIRATIONS);
-    return lc;
-  }
-
-  getCatalog() {
-    return ASPIRATIONS_CATALOG;
-  }
-
-  getActiveIds() {
-    return [...this.ensure().activeAspirations];
-  }
-
-  getActiveAspirations() {
-    const active = new Set(this.getActiveIds());
-    return ASPIRATIONS_CATALOG.filter((a) => active.has(a.id));
-  }
-
-  toggleAspiration(id) {
-    if (!VALID_IDS.has(id)) return { ok: false, msg: 'طموح غير معروف' };
-    const lc = this.ensure();
-    const idx = lc.activeAspirations.indexOf(id);
-
-    if (idx >= 0) {
-      lc.activeAspirations.splice(idx, 1);
-      eventBus.emit('lifeCompass:changed', { activeAspirations: [...lc.activeAspirations] });
-      return { ok: true, added: false, msg: 'تمت إزالة الطموح من بوصلتك' };
-    }
-
-    if (lc.activeAspirations.length >= MAX_ACTIVE_ASPIRATIONS) {
-      return { ok: false, msg: `يمكنك تفعيل ${MAX_ACTIVE_ASPIRATIONS} طموحات كحد أقصى — أزل واحداً أولاً` };
-    }
-
-    lc.activeAspirations.push(id);
-    eventBus.emit('lifeCompass:changed', { activeAspirations: [...lc.activeAspirations] });
-    return { ok: true, added: true, msg: '✨ أُضيف الطموح إلى بوصلة حياتك' };
-  }
-
-  /**
-   * Evaluates real world state organically and returns unlocked life doors
-   * using qualitative storytelling labels (no raw numeric progress bars).
-   */
-  getOpenDoors() {
-    const st = gameState.state;
-    const work = worldMemorySystem.getCircleScore('work');
-    const neighborhood = worldMemorySystem.getCircleScore('neighborhood');
-    const market = worldMemorySystem.getCircleScore('market');
-    const social = worldMemorySystem.getCircleScore('social');
-
-    const schufa = Number(st.economy?.schufa) || 72;
-    const money = Number(st.player?.money) || 0;
-    const deliveries = Number(st.meta?.deliveriesCompleted) || 0;
-    const schneiderTrust = socialGraphSystem.getContactState('herr_schneider')?.trust || 60;
-    const beckerTrust = socialGraphSystem.getContactState('herr_becker')?.trust || 50;
-    const hasTrashMem = worldMemorySystem.hasMemoryTag('muelltrennung');
-    const hasFreelanceMem = worldMemorySystem.hasMemoryTag('freelance');
-    const hasRentOnTime = worldMemorySystem.hasMemoryTag('on_time', 'herr_becker');
-
-    const hasAltbau = st.dynamicEconomy?.housingTier === 'modern_studio';
-    const activeCareerPath = st.careerPath?.activePath || 'ausbildung';
-    const unlockedBranches = Array.isArray(st.careerPath?.unlockedPaths) ? st.careerPath.unlockedPaths : [];
-
-    const doors = [
-      {
-        id: 'door_neighborhood_face',
-        icon: '🏘️',
-        titleAr: 'أصبحت وجهاً مألوفاً في الحي',
-        descAr: 'أهل شارع Lindenstraße صاروا يعرفونك ويتعاملون معك بودّ أكثر.',
-        open: neighborhood >= 60 || (hasTrashMem && beckerTrust >= 58)
-      },
-      {
-        id: 'door_work_trust',
-        icon: '💼',
-        titleAr: 'ثقة المكتب بك تقرّبك من مسؤوليات أكبر',
-        descAr: 'التزامك في TechNova IT لفت نظر Herr Schneider وزملائك.',
-        open: work >= 66 || schneiderTrust >= 72
-      },
-      {
-        id: 'door_market_rep',
-        icon: '🚀',
-        titleAr: 'سمعتك بالسوق تفتح لك فرص عمل حر',
-        descAr: 'نشاطك في التوصيل والعمل الجانبي يعزز استقلاليتك المالية.',
-        open: market >= 58 || deliveries >= 2 || hasFreelanceMem
-      },
-      {
-        id: 'door_social_circle',
-        icon: '☕',
-        titleAr: 'دائرة صداقاتك تمنحك دعماً حقيقياً في الغربة',
-        descAr: 'لديك الآن أشخاص يطمئنون عليك ويشاركونك تفاصيل الحياة في برلين.',
-        open: social >= 60
-      },
-      {
-        id: 'door_trusted_tenant',
-        icon: '🧾',
-        titleAr: 'سجل سكن نظيف يبني ثقة المؤجرين',
-        descAr: 'التزامك بالإيجار والهدوء يرفع فرصك في الحصول على شقق أفضل مستقبلاً.',
-        open: hasRentOnTime && schufa >= 75 && beckerTrust >= 60
-      },
-      {
-        id: 'door_better_flat',
-        icon: '🔑',
-        titleAr: hasAltbau ? 'تسكن الآن في شقتك 2-Zimmer Altbau' : 'الانتقال لشقة مستقلة أصبح قريباً',
-        descAr: hasAltbau
-          ? 'حققت استقلاليتك السكنية وتستمتع براحة ذهنية يومية.'
-          : 'توازنك بين SCHUFA القوية والمدخرات يضعك على عتبة شقتك الخاصة.',
-        open: hasAltbau || (schufa >= 78 && money >= 650)
-      },
-      {
-        id: 'door_career_branch',
-        icon: '🧭',
-        titleAr: 'انفتاح مسارات تخصصك المهني',
-        descAr: activeCareerPath !== 'ausbildung'
-          ? 'خطوتك الجريئة نحو مسار مهني مستقل بدأت ترسم مستقبلك في برلين.'
-          : 'أصبح بإمكانك التخصص وظيفياً، الدراسة الجامعية، أو العمل الحر.',
-        open: activeCareerPath !== 'ausbildung' || unlockedBranches.length > 1
-      },
-      {
-        id: 'door_studio_founder',
-        icon: '🏢',
-        titleAr: 'تأسيس مشروعك التقني الخاص',
-        descAr: 'الجمع بين رأس المال، SCHUFA القوية، وسمعة السوق يفتح باب ريادة الأعمال.',
-        open: activeCareerPath === 'studio' || unlockedBranches.includes('studio')
-      }
-    ];
-
-    return doors;
-  }
-
-  getTimelineHighlights(limit = 10) {
-    return worldMemorySystem.getHighlightMemories(limit);
-  }
-}
-
-export const lifeCompassSystem = new LifeCompassSystem();
-
-==========================================
-=== FILE: src/systems/LifeEconomyModule.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import { isAimedAtPoint, createCrosshairHUD } from './CrosshairAimSystem.js';
-
-let activeModalEl = null;
-let sharedAudioCtx = null;
-
-function getAudioCtx() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!sharedAudioCtx) sharedAudioCtx = new Ctx();
-    if (sharedAudioCtx.state === 'suspended') sharedAudioCtx.resume();
-    return sharedAudioCtx;
-  } catch {
-    return null;
-  }
-}
-
-function playEcoSfx(type) {
-  const ctx = getAudioCtx();
-  if (!ctx) return;
-  const now = ctx.currentTime;
-
-  const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, now + delay);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-    g.gain.setValueAtTime(0.0001, now + delay);
-    g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-    osc.connect(g).connect(ctx.destination);
-    osc.start(now + delay);
-    osc.stop(now + delay + dur + 0.02);
-  };
-
-  try {
-    if (type === 'bottle') {
-      tone(1480, 0.07, 0.08, 'triangle', 0, 1120);
-      tone(1980, 0.05, 0.05, 'sine', 0.04, 1650);
-      tone(135, 0.16, 0.045, 'sawtooth', 0.05, 110);
-    } else if (type === 'receipt') {
-      tone(880, 0.09, 0.09, 'triangle', 0);
-      tone(1174, 0.11, 0.09, 'triangle', 0.08);
-      tone(1568, 0.18, 0.1, 'triangle', 0.17);
-    } else if (type === 'beep') {
-      tone(2150, 0.09, 0.09, 'square', 0);
-    } else if (type === 'cook') {
-      tone(523, 0.09, 0.08, 'sine', 0);
-      tone(659, 0.1, 0.08, 'sine', 0.08);
-      tone(784, 0.16, 0.09, 'sine', 0.16);
-    } else if (type === 'coffee') {
-      tone(440, 0.14, 0.06, 'triangle', 0, 620);
-      tone(784, 0.16, 0.08, 'sine', 0.12);
-    } else if (type === 'warn') {
-      tone(240, 0.14, 0.09, 'sawtooth', 0, 180);
-    }
-  } catch {
-    // Ignore Web Audio errors
-  }
-}
-
-function roundEuro(n) {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
-
-function fmtEuro(n) {
-  return roundEuro(n).toFixed(2).replace('.', ',');
-}
-
-export function getPfandCount() {
-  const inv = gameState.state.player?.inventory;
-  if (!Array.isArray(inv)) return 0;
-  return inv.reduce((sum, it) => {
-    if (it && (it.id === 'bottle' || it.id === 'pfand_bottle')) {
-      return sum + (Number(it.qty) || 0);
-    }
-    return sum;
-  }, 0);
-}
-
-export function addPfandBottles(delta) {
-  const p = gameState.state.player;
-  if (!p || !delta) return getPfandCount();
-  if (!Array.isArray(p.inventory)) p.inventory = [];
-
-  let entry = p.inventory.find((it) => it && (it.id === 'bottle' || it.id === 'pfand_bottle'));
-  if (!entry && delta > 0) {
-    entry = { id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty: 0 };
-    p.inventory.push(entry);
-  }
-  if (entry) {
-    entry.qty = Math.max(0, (Number(entry.qty) || 0) + delta);
-    if (entry.qty === 0) {
-      p.inventory = p.inventory.filter((it) => it !== entry);
-    }
-  }
-  eventBus.emit('hud:refresh');
-  return getPfandCount();
-}
-
-export function getFridgeMeals() {
-  ausbildungSystem.ensure();
-  return Math.max(0, Math.floor(Number(gameState.state.player?.fridgeMeals) || 0));
-}
-
-export function addFridgeMeals(delta) {
-  ausbildungSystem.ensure();
-  const p = gameState.state.player;
-  p.fridgeMeals = Math.max(0, Math.floor((Number(p.fridgeMeals) || 0) + delta));
-  eventBus.emit('hud:refresh');
-  return p.fridgeMeals;
-}
-
-function injectEcoStyles() {
-  if (document.getElementById('azubi-life-eco-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-life-eco-styles';
-  s.textContent = `
-    .le-backdrop {
-      position: fixed; inset: 0; z-index: 9700;
-      background: rgba(2, 6, 23, 0.52);
-      display: flex; align-items: flex-end; justify-content: center;
-      padding: 14px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .le-backdrop * { box-sizing: border-box; }
-    .le-card {
-      width: min(460px, 95vw);
-      max-height: 78dvh; overflow-y: auto;
-      background: linear-gradient(160deg, rgba(15, 23, 42, 0.96) 0%, rgba(22, 34, 58, 0.96) 100%);
-      border: 1px solid rgba(56, 189, 248, 0.42);
-      border-radius: 20px; padding: 14px 16px;
-      box-shadow: 0 22px 55px rgba(0, 0, 0, 0.72);
-    }
-    .le-head {
-      display: flex; justify-content: space-between; align-items: center; gap: 10px;
-      margin-bottom: 10px; padding-bottom: 8px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.2);
-    }
-    .le-title { margin: 0; font-size: 0.98rem; font-weight: 800; }
-    .le-close {
-      background: rgba(239, 68, 68, 0.22); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.45);
-      border-radius: 9px; padding: 4px 10px;
-      font-weight: 800; font-size: 0.82rem;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .le-stats {
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
-      margin-bottom: 10px;
-    }
-    .le-stat {
-      background: rgba(2, 6, 23, 0.56);
-      border: 1px solid rgba(148, 163, 184, 0.22);
-      border-radius: 10px; padding: 7px 6px; text-align: center;
-    }
-    .le-stat-v { font-size: 0.9rem; font-weight: 900; color: #38bdf8; }
-    .le-stat-l { font-size: 0.66rem; color: #94a3b8; margin-top: 2px; }
-    .le-list { display: flex; flex-direction: column; gap: 7px; }
-    .le-item {
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid rgba(148, 163, 184, 0.26);
-      border-radius: 12px; padding: 9px 11px;
-      display: flex; justify-content: space-between; align-items: center; gap: 9px;
-    }
-    .le-item.highlight {
-      border-color: rgba(74, 222, 128, 0.55);
-      background: rgba(20, 83, 45, 0.22);
-    }
-    .le-item-t { font-weight: 800; font-size: 0.83rem; color: #f8fafc; }
-    .le-item-d { font-size: 0.72rem; color: #94a3b8; margin-top: 2px; line-height: 1.35; }
-    .le-btn {
-      border: none; border-radius: 10px; padding: 8px 12px;
-      font-weight: 800; font-size: 0.78rem;
-      cursor: pointer; white-space: nowrap;
-      touch-action: manipulation; pointer-events: auto !important;
-    }
-    .le-btn:disabled { opacity: 0.48; cursor: default; }
-    .le-btn-grn { background: linear-gradient(135deg, #4ade80, #16a34a); color: #022c22; }
-    .le-btn-yel { background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b; }
-    .le-btn-sec {
-      background: rgba(30, 41, 59, 0.9);
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      color: #e2e8f0;
-    }
-    .le-note {
-      margin-top: 8px; font-size: 0.75rem; text-align: center;
-      color: #7dd3fc; min-height: 16px; font-weight: 700;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function closeLifeEconomyModals() {
-  if (activeModalEl) {
-    activeModalEl.remove();
-    activeModalEl = null;
-  }
-}
-
-function createModalHost(onBackdropClose) {
-  closeLifeEconomyModals();
-  injectEcoStyles();
-
-  const backdrop = document.createElement('div');
-  backdrop.className = 'le-backdrop';
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop && typeof onBackdropClose === 'function') {
-      onBackdropClose();
-    }
-  });
-
-  const card = document.createElement('div');
-  card.className = 'le-card';
-  card.dir = 'rtl';
-  backdrop.appendChild(card);
-  document.body.appendChild(backdrop);
-  activeModalEl = backdrop;
-  return { backdrop, card };
-}
-
-
-const SHOP_TX_LABELS = {
-  bakery: '🥨 Bäckerei Müller (فطور)',
-  spaeti: '🥤 Späti (مشروب + Pfand)',
-  apotheke: '💊 Apotheke (فيتامينات)',
-  doener: '🥙 Döner Kebab',
-  cafe: '☕ Café am Markt'
-};
-
-export function enhanceStreetScene(street, deps = {}) {
-  if (!street || street._ecoEnhanced) return street;
-  street._ecoEnhanced = true;
-
-  const { EdekaShopScene = null, HeldItemRig = null, applyVisualUpgrade = null } = deps;
-
-  let activeShop = null;
-  let activeShopVisual = null;
-  let pfandBusy = false;
-  let heldClearTimer = null;
-
-  const streetVisual =
-    applyVisualUpgrade && street._scene
-      ? applyVisualUpgrade(street._scene, street._renderer || null, { preset: 'street' })
-      : null;
-
-  const streetDot = street.root?.querySelector('.gs-crosshair') || null;
-  const crosshairHud = createCrosshairHUD({
-    parent: street.root || document.body,
-    existingDot: streetDot,
-    zIndex: 48
-  });
-
-  const heldRig = HeldItemRig && street._camera ? new HeldItemRig(street._camera) : null;
-  let rigRaf = null;
-  let rigLast = performance.now();
-  let rigBob = 0;
-
-  if (heldRig) {
-    const tickRig = (now) => {
-      if (!street._active) return;
-      rigRaf = requestAnimationFrame(tickRig);
-      const dt = Math.min((now - rigLast) / 1000, 0.05);
-      rigLast = now;
-      const j = street._joyVec || { x: 0, y: 0 };
-      const moving = street.phase === 'street' && Math.hypot(j.x, j.y) > 0.12;
-      if (moving) rigBob += dt * 9.0;
-      else rigBob = 0;
-      heldRig.update(dt, { moving, bobTime: rigBob });
-    };
-    rigRaf = requestAnimationFrame(tickRig);
-  }
-
-  const holdTemporaryItem = (type, action = 'drink', clearAfterMs = 6500) => {
-    if (!heldRig) return;
-    clearTimeout(heldClearTimer);
-    heldRig.setItem(type);
-    if (action) heldRig.playAction(action, 0.72);
-    if (clearAfterMs > 0) {
-      heldClearTimer = setTimeout(() => {
-        if (heldRig.getItem() === type) heldRig.clear();
-      }, clearAfterMs);
+    dispose() {
+      closeKitchenCookModal();
+      btn.remove();
     }
   };
-
-  const runStreet3DPfand = () => {
-    if (pfandBusy) return;
-    const count = getPfandCount();
-    if (count <= 0) {
-      playEcoSfx('warn');
-      street._toast?.('🍾 لا توجد قناني فارغة — اشترِ مشروباً من Späti أو EDEKA أولاً!');
-      return;
-    }
-
-    pfandBusy = true;
-    clearTimeout(heldClearTimer);
-    const prevHeld = heldRig?.getItem();
-    heldRig?.setItem('pfand');
-
-    const pulses = Math.min(count, 4);
-    for (let i = 0; i < pulses; i++) {
-      setTimeout(() => {
-        if (!street._active) return;
-        heldRig?.playAction('deposit', 0.34);
-        playEcoSfx('bottle');
-      }, i * 290);
-    }
-
-    setTimeout(() => {
-      if (!street._active) return;
-      const cash = roundEuro(count * 0.25);
-      addPfandBottles(-count);
-      const p = gameState.state.player;
-      p.money = roundEuro((p.money || 0) + cash);
-      ausbildungSystem.addTransaction(`♻️ Pfandbon الشارع (${count}×0,25 €)`, cash);
-
-      const c = ausbildungSystem.ensure();
-      const xpGain = Math.min(10, count * 2);
-      c.xp += xpGain;
-      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      if (p.needs) p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + Math.min(8, count * 2));
-
-      playEcoSfx('receipt');
-      if (prevHeld === 'edeka_bag') heldRig?.setItem('edeka_bag');
-      else heldRig?.clear();
-      pfandBusy = false;
-
-      street._updateHudStats?.();
-      eventBus.emit('hud:refresh');
-      street._toast?.(`♻️ أرجعت ${count} قناني واستلمت +${fmtEuro(cash)} € (+${xpGain} XP)!`);
-    }, pulses * 290 + 180);
-  };
-
-  // Prevent 60fps DOM thrashing on #gs-interact-btn (fixes dropped mobile taps!)
-  const gsBtn = street.root?.querySelector('#gs-interact-btn');
-  if (gsBtn) {
-    gsBtn.style.touchAction = 'manipulation';
-    gsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  }
-
-  let lastStreetBtnKey = '';
-  let suppressRawBtnUpdate = false;
-  const origSetBtn = street._setInteractButton.bind(street);
-
-  const applyStreetBtn = (found) => {
-    street._currentInteract = found || null;
-    const key = found ? `${found.id}|${found.style || ''}|${found.label || ''}` : '';
-    if (key === lastStreetBtnKey) return;
-    lastStreetBtnKey = key;
-    origSetBtn(found);
-  };
-
-  street._setInteractButton = function (found) {
-    if (suppressRawBtnUpdate) {
-      this._currentInteract = found || null;
-      return;
-    }
-    applyStreetBtn(found);
-  };
-
-  const origCheck = street._checkInteractables.bind(street);
-  const origTrigger = street._triggerInteract.bind(street);
-  const origDestroy = street.destroy.bind(street);
-
-  street._checkInteractables = function () {
-    suppressRawBtnUpdate = true;
-    origCheck();
-    suppressRawBtnUpdate = false;
-
-    crosshairHud.setTarget('');
-
-    let target = this._currentInteract;
-
-    const inActiveStreet =
-      this.phase === 'street' &&
-      !pfandBusy &&
-      !this._homeDoorOpening &&
-      !this._enteringDest &&
-      this._busState !== 'arrivedDest' &&
-      !this._busRig?.isPointInsideBus(this._playerPos.x, this._playerPos.z);
-
-    if (inActiveStreet) {
-      const distPfand = Math.hypot(this._playerPos.x - -1.0, this._playerPos.z - 5.5);
-      const aimedAtPfand =
-        distPfand < 2.8 &&
-        this._camera &&
-        isAimedAtPoint(this._camera, {
-          x: -1.0,
-          y: 1.15,
-          z: 5.5,
-          maxDist: 3.1,
-          hitRadius: 1.15,
-          minDot: 0.72
-        });
-
-      if (aimedAtPfand) {
-        const cnt = getPfandCount();
-        const label = cnt > 0
-          ? this._tr(
-              `♻️ إدخال ${cnt} قنينة بالماكينة (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ ${cnt} Flaschen einwerfen (+${fmtEuro(cnt * 0.25)} €)`,
-              `♻️ Deposit ${cnt} Bottles (+${fmtEuro(cnt * 0.25)} €)`
-            )
-          : this._tr('♻️ ماكينة Pfand (لا توجد قناني)', '♻️ Pfandautomat (Kein Leergut)', '♻️ Pfand Machine (No Bottles)');
-
-        target = {
-          id: 'pfandautomat',
-          style: cnt > 0 ? 'success' : undefined,
-          label
-        };
-      } else if (target?.id === 'edeka') {
-        const isSun = germanEconomySystem.isSunday();
-        const lbl = isSun
-          ? this._tr(
-              '🚫 EDEKA مغلق يوم الأحد (قانون Sonntagsruhe)',
-              '🚫 EDEKA sonntags geschlossen (Sonntagsruhe)',
-              '🚫 EDEKA closed on Sunday (Sonntagsruhe)'
-            )
-          : this._tr(
-              `🚪 دخول سوبرماركت EDEKA (الثلاجة: ${getFridgeMeals()} وجبات)`,
-              `🚪 EDEKA betreten (Kühlschrank: ${getFridgeMeals()})`,
-              `🚪 Enter EDEKA Supermarket (Fridge: ${getFridgeMeals()})`
-            );
-        target = { ...target, style: isSun ? 'danger' : 'success', label: lbl };
-      }
-    }
-
-    applyStreetBtn(target);
-  };
-
-  street._triggerInteract = function (target) {
-    if (!target || pfandBusy || this._homeDoorOpening || this._enteringDest) return;
-
-    if (target.id === 'pfandautomat') {
-      runStreet3DPfand();
-      return;
-    }
-
-    if (target.id === 'edeka') {
-      if (germanEconomySystem.isSunday()) {
-        playEcoSfx('warn');
-        street._toast?.(
-          this._tr(
-            '🚫 Sonntagsruhe — EDEKA مغلق يوم الأحد! يمكنك الشراء من Späti أو Döner.',
-            '🚫 Sonntagsruhe — EDEKA ist sonntags geschlossen! Du kannst beim Späti oder Döner einkaufen.',
-            '🚫 Sonntagsruhe — EDEKA is closed on Sundays! You can shop at Späti or Döner.'
-          )
-        );
-        return;
-      }
-
-      if (EdekaShopScene) {
-        this.phase = 'modal';
-      this._joyVec = { x: 0, y: 0 };
-      this._setHandsVisible?.(false);
-      applyStreetBtn(null);
-      crosshairHud.setTarget('');
-      crosshairHud.setVisible(false);
-
-      activeShop = new EdekaShopScene({
-        onExit: ({ bought = false } = {}) => {
-          activeShopVisual?.dispose?.();
-          activeShopVisual = null;
-          activeShop = null;
-          if (!this._active) return;
-          this.phase = 'street';
-          crosshairHud.setVisible(true);
-          this._setHandsVisible?.(true);
-          this._updateHudStats?.();
-          if (bought) {
-            holdTemporaryItem('edeka_bag', 'raise', 0);
-            this._toast?.('🛍️ معك كيس EDEKA — ارجع لشقتك لتطبخ من الثلاجة!');
-          }
-        }
-      });
-
-      // Prevent 60fps DOM thrashing on EDEKA's interact button as well
-      const origShopSetBtn = activeShop._setInteractBtn?.bind(activeShop);
-      if (origShopSetBtn) {
-        const edBtn = activeShop.root?.querySelector('#ed-interact-btn');
-        if (edBtn) {
-          edBtn.style.touchAction = 'manipulation';
-          edBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-        }
-        let lastShopBtnKey = '';
-        activeShop._setInteractBtn = function (found) {
-          this._currentInteract = found || null;
-          const key = found ? `${found.id}|${found.cls || ''}|${found.label || ''}` : '';
-          if (key === lastShopBtnKey) return;
-          lastShopBtnKey = key;
-          origShopSetBtn(found);
-        };
-      }
-
-      if (applyVisualUpgrade && activeShop._scene) {
-        activeShopVisual = applyVisualUpgrade(activeShop._scene, activeShop._renderer || null, { preset: 'shop' });
-      }
-      return;
-    }
-  }
-
-    const beforeMoney = roundEuro(gameState.state.player?.money || 0);
-    origTrigger(target);
-    const afterMoney = roundEuro(gameState.state.player?.money || 0);
-    const diff = roundEuro(afterMoney - beforeMoney);
-
-    if (diff !== 0 && SHOP_TX_LABELS[target.id]) {
-      ausbildungSystem.addTransaction(SHOP_TX_LABELS[target.id], diff);
-      eventBus.emit('hud:refresh');
-
-      if (target.id === 'bakery' || target.id === 'cafe') {
-        holdTemporaryItem('coffee', 'drink', 7000);
-      } else if (target.id === 'doener') {
-        holdTemporaryItem('doener', 'drink', 7000);
-      } else if (target.id === 'spaeti') {
-        holdTemporaryItem('pfand', 'drink', 5500);
-      }
-    }
-  };
-
-  street.destroy = function () {
-    clearTimeout(heldClearTimer);
-    if (rigRaf) {
-      cancelAnimationFrame(rigRaf);
-      rigRaf = null;
-    }
-    if (activeShopVisual) {
-      activeShopVisual.dispose();
-      activeShopVisual = null;
-    }
-    if (activeShop) {
-      activeShop.destroy();
-      activeShop = null;
-    }
-    crosshairHud.destroy();
-    heldRig?.dispose();
-    streetVisual?.dispose();
-    closeLifeEconomyModals();
-    origDestroy();
-  };
-
-  return street;
 }
 

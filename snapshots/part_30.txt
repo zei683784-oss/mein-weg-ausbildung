@@ -1,1198 +1,1151 @@
 ==========================================
-=== FILE: src/systems/PhysicalITWorkSystem.js ===
+=== FILE: src/systems/PCBenchMiniGame.js ===
 ==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import {
-  playSnap,
-  playAlert,
-  playSuccess,
-  playCash,
-  spawnFloatingPop
-} from './JuiceFeedbackSystem.js';
-
-/**
- * PhysicalITWorkSystem.js
- * Hands-on, in-world 3D IT fault repair tasks inside TechNova IT (WorkdayInteriorScene.js).
- * - ZERO blocking 2D multiple-choice ticket modals.
- * - 3 randomized physical faults per workday out of 4 distinct 3D interactions:
- *    1. lan_cable     — Reconnect loose glowing Ethernet cable at Frau Weber's desk
- *    2. server_blade  — Pull faulty blinking rack blade, grab spare from shelf, slot it in
- *    3. usb_recovery  — Grab glowing IT-Recovery USB from Azubi desk, plug into frozen BSOD PC (live 3.5s bar)
- *    4. switch_patch  — Reset & patch blinking amber office network switch until all 6 LEDs turn green
- * - Tracks persisted Probezeit career stats: workReputation, probezeitWarnings, shiftsCompleted, salaryRaiseUnlocked.
- */
-
-const ALL_FAULTS = ['lan_cable', 'server_blade', 'usb_recovery', 'switch_patch'];
-
-let _shared = null;
-
-function _markShared(obj) {
-  if (obj && obj.userData) obj.userData._sharedCache = true;
-  return obj;
-}
-
-function getSharedITAssets() {
-  if (_shared) return _shared;
-
-  const bladeGeo = _markShared(new RoundedBoxGeometry(0.46, 0.14, 0.34, 2, 0.015));
-  const bladeFaceGeo = _markShared(new THREE.BoxGeometry(0.42, 0.08, 0.02));
-  const handleGeo = _markShared(new THREE.BoxGeometry(0.18, 0.022, 0.04));
-  const usbBodyGeo = _markShared(new RoundedBoxGeometry(0.06, 0.026, 0.14, 2, 0.008));
-  const usbTipGeo = _markShared(new THREE.BoxGeometry(0.04, 0.018, 0.045));
-  const cableCoilGeo = _markShared(new THREE.TorusGeometry(0.09, 0.016, 8, 18));
-  const portBoxGeo = _markShared(new RoundedBoxGeometry(0.14, 0.11, 0.08, 2, 0.01));
-  const ledGeo = _markShared(new THREE.SphereGeometry(0.022, 8, 6));
-  const smallLedGeo = _markShared(new THREE.BoxGeometry(0.032, 0.022, 0.018));
-  const switchGeo = _markShared(new RoundedBoxGeometry(0.68, 0.12, 0.28, 2, 0.015));
-  const portSlotGeo = _markShared(new THREE.BoxGeometry(0.055, 0.038, 0.02));
-  const ringGeo = _markShared(new THREE.RingGeometry(0.48, 0.68, 28));
-  const pillarGeo = _markShared(new THREE.CylinderGeometry(0.28, 0.38, 2.2, 14, 1, true));
-  const standGeo = _markShared(new RoundedBoxGeometry(0.76, 0.82, 0.56, 2, 0.02));
-  const screenBackGeo = _markShared(new THREE.BoxGeometry(0.58, 0.36, 0.03));
-  const screenPlaneGeo = _markShared(new THREE.PlaneGeometry(0.54, 0.31));
-
-  const mDark = _markShared(new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45, metalness: 0.55 }));
-  const mMetal = _markShared(new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.3, metalness: 0.72 }));
-  const mShelf = _markShared(new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.6, metalness: 0.25 }));
-  const mChrome = _markShared(new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.2, metalness: 0.85 }));
-  const mCyanGlow = _markShared(new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0ea5e9', emissiveIntensity: 1.5, roughness: 0.25 }));
-  const mCableBlue = _markShared(new THREE.MeshStandardMaterial({ color: '#2563eb', emissive: '#1d4ed8', emissiveIntensity: 0.35, roughness: 0.5 }));
-  const mCableRed = _markShared(new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 0.9, roughness: 0.4 }));
-  const mGreen = _markShared(new THREE.MeshStandardMaterial({ color: '#22c55e', emissive: '#16a34a', emissiveIntensity: 1.4, roughness: 0.3 }));
-  const mAmber = _markShared(new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#d97706', emissiveIntensity: 1.4, roughness: 0.3 }));
-  const mRed = _markShared(new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.6, roughness: 0.3 }));
-  const mBeaconRing = _markShared(new THREE.MeshBasicMaterial({ color: '#f97316', transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false }));
-  const mBeaconPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
-
-  _shared = {
-    geo: {
-      bladeGeo, bladeFaceGeo, handleGeo, usbBodyGeo, usbTipGeo, cableCoilGeo,
-      portBoxGeo, ledGeo, smallLedGeo, switchGeo, portSlotGeo, ringGeo,
-      pillarGeo, standGeo, screenBackGeo, screenPlaneGeo
-    },
-    mat: {
-      mDark, mMetal, mShelf, mChrome, mCyanGlow, mCableBlue, mCableRed,
-      mGreen, mAmber, mRed, mBeaconRing, mBeaconPillar
-    }
-  };
-  return _shared;
-}
-
-export function getProbezeitStats() {
-  const c = (gameState.state.career = gameState.state.career || {});
-  return {
-    workReputation: Number.isFinite(Number(c.workReputation)) ? Number(c.workReputation) : 55,
-    probezeitWarnings: Math.max(0, Number(c.probezeitWarnings) || 0),
-    shiftsCompleted: Math.max(0, Number(c.shiftsCompleted) || 0),
-    salaryRaiseUnlocked: Boolean(c.salaryRaiseUnlocked)
-  };
-}
-
-function pickDailyFaults(day = 1) {
-  // Rotate deterministically by day then shuffle slightly so every shift feels fresh
-  const pool = [...ALL_FAULTS];
-  const shift = ((Number(day) || 1) - 1) % pool.length;
-  const rotated = [...pool.slice(shift), ...pool.slice(0, shift)];
-  const picks = rotated.slice(0, 3);
-  if (Math.random() > 0.5 && picks.length >= 2) {
-    const tmp = picks[1];
-    picks[1] = picks[2];
-    picks[2] = tmp;
-  }
-  return picks;
-}
-
-function drawMonitorCanvas(ctx, w, h, mode, progress = 0) {
-  ctx.clearRect(0, 0, w, h);
-  if (mode === 'error_net') {
-    ctx.fillStyle = '#450a0a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(10, 10, w - 20, h - 20);
-    ctx.fillStyle = '#fecaca';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('⚠ KEIN NETZWERK', w / 2, h * 0.44);
-    ctx.fillStyle = '#f87171';
-    ctx.font = '20px monospace';
-    ctx.fillText('ETH0: DISCONNECTED', w / 2, h * 0.64);
-  } else if (mode === 'bsod') {
-    ctx.fillStyle = '#0c1f4a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 32px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('KERNEL PANIC!', w / 2, h * 0.36);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = '18px monospace';
-    ctx.fillText('Insert IT-Recovery USB', w / 2, h * 0.58);
-    ctx.fillStyle = '#facc15';
-    ctx.font = 'bold 17px monospace';
-    ctx.fillText('WAIT FOR MEDIA...', w / 2, h * 0.74);
-  } else if (mode === 'recovering') {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#38bdf8';
-    ctx.font = 'bold 26px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText('LINUX RECOVERY...', w / 2, h * 0.35);
-    const barW = w * 0.72;
-    const bx = (w - barW) / 2;
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(bx, h * 0.5, barW, 28);
-    ctx.fillStyle = '#22c55e';
-    ctx.fillRect(bx + 2, h * 0.5 + 2, Math.max(4, (barW - 4) * progress), 24);
-    ctx.fillStyle = '#e2e8f0';
-    ctx.font = 'bold 20px monospace';
-    ctx.fillText(`${Math.round(progress * 100)}%`, w / 2, h * 0.76);
-  } else {
-    ctx.fillStyle = '#052e16';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#22c55e';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(10, 10, w - 20, h - 20);
-    ctx.fillStyle = '#86efac';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('✓ SYSTEM OK', w / 2, h * 0.44);
-    ctx.fillStyle = '#4ade80';
-    ctx.font = '20px monospace';
-    ctx.fillText('LAN: 1000 Mbps · ONLINE', w / 2, h * 0.66);
-  }
-}
-
-export class PhysicalITWorkSystem {
-  constructor(opts = {}) {
-    this._world = opts.world;
-    this._camera = opts.camera;
-    this._rootEl = opts.rootEl;
-    this._tr = opts.tr || ((ar) => ar);
-    this._toast = opts.toast || ((m) => eventBus.emit('ui:toast', m));
-    this._weberScreenMesh = opts.weberScreenMesh || null;
-    this._serverAlarmMat = opts.serverAlarmMat || null;
-    this._serverAlarmLight = opts.serverAlarmLight || null;
-    this._onServerFixed = opts.onServerFixed || (() => {});
-    this._onAllDone = opts.onAllDone || (() => {});
-
-    this._assets = getSharedITAssets();
-    this._day = Number(gameState.state.time?.day) || 1;
-    this._activeFaults = pickDailyFaults(this._day);
-    this._completed = new Set();
-    this._heldItem = null; // null | 'spare_blade' | 'recovery_usb'
-    this._bladeState = 'faulty'; // 'faulty' | 'removed' | 'fixed'
-    this._usbState = 'idle'; // 'idle' | 'recovering' | 'fixed'
-    this._usbProgress = 0;
-    this._switchClicks = 0; // 0 -> 1 (reset) -> 2 (patched/fixed)
-    this._lanFixed = false;
-    this._allDoneFired = false;
-    this._beepCooldown = 0;
-    this._audioCtx = null;
-
-    this._createdTextures = [];
-    this._createdMaterials = [];
-
-    // Check which faults are active today
-    this._hasLan = this._activeFaults.includes('lan_cable');
-    this._hasBlade = this._activeFaults.includes('server_blade');
-    this._hasUsb = this._activeFaults.includes('usb_recovery');
-    this._hasSwitch = this._activeFaults.includes('switch_patch');
-
-    this._buildInWorldProps();
-    this._buildHeldPropRig();
-    this._buildBeacon();
-    this._buildHudPill();
-    this._updateHudPill();
-    this._updateBeaconTarget();
-
-    // Non-blocking quick morning toast from Herr Schneider
-    setTimeout(() => {
-      if (!this._rootEl?.isConnected) return;
-      this._toast(this._tr(
-        `👔 Herr Schneider: "صباح الخير! عندنا ${this._activeFaults.length} أعطال IT اليوم — اتبع الإشارة المضيئة!"`,
-        `👔 Herr Schneider: "Guten Morgen! Heute ${this._activeFaults.length} IT-Störungen — folge dem Signal!"`,
-        `👔 Herr Schneider: "Morning! ${this._activeFaults.length} IT faults today — follow the beacon!"`
-      ));
-    }, 600);
-  }
-
-  _makeDynamicScreenTex(initialMode) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 384;
-    canvas.height = 224;
-    const ctx = canvas.getContext('2d');
-    drawMonitorCanvas(ctx, canvas.width, canvas.height, initialMode, 0);
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    this._createdTextures.push(tex);
-    const mat = new THREE.MeshBasicMaterial({ map: tex });
-    this._createdMaterials.push(mat);
-    return { canvas, ctx, tex, mat };
-  }
-
-  _buildInWorldProps() {
-    const { geo, mat } = this._assets;
-
-    // 1. Disconnected LAN Cable & Glowing Port at Frau Weber's desk (x: 3.32, z: -0.22)
-    this._lanGroup = new THREE.Group();
-    this._lanGroup.position.set(3.26, 0.78, -0.22);
-    const portBox = new THREE.Mesh(geo.portBoxGeo, mat.mDark);
-    this._lanGroup.add(portBox);
-    this._lanLed = new THREE.Mesh(geo.ledGeo, this._hasLan ? mat.mRed : mat.mGreen);
-    this._lanLed.position.set(0, 0.06, 0.03);
-    this._lanGroup.add(this._lanLed);
-    this._lanCable = new THREE.Mesh(geo.cableCoilGeo, this._hasLan ? mat.mCableRed : mat.mCableBlue);
-    this._lanCable.rotation.x = Math.PI / 2;
-    this._lanCable.position.set(this._hasLan ? -0.14 : 0, -0.02, this._hasLan ? 0.14 : 0.02);
-    this._lanGroup.add(this._lanCable);
-    this._world.add(this._lanGroup);
-
-    if (this._weberScreenMesh) {
-      this._weberNetScr = this._makeDynamicScreenTex(this._hasLan ? 'error_net' : 'ok');
-      this._weberScreenMesh.material = this._weberNetScr.mat;
-    }
-
-    // 2. Server Blade Swap: Rack bay slot (x: -4.15, z: -6.18) + Spare Blade shelf beside Azubi desk (x: -5.45, z: -0.55)
-    this._rackBladeMesh = new THREE.Mesh(geo.bladeGeo, this._hasBlade ? mat.mRed : mat.mMetal);
-    this._rackBladeMesh.position.set(-4.15, 1.32, -6.16);
-    const rHandle = new THREE.Mesh(geo.handleGeo, mat.mChrome);
-    rHandle.position.set(0, 0, 0.18);
-    this._rackBladeMesh.add(rHandle);
-    this._world.add(this._rackBladeMesh);
-
-    this._spareShelf = new THREE.Group();
-    this._spareShelf.position.set(-5.65, 0.41, -0.55);
-    const stand = new THREE.Mesh(geo.standGeo, mat.mShelf);
-    this._spareShelf.add(stand);
-    this._spareBladePickup = new THREE.Mesh(geo.bladeGeo, mat.mCyanGlow);
-    this._spareBladePickup.position.set(0, 0.49, 0.04);
-    const sHandle = new THREE.Mesh(geo.handleGeo, mat.mChrome);
-    sHandle.position.set(0, 0, 0.18);
-    this._spareBladePickup.add(sHandle);
-    this._spareBladePickup.visible = this._hasBlade;
-    this._spareShelf.add(this._spareBladePickup);
-    this._world.add(this._spareShelf);
-
-    // 3. USB Linux Recovery Fix: Glowing USB stick on Azubi desk (x: -4.68, z: -0.35) + Frozen BSOD PC monitor on Azubi desk (x: -3.35, z: -0.80)
-    this._usbPickup = new THREE.Group();
-    this._usbPickup.position.set(-4.68, 0.80, -0.35);
-    const uBody = new THREE.Mesh(geo.usbBodyGeo, mat.mCyanGlow);
-    const uTip = new THREE.Mesh(geo.usbTipGeo, mat.mChrome);
-    uTip.position.z = -0.09;
-    this._usbPickup.add(uBody, uTip);
-    this._usbPickup.visible = this._hasUsb;
-    this._world.add(this._usbPickup);
-
-    this._bsodScreenScr = this._makeDynamicScreenTex(this._hasUsb ? 'bsod' : 'ok');
-    this._bsodMonitor = new THREE.Group();
-    this._bsodMonitor.position.set(-3.35, 1.05, -0.80);
-    this._bsodMonitor.rotation.y = -0.26;
-    const bBack = new THREE.Mesh(geo.screenBackGeo, mat.mDark);
-    const bPlane = new THREE.Mesh(geo.screenPlaneGeo, this._bsodScreenScr.mat);
-    bPlane.position.z = 0.018;
-    this._bsodMonitor.add(bBack, bPlane);
-    this._world.add(this._bsodMonitor);
-
-    // 4. Office Network Switch / Patch Unit (x: -2.15, y: 1.15, z: -3.22)
-    this._switchGroup = new THREE.Group();
-    this._switchGroup.position.set(-2.15, 1.15, -3.22);
-    const swBox = new THREE.Mesh(geo.switchGeo, mat.mDark);
-    this._switchGroup.add(swBox);
-    this._switchLeds = [];
-    for (let i = 0; i < 6; i++) {
-      const px = -0.22 + i * 0.088;
-      const slot = new THREE.Mesh(geo.portSlotGeo, mat.mChrome);
-      slot.position.set(px, -0.015, 0.142);
-      this._switchGroup.add(slot);
-
-      const led = new THREE.Mesh(geo.smallLedGeo, this._hasSwitch ? mat.mAmber : mat.mGreen);
-      led.position.set(px, 0.025, 0.144);
-      this._switchGroup.add(led);
-      this._switchLeds.push(led);
-    }
-    this._world.add(this._switchGroup);
-  }
-
-  _buildHeldPropRig() {
-    const { geo, mat } = this._assets;
-    this._heldRig = new THREE.Group();
-    this._heldRig.position.set(0.27, -0.28, -0.48);
-
-    // Held spare server blade
-    this._heldBlade = new THREE.Mesh(geo.bladeGeo, mat.mMetal);
-    this._heldBlade.scale.set(0.58, 0.58, 0.58);
-    this._heldBlade.rotation.set(0.15, -0.35, 0.05);
-    const hLed = new THREE.Mesh(geo.ledGeo, mat.mGreen);
-    hLed.position.set(-0.15, 0.01, 0.175);
-    this._heldBlade.add(hLed);
-    this._heldBlade.visible = false;
-    this._heldRig.add(this._heldBlade);
-
-    // Held IT-Recovery USB stick
-    this._heldUsb = new THREE.Group();
-    const huBody = new THREE.Mesh(geo.usbBodyGeo, mat.mCyanGlow);
-    const huTip = new THREE.Mesh(geo.usbTipGeo, mat.mChrome);
-    huTip.position.z = -0.09;
-    this._heldUsb.add(huBody, huTip);
-    this._heldUsb.scale.set(1.45, 1.45, 1.45);
-    this._heldUsb.rotation.set(0.3, -0.4, 0.1);
-    this._heldUsb.visible = false;
-    this._heldRig.add(this._heldUsb);
-
-    this._camera.add(this._heldRig);
-  }
-
-  _buildBeacon() {
-    const { geo, mat } = this._assets;
-    this._beacon = new THREE.Group();
-    const ring = new THREE.Mesh(geo.ringGeo, mat.mBeaconRing);
-    ring.rotation.x = -Math.PI / 2;
-    ring.position.y = 0.03;
-    const pillar = new THREE.Mesh(geo.pillarGeo, mat.mBeaconPillar);
-    pillar.position.y = 1.1;
-    this._beacon.add(ring, pillar);
-    this._beaconRing = ring;
-    this._beacon.visible = false;
-    this._world.add(this._beacon);
-  }
-
-  _buildHudPill() {
-    if (!document.getElementById('wi-it-styles')) {
-      const st = document.createElement('style');
-      st.id = 'wi-it-styles';
-      st.textContent = `
-        .wi-it-pill {
-          position: absolute;
-          top: 50px;
-          left: 50%;
-          transform: translateX(-50%);
-          z-index: 9;
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          padding: 5px 12px;
-          border-radius: 999px;
-          background: rgba(15, 23, 42, 0.88);
-          border: 1px solid rgba(56, 189, 248, 0.55);
-          color: #f8fafc;
-          font-size: 0.74rem;
-          font-weight: 800;
-          white-space: nowrap;
-          pointer-events: none;
-          box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
-        }
-        .wi-it-pill.done {
-          border-color: rgba(34, 197, 94, 0.75);
-          color: #86efac;
-        }
-      `;
-      document.head.appendChild(st);
-    }
-
-    const pill = document.createElement('div');
-    pill.className = 'wi-it-pill';
-    pill.id = 'wi-it-pill';
-    this._rootEl.appendChild(pill);
-    this._pillEl = pill;
-  }
-
-  _updateHudPill() {
-    if (!this._pillEl) return;
-    const total = this._activeFaults.length;
-    const done = this._completed.size;
-    const stats = getProbezeitStats();
-    const isDone = done >= total;
-    this._pillEl.classList.toggle('done', isDone);
-    if (isDone) {
-      this._pillEl.textContent = this._tr(
-        `✅ مهام IT اليوم: ${done}/${total} · سمعة: ${stats.workReputation}% — الباب مفتوح!`,
-        `✅ IT-Aufgaben: ${done}/${total} · Ruf: ${stats.workReputation}% — Feierabend!`,
-        `✅ IT Tasks: ${done}/${total} · Rep: ${stats.workReputation}% — Exit open!`
-      );
-    } else {
-      this._pillEl.textContent = this._tr(
-        `🔧 مهام IT اليوم: ${done}/${total} · سمعة: ${stats.workReputation}%`,
-        `🔧 IT-Aufgaben: ${done}/${total} · Ruf: ${stats.workReputation}%`,
-        `🔧 IT Tasks: ${done}/${total} · Rep: ${stats.workReputation}%`
-      );
-    }
-  }
-
-  _ensureAudio() {
-    return null;
-  }
-
-  _sfx(type) {
-    if (type === 'click') {
-      playSnap();
-    } else if (type === 'fan') {
-      playSnap();
-      playSuccess();
-    } else if (type === 'beep') {
-      playAlert();
-    } else {
-      playSuccess();
-    }
-  }
-
-  getDoneCount() {
-    return this._completed.size;
-  }
-
-  getTotalCount() {
-    return this._activeFaults.length;
-  }
-
-  isAllDone() {
-    return this._completed.size >= this._activeFaults.length;
-  }
-
-  _setHeldItem(item) {
-    this._heldItem = item;
-    this._heldBlade.visible = item === 'spare_blade';
-    this._heldUsb.visible = item === 'recovery_usb';
-  }
-
-  _nextBeaconPos() {
-    for (let i = 0; i < this._activeFaults.length; i++) {
-      const f = this._activeFaults[i];
-      if (this._completed.has(f)) continue;
-      if (f === 'lan_cable') return { x: 3.3, z: 0.45 };
-      if (f === 'server_blade') {
-        if (this._bladeState === 'removed' && this._heldItem !== 'spare_blade') {
-          return { x: -5.25, z: -0.55 };
-        }
-        return { x: -4.15, z: -5.55 };
-      }
-      if (f === 'usb_recovery') {
-        if (this._usbState === 'idle' && this._heldItem !== 'recovery_usb') {
-          return { x: -4.68, z: 0.48 };
-        }
-        return { x: -3.35, z: 0.48 };
-      }
-      if (f === 'switch_patch') return { x: -2.15, z: -2.55 };
-    }
-    return null;
-  }
-
-  _updateBeaconTarget() {
-    const pos = this._nextBeaconPos();
-    if (!pos) {
-      this._beacon.visible = false;
-      return;
-    }
-    this._beacon.position.set(pos.x, 0, pos.z);
-    this._beacon.visible = true;
-  }
-
-  getInteractCandidate(playerPos) {
-    if (!playerPos) return null;
-
-    // 1. Disconnected LAN cable at Frau Weber's desk
-    if (this._hasLan && !this._completed.has('lan_cable')) {
-      if (Math.hypot(playerPos.x - 3.3, playerPos.z - 0.55) < 2.2) {
-        return {
-          id: 'it_lan_fix',
-          style: 'success',
-          label: this._tr('🔌 توصيل كبل الشبكة (LAN)', '🔌 LAN-Kabel einstecken', '🔌 Plug In LAN Cable')
-        };
-      }
-    }
-
-    // 2. Server Blade Swap
-    if (this._hasBlade && !this._completed.has('server_blade')) {
-      if (this._bladeState === 'faulty' && Math.hypot(playerPos.x + 4.15, playerPos.z + 5.55) < 2.2) {
-        return {
-          id: 'it_blade_pull',
-          style: 'danger',
-          label: this._tr('📤 سحب الـ Blade المعطّل', '📤 Defektes Blade ziehen', '📤 Pull Faulty Blade')
-        };
-      }
-      if (this._bladeState === 'removed' && this._heldItem !== 'spare_blade' && Math.hypot(playerPos.x + 5.25, playerPos.z + 0.55) < 2.2) {
-        return {
-          id: 'it_blade_grab',
-          style: 'success',
-          label: this._tr('📦 حمل قطعة سيرفر احتياطية', '📦 Ersatz-Blade nehmen', '📦 Grab Spare Blade')
-        };
-      }
-      if (this._bladeState === 'removed' && this._heldItem === 'spare_blade' && Math.hypot(playerPos.x + 4.15, playerPos.z + 5.55) < 2.3) {
-        return {
-          id: 'it_blade_insert',
-          style: 'success',
-          label: this._tr('📥 تركيب الـ Blade الجديد', '📥 Neues Blade einsetzen', '📥 Slot New Blade')
-        };
-      }
-    }
-
-    // 3. USB Linux Recovery Fix
-    if (this._hasUsb && !this._completed.has('usb_recovery')) {
-      if (this._usbState === 'idle' && this._heldItem !== 'recovery_usb' && Math.hypot(playerPos.x + 4.68, playerPos.z - 0.5) < 2.0) {
-        return {
-          id: 'it_usb_grab',
-          style: 'success',
-          label: this._tr('💾 حمل فلاشة IT-Recovery USB', '💾 Recovery-USB nehmen', '💾 Grab Recovery USB')
-        };
-      }
-      if (this._usbState === 'idle' && this._heldItem === 'recovery_usb' && Math.hypot(playerPos.x + 3.35, playerPos.z - 0.5) < 2.2) {
-        return {
-          id: 'it_usb_plug',
-          style: 'success',
-          label: this._tr('🔌 تركيب الفلاشة وتشغيل الإصلاح', '🔌 USB einstecken & starten', '🔌 Plug USB & Recover')
-        };
-      }
-    }
-
-    // 4. Office Network Switch Reset & Patch
-    if (this._hasSwitch && !this._completed.has('switch_patch')) {
-      if (Math.hypot(playerPos.x + 2.15, playerPos.z + 2.55) < 2.2) {
-        if (this._switchClicks === 0) {
-          return {
-            id: 'it_switch_reset',
-            label: this._tr('🔄 إعادة تشغيل السويتش (Reset)', '🔄 Switch neu starten', '🔄 Reset Switch')
-          };
-        }
-        return {
-          id: 'it_switch_patch',
-          style: 'success',
-          label: this._tr('🔌 تثبيت Patch الكابلات (6/6)', '🔌 Patchkabel prüfen', '🔌 Patch Switch Ports')
-        };
-      }
-    }
-
-    return null;
-  }
-
-  _markFaultComplete(id, toastMsg) {
-    if (this._completed.has(id)) return;
-    this._completed.add(id);
-    this._sfx('ok');
-    spawnFloatingPop(`✅ ${this._completed.size}/${this._activeFaults.length} تم الإصلاح!`, { tone: 'ok', y: 112 });
-    this._updateHudPill();
-    this._updateBeaconTarget();
-    this._toast(toastMsg);
-
-    if (this.isAllDone() && !this._allDoneFired) {
-      this._allDoneFired = true;
-      playCash();
-      spawnFloatingPop('⚡ كل الأعطال محلولة!', { tone: 'gold', y: 84 });
-      this._onAllDone();
-    }
-  }
-
-  handleInteract(actionId) {
-    if (actionId === 'it_lan_fix') {
-      this._lanFixed = true;
-      this._lanLed.material = this._assets.mat.mGreen;
-      this._lanCable.material = this._assets.mat.mCableBlue;
-      this._lanCable.position.set(0, -0.02, 0.02);
-      if (this._weberNetScr) {
-        drawMonitorCanvas(this._weberNetScr.ctx, 384, 224, 'ok');
-        this._weberNetScr.tex.needsUpdate = true;
-      }
-      this._sfx('click');
-      this._markFaultComplete('lan_cable', this._tr(
-        '✅ Frau Weber: "Danke! الإنترنت رجع فوراً!"',
-        '✅ Frau Weber: "Danke! Das Netz läuft wieder!"',
-        '✅ Frau Weber: "Thanks! Network is back!"'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_blade_pull') {
-      this._bladeState = 'removed';
-      this._rackBladeMesh.visible = false;
-      this._sfx('click');
-      this._updateBeaconTarget();
-      this._toast(this._tr(
-        '📤 تم سحب القطعة المعطّلة — روح الرف جنب مكتبك وجيب وحدة جديدة!',
-        '📤 Defektes Blade draußen — hol Ersatz am Regal!',
-        '📤 Faulty blade removed — grab spare blade from supply shelf!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_blade_grab') {
-      this._spareBladePickup.visible = false;
-      this._setHeldItem('spare_blade');
-      this._sfx('click');
-      this._updateBeaconTarget();
-      this._toast(this._tr(
-        '📦 حملت قطعة السيرفر الجديدة — ارجع غرفة السيرفرات وركّبها!',
-        '📦 Ersatz-Blade dabei — ab in den Serverraum!',
-        '📦 Holding spare blade — return to server rack!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_blade_insert') {
-      this._bladeState = 'fixed';
-      this._setHeldItem(null);
-      this._rackBladeMesh.material = this._assets.mat.mGreen;
-      this._rackBladeMesh.visible = true;
-      if (this._serverAlarmMat) {
-        this._serverAlarmMat.color.set('#22c55e');
-        this._serverAlarmMat.emissive.set('#22c55e');
-      }
-      if (this._serverAlarmLight) this._serverAlarmLight.color.set('#22c55e');
-      this._onServerFixed();
-      this._sfx('fan');
-      this._markFaultComplete('server_blade', this._tr(
-        '✅ تم تركيب الـ Blade الجديد — المراوح والـ LED خضراء تمام!',
-        '✅ Neues Server-Blade läuft — alle LEDs grün!',
-        '✅ New server blade running — green LEDs!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_usb_grab') {
-      this._usbPickup.visible = false;
-      this._setHeldItem('recovery_usb');
-      this._sfx('click');
-      this._updateBeaconTarget();
-      this._toast(this._tr(
-        '💾 حملت فلاشة Recovery USB — ركّبها بالكمبيوتر المعطّل!',
-        '💾 Recovery-USB bereit — in den abgestürzten PC stecken!',
-        '💾 Holding Recovery USB — plug into the frozen PC!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_usb_plug') {
-      this._usbState = 'recovering';
-      this._usbProgress = 0;
-      this._setHeldItem(null);
-      this._sfx('click');
-      this._toast(this._tr(
-        '⏳ جاري إصلاح النظام عبر Linux Recovery...',
-        '⏳ Linux Recovery läuft...',
-        '⏳ Running Linux Recovery...'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_switch_reset') {
-      this._switchClicks = 1;
-      for (let i = 0; i < 3; i++) {
-        this._switchLeds[i].material = this._assets.mat.mGreen;
-      }
-      this._sfx('click');
-      this._toast(this._tr(
-        '🔄 تمت إعادة التشغيل (3/6 LED خضراء) — ثبّت Patch الكابلات!',
-        '🔄 Neustart OK (3/6 LEDs grün) — jetzt patchen!',
-        '🔄 Switch reset OK (3/6 LEDs green) — patch remaining ports!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_switch_patch') {
-      this._switchClicks = 2;
-      for (let i = 0; i < this._switchLeds.length; i++) {
-        this._switchLeds[i].material = this._assets.mat.mGreen;
-      }
-      this._sfx('click');
-      this._markFaultComplete('switch_patch', this._tr(
-        '✅ السويتش يعمل بكفاءة — جميع المؤشرات خضراء (6/6)!',
-        '✅ Switch gepatcht — alle 6 LEDs grün!',
-        '✅ Switch patched — all 6 LEDs green!'
-      ));
-      return true;
-    }
-
-    return false;
-  }
-
-  /**
-   * Apply Probezeit career result when leaving TechNova IT.
-   * Returns { reputationDelta, bonusMoney, warningIssued, raiseUnlocked, msg }
-   */
-  applyShiftOutcome() {
-    const c = (gameState.state.career = gameState.state.career || {});
-    const n = gameState.state.player?.needs;
-    let rep = Number.isFinite(Number(c.workReputation)) ? Number(c.workReputation) : 55;
-    let warnings = Math.max(0, Number(c.probezeitWarnings) || 0);
-    let shifts = Math.max(0, Number(c.shiftsCompleted) || 0);
-    let raiseUnlocked = Boolean(c.salaryRaiseUnlocked);
-
-    if (this.isAllDone()) {
-      const bonus = 15 + Math.floor(Math.random() * 11); // €15–€25
-      rep = Math.min(100, rep + 6);
-      shifts += 1;
-      gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + bonus) * 100) / 100;
-      germanEconomySystem.addTransaction('💼 مكافأة أداء TechNova IT', bonus);
-
-      let raiseMsg = '';
-      if (!raiseUnlocked && rep >= 85 && shifts >= 3) {
-        raiseUnlocked = true;
-        gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + 80) * 100) / 100;
-        germanEconomySystem.addTransaction('🎉 علاوة اجتياز Probezeit (+80 €)', 80);
-        raiseMsg = ' · 🎉 اجتزت Probezeit (+80 € علاوة)!';
-      }
-
-      c.workReputation = rep;
-      c.probezeitWarnings = warnings;
-      c.shiftsCompleted = shifts;
-      c.salaryRaiseUnlocked = raiseUnlocked;
-      eventBus.emit('hud:refresh');
-
-      return {
-        allDone: true,
-        bonusMoney: bonus,
-        reputationDelta: 6,
-        warningIssued: false,
-        raiseUnlocked,
-        msg: this._tr(
-          `👔 Herr Schneider: "شغل ممتاز! (+${bonus} € · سمعة ${rep}%)${raiseMsg}"`,
-          `👔 Herr Schneider: "Top Arbeit! (+${bonus} € · Ruf ${rep}%)${raiseMsg}"`,
-          `👔 Herr Schneider: "Great work! (+${bonus} € · Rep ${rep}%)${raiseMsg}"`
-        )
-      };
-    }
-
-    // Left early with unfinished critical faults
-    rep = Math.max(0, rep - 10);
-    warnings = Math.min(3, warnings + 1);
-    if (n) n.stress = Math.min(100, (n.stress || 20) + 15);
-    c.workReputation = rep;
-    c.probezeitWarnings = warnings;
-    eventBus.emit('hud:refresh');
-
-    return {
-      allDone: false,
-      bonusMoney: 0,
-      reputationDelta: -10,
-      warningIssued: true,
-      raiseUnlocked,
-      msg: this._tr(
-        `⚠️ Herr Schneider: "خرجت قبل إصلاح الأعطال! تحذير Abmahnung (${warnings}/3 · سمعة ${rep}%)"`,
-        `⚠️ Herr Schneider: "Abmahnung! (${warnings}/3 · Ruf ${rep}%)"`,
-        `⚠️ Herr Schneider: "Early exit warning! Abmahnung (${warnings}/3 · Rep ${rep}%)"`
-      )
-    };
-  }
-
-  update(dt, t) {
-    // Animate pulsing 3D beacon
-    if (this._beacon.visible) {
-      const s = 1 + Math.sin(t * 4.5) * 0.09;
-      this._beaconRing.scale.set(s, s, 1);
-      this._beacon.rotation.y = t * 0.7;
-    }
-
-    // Subtle warning beep while server blade is faulty
-    if (this._hasBlade && this._bladeState === 'faulty') {
-      this._beepCooldown -= dt;
-      if (this._beepCooldown <= 0) {
-        this._beepCooldown = 3.2;
-        this._sfx('beep');
-      }
-    }
-
-    // Live 3.5s USB Linux Recovery progress bar on 3D monitor
-    if (this._usbState === 'recovering') {
-      this._usbProgress = Math.min(1, this._usbProgress + dt / 3.5);
-      drawMonitorCanvas(this._bsodScreenScr.ctx, 384, 224, 'recovering', this._usbProgress);
-      this._bsodScreenScr.tex.needsUpdate = true;
-      if (this._usbProgress >= 1) {
-        this._usbState = 'fixed';
-        drawMonitorCanvas(this._bsodScreenScr.ctx, 384, 224, 'ok', 1);
-        this._bsodScreenScr.tex.needsUpdate = true;
-        this._markFaultComplete('usb_recovery', this._tr(
-          '✅ تم إصلاح النظام بنجاح! (Linux Recovery 100%)',
-          '✅ System wiederhergestellt (100%)!',
-          '✅ System recovered (100%)!'
-        ));
-      }
-    }
-
-    // Blink faulty pickup glow gently
-    if (this._usbPickup?.visible) {
-      this._usbPickup.position.y = 0.80 + Math.sin(t * 3.8) * 0.015;
-    }
-    if (this._spareBladePickup?.visible) {
-      this._spareBladePickup.position.y = 0.49 + Math.sin(t * 3.4) * 0.012;
-    }
-  }
-
-  dispose() {
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
-    this._pillEl?.remove();
-    this._pillEl = null;
-    this._camera?.remove(this._heldRig);
-    this._world?.remove(this._lanGroup, this._rackBladeMesh, this._spareShelf, this._usbPickup, this._bsodMonitor, this._switchGroup, this._beacon);
-    this._createdTextures.forEach((tex) => tex.dispose());
-    this._createdTextures = [];
-    this._createdMaterials.forEach((m) => m.dispose());
-    this._createdMaterials = [];
-    document.getElementById('wi-it-styles')?.remove();
-  }
-}
-
-==========================================
-=== FILE: src/systems/RoomDepthAOSystem.js ===
-==========================================
-import * as THREE from 'three';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
 
 /* ============================================================================
- * RoomDepthAOSystem.js
- * 1. Architectural Corner Ambient Occlusion (soft shadow gradient strips along
- *    every floor-wall & ceiling-wall seam — kills the "flat plastic room" look!)
- * 2. Automatic German Grocery Packaging Upgrader for EDEKA shelves
- *    (turns plain colored shelf cubes into printed Milch, Pasta, Kaffee,
- *    Schoko, Bio-Salat & Soda packages with ZERO edits to EdekaShopScene.js!)
+ * PCBenchMiniGame.js
+ * Hands-on IT Hardware Repair & PC Building Bench (PC Building Simulator feel)
+ * Real multi-step tactile workflow (zero multiple-choice quizzes!):
+ *   1. Unscrew 4 corner thumbscrews (rotation + screwdriver sound)
+ *   2. Slide off the tempered glass side panel
+ *   3. Read the motherboard Debug LED & remove the visibly faulty part
+ *   4. Pick the exact replacement part from the workshop tray & snap it in
+ *   5. Press the glowing POWER button -> fans spin, BIOS POST beep, OS boots!
  * ============================================================================ */
 
-const ROOM_BOUNDS_PRESETS = {
-  shop:   { minX: -6.2, maxX: 6.2, minZ: -6.8, maxZ: 5.8, height: 3.35 },
-  office: { minX: -6.5, maxX: 6.5, minZ: -7.5, maxZ: 6.0, height: 3.25 }
-};
+let activeBenchEl = null;
+let sharedAudio = null;
 
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-const _pos = new THREE.Vector3();
+function playBenchSfx(type) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!sharedAudio) sharedAudio = new Ctx();
+    if (sharedAudio.state === 'suspended') sharedAudio.resume();
+    const ctx = sharedAudio;
+    const now = ctx.currentTime;
 
-/* ---------------- Corner AO Gradient Texture ---------------- */
+    const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = wave;
+      osc.frequency.setValueAtTime(freq, now + delay);
+      if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
+      g.gain.setValueAtTime(0.0001, now + delay);
+      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
+      osc.connect(g).connect(ctx.destination);
+      osc.start(now + delay);
+      osc.stop(now + delay + dur + 0.02);
+    };
 
-function createCornerAOTexture() {
-  const c = document.createElement('canvas');
-  c.width = 64;
-  c.height = 64;
-  const g = c.getContext('2d');
-
-  // Strongest shadow right at the wall seam (y=0), fading smoothly to transparent
-  const grad = g.createLinearGradient(0, 0, 0, 64);
-  grad.addColorStop(0.0,  'rgba(10, 15, 28, 0.56)');
-  grad.addColorStop(0.28, 'rgba(10, 15, 28, 0.26)');
-  grad.addColorStop(0.65, 'rgba(10, 15, 28, 0.08)');
-  grad.addColorStop(1.0,  'rgba(10, 15, 28, 0.0)');
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 64, 64);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  return tex;
-}
-
-/**
- * Auto-detects floor plane bounds for scenes like the apartment without hardcoding.
- */
-function detectInteriorBounds(scene) {
-  let bestArea = 0;
-  let found = null;
-
-  scene.traverse((obj) => {
-    if (!obj.isMesh || !obj.geometry) return;
-    obj.updateWorldMatrix(true, false);
-    _box.setFromObject(obj);
-    _box.getSize(_size);
-    // Horizontal floor surface near y=0
-    if (_size.y < 0.16 && Math.abs(_box.max.y) < 0.18 && _size.x > 3.5 && _size.z > 3.5) {
-      const area = _size.x * _size.z;
-      if (area > bestArea && area < 90) {
-        bestArea = area;
-        found = {
-          minX: _box.min.x,
-          maxX: _box.max.x,
-          minZ: _box.min.z,
-          maxZ: _box.max.z,
-          height: 2.75
-        };
-      }
+    if (type === 'screw') {
+      tone(320, 0.09, 0.06, 'sawtooth', 0, 560);
+      tone(680, 0.05, 0.04, 'triangle', 0.06, 480);
+    } else if (type === 'glass') {
+      tone(920, 0.14, 0.05, 'sine', 0, 620);
+      tone(1340, 0.1, 0.04, 'triangle', 0.05, 980);
+    } else if (type === 'unplug') {
+      tone(380, 0.08, 0.08, 'triangle', 0, 190);
+    } else if (type === 'snap') {
+      tone(420, 0.05, 0.08, 'square', 0, 740);
+      tone(1040, 0.09, 0.08, 'triangle', 0.04, 1280);
+    } else if (type === 'power') {
+      tone(190, 0.25, 0.06, 'sawtooth', 0, 360); // fan spin-up hum
+      tone(1000, 0.12, 0.1, 'square', 0.28);    // authentic BIOS POST beep!
+      tone(659.25, 0.1, 0.08, 'triangle', 0.45);
+      tone(880, 0.12, 0.08, 'triangle', 0.55);
+      tone(1174.6, 0.22, 0.09, 'triangle', 0.67);
+    } else if (type === 'wrong') {
+      tone(210, 0.16, 0.09, 'sawtooth', 0, 150);
     }
-  });
-
-  return found || { minX: -3.45, maxX: 3.45, minZ: -3.45, maxZ: 3.55, height: 2.75 };
+  } catch {
+    // Ignore audio errors
+  }
 }
 
-function buildPerimeterAO(scene, bounds) {
-  const group = new THREE.Group();
-  group.name = 'azubi-corner-ao-group';
+const REPAIR_ORDERS = [
+  {
+    id: 'dead_ram',
+    ticketNo: '#IT-409',
+    client: 'TechNova Dev Workstation (Herr Klein)',
+    symptomAr: 'الجهاز بيشتغل ثانية وبيطفي بدون صورة — لمبة DRAM حمراء عالمذربورد.',
+    debugLed: 'DRAM',
+    faultSlot: 'ram',
+    faultLabel: 'DDR5 16GB (محروقة 🔥)',
+    correctPartId: 'ram_ddr5',
+    pay: 72,
+    xp: 30,
+    trust: 4,
+    bootLine: 'UEFI OK · 32GB DDR5-5600 Dual Channel Detected'
+  },
+  {
+    id: 'dead_ssd',
+    ticketNo: '#IT-415',
+    client: 'Buchhaltung PC (Frau Weber)',
+    symptomAr: 'الشاشة بتطلع "No Bootable Device" — لمبة BOOT شغالة والـ M.2 SSD ميت.',
+    debugLed: 'BOOT',
+    faultSlot: 'ssd',
+    faultLabel: 'NVMe SSD 512GB (عاطل ⚠)',
+    correctPartId: 'ssd_nvme',
+    pay: 85,
+    xp: 36,
+    trust: 5,
+    bootLine: 'Windows 11 Pro · NVMe PCIe 4.0 1TB Healthy (34°C)'
+  },
+  {
+    id: 'dead_gpu',
+    ticketNo: '#IT-422',
+    client: 'CAD & Grafik-PC (Studio Berlin)',
+    symptomAr: 'خطوط غريبة عالشاشة وكرت الشاشة ما عم يدور — لمبة VGA شغالة.',
+    debugLed: 'VGA',
+    faultSlot: 'gpu',
+    faultLabel: 'RTX Grafik (مروحة معطلة ⚡)',
+    correctPartId: 'gpu_rtx',
+    pay: 110,
+    xp: 44,
+    trust: 6,
+    bootLine: 'DisplayPort OK · RTX 4070 Ready (4K 120Hz)'
+  },
+  {
+    id: 'dead_psu',
+    ticketNo: '#IT-431',
+    client: 'Server-Node Backup (Lindenstraße GmbH)',
+    symptomAr: 'انقطاع كهرباء فجائي ومو واصل طاقة للمذربورد — لمبة PWR حمراء.',
+    debugLed: 'PWR',
+    faultSlot: 'psu',
+    faultLabel: '750W PSU (فيوز محروق 💥)',
+    correctPartId: 'psu_750',
+    pay: 95,
+    xp: 40,
+    trust: 5,
+    bootLine: 'Ubuntu Server 24.04 LTS · Power Rails 12.0V OK'
+  }
+];
 
-  const tex = createCornerAOTexture();
-  const floorMat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false
-  });
-  const ceilMat = new THREE.MeshBasicMaterial({
-    map: tex,
-    transparent: true,
-    opacity: 0.44,
-    depthWrite: false
-  });
+const PARTS_TRAY = [
+  { id: 'ram_ddr5', slot: 'ram', icon: '🧩', name: 'RAM 32GB DDR5', spec: '5600 MHz · ECC' },
+  { id: 'ssd_nvme', slot: 'ssd', icon: '💾', name: 'NVMe M.2 1TB', spec: 'PCIe 4.0 · 7000MB/s' },
+  { id: 'gpu_rtx',  slot: 'gpu', icon: '🎮', name: 'RTX 4070 GPU', spec: '12GB GDDR6X' },
+  { id: 'psu_750',  slot: 'psu', icon: '⚡', name: 'Netzteil 750W', spec: '80+ Gold Modular' }
+];
 
-  const geos = [];
-  const W = bounds.maxX - bounds.minX;
-  const D = bounds.maxZ - bounds.minZ;
-  const cx = (bounds.minX + bounds.maxX) * 0.5;
-  const cz = (bounds.minZ + bounds.maxZ) * 0.5;
-  const stripDepth = 0.58;
-
-  const addFloorStrip = (len, x, z, rotY) => {
-    const geo = new THREE.PlaneGeometry(len, stripDepth);
-    geos.push(geo);
-    const m = new THREE.Mesh(geo, floorMat);
-    m.rotation.order = 'YXZ';
-    m.rotation.y = rotY;
-    m.rotation.x = -Math.PI / 2;
-    m.position.set(x, 0.006, z);
-    m.renderOrder = 1;
-    group.add(m);
-  };
-
-  const addCeilStrip = (len, x, z, rotY) => {
-    const geo = new THREE.PlaneGeometry(len, stripDepth * 0.82);
-    geos.push(geo);
-    const m = new THREE.Mesh(geo, ceilMat);
-    m.rotation.order = 'YXZ';
-    m.rotation.y = rotY;
-    m.rotation.x = Math.PI / 2;
-    m.position.set(x, bounds.height - 0.008, z);
-    m.renderOrder = 1;
-    group.add(m);
-  };
-
-  // North wall (minZ), South wall (maxZ), West wall (minX), East wall (maxX)
-  addFloorStrip(W, cx, bounds.minZ + stripDepth * 0.5, 0);
-  addFloorStrip(W, cx, bounds.maxZ - stripDepth * 0.5, Math.PI);
-  addFloorStrip(D, bounds.minX + stripDepth * 0.5, cz, Math.PI / 2);
-  addFloorStrip(D, bounds.maxX - stripDepth * 0.5, cz, -Math.PI / 2);
-
-  addCeilStrip(W, cx, bounds.minZ + stripDepth * 0.41, Math.PI);
-  addCeilStrip(W, cx, bounds.maxZ - stripDepth * 0.41, 0);
-  addCeilStrip(D, bounds.minX + stripDepth * 0.41, cz, -Math.PI / 2);
-  addCeilStrip(D, bounds.maxX - stripDepth * 0.41, cz, Math.PI / 2);
-
-  scene.add(group);
-
-  return () => {
-    group.parent?.remove(group);
-    geos.forEach((g) => g.dispose());
-    floorMat.dispose();
-    ceilMat.dispose();
-    tex.dispose();
+function getDailyBenchState() {
+  const today = Number(gameState.state.time?.day) || 1;
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (meta.pcBenchDay !== today) {
+    meta.pcBenchDay = today;
+    meta.pcBenchCount = 0;
+  }
+  return {
+    today,
+    count: Number(meta.pcBenchCount) || 0,
+    maxPaid: 3,
+    totalRepairs: Number(meta.pcRepairsDone) || 0
   };
 }
 
-/* ---------------- Procedural German Supermarket Packaging Labels ---------------- */
+function injectBenchStyles() {
+  if (document.getElementById('azubi-pcbench-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-pcbench-styles';
+  s.textContent = `
+    .pcb-backdrop {
+      position: fixed; inset: 0; z-index: 9720;
+      background: rgba(2, 6, 23, 0.88);
+      backdrop-filter: blur(10px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 8px;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .pcb-backdrop * { box-sizing: border-box; }
+    .pcb-shell {
+      width: min(760px, 98vw);
+      max-height: 94dvh;
+      display: flex; flex-direction: column;
+      background: linear-gradient(155deg, #0b1120 0%, #131f38 100%);
+      border: 1.5px solid rgba(56, 189, 248, 0.45);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.82);
+    }
+    .pcb-header {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      padding: 8px 14px;
+      background: #060b16;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .pcb-title { font-size: 0.88rem; font-weight: 900; color: #38bdf8; }
+    .pcb-steps {
+      display: flex; gap: 5px; align-items: center; font-size: 0.68rem; font-weight: 800;
+    }
+    .pcb-step-dot {
+      padding: 2px 7px; border-radius: 999px;
+      background: #1e293b; color: #64748b; border: 1px solid #334155;
+    }
+    .pcb-step-dot.active { background: rgba(2,132,199,0.3); color: #7dd3fc; border-color: #38bdf8; }
+    .pcb-step-dot.done { background: rgba(22,163,74,0.28); color: #86efac; border-color: #22c55e; }
+    .pcb-close {
+      background: rgba(239, 68, 68, 0.24); color: #fecaca;
+      border: 1px solid rgba(239, 68, 68, 0.48);
+      border-radius: 8px; padding: 3px 10px; font-weight: 800; cursor: pointer;
+    }
 
-function makePackageTex({ bg, band, accent, title, sub, badge }) {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const g = c.getContext('2d');
+    .pcb-grid {
+      display: grid;
+      grid-template-columns: 1.12fr 0.88fr;
+      gap: 10px;
+      padding: 10px 12px;
+      overflow-y: auto;
+      flex: 1;
+    }
+    @media (max-width: 600px) {
+      .pcb-grid { grid-template-columns: 1fr; }
+    }
 
-  // Base cardboard/carton tone
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 256, 256);
+    /* Interactive PC Tower Case */
+    .pcb-case {
+      position: relative;
+      min-height: 258px;
+      background: linear-gradient(145deg, #111827 0%, #090e1a 100%);
+      border: 3px solid #334155;
+      border-radius: 14px;
+      padding: 12px;
+      overflow: hidden;
+      box-shadow: inset 0 0 32px rgba(0, 0, 0, 0.85);
+    }
+    .pcb-case.powered {
+      border-color: #38bdf8;
+      box-shadow: inset 0 0 28px rgba(56, 189, 248, 0.25), 0 0 18px rgba(56, 189, 248, 0.25);
+    }
 
-  // Subtle paper highlight & seam shading
-  const shade = g.createLinearGradient(0, 0, 256, 0);
-  shade.addColorStop(0, 'rgba(0,0,0,0.14)');
-  shade.addColorStop(0.15, 'rgba(255,255,255,0.08)');
-  shade.addColorStop(0.85, 'rgba(255,255,255,0.04)');
-  shade.addColorStop(1, 'rgba(0,0,0,0.16)');
-  g.fillStyle = shade;
-  g.fillRect(0, 0, 256, 256);
+    /* Motherboard visual plate */
+    .pcb-mobo {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      min-height: 230px;
+      background:
+        repeating-linear-gradient(90deg, rgba(30, 58, 138, 0.14) 0 2px, transparent 2px 16px),
+        repeating-linear-gradient(0deg, rgba(30, 58, 138, 0.14) 0 2px, transparent 2px 16px),
+        #0d1729;
+      border: 1.5px solid #1e3a5f;
+      border-radius: 10px;
+      padding: 8px;
+      display: grid;
+      grid-template-columns: 1fr 0.65fr;
+      grid-template-rows: auto auto auto;
+      gap: 7px;
+    }
 
-  // Top brand band
-  g.fillStyle = band;
-  g.fillRect(0, 16, 256, 62);
+    .pcb-led-strip {
+      grid-column: 1 / -1;
+      display: flex; justify-content: space-between; align-items: center;
+      background: #060b14; border: 1px solid #1e293b; border-radius: 7px;
+      padding: 4px 8px; font-family: ui-monospace, Consolas, monospace; font-size: 0.66rem;
+    }
+    .pcb-led-group { display: flex; gap: 6px; direction: ltr; }
+    .pcb-led {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 1px 5px; border-radius: 4px; background: #0f172a; color: #64748b;
+    }
+    .pcb-led .dot { width: 6px; height: 6px; border-radius: 50%; background: #334155; }
+    .pcb-led.err { color: #fecaca; border: 1px solid rgba(239, 68, 68, 0.55); }
+    .pcb-led.err .dot { background: #ef4444; box-shadow: 0 0 8px #ef4444; animation: pcbBlink 0.7s infinite; }
+    .pcb-led.ok { color: #86efac; }
+    .pcb-led.ok .dot { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
 
-  // Accent stripe
-  g.fillStyle = accent;
-  g.fillRect(0, 78, 256, 12);
+    /* Hardware Slots */
+    .pcb-slot {
+      position: relative;
+      border-radius: 9px;
+      padding: 7px 8px;
+      background: #132036;
+      border: 1.5px solid #334155;
+      color: #cbd5e1;
+      font-size: 0.7rem;
+      font-weight: 800;
+      display: flex; flex-direction: column; justify-content: center; align-items: center;
+      gap: 3px; text-align: center;
+      cursor: pointer; touch-action: manipulation;
+      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .pcb-slot:active { transform: scale(0.97); }
+    .pcb-slot.fault {
+      background: rgba(127, 29, 29, 0.42);
+      border-color: #ef4444;
+      color: #fecaca;
+      box-shadow: 0 0 12px rgba(239, 68, 68, 0.35);
+      animation: pcbPulseErr 1.2s infinite;
+    }
+    .pcb-slot.empty {
+      background: rgba(14, 165, 233, 0.12);
+      border: 2px dashed #38bdf8;
+      color: #7dd3fc;
+    }
+    .pcb-slot.empty.ready {
+      background: rgba(34, 197, 94, 0.2);
+      border-color: #4ade80;
+      color: #bbf7d0;
+      box-shadow: 0 0 14px rgba(74, 222, 128, 0.4);
+    }
+    .pcb-slot.healthy {
+      background: rgba(20, 83, 45, 0.22);
+      border-color: rgba(74, 222, 128, 0.55);
+      color: #bbf7d0;
+    }
+    .pcb-slot-cpu {
+      background: #0f1b2e;
+      border-color: #334155;
+      cursor: default;
+    }
+    .pcb-fan {
+      width: 30px; height: 30px; border-radius: 50%;
+      border: 2px solid #475569;
+      background: conic-gradient(#38bdf8 0 40deg, #1e293b 40deg 120deg, #38bdf8 120deg 160deg, #1e293b 160deg 240deg, #38bdf8 240deg 280deg, #1e293b 280deg 360deg);
+    }
+    .pcb-case.powered .pcb-fan {
+      animation: pcbSpin 0.45s linear infinite;
+      border-color: #38bdf8;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+    }
 
-  // Brand title
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 34px sans-serif';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(title, 128, 48);
+    /* Tempered Glass Side Panel + 4 Corner Screws */
+    .pcb-glass {
+      position: absolute; inset: 5px; z-index: 5;
+      background: linear-gradient(135deg, rgba(148, 163, 184, 0.24) 0%, rgba(15, 23, 42, 0.52) 55%, rgba(56, 189, 248, 0.16) 100%);
+      border: 2px solid rgba(148, 163, 184, 0.55);
+      border-radius: 11px;
+      backdrop-filter: blur(2px);
+      display: flex; align-items: center; justify-content: center;
+      transition: transform 0.35s ease, opacity 0.3s ease;
+    }
+    .pcb-glass.removed {
+      transform: translateX(105%);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .pcb-screw {
+      position: absolute;
+      width: 32px; height: 32px; border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #cbd5e1, #475569);
+      border: 2px solid #94a3b8;
+      color: #0f172a; font-weight: 900; font-size: 0.9rem;
+      display: flex; align-items: center; justify-content: center;
+      cursor: pointer; touch-action: manipulation;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6);
+      transition: transform 0.25s ease, opacity 0.25s ease;
+    }
+    .pcb-screw.tl { top: 8px; left: 8px; }
+    .pcb-screw.tr { top: 8px; right: 8px; }
+    .pcb-screw.bl { bottom: 8px; left: 8px; }
+    .pcb-screw.br { bottom: 8px; right: 8px; }
+    .pcb-screw.out {
+      transform: rotate(360deg) scale(0.2);
+      opacity: 0;
+      pointer-events: none;
+    }
+    .pcb-slide-btn {
+      padding: 10px 16px; border-radius: 12px;
+      background: linear-gradient(135deg, #38bdf8, #0284c7);
+      border: 2px solid rgba(255, 255, 255, 0.7);
+      color: #020617; font-weight: 900; font-size: 0.8rem;
+      cursor: pointer; touch-action: manipulation;
+      box-shadow: 0 8px 22px rgba(56, 189, 248, 0.45);
+    }
 
-  // Subtitle
-  g.fillStyle = '#0f172a';
-  g.fillRect(28, 114, 200, 48);
-  g.fillStyle = '#f8fafc';
-  g.font = 'bold 21px sans-serif';
-  g.fillText(sub, 128, 139);
+    /* Right Workshop Control Column */
+    .pcb-panel {
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .pcb-monitor {
+      background: #050a14;
+      border: 1.5px solid #334155;
+      border-radius: 11px;
+      padding: 8px 10px;
+      font-size: 0.74rem;
+      line-height: 1.45;
+    }
+    .pcb-monitor.booted {
+      border-color: #22c55e;
+      background: #041d15;
+    }
+    .pcb-tray-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    }
+    .pcb-part {
+      background: #162032;
+      border: 1.5px solid #334155;
+      border-radius: 10px;
+      padding: 7px 6px;
+      color: #e2e8f0;
+      text-align: center;
+      cursor: pointer; touch-action: manipulation;
+      transition: transform 0.1s ease, border-color 0.15s ease;
+    }
+    .pcb-part:active { transform: scale(0.96); }
+    .pcb-part.sel {
+      background: rgba(2, 132, 199, 0.34);
+      border-color: #38bdf8;
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.4);
+    }
+    .pcb-part:disabled { opacity: 0.42; cursor: default; }
 
-  // German weight / Nutri-Score style badge + mini barcode
-  g.fillStyle = accent;
-  g.fillRect(26, 184, 86, 40);
-  g.fillStyle = '#0f172a';
-  g.font = 'bold 20px sans-serif';
-  g.fillText(badge, 69, 205);
+    .pcb-pwr-btn {
+      width: 100%; border: none; border-radius: 11px;
+      padding: 10px 12px; font-weight: 900; font-size: 0.82rem;
+      cursor: pointer; touch-action: manipulation;
+      background: linear-gradient(135deg, #22c55e, #15803d);
+      color: #022c22;
+      box-shadow: 0 6px 18px rgba(34, 197, 94, 0.4);
+    }
+    .pcb-pwr-btn:disabled {
+      background: #1e293b; color: #64748b; box-shadow: none; cursor: default;
+    }
+    .pcb-hint {
+      font-size: 0.73rem; font-weight: 700; text-align: center;
+      color: #7dd3fc; min-height: 18px;
+    }
 
-  g.fillStyle = '#ffffff';
-  g.fillRect(132, 184, 98, 40);
-  g.fillStyle = '#0f172a';
-  for (let bx = 140; bx < 222; bx += 6) {
-    g.fillRect(bx, 190, bx % 12 === 0 ? 3 : 1.5, 28);
+    @keyframes pcbSpin { to { transform: rotate(360deg); } }
+    @keyframes pcbBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
+    @keyframes pcbPulseErr {
+      0%, 100% { box-shadow: 0 0 8px rgba(239, 68, 68, 0.3); }
+      50% { box-shadow: 0 0 18px rgba(239, 68, 68, 0.72); }
+    }
+  `;
+  document.head.appendChild(s);
+}
+
+export function closePCBenchModal() {
+  if (activeBenchEl) {
+    activeBenchEl.remove();
+    activeBenchEl = null;
+  }
+}
+
+export function openPCBenchModal({
+  onComplete = () => {},
+  onClose = () => {}
+} = {}) {
+  closePCBenchModal();
+  injectBenchStyles();
+  ausbildungSystem.ensure();
+
+  const daily = getDailyBenchState();
+  const paidAvailable = daily.count < daily.maxPaid;
+  const orderIdx = (daily.totalRepairs + daily.today) % REPAIR_ORDERS.length;
+  const order = REPAIR_ORDERS[orderIdx];
+
+  // Interactive workbench state
+  const screws = [true, true, true, true];
+  let glassRemoved = false;
+  let faultState = 'broken'; // 'broken' | 'empty' | 'fixed'
+  let selectedPartId = null;
+  let poweredOn = false;
+  let hintMsg = '🔩 الخطوة 1: اضغط على البراغي الـ 4 في زوايا الغطاء الزجاجي لفكّها!';
+
+  const finishClose = () => {
+    closePCBenchModal();
+    onClose();
+  };
+
+  const backdrop = document.createElement('div');
+  backdrop.className = 'pcb-backdrop';
+  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) finishClose();
+  });
+
+  const shell = document.createElement('div');
+  shell.className = 'pcb-shell';
+  shell.dir = 'rtl';
+  backdrop.appendChild(shell);
+  document.body.appendChild(backdrop);
+  activeBenchEl = backdrop;
+
+  const currentStage = () => {
+    if (poweredOn) return 5;
+    if (faultState === 'fixed') return 4;
+    if (faultState === 'empty') return 3;
+    if (glassRemoved) return 2;
+    return 1;
+  };
+
+  const renderSlot = (slotKey, icon, healthyName, extraStyle = '') => {
+    const isTarget = order.faultSlot === slotKey;
+    let cls = 'pcb-slot';
+    let label = healthyName;
+    let sub = '✓ سليم';
+
+    if (isTarget) {
+      if (faultState === 'broken') {
+        cls += ' fault';
+        label = order.faultLabel;
+        sub = 'اضغط للفك ⏏';
+      } else if (faultState === 'empty') {
+        cls += selectedPartId ? ' empty ready' : ' empty';
+        label = 'منفذ فارغ';
+        sub = selectedPartId ? 'اضغط للتركيب ⚡' : 'اختر البديل ⬅';
+      } else {
+        cls += ' healthy';
+        const part = PARTS_TRAY.find((p) => p.id === order.correctPartId);
+        label = part ? part.name : healthyName;
+        sub = '✓ راكب وجاهز';
+      }
+    } else if (poweredOn) {
+      cls += ' healthy';
+    }
+
+    return `
+      <button type="button" class="${cls}" data-slot="${slotKey}" style="${extraStyle}">
+        <span style="font-size:1.02rem;">${icon}</span>
+        <span>${label}</span>
+        <span style="font-size:0.62rem; opacity:0.85;">${sub}</span>
+      </button>
+    `;
+  };
+
+  const completeRepair = () => {
+    poweredOn = true;
+    playBenchSfx('power');
+
+    const c = ausbildungSystem.ensure();
+    const p = gameState.state.player;
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    meta.pcRepairsDone = (Number(meta.pcRepairsDone) || 0) + 1;
+
+    if (paidAvailable) {
+      meta.pcBenchCount = (Number(meta.pcBenchCount) || 0) + 1;
+      const mult =
+        1 +
+        (ausbildungSystem.hasUpgrade('dual_monitor') ? 0.15 : 0) +
+        (ausbildungSystem.hasUpgrade('thinkpad') ? 0.25 : 0);
+      const earnedPay = Math.round(order.pay * (ausbildungSystem.hasUpgrade('thinkpad') ? 1.15 : 1));
+      const earnedXp = Math.round(order.xp * mult);
+
+      p.money = Math.round(((p.money || 0) + earnedPay) * 100) / 100;
+      c.xp += earnedXp;
+      c.trust = Math.min(100, c.trust + order.trust);
+      meta.ausbildungXp = c.xp;
+      ausbildungSystem.addTransaction(`🔧 صيانة PC (${order.ticketNo})`, earnedPay);
+
+      if (p.needs) {
+        p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 10);
+        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 8);
+      }
+      timeSystem.advanceMinutes(30);
+      hintMsg = `🎉 إقلاع ناجح! ربحت +${earnedPay} € · +${earnedXp} XP · +${order.trust}% ثقة الشركة!`;
+      eventBus.emit('ui:toast', hintMsg);
+    } else {
+      c.xp += 8;
+      meta.ausbildungXp = c.xp;
+      hintMsg = '🎉 إقلاع ناجح (تدريب حر +8 XP) — العقود المدفوعة تتجدد غداً!';
+      eventBus.emit('ui:toast', hintMsg);
+    }
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    onComplete({ order });
+    render();
+  };
+
+  const render = () => {
+    const stg = currentStage();
+    const screwsLeft = screws.filter(Boolean).length;
+    const leds = ['DRAM', 'BOOT', 'VGA', 'PWR'];
+
+    shell.innerHTML = `
+      <div class="pcb-header">
+        <div class="pcb-title">🔧 طاولة صيانة الهاردوير · ${order.ticketNo}</div>
+        <div class="pcb-steps">
+          <span class="pcb-step-dot ${stg > 1 ? 'done' : 'active'}">1 فتح</span>
+          <span class="pcb-step-dot ${stg > 2 ? 'done' : stg === 2 ? 'active' : ''}">2 فك</span>
+          <span class="pcb-step-dot ${stg > 3 ? 'done' : stg === 3 ? 'active' : ''}">3 تركيب</span>
+          <span class="pcb-step-dot ${stg >= 5 ? 'done' : stg === 4 ? 'active' : ''}">4 تشغيل</span>
+        </div>
+        <button type="button" class="pcb-close" id="pcb-close">✕</button>
+      </div>
+
+      <div class="pcb-grid">
+        <!-- LEFT: Interactive PC Tower Chassis -->
+        <div class="pcb-case ${poweredOn ? 'powered' : ''}">
+          <div class="pcb-mobo">
+            <div class="pcb-led-strip">
+              <span style="color:#94a3b8;">EZ-DEBUG LED</span>
+              <div class="pcb-led-group">
+                ${leds
+                  .map((l) => {
+                    const isErr = l === order.debugLed && faultState !== 'fixed';
+                    const isOk = poweredOn || (l === order.debugLed && faultState === 'fixed');
+                    return `<span class="pcb-led ${isErr ? 'err' : isOk ? 'ok' : ''}"><span class="dot"></span>${l}</span>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="pcb-slot pcb-slot-cpu">
+              <div class="pcb-fan"></div>
+              <span style="font-size:0.65rem; color:#94a3b8;">CPU Cooler · Ryzen 7</span>
+            </div>
+
+            ${renderSlot('ram', '🧩', 'RAM DDR5')}
+            ${renderSlot('ssd', '💾', 'M.2 NVMe SSD')}
+            ${renderSlot('psu', '⚡', 'PSU 24-Pin')}
+            ${renderSlot('gpu', '🎮', 'RTX Graphics Card', 'grid-column: 1 / -1; flex-direction: row; gap: 10px;')}
+          </div>
+
+          <div class="pcb-glass ${glassRemoved ? 'removed' : ''}">
+            ${screws
+              .map(
+                (on, idx) =>
+                  `<button type="button" class="pcb-screw ${['tl', 'tr', 'bl', 'br'][idx]} ${on ? '' : 'out'}" data-screw="${idx}">+</button>`
+              )
+              .join('')}
+            ${
+              screwsLeft === 0
+                ? `<button type="button" class="pcb-slide-btn" id="pcb-remove-glass">🖐️ سحب الغطاء الزجاجي</button>`
+                : `<div style="background:rgba(2,6,23,0.82); padding:7px 12px; border-radius:10px; font-size:0.75rem; font-weight:800; border:1px solid rgba(56,189,248,0.45);">
+                    🔩 فكّ البراغي الـ ${screwsLeft} بالزوايا أولاً
+                  </div>`
+            }
+          </div>
+        </div>
+
+        <!-- RIGHT: Diagnostic Monitor, Parts Tray & Power -->
+        <div class="pcb-panel">
+          <div class="pcb-monitor ${poweredOn ? 'booted' : ''}">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+              <strong style="color:${poweredOn ? '#4ade80' : '#fbbf24'}; font-size:0.76rem;">
+                ${poweredOn ? '🟢 SYSTEM BOOT OK' : `📋 ${order.client}`}
+              </strong>
+              <span style="color:#4ade80; font-weight:900; font-size:0.74rem;">
+                ${paidAvailable ? `+${order.pay} €` : 'تدريب'}
+              </span>
+            </div>
+            <div style="color:${poweredOn ? '#bbf7d0' : '#cbd5e1'}; font-family:${poweredOn ? 'monospace' : 'inherit'};">
+              ${poweredOn ? `> BIOS POST: 1 BEEP (OK)<br>> ${order.bootLine}` : order.symptomAr}
+            </div>
+          </div>
+
+          <div style="font-size:0.71rem; font-weight:800; color:#94a3b8;">
+            🧰 طاولة القطع البديلة (${daily.count}/${daily.maxPaid} عقود اليوم · إجمالي: ${Number(gameState.state.meta?.pcRepairsDone) || 0}):
+          </div>
+          <div class="pcb-tray-grid">
+            ${PARTS_TRAY.map((pt) => {
+              const sel = selectedPartId === pt.id;
+              const disabled = faultState !== 'empty' || poweredOn;
+              return `
+                <button type="button" class="pcb-part ${sel ? 'sel' : ''}" data-part="${pt.id}" ${disabled ? 'disabled' : ''}>
+                  <div style="font-size:1rem;">${pt.icon}</div>
+                  <div style="font-size:0.71rem; font-weight:800;">${pt.name}</div>
+                  <div style="font-size:0.61rem; color:#94a3b8;">${pt.spec}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+
+          ${
+            poweredOn
+              ? `<button type="button" class="pcb-pwr-btn" id="pcb-done-close">✅ تسليم الجهاز واستلام المكافأة</button>`
+              : `<button type="button" class="pcb-pwr-btn" id="pcb-power-btn" ${faultState !== 'fixed' ? 'disabled' : ''}>
+                  ⏻ تشغيل زر الباور واختبار الإقلاع (POST)
+                </button>`
+          }
+          <div class="pcb-hint">${hintMsg}</div>
+        </div>
+      </div>
+    `;
+
+    shell.querySelector('#pcb-close')?.addEventListener('click', finishClose);
+    shell.querySelector('#pcb-done-close')?.addEventListener('click', finishClose);
+
+    // 1. Unscrew corner screws
+    shell.querySelectorAll('[data-screw]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const i = Number(btn.dataset.screw);
+        if (!screws[i]) return;
+        screws[i] = false;
+        playBenchSfx('screw');
+        const rem = screws.filter(Boolean).length;
+        hintMsg = rem === 0
+          ? '✨ ممتاز! اسحب الغطاء الزجاجي الآن للوصول للمذربورد.'
+          : `🔩 باقي ${rem} براغي لفك الغطاء.`;
+        render();
+      });
+    });
+
+    // 2. Slide off glass panel
+    shell.querySelector('#pcb-remove-glass')?.addEventListener('click', () => {
+      glassRemoved = true;
+      playBenchSfx('glass');
+      hintMsg = `🔍 لمبة ${order.debugLed} حمراء! اضغط عالقطعة العطلانة (الحمراء) لفكّها.`;
+      render();
+    });
+
+    // 3. Interact with motherboard hardware slots
+    shell.querySelectorAll('[data-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!glassRemoved || poweredOn) return;
+        const slot = btn.dataset.slot;
+        if (slot !== order.faultSlot) {
+          playBenchSfx('wrong');
+          hintMsg = `⚠️ هي القطعة سليمة! ركّز على عطل لمبة ${order.debugLed} (المحددة بالأحمر).`;
+          render();
+          return;
+        }
+
+        if (faultState === 'broken') {
+          faultState = 'empty';
+          playBenchSfx('unplug');
+          hintMsg = '🧰 فكّيت القطعة العطلانة! اختر القطعة البديلة المناسبة من الطاولة واضغط عالمنفذ الفارغ.';
+          render();
+        } else if (faultState === 'empty') {
+          if (!selectedPartId) {
+            playBenchSfx('wrong');
+            hintMsg = '👈 اختر قطعة بديلة من طاولة القطع أولاً!';
+            render();
+            return;
+          }
+          if (selectedPartId !== order.correctPartId) {
+            playBenchSfx('wrong');
+            hintMsg = '❌ هي القطعة مو متوافقة مع هاد المنفذ — جرّب القطعة الصح!';
+            selectedPartId = null;
+            render();
+            return;
+          }
+          faultState = 'fixed';
+          selectedPartId = null;
+          playBenchSfx('snap');
+          hintMsg = '✅ ركبت القطعة بمكانها الصح (Click)! اكبس زر الباور ⏻ لاختبار الإقلاع.';
+          render();
+        }
+      });
+    });
+
+    // 4. Pick replacement part from workshop tray
+    shell.querySelectorAll('[data-part]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (faultState !== 'empty' || poweredOn) return;
+        selectedPartId = btn.dataset.part;
+        playBenchSfx('screw');
+        hintMsg = '⚡ ممتاز — اضغط الآن على المنفذ الفارغ المتقطع لتركيب القطعة!';
+        render();
+      });
+    });
+
+    // 5. Power ON & BIOS POST test
+    shell.querySelector('#pcb-power-btn')?.addEventListener('click', () => {
+      if (faultState !== 'fixed' || poweredOn) return;
+      completeRepair();
+    });
+  };
+
+  render();
+}
+
+==========================================
+=== FILE: src/systems/PfandModule.js ===
+==========================================
+import * as THREE from 'three';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+
+const PFAND_VALUE = 0.25;
+const AUTOMAT_POS = { x: -1, y: 0.14, z: 5.5 };
+const INTERACT_DIST = 2.6;
+
+class PfandModule {
+  constructor() {
+    this._initialized = false;
+    this._scene = null;
+    this._camera = null;
+    this._group = null;
+    this._fabEl = null;
+    this._overlayEl = null;
+    this._pollTimer = null;
+    this._nearAutomat = false;
   }
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
+  init() {
+    if (this._initialized) return;
+    this._initialized = true;
+    this._ensureStartingBottles();
+    this._pollTimer = setInterval(() => this._pollScene(), 500);
+  }
 
-function makeBottleWrapTex({ bg, band, title, badge }) {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 128;
-  const g = c.getContext('2d');
+  _ensureStartingBottles() {
+    if (!gameState.state.player.inventory) {
+      gameState.state.player.inventory = [];
+    }
+    const inv = gameState.state.player.inventory;
+    const existing = inv.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
+    if (existing) return;
+    inv.push({
+      id: 'bottle',
+      icon: '🍾',
+      name: 'قنينة فارغة',
+      nameDe: 'Leergut',
+      qty: 3
+    });
+    eventBus.emit('hud:refresh');
+  }
 
-  g.fillStyle = bg;
-  g.fillRect(0, 0, 256, 128);
-  g.fillStyle = band;
-  g.fillRect(0, 30, 256, 68);
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 26, 256, 4);
-  g.fillRect(0, 98, 256, 4);
+  _getBottleCount() {
+    const inv = gameState.state.player.inventory || [];
+    const b = inv.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
+    return b ? b.qty : 0;
+  }
 
-  g.fillStyle = '#ffffff';
-  g.font = 'bold 28px sans-serif';
-  g.textAlign = 'center';
-  g.textBaseline = 'middle';
-  g.fillText(title, 128, 56);
-  g.fillStyle = '#fef08a';
-  g.font = 'bold 16px sans-serif';
-  g.fillText(badge, 128, 82);
+  _removeBottles(count) {
+    const inv = gameState.state.player.inventory || [];
+    const idx = inv.findIndex((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
+    if (idx === -1) return;
+    inv[idx].qty -= count;
+    if (inv[idx].qty <= 0) inv.splice(idx, 1);
+    eventBus.emit('hud:refresh');
+  }
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
+  _pollScene() {
+    if (!this._initialized) return;
+    const gsRoot = document.querySelector('.gs-root');
+    if (gsRoot && !this._scene) {
+      this._attachToStreet();
+    } else if (!gsRoot && this._scene) {
+      this._detachFromStreet();
+    }
+    if (this._scene && this._camera) {
+      this._checkProximity();
+    }
+  }
 
-function upgradeEdekaPackages(scene) {
-  const createdTextures = [];
-  const createdMaterials = [];
-  const originalMats = [];
+  _attachToStreet() {
+    const atm = window.__atmosphere;
+    if (!atm || atm._disposed || !atm.scene) return;
 
-  const mkBoxMat = (spec, rough = 0.5) => {
-    const tex = makePackageTex(spec);
-    createdTextures.push(tex);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: rough, metalness: 0.04 });
-    createdMaterials.push(mat);
-    return mat;
-  };
+    this._scene = atm.scene;
 
-  const mkBottleMat = (spec) => {
-    const tex = makeBottleWrapTex(spec);
-    createdTextures.push(tex);
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.22, metalness: 0.1 });
-    createdMaterials.push(mat);
-    return mat;
-  };
-
-  const mats = {
-    milk:   mkBoxMat({ bg: '#f1f5f9', band: '#0284c7', accent: '#38bdf8', title: 'MILCH',   sub: 'FRISCH 3,5%',  badge: '1 L' }),
-    bio:    mkBoxMat({ bg: '#dcfce7', band: '#15803d', accent: '#4ade80', title: 'EDEKA',   sub: 'BIO SALAT',    badge: 'BIO' }),
-    pasta:  mkBoxMat({ bg: '#fef3c7', band: '#1d4ed8', accent: '#facc15', title: 'PASTA',   sub: 'SPAGHETTI',    badge: '500g' }),
-    tomato: mkBoxMat({ bg: '#fee2e2', band: '#b91c1c', accent: '#f97316', title: 'SUGO',    sub: 'TOMATEN',      badge: '400g' }),
-    coffee: mkBoxMat({ bg: '#451a03', band: '#78350f', accent: '#f59e0b', title: 'KAFFEE',  sub: 'CREMA GOLD',   badge: '500g' }, 0.42),
-    schoko: mkBoxMat({ bg: '#4c1d95', band: '#6d28d9', accent: '#fde047', title: 'SCHOKO',  sub: 'ALPENMILCH',   badge: '100g' }, 0.36),
-    water:  mkBottleMat({ bg: '#0369a1', band: '#0284c7', title: 'WASSER',  badge: 'PFAND 0,25€' }),
-    cola:   mkBottleMat({ bg: '#7f1d1d', band: '#b91c1c', title: 'COLA',    badge: 'CLASSIC' }),
-    limo:   mkBottleMat({ bg: '#c2410c', band: '#ea580c', title: 'ORANGE',  badge: 'VITAMIN C' }),
-    sprite: mkBottleMat({ bg: '#14532d', band: '#16a34a', title: 'ZITRONE', badge: 'FRISCH' })
-  };
-
-  const colorHSL = { h: 0, s: 0, l: 0 };
-
-  scene.traverse((obj) => {
-    if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
-    if (obj.material.map || !obj.material.isMeshStandardMaterial) return;
-
-    obj.updateWorldMatrix(true, false);
-    obj.getWorldPosition(_pos);
-    // Only consider items resting on supermarket shelves & produce crates
-    if (_pos.y < 0.55 || _pos.y > 1.96) return;
-
-    obj.geometry.computeBoundingBox();
-    if (!obj.geometry.boundingBox) return;
-    obj.geometry.boundingBox.getSize(_size);
-
-    const gType = obj.geometry.type || '';
-    obj.material.color.getHSL(colorHSL);
-
-    // 1. Boxed grocery packages (pasta, coffee, chocolate, chilled meals, milk)
-    const isSmallBox =
-      (gType.includes('Box') || gType.includes('BufferGeometry')) &&
-      _size.x >= 0.13 && _size.x <= 0.32 &&
-      _size.y >= 0.14 && _size.y <= 0.32 &&
-      _size.z >= 0.11 && _size.z <= 0.34;
-
-    if (isSmallBox && !gType.includes('Sphere') && !gType.includes('Cylinder')) {
-      let chosen = mats.pasta;
-      if (colorHSL.l > 0.85) chosen = mats.milk;
-      else if (colorHSL.h > 0.66 && colorHSL.h < 0.85) chosen = mats.schoko;
-      else if (colorHSL.h > 0.22 && colorHSL.h < 0.45) chosen = mats.bio;
-      else if (colorHSL.h < 0.05 || colorHSL.h > 0.94) chosen = mats.tomato;
-      else if (colorHSL.l < 0.35) chosen = mats.coffee;
-
-      originalMats.push({ obj, mat: obj.material });
-      obj.material = chosen;
+    if (!this._camera) {
+      this._scene.traverse((o) => {
+        if (o.isCamera && !this._camera) this._camera = o;
+      });
+    }
+    if (!this._camera) {
+      this._scene = null;
       return;
     }
 
-    // 2. Drink bottles on the drinks gondola
-    const isDrinkBottle =
-      gType === 'CylinderGeometry' &&
-      _size.y >= 0.2 && _size.y <= 0.3 &&
-      _size.x >= 0.09 && _size.x <= 0.14;
-
-    if (isDrinkBottle) {
-      let chosen = mats.water;
-      if (colorHSL.h < 0.04 || colorHSL.h > 0.94) chosen = mats.cola;
-      else if (colorHSL.h >= 0.04 && colorHSL.h < 0.14) chosen = mats.limo;
-      else if (colorHSL.h >= 0.25 && colorHSL.h < 0.45) chosen = mats.sprite;
-
-      originalMats.push({ obj, mat: obj.material });
-      obj.material = chosen;
-    }
-  });
-
-  return () => {
-    originalMats.forEach(({ obj, mat }) => {
-      if (obj) obj.material = mat;
-    });
-    createdMaterials.forEach((m) => m.dispose());
-    createdTextures.forEach((t) => t.dispose());
-  };
-}
-
-/* ---------------- Main Entrypoint ---------------- */
-
-export function attachRoomDepthAndDetails(scene, { preset = 'interior' } = {}) {
-  if (!scene || preset === 'street') return { dispose() {} };
-
-  const cleanups = [];
-  try {
-    const bounds = ROOM_BOUNDS_PRESETS[preset] || detectInteriorBounds(scene);
-    cleanups.push(buildPerimeterAO(scene, bounds));
-
-    if (preset === 'shop') {
-      cleanups.push(upgradeEdekaPackages(scene));
-    }
-  } catch {
-    // Non-fatal visual enhancement
+    this._group = this._buildPfandautomat();
+    this._group.position.set(AUTOMAT_POS.x, AUTOMAT_POS.y, AUTOMAT_POS.z);
+    // Rotate 180° so front screen & bottle slot face the street (-Z)
+    this._group.rotation.y = Math.PI;
+    this._scene.add(this._group);
   }
 
-  return {
-    dispose() {
-      cleanups.forEach((fn) => {
-        try { fn(); } catch { /* ignore */ }
-      });
+  _detachFromStreet() {
+    if (this._group && this._group.parent) {
+      this._group.parent.remove(this._group);
     }
-  };
+    this._group?.traverse?.((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        mats.forEach((m) => {
+          if (m.map) m.map.dispose();
+          m.dispose();
+        });
+      }
+    });
+    this._group = null;
+    this._scene = null;
+    this._camera = null;
+    this._nearAutomat = false;
+    this._hideFab();
+    this._closeOverlay();
+  }
+
+  _buildPfandautomat() {
+    const g = new THREE.Group();
+
+    const cabinet = new THREE.Mesh(
+      new THREE.BoxGeometry(1.1, 1.9, 0.85),
+      new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.55, metalness: 0.2 })
+    );
+    cabinet.position.y = 0.95;
+    g.add(cabinet);
+
+    const header = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.2, 0.9),
+      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.5 })
+    );
+    header.position.y = 1.95;
+    g.add(header);
+
+    const headerTex = this._makeTextTexture('PFAND', '#0f172a', '#facc15', 512, 96);
+    const headerPanel = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.9, 0.16),
+      new THREE.MeshBasicMaterial({ map: headerTex })
+    );
+    headerPanel.position.set(0, 1.95, 0.46);
+    g.add(headerPanel);
+
+    const screenTex = this._makeTextTexture('Leergut\n0,25 €', '#0f172a', '#4ade80', 256, 192);
+    const screen = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.4, 0.3),
+      new THREE.MeshBasicMaterial({ map: screenTex })
+    );
+    screen.position.set(0, 1.55, 0.44);
+    g.add(screen);
+
+    const hole = new THREE.Mesh(
+      new THREE.CircleGeometry(0.11, 20),
+      new THREE.MeshBasicMaterial({ color: '#000000' })
+    );
+    hole.position.set(0, 1.2, 0.44);
+    g.add(hole);
+
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.12, 0.015, 8, 24),
+      new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.4, metalness: 0.45 })
+    );
+    ring.position.set(0, 1.2, 0.44);
+    g.add(ring);
+
+    const flap = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.28, 0.03),
+      new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.7 })
+    );
+    flap.position.set(0, 0.85, 0.43);
+    g.add(flap);
+
+    const sideLabel = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.6, 1.2),
+      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.6 })
+    );
+    sideLabel.position.set(0.56, 1.1, 0);
+    sideLabel.rotation.y = Math.PI / 2;
+    g.add(sideLabel);
+
+    return g;
+  }
+
+  _makeTextTexture(text, bgColor, fgColor, w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = fgColor;
+    ctx.font = `bold ${Math.floor(h * 0.28)}px monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const lines = text.split('\n');
+    lines.forEach((line, i) => {
+      ctx.fillText(line, w / 2, h * (0.3 + i * 0.4));
+    });
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  }
+
+  _checkProximity() {
+    if (!this._camera) return;
+    const cp = this._camera.position;
+    const dist = Math.hypot(cp.x - AUTOMAT_POS.x, cp.z - AUTOMAT_POS.z);
+    const near = dist < INTERACT_DIST;
+    if (near && !this._nearAutomat) {
+      this._nearAutomat = true;
+      this._showFab();
+    } else if (!near && this._nearAutomat) {
+      this._nearAutomat = false;
+      this._hideFab();
+    }
+  }
+
+  _showFab() {
+    if (this._fabEl) return;
+    if (!document.getElementById('pfand-anim')) {
+      const style = document.createElement('style');
+      style.id = 'pfand-anim';
+      style.textContent = `
+        @keyframes pfandPulse {
+          0%, 100% { transform: translateY(-50%) scale(1); }
+          50% { transform: translateY(-50%) scale(1.05); }
+        }
+      `;
+      document.head.appendChild(style);
+    }
+    const fab = document.createElement('button');
+    fab.id = 'pfand-fab';
+    fab.type = 'button';
+    fab.style.cssText = `
+      position: fixed;
+      right: 18px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: linear-gradient(135deg, #16a34a, #15803d);
+      color: #f8fafc;
+      border: 2px solid rgba(255, 255, 255, 0.7);
+      padding: 13px 14px;
+      border-radius: 14px;
+      font-size: 0.86rem;
+      font-weight: 800;
+      font-family: system-ui, sans-serif;
+      box-shadow: 0 8px 24px rgba(22, 163, 74, 0.55);
+      cursor: pointer;
+      z-index: 9510;
+      pointer-events: auto !important;
+      animation: pfandPulse 1.4s infinite;
+      text-align: center;
+      line-height: 1.35;
+      max-width: 88px;
+    `;
+    fab.innerHTML = `♻️<br>Pfand`;
+    fab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._openOverlay();
+    });
+    document.body.appendChild(fab);
+    this._fabEl = fab;
+  }
+
+  _hideFab() {
+    this._fabEl?.remove();
+    this._fabEl = null;
+  }
+
+  _openOverlay() {
+    if (this._overlayEl) return;
+    this._injectStyles();
+    const count = this._getBottleCount();
+    const value = (count * PFAND_VALUE).toFixed(2).replace('.', ',');
+
+    const overlay = document.createElement('div');
+    overlay.className = 'pfand-overlay';
+    overlay.innerHTML = `
+      <div class="pfand-card">
+        <h3 class="pfand-title">♻️ Pfandautomat</h3>
+        <div class="pfand-info">
+          <div class="pfand-row">
+            <span>🍾 قناني فارغة</span>
+            <strong>${count}</strong>
+          </div>
+          <div class="pfand-row">
+            <span>💶 قيمة الإرجاع</span>
+            <strong style="color:#4ade80;">${value} €</strong>
+          </div>
+          <div class="pfand-row" style="font-size:0.72rem; opacity:0.7;">
+            <span>Satz pro Flasche</span>
+            <span>0,25 €</span>
+          </div>
+        </div>
+        <div class="pfand-hint">
+          ${count > 0
+            ? 'اضغط "Einlösen" لتحويل القناني إلى نقود'
+            : 'ليس لديك قناني فارغة حالياً'}
+        </div>
+        <div class="pfand-actions">
+          <button class="pfand-btn pfand-btn-sec" id="pfand-close" type="button">إغلاق</button>
+          <button class="pfand-btn pfand-btn-pri" id="pfand-redeem" type="button" ${count === 0 ? 'disabled' : ''}>
+            Einlösen (${value} €)
+          </button>
+        </div>
+      </div>
+    `;
+    overlay.addEventListener('pointerdown', (e) => e.stopPropagation());
+    document.body.appendChild(overlay);
+    this._overlayEl = overlay;
+
+    overlay.querySelector('#pfand-close').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._closeOverlay();
+    });
+
+    overlay.querySelector('#pfand-redeem').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (count === 0) return;
+      const total = count * PFAND_VALUE;
+      gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + total) * 100) / 100;
+      this._removeBottles(count);
+      eventBus.emit('ui:toast', `♻️ +${total.toFixed(2).replace('.', ',')} € (${count} × 0,25 €)`);
+      const needs = gameState.state.player.needs;
+      if (needs) needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+      this._closeOverlay();
+    });
+  }
+
+  _closeOverlay() {
+    this._overlayEl?.remove();
+    this._overlayEl = null;
+  }
+
+  _injectStyles() {
+    if (document.getElementById('pfand-styles')) return;
+    const s = document.createElement('style');
+    s.id = 'pfand-styles';
+    s.textContent = `
+      .pfand-overlay {
+        position: fixed; inset: 0; z-index: 9800;
+        background: radial-gradient(circle at 50% 30%, rgba(15, 23, 42, 0.94), rgba(2, 6, 23, 0.98));
+        backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+        display: flex; align-items: center; justify-content: center;
+        padding: 14px; pointer-events: auto !important;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+        color: #f8fafc; direction: rtl;
+      }
+      .pfand-overlay * { box-sizing: border-box; }
+      .pfand-card {
+        width: min(400px, 96vw);
+        background: linear-gradient(160deg, #0f172a, #1e293b);
+        border: 1px solid rgba(34, 197, 94, 0.5);
+        border-radius: 20px; padding: 18px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.7);
+      }
+      .pfand-title { margin: 0 0 14px; font-size: 1.05rem; font-weight: 800; text-align: center; }
+      .pfand-info {
+        background: rgba(2, 6, 23, 0.55);
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        border-radius: 12px; padding: 10px 12px; margin-bottom: 12px;
+      }
+      .pfand-row {
+        display: flex; justify-content: space-between; align-items: center;
+        padding: 4px 0; font-size: 0.84rem;
+      }
+      .pfand-hint {
+        font-size: 0.78rem; color: #cbd5e1; text-align: center;
+        padding: 6px 0; margin-bottom: 12px;
+      }
+      .pfand-actions { display: flex; gap: 10px; }
+      .pfand-btn {
+        flex: 1; border: none; border-radius: 12px; padding: 11px 14px;
+        font-size: 0.86rem; font-weight: 800; cursor: pointer;
+        pointer-events: auto !important; font-family: inherit;
+      }
+      .pfand-btn-sec {
+        background: rgba(30, 41, 59, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.3); color: #e2e8f0;
+      }
+      .pfand-btn-pri {
+        background: linear-gradient(135deg, #22c55e, #16a34a);
+        color: #022c22;
+        box-shadow: 0 6px 20px rgba(34, 197, 94, 0.4);
+      }
+      .pfand-btn-pri:disabled {
+        opacity: 0.4; cursor: not-allowed; box-shadow: none;
+      }
+    `;
+    document.head.appendChild(s);
+  }
 }
+
+export const pfandModule = new PfandModule();
 

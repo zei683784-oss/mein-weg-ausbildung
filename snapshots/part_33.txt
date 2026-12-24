@@ -1,1885 +1,470 @@
 ==========================================
-=== FILE: src/systems/ServerPatchBench.js ===
+=== FILE: src/systems/SeasonAndCalendarSystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
+import { worldMemorySystem } from './WorldMemorySystem.js';
 
 /* ============================================================================
- * ServerPatchBench.js
- * Tactile 19" Server Rack, RJ45 Patch Panel Cabling & Firewall Workbench:
- *  - Tap a Switch Port -> Tap its matching Patch Panel Socket to snap a
- *    curved animated SVG RJ45 patch cable between them (live data pulses!)
- *  - Configure real Linux Firewall (UFW) ports: ALLOW required services and
- *    BLOCK insecure ports (like Telnet 23 / exposed DB)
- *  - Run live Terminal Diagnostics (ping / traceroute / ufw status)
- *  - 4 escalating German IT Network Contracts (+85 € up to +185 € & XP!)
- * Zero edits to existing scene files.
+ * SeasonAndCalendarSystem.js
+ * Phase 2B: Multi-Year Calendar, 4 Seasons, German Seasonal Festivals,
+ * Daylight/Atmosphere Visual Profile, and Seasonal Economy Modifiers.
+ *  - Pacing: 10 in-game days per season = 40 days per year (Year 1, 2, 3+).
+ *  - Preserves existing TimeSystem weekday and 7-day billing cycle.
+ *  - Strictly event-driven; zero per-frame allocations.
  * ============================================================================ */
 
-let activePatchEl = null;
-let patchAudio = null;
+export const DAYS_PER_SEASON = 10;
+export const SEASON_ORDER = ['spring', 'summer', 'autumn', 'winter'];
+export const DAYS_PER_YEAR = DAYS_PER_SEASON * SEASON_ORDER.length; // 40
 
-function playPatchSfx(type) {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    if (!patchAudio) patchAudio = new Ctx();
-    if (patchAudio.state === 'suspended') patchAudio.resume();
-    const ctx = patchAudio;
-    const now = ctx.currentTime;
+export const SEASON_META = {
+  spring: {
+    id: 'spring',
+    icon: '🌸',
+    nameAr: 'الربيع',
+    nameDe: 'Frühling',
+    moodAr: 'نسيم خفيف وأزهار تتفتح في شارع Lindenstraße.',
+    festival: {
+      dayInSeason: 4,
+      id: 'fruehlingsmarkt',
+      icon: '🌷',
+      titleAr: 'Frühlingsmarkt — مهرجان الربيع',
+      titleDe: 'Frühlingsmarkt',
+      descAr: 'أجواء ربيعية مبهجة وأكشاك ورود وخبز طازج في الحي!'
+    },
+    economy: {
+      stromMultiplier: 1.0,
+      deliveryTipMultiplier: 1.04,
+      comfortDebtReliefBonus: 1,
+      noteAr: 'فواتير طبيعية وأجواء مشجعة للعمل.'
+    },
+    daylight: {
+      sunrise: 6.2,
+      morningEnd: 10.5,
+      sunsetStart: 18.2,
+      nightStart: 20.0
+    },
+    atmosphere: {
+      morning: { sky: '#dceffa', fog: 0.009, hemiSky: '#fff8ec', hemiGround: '#b8c7b2', hemiInt: 1.15, ambInt: 0.42, sun: '#ffe9c7', sunInt: 1.24 },
+      noon: { sky: '#c9e4fb', fog: 0.007, hemiSky: '#f4f9ff', hemiGround: '#c4ccb8', hemiInt: 1.18, ambInt: 0.44, sun: '#fffcf2', sunInt: 1.28 },
+      sunset: { sky: '#f2a77d', fog: 0.0105, hemiSky: '#ffd8be', hemiGround: '#8d7a6e', hemiInt: 1.0, ambInt: 0.4, sun: '#ffb47a', sunInt: 1.04 },
+      night: { sky: '#0f1d38', fog: 0.013, hemiSky: '#4c628f', hemiGround: '#303948', hemiInt: 0.78, ambInt: 0.34, sun: '#9cb7e6', sunInt: 0.46 }
+    },
+    particles: {
+      mode: 'blossom',
+      color: '#ffd6e7',
+      size: 0.22,
+      opacity: 0.78,
+      fallSpeed: 0.55,
+      driftAmp: 0.85,
+      count: 110
+    }
+  },
+  summer: {
+    id: 'summer',
+    icon: '☀️',
+    nameAr: 'الصيف',
+    nameDe: 'Sommer',
+    moodAr: 'أمسيات طويلة ومشرقة وحياة نشيطة في المقاهي والشارع.',
+    festival: {
+      dayInSeason: 5,
+      id: 'sommerfest',
+      icon: '🎶',
+      titleAr: 'Sommerfest — مهرجان الصيف والليالي الطويلة',
+      titleDe: 'Sommerfest & Lange Abende',
+      descAr: 'موسيقى خفيفة وأجواء دافئة حتى وقت متأخر في برلين!'
+    },
+    economy: {
+      stromMultiplier: 0.98,
+      deliveryTipMultiplier: 1.12,
+      comfortDebtReliefBonus: 0,
+      noteAr: 'بقشيش التوصيل أعلى قليلاً في الأمسيات الصيفية.'
+    },
+    daylight: {
+      sunrise: 5.2,
+      morningEnd: 10.0,
+      sunsetStart: 19.6,
+      nightStart: 21.4
+    },
+    atmosphere: {
+      morning: { sky: '#d7eeff', fog: 0.007, hemiSky: '#fff6de', hemiGround: '#c9bc9f', hemiInt: 1.2, ambInt: 0.44, sun: '#ffe8a8', sunInt: 1.32 },
+      noon: { sky: '#b8dcfa', fog: 0.0058, hemiSky: '#f5faff', hemiGround: '#d4c8b0', hemiInt: 1.24, ambInt: 0.46, sun: '#fffbe6', sunInt: 1.36 },
+      sunset: { sky: '#f79c52', fog: 0.009, hemiSky: '#ffd09c', hemiGround: '#96765f', hemiInt: 1.04, ambInt: 0.4, sun: '#ffaa5e', sunInt: 1.12 },
+      night: { sky: '#101f3d', fog: 0.0115, hemiSky: '#4e6694', hemiGround: '#323a4a', hemiInt: 0.82, ambInt: 0.36, sun: '#a5bfe8', sunInt: 0.5 }
+    },
+    particles: {
+      mode: 'none',
+      color: '#ffffff',
+      size: 0.1,
+      opacity: 0,
+      fallSpeed: 0,
+      driftAmp: 0,
+      count: 0
+    }
+  },
+  autumn: {
+    id: 'autumn',
+    icon: '🍂',
+    nameAr: 'الخريف',
+    nameDe: 'Herbst',
+    moodAr: 'أوراق ذهبية تتساقط وضوء كهرماني هادئ بعد الظهر.',
+    festival: {
+      dayInSeason: 6,
+      id: 'erntedank',
+      icon: '🥧',
+      titleAr: 'Erntedank — عيد الحصاد وأجواء الخريف',
+      titleDe: 'Erntedank & Herbstregen',
+      descAr: 'رائحة القهوة والمخبوزات الدافئة تملأ الشارع مع نسمات الخريف.'
+    },
+    economy: {
+      stromMultiplier: 1.04,
+      deliveryTipMultiplier: 1.02,
+      comfortDebtReliefBonus: 3,
+      noteAr: 'الطعام الدافئ يخفف الإرهاق الذهني بشكل أفضل (+3 راحة).'
+    },
+    daylight: {
+      sunrise: 6.9,
+      morningEnd: 11.0,
+      sunsetStart: 16.4,
+      nightStart: 18.2
+    },
+    atmosphere: {
+      morning: { sky: '#dfe3ea', fog: 0.0115, hemiSky: '#f5e6d2', hemiGround: '#a89075', hemiInt: 1.04, ambInt: 0.4, sun: '#ffdca8', sunInt: 1.12 },
+      noon: { sky: '#cfdbe6', fog: 0.0095, hemiSky: '#f2e8dc', hemiGround: '#b2987e', hemiInt: 1.06, ambInt: 0.41, sun: '#ffe4be', sunInt: 1.16 },
+      sunset: { sky: '#df8c52', fog: 0.013, hemiSky: '#f7c191', hemiGround: '#7d624c', hemiInt: 0.92, ambInt: 0.37, sun: '#f59e58', sunInt: 0.96 },
+      night: { sky: '#0c1528', fog: 0.0155, hemiSky: '#435375', hemiGround: '#29303d', hemiInt: 0.72, ambInt: 0.31, sun: '#8fa6cc', sunInt: 0.4 }
+    },
+    particles: {
+      mode: 'leaves',
+      color: '#d97724',
+      size: 0.28,
+      opacity: 0.88,
+      fallSpeed: 0.95,
+      driftAmp: 1.25,
+      count: 120
+    }
+  },
+  winter: {
+    id: 'winter',
+    icon: '❄️',
+    nameAr: 'الشتاء',
+    nameDe: 'Winter',
+    moodAr: 'غروب مبكر وضباب بارد وتساقط خفيف للثلوج في المساء.',
+    festival: {
+      dayInSeason: 5,
+      id: 'weihnachtsmarkt',
+      icon: '🎄',
+      titleAr: 'Weihnachtsmarkt — سوق عيد الميلاد',
+      titleDe: 'Weihnachtsmarkt',
+      descAr: 'أضواء دافئة ورائحة اللوز المحمّص تملأ برلين رغم البرد!'
+    },
+    economy: {
+      stromMultiplier: 1.12,
+      deliveryTipMultiplier: 1.08,
+      comfortDebtReliefBonus: 4,
+      noteAr: 'التدفئة والكهرباء ~+12% شتاءً، والوجبات الدافئة تريح الذهن أكثر (+4).'
+    },
+    daylight: {
+      sunrise: 7.8,
+      morningEnd: 11.2,
+      sunsetStart: 15.2,
+      nightStart: 16.9
+    },
+    atmosphere: {
+      morning: { sky: '#d4dfec', fog: 0.0145, hemiSky: '#e8f0fa', hemiGround: '#9aa4b2', hemiInt: 0.98, ambInt: 0.42, sun: '#e8f0ff', sunInt: 0.95 },
+      noon: { sky: '#c8d6e6', fog: 0.013, hemiSky: '#e6effa', hemiGround: '#a4aebc', hemiInt: 1.02, ambInt: 0.43, sun: '#f2f6ff', sunInt: 1.0 },
+      sunset: { sky: '#9ba3be', fog: 0.016, hemiSky: '#c7c1d6', hemiGround: '#6f7588', hemiInt: 0.84, ambInt: 0.36, sun: '#d4b4a8', sunInt: 0.78 },
+      night: { sky: '#0b1426', fog: 0.0175, hemiSky: '#465d85', hemiGround: '#2b3446', hemiInt: 0.74, ambInt: 0.32, sun: '#9cb7e6', sunInt: 0.42 }
+    },
+    particles: {
+      mode: 'snow',
+      color: '#f1f5f9',
+      size: 0.24,
+      opacity: 0.85,
+      fallSpeed: 1.15,
+      driftAmp: 0.7,
+      count: 140
+    }
+  }
+};
 
-    const tone = (freq, dur, vol = 0.08, wave = 'sine', delay = 0, freqEnd = null) => {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = wave;
-      osc.frequency.setValueAtTime(freq, now + delay);
-      if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
-      g.gain.setValueAtTime(0.0001, now + delay);
-      g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-      osc.connect(g).connect(ctx.destination);
-      osc.start(now + delay);
-      osc.stop(now + delay + dur + 0.02);
+export function createDefaultSeasonCalendar() {
+  return {
+    year: 1,
+    season: 'spring',
+    dayInSeason: 1,
+    lastFestivalKey: ''
+  };
+}
+
+export function computeCalendarFromDay(day) {
+  const safeDay = Math.max(1, Math.floor(Number(day) || 1));
+  const zeroIdx = safeDay - 1;
+  const year = Math.floor(zeroIdx / DAYS_PER_YEAR) + 1;
+  const dayInYear = zeroIdx % DAYS_PER_YEAR;
+  const seasonIdx = Math.floor(dayInYear / DAYS_PER_SEASON);
+  const season = SEASON_ORDER[seasonIdx] || 'spring';
+  const dayInSeason = (dayInYear % DAYS_PER_SEASON) + 1;
+  return { year, season, dayInSeason, day: safeDay };
+}
+
+class SeasonAndCalendarSystem {
+  constructor() {
+    this._bound = false;
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('time:newDay', (payload) => {
+      const { prevDay, day } = payload || {};
+      this._handleNewDay(prevDay, day);
+    });
+
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+    });
+
+    eventBus.on('state:reset', () => {
+      this.ensure();
+    });
+  }
+
+  ensure() {
+    const st = gameState.state;
+    const curDay = Math.max(1, Math.floor(Number(st.time?.day) || 1));
+    const derived = computeCalendarFromDay(curDay);
+    const raw = st.seasonCalendar && typeof st.seasonCalendar === 'object' ? st.seasonCalendar : {};
+
+    st.seasonCalendar = {
+      year: derived.year,
+      season: derived.season,
+      dayInSeason: derived.dayInSeason,
+      lastFestivalKey: typeof raw.lastFestivalKey === 'string' ? raw.lastFestivalKey : ''
+    };
+    return st.seasonCalendar;
+  }
+
+  getCalendarInfo(dayOverride = null) {
+    const cal = dayOverride !== null
+      ? computeCalendarFromDay(dayOverride)
+      : this.ensure();
+    const meta = SEASON_META[cal.season] || SEASON_META.spring;
+    return {
+      year: cal.year,
+      season: meta.id,
+      dayInSeason: cal.dayInSeason,
+      daysPerSeason: DAYS_PER_SEASON,
+      daysRemainingInSeason: DAYS_PER_SEASON - cal.dayInSeason,
+      icon: meta.icon,
+      nameAr: meta.nameAr,
+      nameDe: meta.nameDe,
+      moodAr: meta.moodAr,
+      labelAr: `السنة ${cal.year} • ${meta.icon} ${meta.nameAr}`,
+      labelDe: `Jahr ${cal.year} • ${meta.icon} ${meta.nameDe}`,
+      activeFestival: this.getActiveFestival(cal.season, cal.dayInSeason, cal.year)
+    };
+  }
+
+  getSeasonMeta(seasonOverride = null) {
+    const id = seasonOverride || this.ensure().season;
+    return SEASON_META[id] || SEASON_META.spring;
+  }
+
+  getActiveFestival(seasonOverride = null, dayInSeasonOverride = null, yearOverride = null) {
+    const cal = this.ensure();
+    const season = seasonOverride || cal.season;
+    const dayInSeason = Number.isFinite(Number(dayInSeasonOverride))
+      ? Number(dayInSeasonOverride)
+      : cal.dayInSeason;
+    const year = Number.isFinite(Number(yearOverride)) ? Number(yearOverride) : cal.year;
+
+    const meta = SEASON_META[season] || SEASON_META.spring;
+    if (meta.festival && meta.festival.dayInSeason === dayInSeason) {
+      return { ...meta.festival, year, season, key: `${year}_${season}_${meta.festival.id}` };
+    }
+    if (season === 'winter' && dayInSeason === DAYS_PER_SEASON) {
+      return {
+        id: 'neujahr',
+        icon: '🎆',
+        titleAr: 'Silvester / Neujahr — ليلة رأس السنة',
+        titleDe: 'Silvester & Neujahr',
+        descAr: 'بداية سنة جديدة في ألمانيا — أمنيات وفرص جديدة بانتظارك!',
+        year,
+        season,
+        key: `${year}_winter_neujahr`
+      };
+    }
+    return null;
+  }
+
+  getPhaseForHour(hour, seasonOverride = null) {
+    const meta = this.getSeasonMeta(seasonOverride);
+    const dl = meta.daylight;
+    const h = Number.isFinite(Number(hour)) ? Number(hour) : 12;
+    if (h < dl.sunrise || h >= dl.nightStart) return 'night';
+    if (h < dl.morningEnd) return 'morning';
+    if (h >= dl.sunsetStart) return 'sunset';
+    return 'noon';
+  }
+
+  getSeasonVisualProfile(hourOverride = null, dayOverride = null) {
+    const cal = dayOverride !== null ? computeCalendarFromDay(dayOverride) : this.ensure();
+    const meta = SEASON_META[cal.season] || SEASON_META.spring;
+    const hour = Number.isFinite(Number(hourOverride)) ? Number(hourOverride) : 12;
+    const phase = this.getPhaseForHour(hour, meta.id);
+    const colors = meta.atmosphere[phase] || meta.atmosphere.noon;
+
+    return {
+      season: meta.id,
+      icon: meta.icon,
+      phase,
+      daylight: meta.daylight,
+      sky: colors.sky,
+      fogDensity: colors.fog,
+      hemiSky: colors.hemiSky,
+      hemiGround: colors.hemiGround,
+      hemiIntensity: colors.hemiInt,
+      ambientIntensity: colors.ambInt,
+      sunColor: colors.sun,
+      sunIntensity: colors.sunInt,
+      exposure: phase === 'night' ? 0.96 : meta.id === 'winter' ? 0.98 : 1.01,
+      particles: meta.particles
+    };
+  }
+
+  getEconomicModifiers(seasonOverride = null) {
+    const meta = this.getSeasonMeta(seasonOverride);
+    return {
+      season: meta.id,
+      icon: meta.icon,
+      nameAr: meta.nameAr,
+      ...meta.economy
+    };
+  }
+
+  getWeeklyRhythmInfo(dayOverride = null, hourOverride = null) {
+    const t = gameState.state?.time || {};
+    const safeDay = Math.max(1, Math.floor(Number(dayOverride ?? t.day) || 1));
+    const y = Number(t.year) || 2026;
+    const mo = Number(t.month) || 9;
+    const dow = new Date(Date.UTC(y, mo - 1, safeDay)).getUTCDay(); // 0 Sun .. 6 Sat
+    const rawMins = Number(t.minutes);
+    const derivedHour = Number.isFinite(Number(t.hour))
+      ? Number(t.hour) + (Number(t.minute) || 0) / 60
+      : (Number.isFinite(rawMins) ? (((rawMins % 1440) + 1440) % 1440) / 60 : 8);
+    const hour = Number.isFinite(Number(hourOverride)) ? Number(hourOverride) : derivedHour;
+
+    const isSunday = dow === 0;
+    const isFriday = dow === 5;
+    const isSaturday = dow === 6;
+    const isRuhezeit = hour >= 21 || hour < 7;
+    const isLateNight = hour >= 23.5 || hour < 5;
+
+    let badgeAr = '';
+    let hintAr = '';
+    if (isSunday) {
+      badgeAr = '🌿 أحد هادئ (Ruhetag)';
+      hintAr = 'تجنّب الشغل الثقيل اليوم لمكافأة 2× استعادة ذهن ومزاج إضافي.';
+    } else if (isFriday && hour >= 16) {
+      badgeAr = '🎉 مساء الجمعة (Feierabend)';
+      hintAr = 'نهاية الأسبوع بدأت — وقت مثالي للراحة مع الأصدقاء.';
+    } else if (isLateNight) {
+      badgeAr = '🌙 سهر متأخر (Ruhezeit)';
+      hintAr = 'السهر بعد 23:30 يراكم الإرهاق الذهني ويزعج هدوء البناية.';
+    } else if (isRuhezeit) {
+      badgeAr = '🕯️ ساعات الهدوء (Ruhezeit)';
+      hintAr = 'النوم قبل 23:30 يمنحك مكافأة استعادة إضافية وصباحاً صافياً.';
+    }
+
+    return {
+      day: safeDay,
+      weekday: dow,
+      hour,
+      isSunday,
+      isFriday,
+      isSaturday,
+      isWeekend: isSunday || isSaturday,
+      isRuhetag: isSunday,
+      isRuhezeit,
+      isLateNight,
+      badgeAr,
+      hintAr
+    };
+  }
+
+  _handleNewDay(prevDay, newDay) {
+    const prevCal = computeCalendarFromDay(prevDay);
+    const nextCal = computeCalendarFromDay(newDay);
+
+    const st = gameState.state;
+    const prevLastFest = st.seasonCalendar?.lastFestivalKey || '';
+    st.seasonCalendar = {
+      year: nextCal.year,
+      season: nextCal.season,
+      dayInSeason: nextCal.dayInSeason,
+      lastFestivalKey: prevLastFest
     };
 
-    if (type === 'pick') {
-      tone(520, 0.05, 0.06, 'triangle', 0, 720);
-    } else if (type === 'plug') {
-      // Crisp RJ45 clip snap!
-      tone(340, 0.04, 0.09, 'square', 0, 820);
-      tone(1260, 0.06, 0.07, 'triangle', 0.03, 1540);
-    } else if (type === 'unplug') {
-      tone(420, 0.06, 0.07, 'triangle', 0, 210);
-    } else if (type === 'toggle') {
-      tone(680, 0.04, 0.06, 'square', 0, 520);
-    } else if (type === 'fail') {
-      tone(220, 0.14, 0.09, 'sawtooth', 0, 155);
-      tone(175, 0.18, 0.08, 'sawtooth', 0.13, 130);
-    } else if (type === 'success') {
-      tone(523.25, 0.09, 0.08, 'triangle', 0);
-      tone(659.25, 0.09, 0.08, 'triangle', 0.09);
-      tone(783.99, 0.11, 0.09, 'triangle', 0.18);
-      tone(1046.5, 0.22, 0.10, 'triangle', 0.28);
-    }
-  } catch {
-    // Ignore audio errors
-  }
-}
+    const meta = SEASON_META[nextCal.season] || SEASON_META.spring;
 
-const NETWORK_CONTRACTS = [
-  {
-    id: 'technova_lan',
-    code: '#NET-101',
-    client: 'TechNova IT — طابق المبرمجين',
-    tierAr: 'مبتدئ',
-    minDone: 0,
-    pay: 85,
-    xp: 35,
-    trust: 5,
-    briefAr: 'وصّل كابلات السويتش بمخارج الـ Patch Panel المطابقة، وافتح منفذي HTTPS و DNS بالـ Firewall.',
-    topPorts: [
-      { id: 'wan',  label: 'WAN-IN',  vlan: 'UPLINK', color: '#38bdf8' },
-      { id: 'dev',  label: 'VLAN-10', vlan: 'DEV-PC', color: '#4ade80' },
-      { id: 'voip', label: 'VLAN-20', vlan: 'PHONE',  color: '#fbbf24' },
-      { id: 'nas',  label: 'VLAN-30', vlan: 'BACKUP', color: '#c084fc' }
-    ],
-    // Shuffled bottom wall jacks (matches topPorts via targetId)
-    bottomJacks: [
-      { id: 'j0', targetId: 'voip', label: 'VOIP-TEL',  hint: 'VLAN-20' },
-      { id: 'j1', targetId: 'wan',  label: 'GLASFASER', hint: 'UPLINK'  },
-      { id: 'j2', targetId: 'nas',  label: 'NAS-RAID',  hint: 'VLAN-30' },
-      { id: 'j3', targetId: 'dev',  label: 'AZUBI-DEV', hint: 'VLAN-10' }
-    ],
-    firewallRules: [
-      { port: '443', name: 'HTTPS (Web)',   required: true,  initial: false },
-      { port: '53',  name: 'DNS (Resolve)', required: true,  initial: false },
-      { port: '23',  name: 'TELNET (خطر!)', required: false, initial: true  },
-      { port: '22',  name: 'SSH (Admin)',   required: true,  initial: true  }
-    ],
-    pingHost: 'gateway.technova.de'
-  },
-  {
-    id: 'kanzlei_vlan',
-    code: '#NET-204',
-    client: 'Kanzlei Weber — عزل شبكة المحاسبة',
-    tierAr: 'متوسط',
-    minDone: 0,
-    pay: 115,
-    xp: 48,
-    trust: 6,
-    briefAr: 'عزل شبكة المحاسبة وتوصيل الـ VPN! وصّل جميع الكابلات، فعّل HTTPS/VPN/DNS وأغلق Telnet و SMB المكشوف.',
-    topPorts: [
-      { id: 'fw',   label: 'DMZ-FW',  vlan: 'ISP',    color: '#38bdf8' },
-      { id: 'acc',  label: 'VLAN-40', vlan: 'DATEV',  color: '#f97316' },
-      { id: 'vpn',  label: 'WG-VPN',  vlan: 'REMOTE', color: '#4ade80' },
-      { id: 'prt',  label: 'VLAN-50', vlan: 'DRUCK',  color: '#facc15' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'prt', label: 'PRINTER',   hint: 'VLAN-50' },
-      { id: 'j1', targetId: 'acc', label: 'BUCHHALT',  hint: 'VLAN-40' },
-      { id: 'j2', targetId: 'fw',  label: 'TELEKOM',   hint: 'ISP'     },
-      { id: 'j3', targetId: 'vpn', label: 'WIREGUARD', hint: 'REMOTE'  }
-    ],
-    firewallRules: [
-      { port: '443',   name: 'HTTPS (DATEV)', required: true,  initial: false },
-      { port: '51820', name: 'WireGuard VPN', required: true,  initial: false },
-      { port: '445',   name: 'SMB WAN (خطر)', required: false, initial: true  },
-      { port: '23',    name: 'TELNET (خطر)',  required: false, initial: true  }
-    ],
-    pingHost: 'datev-vpn.weber-kanzlei.de'
-  },
-  {
-    id: 'cloud_cluster',
-    code: '#NET-308',
-    client: 'Berlin Cloud GmbH — ربط سيرفر قواعد البيانات',
-    tierAr: 'متقدم',
-    minDone: 1,
-    pay: 145,
-    xp: 60,
-    trust: 7,
-    briefAr: 'ربط Load Balancer بسيرفر API وقاعدة PostgreSQL الداخلية مع إغلاق بورت FTP غير المشفّر.',
-    topPorts: [
-      { id: 'lb',  label: 'NGINX-LB', vlan: 'EDGE',    color: '#38bdf8' },
-      { id: 'api', label: 'NODE-API', vlan: 'APP',     color: '#4ade80' },
-      { id: 'db',  label: 'PG-SQL',   vlan: 'DB-PRIV', color: '#c084fc' },
-      { id: 'mon', label: 'GRAFANA',  vlan: 'METRICS', color: '#fbbf24' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'db',  label: 'DB-NODE-1', hint: 'DB-PRIV' },
-      { id: 'j1', targetId: 'mon', label: 'PROMETH',   hint: 'METRICS' },
-      { id: 'j2', targetId: 'api', label: 'K8S-POD',   hint: 'APP'     },
-      { id: 'j3', targetId: 'lb',  label: 'CF-EDGE',   hint: 'EDGE'    }
-    ],
-    firewallRules: [
-      { port: '443',  name: 'HTTPS TLS 1.3',  required: true,  initial: false },
-      { port: '5432', name: 'PostgreSQL LAN', required: true,  initial: false },
-      { port: '21',   name: 'FTP Plain (خطر)',required: false, initial: true  },
-      { port: '22',   name: 'SSH Key-Only',   required: true,  initial: false }
-    ],
-    pingHost: 'api-prod.berlin-cloud.de'
-  },
-  {
-    id: 'ddos_failover',
-    code: '#NET-412',
-    client: '🚨 طوارئ: Rechenzentrum Frankfurt Failover',
-    tierAr: 'خبير IT',
-    minDone: 2,
-    pay: 185,
-    xp: 75,
-    trust: 9,
-    briefAr: 'سيرفر الإنتاج وقع! حوّل كابلات المسار الاحتياطي فوراً، فعّل BGP/HTTPS/SSH واحظر هجوم RDP و Telnet!',
-    topPorts: [
-      { id: 'bgp', label: 'BGP-CORE', vlan: 'DE-CIX',  color: '#ef4444' },
-      { id: 'ha',  label: 'HA-SYNC',  vlan: 'CLUSTER', color: '#38bdf8' },
-      { id: 'sec', label: 'SIEM-LOG', vlan: 'SOC',     color: '#4ade80' },
-      { id: 'san', label: 'SAN-10G',  vlan: 'STORAGE', color: '#facc15' }
-    ],
-    bottomJacks: [
-      { id: 'j0', targetId: 'san', label: 'NVME-SAN',  hint: 'STORAGE' },
-      { id: 'j1', targetId: 'bgp', label: 'DE-CIX-FF', hint: 'DE-CIX'  },
-      { id: 'j2', targetId: 'sec', label: 'WAZUH-SOC', hint: 'SOC'     },
-      { id: 'j3', targetId: 'ha',  label: 'FAILOVER',  hint: 'CLUSTER' }
-    ],
-    firewallRules: [
-      { port: '443',  name: 'HTTPS Failover', required: true,  initial: false },
-      { port: '179',  name: 'BGP Routing',    required: true,  initial: false },
-      { port: '3389', name: 'RDP WAN (هجوم!)',required: false, initial: true  },
-      { port: '23',   name: 'TELNET (خطر)',   required: false, initial: true  }
-    ],
-    pingHost: 'core-ffm.de-cix.net'
-  }
-];
-
-function getNetDailyState() {
-  const today = Number(gameState.state.time?.day) || 1;
-  const meta = (gameState.state.meta = gameState.state.meta || {});
-  if (meta.netBenchDay !== today) {
-    meta.netBenchDay = today;
-    meta.netBenchCount = 0;
-  }
-  return {
-    today,
-    count: Number(meta.netBenchCount) || 0,
-    maxPaid: 3,
-    totalDone: Number(meta.netContractsDone) || 0
-  };
-}
-
-function injectPatchStyles() {
-  if (document.getElementById('azubi-patchbench-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-patchbench-styles';
-  s.textContent = `
-    .spb-launch-btn {
-      position: fixed;
-      z-index: 44;
-      height: 34px;
-      padding: 0 11px;
-      border-radius: 11px;
-      border: 1px solid rgba(56, 189, 248, 0.56);
-      background: rgba(15, 23, 42, 0.84);
-      backdrop-filter: blur(8px);
-      color: #bae6fd;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.73rem;
-      font-weight: 800;
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-      white-space: nowrap;
-    }
-    body.azubi-clean-hud .spb-launch-btn {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
+    if (prevCal.year !== nextCal.year) {
+      eventBus.emit(
+        'ui:toast',
+        `🎉 عام جديد! السنة ${nextCal.year} بدأت في ألمانيا — ${meta.icon} ${meta.nameAr} (${meta.nameDe})`
+      );
+      eventBus.emit('season:newYear', { year: nextCal.year, season: nextCal.season });
+      worldMemorySystem.recordMemory({
+        actorId: 'world',
+        circle: 'social',
+        type: 'milestone',
+        day: nextCal.day,
+        location: 'Berlin',
+        sentiment: 'positive',
+        weight: 5,
+        summaryAr: `دخول السنة ${nextCal.year} لك في ألمانيا مع بداية ${meta.nameAr}.`,
+        summaryDe: `Beginn von Jahr ${nextCal.year} in Deutschland (${meta.nameDe}).`,
+        tags: ['season', 'new_year', nextCal.season],
+        dedupeKey: `new_year_${nextCal.year}`
+      });
+    } else if (prevCal.season !== nextCal.season) {
+      eventBus.emit(
+        'ui:toast',
+        `${meta.icon} دخل فصل ${meta.nameAr} (${meta.nameDe}) — ${meta.moodAr}`
+      );
+      eventBus.emit('season:changed', {
+        prevSeason: prevCal.season,
+        season: nextCal.season,
+        year: nextCal.year
+      });
     }
 
-    .spb-backdrop {
-      position: fixed; inset: 0; z-index: 9730;
-      background: rgba(2, 6, 23, 0.89);
-      backdrop-filter: blur(10px);
-      display: flex; align-items: center; justify-content: center;
-      padding: 8px;
-      pointer-events: auto !important;
-      user-select: none; -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      color: #f8fafc;
-    }
-    .spb-backdrop * { box-sizing: border-box; }
-    .spb-shell {
-      width: min(820px, 98vw);
-      max-height: 94dvh;
-      display: flex; flex-direction: column;
-      background: linear-gradient(155deg, #070d19 0%, #111c33 100%);
-      border: 1.5px solid rgba(56, 189, 248, 0.48);
-      border-radius: 18px;
-      overflow: hidden;
-      box-shadow: 0 28px 72px rgba(0, 0, 0, 0.85);
-    }
-    .spb-head {
-      display: flex; justify-content: space-between; align-items: center; gap: 8px;
-      padding: 8px 14px;
-      background: #040811;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
-    }
-    .spb-close {
-      background: rgba(239, 68, 68, 0.24); color: #fecaca;
-      border: 1px solid rgba(239, 68, 68, 0.48);
-      border-radius: 8px; padding: 3px 10px; font-weight: 800; cursor: pointer;
-    }
-
-    /* Contract Selector Pills */
-    .spb-contracts {
-      display: flex; gap: 6px; padding: 7px 12px;
-      background: rgba(15, 23, 42, 0.72);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.15);
-      overflow-x: auto;
-    }
-    .spb-ct-btn {
-      border: 1px solid #334155; background: #162032; color: #cbd5e1;
-      border-radius: 9px; padding: 5px 10px;
-      font-size: 0.71rem; font-weight: 800; white-space: nowrap;
-      cursor: pointer; touch-action: manipulation;
-    }
-    .spb-ct-btn.active {
-      background: rgba(2, 132, 199, 0.34);
-      border-color: #38bdf8; color: #fff;
-    }
-    .spb-ct-btn:disabled { opacity: 0.42; cursor: default; }
-
-    .spb-main {
-      display: grid;
-      grid-template-columns: 1.18fr 0.82fr;
-      gap: 10px;
-      padding: 10px 12px;
-      overflow-y: auto;
-      flex: 1;
-    }
-    @media (max-width: 640px) {
-      .spb-main { grid-template-columns: 1fr; }
-    }
-
-    /* 19-inch Metal Server Rack Chassis */
-    .spb-rack {
-      background: #090e18;
-      border: 2.5px solid #334155;
-      border-radius: 13px;
-      padding: 9px;
-      display: flex; flex-direction: column;
-      box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.85);
-    }
-    .spb-unit {
-      background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
-      border: 1.5px solid #475569;
-      border-radius: 9px;
-      padding: 6px;
-    }
-    .spb-unit-lbl {
-      display: flex; justify-content: space-between; align-items: center;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.62rem; font-weight: 800; color: #94a3b8;
-      margin-bottom: 5px; padding: 0 3px;
-      direction: ltr;
-    }
-    .spb-ports-row {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
-      direction: ltr;
-    }
-    .spb-port {
-      position: relative;
-      background: #060b14;
-      border: 1.5px solid #334155;
-      border-radius: 8px;
-      padding: 6px 3px;
-      color: #e2e8f0;
-      text-align: center;
-      cursor: pointer; touch-action: manipulation;
-      transition: transform 0.1s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-    .spb-port:active { transform: scale(0.95); }
-    .spb-port.selected {
-      border-color: #ffffff;
-      box-shadow: 0 0 14px var(--pcol, #38bdf8);
-      background: rgba(56, 189, 248, 0.18);
-    }
-    .spb-port.linked {
-      border-color: var(--pcol, #4ade80);
-      background: rgba(20, 83, 45, 0.22);
-    }
-    .spb-rj45 {
-      width: 24px; height: 18px; margin: 3px auto 0;
-      background: #020617;
-      border: 1.5px solid #475569;
-      border-radius: 3px;
-      position: relative;
-    }
-    .spb-rj45::after {
-      content: ''; position: absolute; bottom: 2px; left: 4px; right: 4px; height: 4px;
-      background: repeating-linear-gradient(90deg, #eab308 0 2px, transparent 2px 3.5px);
-    }
-    .spb-led {
-      position: absolute; top: 4px; right: 4px;
-      width: 6px; height: 6px; border-radius: 50%;
-      background: #334155;
-    }
-    .spb-led.on {
-      background: #22c55e;
-      box-shadow: 0 0 7px #22c55e;
-    }
-    .spb-led.err {
-      background: #ef4444;
-      box-shadow: 0 0 7px #ef4444;
-    }
-
-    /* SVG Curved Cable Bay */
-    .spb-cable-bay {
-      position: relative;
-      height: 82px;
-      width: 100%;
-      overflow: visible;
-    }
-    .spb-cable-svg {
-      width: 100%; height: 100%;
-      display: block;
-      overflow: visible;
-    }
-    .spb-pulse-line {
-      stroke-dasharray: 8 14;
-      animation: spbFlow 0.85s linear infinite;
-    }
-    @keyframes spbFlow {
-      from { stroke-dashoffset: 22; }
-      to { stroke-dashoffset: 0; }
-    }
-
-    /* Right Side: Firewall & Diagnostics Terminal */
-    .spb-side {
-      display: flex; flex-direction: column; gap: 7px;
-    }
-    .spb-fw-box {
-      background: rgba(15, 23, 42, 0.86);
-      border: 1px solid #334155;
-      border-radius: 11px; padding: 8px 9px;
-    }
-    .spb-fw-row {
-      display: flex; justify-content: space-between; align-items: center; gap: 6px;
-      padding: 4px 0;
-      border-bottom: 1px dashed rgba(148, 163, 184, 0.16);
-      font-size: 0.72rem;
-    }
-    .spb-fw-row:last-child { border-bottom: none; }
-    .spb-fw-toggle {
-      border: none; border-radius: 7px; padding: 4px 9px;
-      font-size: 0.68rem; font-weight: 900; cursor: pointer;
-      min-width: 68px; touch-action: manipulation;
-    }
-    .spb-fw-toggle.allow { background: rgba(22, 163, 74, 0.28); color: #86efac; border: 1px solid #22c55e; }
-    .spb-fw-toggle.block { background: rgba(220, 38, 38, 0.28); color: #fecaca; border: 1px solid #ef4444; }
-
-    .spb-term {
-      background: #030711;
-      border: 1.5px solid #1e293b;
-      border-radius: 10px;
-      padding: 7px 9px;
-      font-family: ui-monospace, Consolas, monospace;
-      font-size: 0.67rem;
-      line-height: 1.48;
-      color: #94a3b8;
-      min-height: 76px;
-      direction: ltr;
-      text-align: left;
-    }
-    .spb-term.ok { border-color: #22c55e; color: #86efac; background: #031912; }
-    .spb-term.err { border-color: #ef4444; color: #fca5a5; }
-
-    .spb-run-btn {
-      width: 100%; border: none; border-radius: 11px;
-      padding: 10px 12px; font-weight: 900; font-size: 0.81rem;
-      cursor: pointer; touch-action: manipulation;
-      background: linear-gradient(135deg, #38bdf8, #0284c7);
-      color: #020617;
-      box-shadow: 0 6px 20px rgba(56, 189, 248, 0.36);
-    }
-    .spb-run-btn.done {
-      background: linear-gradient(135deg, #4ade80, #16a34a);
-      color: #022c22;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function closeServerPatchModal() {
-  if (activePatchEl) {
-    activePatchEl.remove();
-    activePatchEl = null;
-  }
-}
-
-export function openServerPatchModal({ onComplete = () => {}, onClose = () => {} } = {}) {
-  closeServerPatchModal();
-  injectPatchStyles();
-  ausbildungSystem.ensure();
-
-  let contractIdx = 0;
-  let selectedTopIdx = null;
-  let links = {}; // topIdx -> bottomIdx
-  let fwState = {};
-  let termState = 'idle'; // 'idle' | 'err' | 'ok'
-  let termLines = [];
-  let completed = false;
-
-  const loadContract = (idx) => {
-    contractIdx = idx;
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    selectedTopIdx = null;
-    links = {};
-    fwState = {};
-    ct.firewallRules.forEach((r) => {
-      fwState[r.port] = Boolean(r.initial);
-    });
-    termState = 'idle';
-    completed = false;
-    termLines = [
-      `$ ssh admin@${ct.pingHost}`,
-      `> Waiting for 4/4 Patch Panel RJ45 links & UFW policy...`
-    ];
-  };
-
-  loadContract(0);
-
-  const finishClose = () => {
-    closeServerPatchModal();
-    onClose();
-  };
-
-  const backdrop = document.createElement('div');
-  backdrop.className = 'spb-backdrop';
-  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
-  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
-  backdrop.addEventListener('click', (e) => {
-    if (e.target === backdrop) finishClose();
-  });
-
-  const shell = document.createElement('div');
-  shell.className = 'spb-shell';
-  shell.dir = 'rtl';
-  backdrop.appendChild(shell);
-  document.body.appendChild(backdrop);
-  activePatchEl = backdrop;
-
-  const verifyAndFinish = () => {
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    const linkedCount = Object.keys(links).length;
-    if (linkedCount < ct.topPorts.length) {
-      playPatchSfx('fail');
-      termState = 'err';
-      termLines = [
-        `$ ping -c 2 ${ct.pingHost}`,
-        `! ERROR: Only ${linkedCount}/4 RJ45 cables plugged in.`,
-        `> Connect all 4 Switch ports to matching Patch Panel jacks!`
-      ];
-      render();
-      return;
-    }
-
-    // Check every cable routing match
-    const wrongCables = [];
-    ct.topPorts.forEach((tp, ti) => {
-      const bi = links[ti];
-      const bj = ct.bottomJacks[bi];
-      if (!bj || bj.targetId !== tp.id) {
-        wrongCables.push(`${tp.label} ≠ ${bj?.label || '?'}`);
-      }
-    });
-
-    if (wrongCables.length > 0) {
-      playPatchSfx('fail');
-      termState = 'err';
-      termLines = [
-        `$ traceroute ${ct.pingHost}`,
-        `! VLAN MISMATCH: ${wrongCables.slice(0, 2).join(' | ')}`,
-        `> Tap a wrong port to unplug & match the VLAN tag!`
-      ];
-      render();
-      return;
-    }
-
-    // Check Firewall rules
-    const badRules = ct.firewallRules.filter((r) => Boolean(fwState[r.port]) !== Boolean(r.required));
-    if (badRules.length > 0) {
-      playPatchSfx('fail');
-      termState = 'err';
-      const first = badRules[0];
-      termLines = [
-        `$ ufw status verbose`,
-        `! SECURITY AUDIT FAILED on Port ${first.port} (${first.name})`,
-        first.required
-          ? `> Port ${first.port} MUST be ALLOWED for service to reach host.`
-          : `> Port ${first.port} is a security vulnerability — BLOCK it!`
-      ];
-      render();
-      return;
-    }
-
-    // SUCCESS!
-    completed = true;
-    termState = 'ok';
-    playPatchSfx('success');
-
-    const daily = getNetDailyState();
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-    meta.netContractsDone = (Number(meta.netContractsDone) || 0) + 1;
-
-    const c = ausbildungSystem.ensure();
-    const p = gameState.state.player;
-    const paidAvailable = daily.count < daily.maxPaid;
-
-    if (paidAvailable) {
-      meta.netBenchCount = (Number(meta.netBenchCount) || 0) + 1;
-      const bonusMult = ausbildungSystem.hasUpgrade('thinkpad') ? 1.15 : 1.0;
-      const earnedPay = Math.round(ct.pay * bonusMult);
-      const earnedXp = Math.round(ct.xp * (ausbildungSystem.hasUpgrade('dual_monitor') ? 1.15 : 1));
-
-      p.money = Math.round(((p.money || 0) + earnedPay) * 100) / 100;
-      c.xp += earnedXp;
-      c.trust = Math.min(100, c.trust + ct.trust);
-      meta.ausbildungXp = c.xp;
-      ausbildungSystem.addTransaction(`🌐 عقد شبكة ${ct.code}`, earnedPay);
-
-      if (p.needs) {
-        p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 10);
-        p.needs.focus = Math.min(100, (p.needs.focus ?? 70) + 6);
-        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 8);
-      }
-      timeSystem.advanceMinutes(35);
-
-      termLines = [
-        `$ ping -c 3 ${ct.pingHost}`,
-        `64 bytes from ${ct.pingHost}: icmp_seq=1 ttl=64 time=9.4 ms`,
-        `✓ 0% packet loss · UFW ACTIVE · Earned +${earnedPay} € & +${earnedXp} XP!`
-      ];
-      eventBus.emit('ui:toast', `🌐 عقد ${ct.code} ناجح! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
-    } else {
-      c.xp += 10;
-      meta.ausbildungXp = c.xp;
-      termLines = [
-        `$ ping -c 3 ${ct.pingHost}`,
-        `✓ 0% packet loss · UFW ACTIVE · Lab Practice (+10 XP)`
-      ];
-      eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
+    const fest = this.getActiveFestival(nextCal.season, nextCal.dayInSeason, nextCal.year);
+    if (fest && st.seasonCalendar.lastFestivalKey !== fest.key) {
+      st.seasonCalendar.lastFestivalKey = fest.key;
+      eventBus.emit('ui:toast', `${fest.icon} ${fest.titleAr} — ${fest.descAr}`);
+      eventBus.emit('season:festival', fest);
+      worldMemorySystem.recordMemory({
+        actorId: 'world',
+        circle: 'social',
+        type: 'festival',
+        day: nextCal.day,
+        location: 'Berlin',
+        sentiment: 'positive',
+        weight: 3,
+        summaryAr: `حضرت أجواء ${fest.titleAr} في شوارع برلين.`,
+        summaryDe: `Stimmung beim ${fest.titleDe} in Berlin.`,
+        tags: ['festival', fest.id, nextCal.season],
+        dedupeKey: `fest_${fest.key}`
+      });
     }
 
     eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    onComplete({ contract: ct });
-    render();
-  };
-
-  const renderCablesSvg = (ct) => {
-    const paths = [];
-    Object.entries(links).forEach(([tiStr, bi]) => {
-      const ti = Number(tiStr);
-      const tp = ct.topPorts[ti];
-      const bj = ct.bottomJacks[bi];
-      if (!tp || !bj) return;
-      const x1 = 50 + ti * 100;
-      const x2 = 50 + bi * 100;
-      const col = tp.color || '#38bdf8';
-      const d = `M ${x1} 2 C ${x1} 48, ${x2} 34, ${x2} 80`;
-
-      paths.push(`
-        <path d="${d}" fill="none" stroke="rgba(0,0,0,0.55)" stroke-width="8" stroke-linecap="round"/>
-        <path d="${d}" fill="none" stroke="${col}" stroke-width="5" stroke-linecap="round"/>
-        <path d="${d}" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.8" class="spb-pulse-line"/>
-        <circle cx="${x1}" cy="3" r="4.5" fill="${col}" stroke="#0f172a" stroke-width="1.5"/>
-        <circle cx="${x2}" cy="79" r="4.5" fill="${col}" stroke="#0f172a" stroke-width="1.5"/>
-      `);
-    });
-    return `<svg class="spb-cable-svg" viewBox="0 0 400 82" preserveAspectRatio="none">${paths.join('')}</svg>`;
-  };
-
-  const render = () => {
-    const ct = NETWORK_CONTRACTS[contractIdx];
-    const daily = getNetDailyState();
-    const linkedBottomToTop = {};
-    Object.entries(links).forEach(([ti, bi]) => {
-      linkedBottomToTop[bi] = Number(ti);
-    });
-
-    shell.innerHTML = `
-      <div class="spb-head">
-        <div>
-          <strong style="font-size:0.88rem; color:#38bdf8;">🌐 معمل الشبكات والسيرفرات (Patch Panel & Firewall)</strong>
-          <span style="font-size:0.69rem; color:#94a3b8; margin-right:8px;">عقود اليوم: ${daily.count}/${daily.maxPaid} · منجز: ${daily.totalDone}</span>
-        </div>
-        <button type="button" class="spb-close" id="spb-close">✕</button>
-      </div>
-
-      <div class="spb-contracts">
-        ${NETWORK_CONTRACTS.map((c, i) => {
-          const locked = daily.totalDone < c.minDone;
-          return `
-            <button type="button" class="spb-ct-btn ${i === contractIdx ? 'active' : ''}" data-ct="${i}" ${locked ? 'disabled' : ''}>
-              ${locked ? '🔒' : '⚡'} ${c.code} (${c.tierAr} · +${c.pay}€)
-            </button>
-          `;
-        }).join('')}
-      </div>
-
-      <div class="spb-main">
-        <!-- LEFT: 19" Switch + SVG Patch Cables + Wall Patch Panel -->
-        <div class="spb-rack">
-          <div style="font-size:0.74rem; color:#e2e8f0; background:rgba(2,132,199,0.16); border:1px solid rgba(56,189,248,0.32); border-radius:8px; padding:6px 9px; margin-bottom:8px; line-height:1.4;">
-            <strong style="color:#7dd3fc;">${ct.client}:</strong> ${ct.briefAr}
-          </div>
-
-          <div class="spb-unit">
-            <div class="spb-unit-lbl">
-              <span>CISCO CATALYST 24P · CORE SWITCH [1U]</span>
-              <span style="color:#4ade80;">● PWR OK</span>
-            </div>
-            <div class="spb-ports-row">
-              ${ct.topPorts
-                .map((tp, ti) => {
-                  const isSel = selectedTopIdx === ti;
-                  const isLinked = links[ti] !== undefined;
-                  return `
-                    <button type="button" class="spb-port ${isSel ? 'selected' : ''} ${isLinked ? 'linked' : ''}"
-                      data-top="${ti}" style="--pcol:${tp.color};">
-                      <span class="spb-led ${isLinked ? 'on' : ''}"></span>
-                      <div style="font-size:0.66rem; font-weight:900; color:${tp.color};">${tp.label}</div>
-                      <div style="font-size:0.59rem; color:#94a3b8;">${tp.vlan}</div>
-                      <div class="spb-rj45"></div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
-
-          <div class="spb-cable-bay">
-            ${renderCablesSvg(ct)}
-          </div>
-
-          <div class="spb-unit">
-            <div class="spb-unit-lbl">
-              <span>CAT6A PATCH PANEL · RACK JACKS [1U]</span>
-              <span>TAP PORT → TAP JACK</span>
-            </div>
-            <div class="spb-ports-row">
-              ${ct.bottomJacks
-                .map((bj, bi) => {
-                  const linkedTi = linkedBottomToTop[bi];
-                  const isLinked = linkedTi !== undefined;
-                  const cableCol = isLinked ? ct.topPorts[linkedTi].color : '#64748b';
-                  const isMatch = isLinked && ct.topPorts[linkedTi].id === bj.targetId;
-                  return `
-                    <button type="button" class="spb-port ${isLinked ? 'linked' : ''}"
-                      data-bot="${bi}" style="--pcol:${cableCol};">
-                      <span class="spb-led ${isLinked ? (isMatch ? 'on' : 'err') : ''}"></span>
-                      <div class="spb-rj45" style="margin:0 auto 3px;"></div>
-                      <div style="font-size:0.64rem; font-weight:900;">${bj.label}</div>
-                      <div style="font-size:0.58rem; color:#94a3b8;">${bj.hint}</div>
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
-          </div>
-        </div>
-
-        <!-- RIGHT: UFW Firewall Rules & Live Ping Terminal -->
-        <div class="spb-side">
-          <div class="spb-fw-box">
-            <div style="font-size:0.75rem; font-weight:900; color:#fbbf24; margin-bottom:5px;">
-              🛡️ جدار الحماية (Linux UFW Firewall)
-            </div>
-            ${ct.firewallRules
-              .map((r) => {
-                const allowed = Boolean(fwState[r.port]);
-                return `
-                  <div class="spb-fw-row">
-                    <div>
-                      <strong style="color:#f8fafc; direction:ltr; display:inline-block;">:${r.port}</strong>
-                      <span style="color:#cbd5e1; margin-right:4px;">${r.name}</span>
-                    </div>
-                    <button type="button" class="spb-fw-toggle ${allowed ? 'allow' : 'block'}" data-fw="${r.port}">
-                      ${allowed ? '✓ ALLOW' : '✕ BLOCK'}
-                    </button>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-
-          <div class="spb-term ${termState === 'ok' ? 'ok' : termState === 'err' ? 'err' : ''}">
-            ${termLines.map((l) => `<div>${l}</div>`).join('')}
-          </div>
-
-          ${
-            completed
-              ? `<button type="button" class="spb-run-btn done" id="spb-done">✅ تسليم العقد بنجاح (إغلاق)</button>`
-              : `<button type="button" class="spb-run-btn" id="spb-verify">▶ تشغيل فحص الشبكة (Ping & Verify)</button>`
-          }
-        </div>
-      </div>
-    `;
-
-    shell.querySelector('#spb-close')?.addEventListener('click', finishClose);
-    shell.querySelector('#spb-done')?.addEventListener('click', finishClose);
-
-    shell.querySelectorAll('[data-ct]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        playPatchSfx('pick');
-        loadContract(Number(btn.dataset.ct));
-        render();
-      });
-    });
-
-    shell.querySelectorAll('[data-top]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const ti = Number(btn.dataset.top);
-        if (links[ti] !== undefined) {
-          delete links[ti];
-          selectedTopIdx = ti;
-          playPatchSfx('unplug');
-        } else {
-          selectedTopIdx = selectedTopIdx === ti ? null : ti;
-          playPatchSfx('pick');
-        }
-        render();
-      });
-    });
-
-    shell.querySelectorAll('[data-bot]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const bi = Number(btn.dataset.bot);
-        const existingTop = linkedBottomToTop[bi];
-
-        if (selectedTopIdx !== null) {
-          // Disconnect any cable currently occupying this bottom jack
-          if (existingTop !== undefined) delete links[existingTop];
-          links[selectedTopIdx] = bi;
-          selectedTopIdx = null;
-          playPatchSfx('plug');
-          render();
-        } else if (existingTop !== undefined) {
-          delete links[existingTop];
-          playPatchSfx('unplug');
-          render();
-        }
-      });
-    });
-
-    shell.querySelectorAll('[data-fw]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (completed) return;
-        const port = btn.dataset.fw;
-        fwState[port] = !fwState[port];
-        playPatchSfx('toggle');
-        render();
-      });
-    });
-
-    shell.querySelector('#spb-verify')?.addEventListener('click', () => {
-      if (!completed) verifyAndFinish();
-    });
-  };
-
-  render();
-}
-
-export function attachServerPatchHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene || (preset !== 'interior' && preset !== 'office')) {
-    return { dispose() {} };
-  }
-
-  injectPatchStyles();
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'spb-launch-btn';
-  btn.dir = 'rtl';
-  btn.textContent = '🌐 شبكة وسيرفر';
-
-  if (preset === 'interior') {
-    btn.style.left = '234px';
-    btn.style.top = '158px';
-  } else {
-    // Sits cleanly right above CameraFeel buttons in TechNova / Berufsschule
-    btn.style.left = '146px';
-    btn.style.bottom = 'calc(64px + env(safe-area-inset-bottom, 0px))';
-  }
-
-  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openServerPatchModal();
-  });
-  hostParent.appendChild(btn);
-
-  return {
-    dispose() {
-      closeServerPatchModal();
-      btn.remove();
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/SettingsSystem.js ===
-==========================================
-import { Preferences } from '@capacitor/preferences';
-import { eventBus } from '../core/EventBus.js';
-
-const SETTINGS_KEY = 'mein_weg_settings_v1';
-
-export const FPS_OPTIONS = [30, 60, 90, 120];
-
-export function normalizeFpsLimit(val) {
-  const n = Number(val);
-  return FPS_OPTIONS.includes(n) ? n : 60;
-}
-
-export const DEFAULT_SETTINGS = {
-  language: 'de', // 'de' | 'ar' | 'en'
-  graphicsQuality: 'medium', // 'low' | 'medium' | 'high'
-  fpsLimit: 60, // 30 | 60 | 90 | 120
-  showFps: false,
-  masterVolume: 0.8,
-  musicVolume: 0.6,
-  sfxVolume: 0.8,
-  vibration: true
-};
-
-class SettingsSystem {
-  constructor() {
-    this._settings = { ...DEFAULT_SETTINGS };
-  }
-
-  get all() {
-    return { ...this._settings };
-  }
-
-  get settings() {
-    return this._settings;
-  }
-
-  get(key) {
-    return this._settings[key];
-  }
-
-  async load() {
-    try {
-      let raw = null;
-      try {
-        const res = await Preferences.get({ key: SETTINGS_KEY });
-        raw = res?.value || null;
-      } catch {
-        raw = localStorage.getItem(SETTINGS_KEY);
-      }
-
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        this._settings = { ...DEFAULT_SETTINGS, ...parsed };
-        this._settings.fpsLimit = normalizeFpsLimit(this._settings.fpsLimit);
-      }
-    } catch (err) {
-      console.warn('[SettingsSystem] Failed to load settings, using defaults:', err);
-      this._settings = { ...DEFAULT_SETTINGS };
-    }
-
-    eventBus.emit('settings:changed', this.all);
-    return this.all;
-  }
-
-  async set(key, value) {
-    if (!(key in DEFAULT_SETTINGS)) return;
-    this._settings[key] = key === 'fpsLimit' ? normalizeFpsLimit(value) : value;
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-
-  async update(partial) {
-    const next = { ...this._settings, ...partial };
-    next.fpsLimit = normalizeFpsLimit(next.fpsLimit);
-    this._settings = next;
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
-  }
-
-  async save() {
-    const raw = JSON.stringify(this._settings);
-    try {
-      await Preferences.set({ key: SETTINGS_KEY, value: raw });
-    } catch {
-      // Fallback for web browser
-    }
-    try {
-      localStorage.setItem(SETTINGS_KEY, raw);
-    } catch {
-      // Ignore storage quota errors
-    }
-  }
-
-  async reset() {
-    this._settings = { ...DEFAULT_SETTINGS };
-    await this.save();
-    eventBus.emit('settings:changed', this.all);
   }
 }
 
-export const settingsSystem = new SettingsSystem();
-
-==========================================
-=== FILE: src/systems/SimulatorCameraFeel.js ===
-==========================================
-import * as THREE from 'three';
-import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
-
-/* ============================================================================
- * SimulatorCameraFeel.js
- * AAA First-Person Simulator Camera Physics & Controls (Zero edits to scenes):
- *  - Velocity-driven camera banking / strafe roll (critically damped spring)
- *  - Subtle yaw-turn roll + organic micro-breathing sway when idle
- *  - Dynamic motion FOV boost + smooth Inspect Telephoto Zoom (🔍 button / Z)
- *  - One-tap Cinema / Clean HUD toggle (👁️) for pure simulator immersion
- * ============================================================================ */
-
-const _pos = new THREE.Vector3();
-const _prevPos = new THREE.Vector3();
-const _vel = new THREE.Vector3();
-const _forward = new THREE.Vector3();
-const _right = new THREE.Vector3();
-const _up = new THREE.Vector3(0, 1, 0);
-
-function injectCameraFeelStyles() {
-  if (document.getElementById('azubi-camfeel-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-camfeel-styles';
-  s.textContent = `
-    .cf-dock {
-      position: fixed;
-      z-index: 44;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      pointer-events: none;
-    }
-    .cf-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 11px;
-      border: 1px solid rgba(148, 163, 184, 0.36);
-      background: rgba(15, 23, 42, 0.74);
-      backdrop-filter: blur(8px);
-      color: #f8fafc;
-      font-size: 0.92rem;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-    }
-    .cf-btn:active { transform: scale(0.92); }
-    .cf-btn.active {
-      background: rgba(2, 132, 199, 0.85);
-      border-color: #7dd3fc;
-      box-shadow: 0 0 14px rgba(56, 189, 248, 0.55);
-    }
-
-    /* Subtle telephoto ring overlay when Inspect Zoom is active */
-    .cf-zoom-veil {
-      position: fixed;
-      inset: 0;
-      z-index: 3;
-      pointer-events: none;
-      opacity: 0;
-      background: radial-gradient(circle at 50% 50%, rgba(0, 0, 0, 0) 46%, rgba(2, 6, 23, 0.48) 100%);
-      transition: opacity 0.2s ease;
-    }
-    .cf-zoom-veil.on { opacity: 1; }
-
-    /* Clean HUD Cinema Mode — keeps crosshair, joystick & interact button usable */
-    body.azubi-clean-hud #azubi-routine-box,
-    body.azubi-clean-hud #azubi-phone-btn,
-    body.azubi-clean-hud .wi-hud-top,
-    body.azubi-clean-hud .ed-hud-top,
-    body.azubi-clean-hud .gs-hud-top {
-      opacity: 0.08 !important;
-      pointer-events: none !important;
-      transition: opacity 0.2s ease;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  injectCameraFeelStyles();
-
-  let disposed = false;
-  let camera = null;
-  let baseFov = null;
-  let hasPrev = false;
-  let prevYaw = 0;
-
-  // Smoothed physics states
-  let curRoll = 0;
-  let curFov = 64;
-  let zoomActive = false;
-  let cleanHud = false;
-  let elapsed = 0;
-  let lastNow = performance.now();
-  let rafId = null;
-
-  const findCamera = () => {
-    if (camera) return camera;
-    scene.traverse((obj) => {
-      if (!camera && obj && obj.isCamera && obj.isPerspectiveCamera) {
-        camera = obj;
-      }
-    });
-    if (camera && baseFov === null) {
-      baseFov = Number(camera.fov) || 64;
-      curFov = baseFov;
-    }
-    return camera;
-  };
-
-  // Mount unobtrusive simulator utility buttons (Inspect Zoom + Clean HUD)
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const dock = document.createElement('div');
-  dock.className = 'cf-dock';
-  dock.id = `cf-dock-${preset}`;
-
-  if (preset === 'interior') {
-    // Sits cleanly right beneath the top-left Phone button in Apartment
-    dock.style.left = '14px';
-    dock.style.top = '116px';
-  } else {
-    // Sits neatly beside the left joystick with zero overlap
-    dock.style.left = '146px';
-    dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
-  }
-
-  const zoomBtn = document.createElement('button');
-  zoomBtn.type = 'button';
-  zoomBtn.className = 'cf-btn';
-  zoomBtn.title = 'تركيز / زوم (Z)';
-  zoomBtn.textContent = '🔍';
-
-  const hudBtn = document.createElement('button');
-  hudBtn.type = 'button';
-  hudBtn.className = 'cf-btn';
-  hudBtn.title = 'إخفاء/إظهار الواجهة';
-  hudBtn.textContent = '👁️';
-
-  dock.append(zoomBtn, hudBtn);
-  hostParent.appendChild(dock);
-
-  const zoomVeil = document.createElement('div');
-  zoomVeil.className = 'cf-zoom-veil';
-  hostParent.appendChild(zoomVeil);
-
-  const setZoom = (on) => {
-    zoomActive = Boolean(on);
-    zoomBtn.classList.toggle('active', zoomActive);
-    zoomVeil.classList.toggle('on', zoomActive);
-  };
-
-  const setCleanHud = (on) => {
-    cleanHud = Boolean(on);
-    hudBtn.classList.toggle('active', cleanHud);
-    document.body.classList.toggle('azubi-clean-hud', cleanHud);
-  };
-
-  const stopProp = (e) => e.stopPropagation();
-  zoomBtn.addEventListener('pointerdown', stopProp);
-  hudBtn.addEventListener('pointerdown', stopProp);
-
-  zoomBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setZoom(!zoomActive);
-  });
-
-  hudBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setCleanHud(!cleanHud);
-  });
-
-  const onKeyDown = (e) => {
-    if (e.code === 'KeyZ' && !e.repeat) setZoom(true);
-  };
-  const onKeyUp = (e) => {
-    if (e.code === 'KeyZ') setZoom(false);
-  };
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('keyup', onKeyUp);
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-    if (document.hidden || isFullScreenUIOverlayOpen()) {
-      lastNow = now;
-      return;
-    }
-
-    const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
-    lastNow = now;
-    elapsed += dt;
-
-    const cam = findCamera();
-    if (!cam) return;
-
-    cam.getWorldPosition(_pos);
-    cam.getWorldDirection(_forward);
-
-    // Compute planar right vector & current heading
-    _right.crossVectors(_forward, _up);
-    if (_right.lengthSq() > 0.0001) _right.normalize();
-    const curYaw = Math.atan2(_forward.x, -_forward.z);
-
-    let lateralSpeed = 0;
-    let forwardSpeed = 0;
-    let yawRate = 0;
-
-    if (hasPrev) {
-      _vel.subVectors(_pos, _prevPos).divideScalar(dt);
-      // Ignore teleports / scene transitions (>12 m/s)
-      const planarSpeed = Math.hypot(_vel.x, _vel.z);
-      if (planarSpeed < 12) {
-        lateralSpeed = _vel.x * _right.x + _vel.z * _right.z;
-        forwardSpeed = _vel.x * _forward.x + _vel.z * _forward.z;
-      }
-
-      const dyaw = Math.atan2(Math.sin(curYaw - prevYaw), Math.cos(curYaw - prevYaw));
-      if (Math.abs(dyaw) < 0.7) {
-        yawRate = dyaw / dt;
-      }
-    }
-
-    _prevPos.copy(_pos);
-    prevYaw = curYaw;
-    hasPrev = true;
-
-    // 1. Weighty strafe & turn camera roll (clamped to subtle realistic ±0.032 rad ≈ ±1.8°)
-    const strafeRoll = THREE.MathUtils.clamp(-lateralSpeed * 0.0095, -0.024, 0.024);
-    const turnRoll = THREE.MathUtils.clamp(-yawRate * 0.0042, -0.014, 0.014);
-    const idleBreathRoll = Math.sin(elapsed * 1.45) * 0.0022;
-    const targetRoll = (zoomActive ? 0.25 : 1.0) * (strafeRoll + turnRoll + idleBreathRoll);
-
-    const rollSmooth = 1 - Math.exp(-10 * dt);
-    curRoll = THREE.MathUtils.lerp(curRoll, targetRoll, rollSmooth);
-    cam.rotation.z = curRoll;
-
-    // 2. Dynamic FOV: crisp inspect zoom (40°) OR subtle speed expansion while walking forward
-    const moveFovBoost = !zoomActive && forwardSpeed > 0.4
-      ? Math.min(3.4, forwardSpeed * 0.95)
-      : 0;
-    const targetFov = zoomActive ? Math.max(36, baseFov - 24) : baseFov + moveFovBoost;
-    const fovSmooth = 1 - Math.exp(-11 * dt);
-    const nextFov = THREE.MathUtils.lerp(curFov, targetFov, fovSmooth);
-
-    if (Math.abs(nextFov - curFov) > 0.015) {
-      curFov = nextFov;
-      cam.fov = curFov;
-      cam.updateProjectionMatrix();
-    }
-  };
-
-  findCamera();
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    setZoom,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      if (cleanHud) document.body.classList.remove('azubi-clean-hud');
-      dock.remove();
-      zoomVeil.remove();
-
-      if (camera) {
-        camera.rotation.z = 0;
-        if (baseFov !== null && Math.abs(camera.fov - baseFov) > 0.05) {
-          camera.fov = baseFov;
-          camera.updateProjectionMatrix();
-        }
-      }
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/SimulatorCleanHUD.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { isUIBlocking, ensureGlobalUILayers } from '../core/SceneRegistry.js';
-
-const NEEDS_SPEC = [
-  { key: 'hunger',  icon: '🍔', label: 'الجوع',   invert: false },
-  { key: 'energy',  icon: '⚡', label: 'الطاقة',  invert: false },
-  { key: 'hygiene', icon: '🧼', label: 'النظافة', invert: false },
-  { key: 'stress',  icon: '🧠', label: 'التوتر',  invert: true  },
-  { key: 'focus',   icon: '🎯', label: 'التركيز', invert: false }
-];
-
-const RING_R = 16;
-const RING_CIRC = 2 * Math.PI * RING_R;
-
-function injectCleanHudStyles() {
-  if (document.getElementById('azubi-cleanhud-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-cleanhud-styles';
-  s.textContent = `
-    .sch-legacy-hidden {
-      display: none !important;
-      pointer-events: none !important;
-    }
-
-    .sch-dock {
-      position: fixed;
-      left: 50%;
-      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-      transform: translateX(-50%);
-      z-index: 16;
-      display: inline-flex;
-      align-items: center;
-      gap: 7px;
-      padding: 5px 10px;
-      border-radius: 999px;
-      background: rgba(8, 13, 24, 0.72);
-      border: 1px solid rgba(148, 163, 184, 0.28);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
-      pointer-events: none;
-      user-select: none;
-      -webkit-user-select: none;
-      transition: opacity 0.18s ease, transform 0.18s ease;
-    }
-    .sch-dock.sch-hidden {
-      opacity: 0 !important;
-      visibility: hidden !important;
-      transform: translateX(-50%) translateY(10px);
-    }
-
-    .sch-gauge {
-      position: relative;
-      width: 38px;
-      height: 38px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }
-    .sch-gauge svg {
-      width: 38px;
-      height: 38px;
-      transform: rotate(-90deg);
-      overflow: visible;
-    }
-    .sch-track {
-      fill: rgba(15, 23, 42, 0.65);
-      stroke: rgba(148, 163, 184, 0.22);
-      stroke-width: 3.2;
-    }
-    .sch-prog {
-      fill: none;
-      stroke-width: 3.2;
-      stroke-linecap: round;
-      transition: stroke-dashoffset 0.28s ease, stroke 0.25s ease;
-    }
-    .sch-icon {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 0.88rem;
-      line-height: 1;
-      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.65));
-    }
-    .sch-gauge.warn {
-      animation: schPulseWarn 1.1s ease-in-out infinite;
-    }
-    @keyframes schPulseWarn {
-      0%, 100% { transform: scale(1); }
-      50% { transform: scale(1.1); }
-    }
-
-    .sch-reticle-ring {
-      position: fixed;
-      left: 50%;
-      top: 50%;
-      width: 24px;
-      height: 24px;
-      transform: translate(-50%, -50%) scale(0.7);
-      border-radius: 50%;
-      border: 2px solid rgba(56, 189, 248, 0.88);
-      box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
-      opacity: 0;
-      pointer-events: none;
-      z-index: 15;
-      transition: opacity 0.14s ease, transform 0.14s ease, border-color 0.14s ease;
-    }
-    .sch-reticle-ring.grab {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1);
-      border-color: #38bdf8;
-    }
-    .sch-reticle-ring.place {
-      opacity: 1;
-      transform: translate(-50%, -50%) scale(1.12);
-      border-color: #4ade80;
-      box-shadow: 0 0 14px rgba(74, 222, 128, 0.65);
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-  ensureGlobalUILayers();
-  injectCleanHudStyles();
-
-  let disposed = false;
-  const hiddenLegacyNodes = [];
-
-  const reticleRing = document.createElement('div');
-  reticleRing.className = 'sch-reticle-ring';
-  reticleRing.dataset.schOwn = '1';
-  document.body.appendChild(reticleRing);
-
-  const onReticleMode = (mode) => {
-    reticleRing.classList.remove('grab', 'place');
-    if (mode === 'grab') reticleRing.classList.add('grab');
-    else if (mode === 'place') reticleRing.classList.add('place');
-  };
-  const unsubReticle = eventBus.on('reticle:mode', onReticleMode);
-
-  if (preset !== 'interior') {
-    return {
-      dispose() {
-        disposed = true;
-        unsubReticle?.();
-        reticleRing.remove();
-      }
-    };
-  }
-
-  const dock = document.createElement('div');
-  dock.className = 'sch-dock sch-hidden';
-  dock.dataset.schOwn = '1';
-  dock.dir = 'rtl';
-
-  const gaugeRefs = {};
-  for (const spec of NEEDS_SPEC) {
-    const g = document.createElement('div');
-    g.className = 'sch-gauge';
-    g.title = spec.label;
-    g.innerHTML = `
-      <svg viewBox="0 0 40 40">
-        <circle class="sch-track" cx="20" cy="20" r="${RING_R}"></circle>
-        <circle class="sch-prog" cx="20" cy="20" r="${RING_R}"
-          stroke-dasharray="${RING_CIRC.toFixed(2)}"
-          stroke-dashoffset="0" stroke="#38bdf8"></circle>
-      </svg>
-      <span class="sch-icon">${spec.icon}</span>
-    `;
-    dock.appendChild(g);
-    gaugeRefs[spec.key] = {
-      wrap: g,
-      prog: g.querySelector('.sch-prog'),
-      invert: spec.invert
-    };
-  }
-  document.body.appendChild(dock);
-
-  const ownEls = new Set([dock, reticleRing]);
-
-  const hideLegacyNeedsBar = () => {
-    const legacy = document.querySelector('#ui-root .hud-bottom');
-    if (legacy && !legacy.classList.contains('sch-legacy-hidden')) {
-      legacy.classList.add('sch-legacy-hidden');
-      hiddenLegacyNodes.push(legacy);
-    }
-  };
-
-  const syncGauges = () => {
-    if (disposed) return;
-    const needs = gameState.state?.player?.needs || {};
-
-    for (const spec of NEEDS_SPEC) {
-      const ref = gaugeRefs[spec.key];
-      const raw = Number(needs[spec.key]);
-      const val = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : (spec.invert ? 15 : 80);
-
-      const offset = RING_CIRC * (1 - val / 100);
-      ref.prog.style.strokeDashoffset = offset.toFixed(2);
-
-      let strokeCol = '#38bdf8';
-      let isWarn = false;
-      if (spec.invert) {
-        if (val >= 72) { strokeCol = '#ef4444'; isWarn = true; }
-        else if (val >= 45) { strokeCol = '#f59e0b'; }
-        else { strokeCol = '#4ade80'; }
-      } else {
-        if (val <= 24) { strokeCol = '#ef4444'; isWarn = true; }
-        else if (val <= 50) { strokeCol = '#facc15'; }
-        else { strokeCol = '#38bdf8'; }
-      }
-      ref.prog.style.stroke = strokeCol;
-      ref.wrap.classList.toggle('warn', isWarn);
-    }
-  };
-
-  const syncVisibility = () => {
-    if (disposed) return;
-    hideLegacyNeedsBar();
-    const blocked = isUIBlocking('interior', document.body, ownEls);
-    dock.classList.toggle('sch-hidden', blocked);
-    if (blocked) reticleRing.classList.remove('grab', 'place');
-    else syncGauges();
-  };
-
-  const unsubHud = eventBus.on('hud:refresh', syncVisibility);
-  const unsubNav = eventBus.on('ui:navigate', syncVisibility);
-  syncVisibility();
-  const pollId = setInterval(syncVisibility, 220);
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      clearInterval(pollId);
-      unsubHud?.();
-      unsubNav?.();
-      unsubReticle?.();
-      dock.remove();
-      reticleRing.remove();
-      hiddenLegacyNodes.forEach((n) => n?.classList?.remove('sch-legacy-hidden'));
-      hiddenLegacyNodes.length = 0;
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/SimulatorCompassHUD.js ===
-==========================================
-import * as THREE from 'three';
-
-/* ============================================================================
- * SimulatorCompassHUD.js
- * AAA Open-World Top Compass Ribbon (N/NE/E/SE/S/SW/W/NW) with live 3D
- * landmark markers & real-time distances in meters (m).
- *  - EDEKA ('shop'): Kasse 1, Pfand, Produce, Backshop, Drinks, Exit
- *  - TechNova / Berufsschule ('office'): auto-locks onto active task beacon!
- *  - German Street ('street'): cardinal tape + Pfandautomat + glowing beacons
- * Zero edits to scene files — pure 3D camera & scene-graph tracking.
- * ============================================================================ */
-
-const CARDINALS = [
-  { deg: 0,   lbl: 'N',  major: true },
-  { deg: 45,  lbl: 'NE', major: false },
-  { deg: 90,  lbl: 'E',  major: true },
-  { deg: 135, lbl: 'SE', major: false },
-  { deg: 180, lbl: 'S',  major: true },
-  { deg: 225, lbl: 'SW', major: false },
-  { deg: 270, lbl: 'W',  major: true },
-  { deg: 315, lbl: 'NW', major: false }
-];
-
-const EDEKA_WAYPOINTS = [
-  { id: 'kasse',    icon: '💳', label: 'Kasse',   x: 3.45,  z: 2.55,  color: '#4ade80', clamp: false },
-  { id: 'pfand',    icon: '♻️', label: 'Pfand',   x: -5.78, z: 3.15,  color: '#38bdf8', clamp: false },
-  { id: 'produce',  icon: '🥘', label: 'طبخ',     x: -2.2,  z: -1.1,  color: '#facc15', clamp: false },
-  { id: 'backshop', icon: '🥪', label: 'مخبز',    x: 0.0,   z: -6.1,  color: '#fb923c', clamp: false },
-  { id: 'drinks',   icon: '🥤', label: 'مشروبات', x: 2.1,   z: -1.1,  color: '#60a5fa', clamp: false },
-  { id: 'exit',     icon: '🚪', label: 'خروج',    x: 0.0,   z: 5.75,  color: '#86efac', clamp: false }
-];
-
-const STREET_STATIC_WAYPOINTS = [
-  { id: 'pfand', icon: '♻️', label: 'Pfand', x: -1.0, z: 5.5, color: '#4ade80', clamp: false }
-];
-
-const HALF_FOV_RAD = (76 * Math.PI) / 180;
-const _camPos = new THREE.Vector3();
-const _camDir = new THREE.Vector3();
-const _tmpPos = new THREE.Vector3();
-
-function injectCompassStyles() {
-  if (document.getElementById('azubi-compass-styles')) return;
-  const s = document.createElement('style');
-  s.id = 'azubi-compass-styles';
-  s.textContent = `
-    .sim-compass {
-      position: fixed;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 9;
-      height: 32px;
-      border-radius: 999px;
-      background: linear-gradient(180deg, rgba(15, 23, 42, 0.84) 0%, rgba(15, 23, 42, 0.62) 100%);
-      border: 1px solid rgba(148, 163, 184, 0.34);
-      backdrop-filter: blur(10px);
-      overflow: hidden;
-      pointer-events: none;
-      user-select: none;
-      -webkit-user-select: none;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
-    }
-    .sim-compass-mask {
-      position: relative;
-      width: 100%;
-      height: 100%;
-      -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
-      mask-image: linear-gradient(90deg, transparent 0%, #000 13%, #000 87%, transparent 100%);
-    }
-    .sim-compass-center {
-      position: absolute;
-      top: 0;
-      left: 50%;
-      transform: translateX(-50%);
-      width: 0;
-      height: 0;
-      border-left: 4px solid transparent;
-      border-right: 4px solid transparent;
-      border-top: 5px solid #38bdf8;
-      z-index: 4;
-    }
-    .sim-c-card {
-      position: absolute;
-      top: 5px;
-      transform: translateX(-50%);
-      font-size: 0.65rem;
-      font-weight: 800;
-      color: rgba(148, 163, 184, 0.78);
-      letter-spacing: 0.5px;
-      white-space: nowrap;
-      will-change: left;
-    }
-    .sim-c-card.major {
-      color: #e2e8f0;
-      font-size: 0.72rem;
-    }
-    .sim-c-card.north {
-      color: #f87171;
-    }
-    .sim-c-wp {
-      position: absolute;
-      top: 50%;
-      transform: translate(-50%, -50%);
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      padding: 2px 6px;
-      border-radius: 999px;
-      background: rgba(2, 6, 23, 0.78);
-      border: 1px solid var(--wp-col, #38bdf8);
-      color: #f8fafc;
-      font-size: 0.65rem;
-      font-weight: 800;
-      white-space: nowrap;
-      z-index: 3;
-      will-change: left;
-    }
-    .sim-c-wp.primary {
-      box-shadow: 0 0 10px var(--wp-col, #38bdf8);
-    }
-    .sim-c-dist {
-      color: var(--wp-col, #7dd3fc);
-      font-size: 0.61rem;
-      direction: ltr;
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-function wrapAngleRad(a) {
-  return Math.atan2(Math.sin(a), Math.cos(a));
-}
-
-export function attachSimulatorCompass(scene, renderer = null, { preset = 'street' } = {}) {
-  // Keep bedroom uncluttered; compass shines in Street, EDEKA & Work/School
-  if (!scene || preset === 'interior') return { dispose() {} };
-
-  injectCompassStyles();
-
-  let disposed = false;
-  let camera = null;
-  let rafId = null;
-  let beaconMesh = null;
-  let lastScanAt = 0;
-
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const bar = document.createElement('div');
-  bar.className = 'sim-compass';
-
-  if (preset === 'office') {
-    // Sits neatly right below WorkdayInteriorScene's objective bar with zero overlap
-    bar.style.top = 'calc(48px + env(safe-area-inset-top, 0px))';
-    bar.style.width = 'min(238px, 42vw)';
-    bar.style.height = '28px';
-  } else {
-    bar.style.top = 'calc(10px + env(safe-area-inset-top, 0px))';
-    bar.style.width = 'min(266px, 40vw)';
-  }
-
-  const mask = document.createElement('div');
-  mask.className = 'sim-compass-mask';
-  const caret = document.createElement('div');
-  caret.className = 'sim-compass-center';
-  bar.append(caret, mask);
-  hostParent.appendChild(bar);
-
-  // Pre-create cardinal direction nodes (zero DOM thrashing per frame)
-  const cardNodes = CARDINALS.map((c) => {
-    const el = document.createElement('span');
-    el.className = `sim-c-card${c.major ? ' major' : ''}${c.deg === 0 ? ' north' : ''}`;
-    el.textContent = c.lbl;
-    mask.appendChild(el);
-    return { rad: (c.deg * Math.PI) / 180, el };
-  });
-
-  // Dynamic waypoint element pool
-  const wpPool = new Map();
-  const getWpNode = (id) => {
-    let node = wpPool.get(id);
-    if (!node) {
-      const el = document.createElement('div');
-      el.className = 'sim-c-wp';
-      const iconSpan = document.createElement('span');
-      const distSpan = document.createElement('span');
-      distSpan.className = 'sim-c-dist';
-      el.append(iconSpan, distSpan);
-      mask.appendChild(el);
-      node = { el, iconSpan, distSpan };
-      wpPool.set(id, node);
-    }
-    return node;
-  };
-
-  const scanDynamicTargets = (now) => {
-    if (now - lastScanAt < 500) return;
-    lastScanAt = now;
-
-    if (!camera) {
-      scene.traverse((o) => {
-        if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
-      });
-    }
-
-    // Auto-locate glowing RingGeometry target beacon (active task / checkout / destination)
-    if (!beaconMesh || !beaconMesh.parent) {
-      beaconMesh = null;
-      scene.traverse((o) => {
-        if (beaconMesh || !o.isMesh || !o.geometry) return;
-        if (o.geometry.type === 'RingGeometry') {
-          beaconMesh = o;
-        }
-      });
-    }
-  };
-
-  const collectWaypoints = () => {
-    const list = [];
-
-    if (preset === 'shop') {
-      for (const wp of EDEKA_WAYPOINTS) {
-        const isCheckoutActive =
-          wp.id === 'kasse' &&
-          beaconMesh &&
-          beaconMesh.parent &&
-          beaconMesh.parent.visible;
-        list.push({
-          ...wp,
-          clamp: isCheckoutActive,
-          primary: isCheckoutActive
-        });
-      }
-      return list;
-    }
-
-    if (preset === 'office') {
-      if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
-        beaconMesh.getWorldPosition(_tmpPos);
-        const col = beaconMesh.material?.color;
-        const isExitGreen = Boolean(col && col.g > 0.65 && col.b < 0.55);
-        list.push({
-          id: 'active_beacon',
-          icon: isExitGreen ? '🚪' : '🎯',
-          label: isExitGreen ? 'خروج' : 'المهمة',
-          x: _tmpPos.x,
-          z: _tmpPos.z,
-          color: isExitGreen ? '#4ade80' : '#38bdf8',
-          clamp: true,
-          primary: true
-        });
-      }
-      return list;
-    }
-
-    // Street mode
-    for (const wp of STREET_STATIC_WAYPOINTS) list.push(wp);
-    if (beaconMesh && beaconMesh.visible && (!beaconMesh.parent || beaconMesh.parent.visible)) {
-      beaconMesh.getWorldPosition(_tmpPos);
-      list.push({
-        id: 'street_beacon',
-        icon: '📍',
-        label: 'الهدف',
-        x: _tmpPos.x,
-        z: _tmpPos.z,
-        color: '#38bdf8',
-        clamp: true,
-        primary: true
-      });
-    }
-    return list;
-  };
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-
-    scanDynamicTargets(now);
-    if (!camera) return;
-
-    camera.getWorldPosition(_camPos);
-    camera.getWorldDirection(_camDir);
-    const camYaw = Math.atan2(_camDir.x, -_camDir.z);
-
-    // 1. Update scrolling cardinal letters
-    for (let i = 0; i < cardNodes.length; i++) {
-      const c = cardNodes[i];
-      const delta = wrapAngleRad(c.rad - camYaw);
-      if (Math.abs(delta) > HALF_FOV_RAD * 1.15) {
-        c.el.style.display = 'none';
-      } else {
-        const pct = 50 + (delta / HALF_FOV_RAD) * 50;
-        c.el.style.display = '';
-        c.el.style.left = `${pct.toFixed(2)}%`;
-      }
-    }
-
-    // 2. Update 3D waypoints with live meter distances
-    const wps = collectWaypoints();
-    const activeIds = new Set();
-
-    for (let i = 0; i < wps.length; i++) {
-      const wp = wps[i];
-      activeIds.add(wp.id);
-      const node = getWpNode(wp.id);
-
-      const dx = wp.x - _camPos.x;
-      const dz = wp.z - _camPos.z;
-      const dist = Math.hypot(dx, dz);
-
-      // Hide non-primary markers once player is standing right on top of them
-      if (!wp.primary && dist < 1.1) {
-        node.el.style.display = 'none';
-        continue;
-      }
-
-      const targetYaw = Math.atan2(dx, -dz);
-      const delta = wrapAngleRad(targetYaw - camYaw);
-      const outOfView = Math.abs(delta) > HALF_FOV_RAD;
-
-      if (outOfView && !wp.clamp) {
-        node.el.style.display = 'none';
-        continue;
-      }
-
-      const clampedDelta = Math.max(-HALF_FOV_RAD * 0.9, Math.min(HALF_FOV_RAD * 0.9, delta));
-      const pct = 50 + (clampedDelta / HALF_FOV_RAD) * 50;
-      const arrow = outOfView ? (delta > 0 ? '›' : '‹') : '';
-
-      node.el.style.display = 'inline-flex';
-      node.el.style.left = `${pct.toFixed(2)}%`;
-      node.el.style.setProperty('--wp-col', wp.color || '#38bdf8');
-      node.el.classList.toggle('primary', Boolean(wp.primary));
-      node.iconSpan.textContent = arrow ? `${arrow}${wp.icon}` : wp.icon;
-      node.distSpan.textContent = `${Math.max(1, Math.round(dist))}m`;
-    }
-
-    // Hide stale pooled nodes
-    for (const [id, node] of wpPool.entries()) {
-      if (!activeIds.has(id)) node.el.style.display = 'none';
-    }
-  };
-
-  scanDynamicTargets(performance.now());
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      bar.remove();
-      wpPool.clear();
-    }
-  };
-}
+export const seasonAndCalendarSystem = new SeasonAndCalendarSystem();
 

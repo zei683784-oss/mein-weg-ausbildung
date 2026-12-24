@@ -1,4 +1,753 @@
 ==========================================
+=== FILE: src/systems/CareerPathSystem.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from './TimeSystem.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+import { worldMemorySystem } from './WorldMemorySystem.js';
+import { socialGraphSystem } from './SocialGraphSystem.js';
+import { innerLifeSystem } from './InnerLifeSystem.js';
+
+/* ============================================================================
+ * CareerPathSystem.js
+ * Phase 3A: Branching Career Spine (Ausbildung -> Specialist / University /
+ * Freelance / Own Studio).
+ *  - Organic unlocks based on reputation circles, IT XP, German level,
+ *    savings, and SCHUFA — qualitative hints for locked paths.
+ *  - 2–3 tailored active path contracts/actions logging directly into Sparkasse.
+ *  - Records WorldMemory highlights & triggers reactive SocialGraph messages.
+ *  - Strictly event-driven; zero per-frame allocations.
+ * ============================================================================ */
+
+const CYCLE_DAYS = 7;
+
+export const CAREER_PATHS = {
+  ausbildung: {
+    id: 'ausbildung',
+    icon: '🎓',
+    titleAr: 'متدرب — TechNova IT (Ausbildung)',
+    titleDe: 'Azubi — TechNova IT',
+    badgeAr: 'المسار التأسيسي',
+    color: '#38bdf8',
+    bg: 'rgba(56, 189, 248, 0.16)',
+    border: 'rgba(56, 189, 248, 0.4)',
+    descAr: 'بناء الأساس التقني، الانضباط، واكتساب ثقة المكتب والحي.',
+    salaryBonus: 0,
+    actions: [
+      {
+        id: 'azubi_ticket_sprint',
+        icon: '🛠️',
+        titleAr: 'دعم فني إضافي (Tickets)',
+        descAr: 'مساعدة الفريق بحل تذاكر عاجلة خارج الدوام.',
+        basePay: 45,
+        xp: 22,
+        debt: 6,
+        energy: 14,
+        workRep: 2,
+        marketScaled: false,
+        mins: 45
+      },
+      {
+        id: 'azubi_linux_lab',
+        icon: '🐧',
+        titleAr: 'مختبر شبكات Linux مسائي',
+        descAr: 'تعميق مهاراتك في الأنظمة لفتح مسارات أسرع.',
+        basePay: 0,
+        xp: 35,
+        debt: 5,
+        energy: 12,
+        workRep: 1,
+        languageBonus: 0.03,
+        marketScaled: false,
+        mins: 45
+      }
+    ]
+  },
+  specialist: {
+    id: 'specialist',
+    icon: '🛡️',
+    titleAr: 'مختص شبكات وأنظمة',
+    titleDe: 'Fachinformatiker Specialist',
+    badgeAr: 'تخصص وظيفي مستقر',
+    color: '#4ade80',
+    bg: 'rgba(74, 222, 128, 0.16)',
+    border: 'rgba(74, 222, 128, 0.45)',
+    descAr: 'دور متقدم في TechNova IT براتب مستقر ومكانة مهنية عالية ومخاطرة منخفضة.',
+    salaryBonus: 650,
+    actions: [
+      {
+        id: 'spec_server_migration',
+        icon: '🗄️',
+        titleAr: 'ترحيل خوادم TechNova',
+        descAr: 'إشراف على نقل قواعد البيانات بدون توقف للخدمة.',
+        basePay: 140,
+        xp: 45,
+        debt: 8,
+        energy: 18,
+        workRep: 4,
+        marketScaled: false,
+        mins: 60
+      },
+      {
+        id: 'spec_security_audit',
+        icon: '🔒',
+        titleAr: 'تدقيق أمان الشبكة',
+        descAr: 'مراجعة الصلاحيات والجدار الناري في الشركة.',
+        basePay: 110,
+        xp: 36,
+        debt: 6,
+        energy: 14,
+        workRep: 3,
+        marketScaled: false,
+        mins: 50
+      },
+      {
+        id: 'spec_mentor_azubi',
+        icon: '🤝',
+        titleAr: 'تدريب متدرب جديد',
+        descAr: 'نقل خبرتك وبناء سمعة قيادية داخل المكتب.',
+        basePay: 80,
+        xp: 28,
+        debt: 3,
+        energy: 10,
+        workRep: 4,
+        socialRep: 3,
+        marketScaled: false,
+        mins: 40
+      }
+    ]
+  },
+  university: {
+    id: 'university',
+    icon: '🏛️',
+    titleAr: 'دراسة الهندسة المعلوماتية',
+    titleDe: 'Informatik Studium / Dual',
+    badgeAr: 'مسار أكاديمي نخبوي',
+    color: '#60a5fa',
+    bg: 'rgba(96, 165, 250, 0.16)',
+    border: 'rgba(96, 165, 250, 0.45)',
+    descAr: 'ميزانية متواضعة مقابل نمو سريع جداً في الألمانية والمهارة التقنية وأبواب مستقبلية كبرى.',
+    salaryBonus: -120,
+    actions: [
+      {
+        id: 'uni_exam_module',
+        icon: '📚',
+        titleAr: 'اجتياز وحدة دراسية (Modul)',
+        descAr: 'تحضير مركز يرفع لغتك الألمانية وخبرتك التقنية بسرعة.',
+        basePay: 0,
+        xp: 68,
+        debt: 11,
+        energy: 18,
+        workRep: 2,
+        languageBonus: 0.06,
+        marketScaled: false,
+        mins: 60
+      },
+      {
+        id: 'uni_werkstudent',
+        icon: '💼',
+        titleAr: 'مهمة Werkstudent مدفوعة',
+        descAr: 'عمل طلابي مرن لتغطية مصاريف الدراسة بسلاسة.',
+        basePay: 105,
+        xp: 30,
+        debt: 7,
+        energy: 16,
+        workRep: 2,
+        marketRep: 2,
+        marketScaled: true,
+        mins: 50
+      },
+      {
+        id: 'uni_research_lab',
+        icon: '🔬',
+        titleAr: 'مختبر أبحاث الجامعة',
+        descAr: 'مشاركة في مشروع برمجي أكاديمي مع أساتذة برلين.',
+        basePay: 55,
+        xp: 52,
+        debt: 6,
+        energy: 14,
+        socialRep: 2,
+        languageBonus: 0.04,
+        marketScaled: false,
+        mins: 45
+      }
+    ]
+  },
+  freelance: {
+    id: 'freelance',
+    icon: '🚀',
+    titleAr: 'عمل تقني مستقل (Freelancer)',
+    titleDe: 'IT-Freelancer / Kleingewerbe',
+    badgeAr: 'استقلالية ومرونة',
+    color: '#fbbf24',
+    bg: 'rgba(251, 191, 36, 0.16)',
+    border: 'rgba(251, 191, 36, 0.45)',
+    descAr: 'عقود عملاء مرنة تتأثر مباشرةً بنبض السوق وسمعتك — عائد أعلى مع ضغط مواعيد.',
+    salaryBonus: 180,
+    actions: [
+      {
+        id: 'free_client_setup',
+        icon: '🌐',
+        titleAr: 'إعداد بنية موقع لعميل',
+        descAr: 'مشروع سريع لشركة صغيرة في برلين يتأثر بطلب السوق.',
+        basePay: 125,
+        xp: 34,
+        debt: 11,
+        energy: 20,
+        marketRep: 4,
+        marketScaled: true,
+        mins: 60
+      },
+      {
+        id: 'free_bugfix_sprint',
+        icon: '⚡',
+        titleAr: 'إنقاذ نظام عميل (Bugfix)',
+        descAr: 'مهمة عاجلة بمكافأة قوية وضغط ذهني أعلى.',
+        basePay: 155,
+        xp: 38,
+        debt: 14,
+        energy: 22,
+        marketRep: 3,
+        marketScaled: true,
+        mins: 60
+      },
+      {
+        id: 'free_pitch_network',
+        icon: '🤝',
+        titleAr: 'لقاء وتوسيع شبكة العملاء',
+        descAr: 'تعزيز سمعتك في السوق لفتح عقود أكبر لاحقاً.',
+        basePay: -25,
+        xp: 18,
+        debt: 2,
+        energy: 10,
+        marketRep: 6,
+        socialRep: 3,
+        marketScaled: false,
+        mins: 35
+      }
+    ]
+  },
+  studio: {
+    id: 'studio',
+    icon: '🏢',
+    titleAr: 'مشروعك التقني الخاص (Studio)',
+    titleDe: 'Eigenes Tech-Studio',
+    badgeAr: 'ريادة أعمال',
+    color: '#c084fc',
+    bg: 'rgba(192, 132, 252, 0.16)',
+    border: 'rgba(192, 132, 252, 0.45)',
+    descAr: 'استوديو تقني مستقل يدرّ إيراداً أسبوعياً مقابل تكاليف تشغيلية — يتأثر بنبض السوق وسمعتك.',
+    salaryBonus: 0,
+    actions: [
+      {
+        id: 'studio_scale_retainer',
+        icon: '📈',
+        titleAr: 'توسيع عقود الصيانة الشهرية',
+        descAr: 'يرفع عملاء الاستوديو الدائمين والإيراد الأسبوعي.',
+        basePay: -120,
+        xp: 40,
+        debt: 9,
+        energy: 16,
+        marketRep: 5,
+        retainerDelta: 1,
+        marketScaled: false,
+        mins: 55
+      },
+      {
+        id: 'studio_deliver_milestone',
+        icon: '💻',
+        titleAr: 'تسليم دفعة مشروع لعميل',
+        descAr: 'عائد كبير يتضاعف في فترات الانتعاش التقني.',
+        basePay: 290,
+        xp: 48,
+        debt: 13,
+        energy: 22,
+        marketRep: 4,
+        workRep: 2,
+        marketScaled: true,
+        mins: 65
+      },
+      {
+        id: 'studio_optimize_ops',
+        icon: '🧭',
+        titleAr: 'تحسين العمليات وتقليل الضغط',
+        descAr: 'تنظيم عمل الفريق وخفض الإرهاق الذهني مع دعم السمعة.',
+        basePay: -45,
+        xp: 22,
+        debt: -8,
+        energy: 8,
+        workRep: 3,
+        marketScaled: false,
+        mins: 35
+      }
+    ]
+  }
+};
+
+export const BRANCH_ORDER = ['specialist', 'university', 'freelance', 'studio'];
+
+export function createDefaultCareerPath() {
+  return {
+    activePath: 'ausbildung',
+    unlockedPaths: ['ausbildung'],
+    pathSelectedDay: 1,
+    actionCooldowns: {},
+    studioRetainers: 2,
+    lastStudioPayoutCycle: 0,
+    contractsCompleted: 0,
+    history: [{ pathId: 'ausbildung', day: 1 }]
+  };
+}
+
+function addLedgerTransaction(title, amount) {
+  const c = gameState.state.career;
+  const day = Number(gameState.state.time?.day) || 1;
+  if (c && Array.isArray(c.transactions)) {
+    c.transactions.unshift({
+      day,
+      title,
+      amount: Math.round(amount * 100) / 100
+    });
+    if (c.transactions.length > 20) c.transactions.length = 20;
+  }
+}
+
+class CareerPathSystem {
+  constructor() {
+    this._bound = false;
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    if (this._bound) return;
+    this._bound = true;
+
+    eventBus.on('time:newDay', (payload) => {
+      const { day } = payload || {};
+      this._handleNewDay(day);
+    });
+
+    eventBus.on('state:loaded', () => {
+      this.ensure();
+    });
+
+    eventBus.on('state:reset', () => {
+      this.ensure();
+    });
+  }
+
+  ensure() {
+    const st = gameState.state;
+    const base = createDefaultCareerPath();
+    if (!st.careerPath || typeof st.careerPath !== 'object') {
+      st.careerPath = base;
+    }
+
+    const cp = st.careerPath;
+    if (!CAREER_PATHS[cp.activePath]) cp.activePath = 'ausbildung';
+    if (!Array.isArray(cp.unlockedPaths)) cp.unlockedPaths = ['ausbildung'];
+    if (!cp.unlockedPaths.includes('ausbildung')) cp.unlockedPaths.unshift('ausbildung');
+    if (!cp.unlockedPaths.includes(cp.activePath)) cp.unlockedPaths.push(cp.activePath);
+    if (!cp.actionCooldowns || typeof cp.actionCooldowns !== 'object') cp.actionCooldowns = {};
+    if (!Number.isFinite(Number(cp.studioRetainers)) || cp.studioRetainers < 1) cp.studioRetainers = 2;
+    if (!Number.isFinite(Number(cp.lastStudioPayoutCycle))) cp.lastStudioPayoutCycle = 0;
+    if (!Number.isFinite(Number(cp.contractsCompleted))) cp.contractsCompleted = 0;
+    if (!Array.isArray(cp.history)) cp.history = [{ pathId: cp.activePath, day: Number(st.time?.day) || 1 }];
+    return cp;
+  }
+
+  getActivePathId() {
+    return this.ensure().activePath;
+  }
+
+  getActivePathMeta() {
+    const id = this.getActivePathId();
+    return CAREER_PATHS[id] || CAREER_PATHS.ausbildung;
+  }
+
+  getFoundationStage() {
+    const c = ausbildungSystem.ensure();
+    const workRep = worldMemorySystem.getCircleScore('work');
+    const shifts = Number(c.totalShifts) || 0;
+    const xp = Number(c.xp) || 0;
+
+    if (c.ihkPassed || (shifts >= 6 && xp >= 240 && workRep >= 66)) {
+      return {
+        id: 'abschlussbereit',
+        labelAr: 'جاهز للتخرج والتخصص (Abschlussbereit)',
+        labelDe: 'Abschlussbereit'
+      };
+    }
+    if (shifts >= 2 || xp >= 80 || workRep >= 60) {
+      return {
+        id: 'fortgeschritten',
+        labelAr: 'متدرب متقدم (Fortgeschrittener Azubi)',
+        labelDe: 'Fortgeschrittener Azubi'
+      };
+    }
+    return {
+      id: 'probezeit',
+      labelAr: 'فترة التجربة (Probezeit)',
+      labelDe: 'Probezeit'
+    };
+  }
+
+  getCareerSalaryModifier() {
+    const id = this.getActivePathId();
+    return CAREER_PATHS[id]?.salaryBonus || 0;
+  }
+
+  getBranchStatuses() {
+    const cp = this.ensure();
+    const c = ausbildungSystem.ensure();
+    const workRep = worldMemorySystem.getCircleScore('work');
+    const marketRep = worldMemorySystem.getCircleScore('market');
+    const schufa = Math.max(0, Math.min(100, Math.round(Number(gameState.state.economy?.schufa) || 72)));
+    const money = Number(gameState.state.player?.money) || 0;
+    const xp = Number(c.xp) || 0;
+    const shifts = Number(c.totalShifts) || 0;
+    const monthCount = Number(c.monthCount) || 1;
+    const deliveries = Number(gameState.state.meta?.deliveriesCompleted) || 0;
+    const hasThinkpad = ausbildungSystem.hasUpgrade('thinkpad');
+    const hasB2 = ausbildungSystem.hasUpgrade('deutsch_b2');
+    const germanProf = innerLifeSystem.getGermanProficiency();
+
+    const rules = {
+      specialist: {
+        unlocked: Boolean(c.ihkPassed) || ((shifts >= 4 || xp >= 120) && workRep >= 64),
+        hintAr: 'يُفتح عندما تثبت جدارتك في TechNova IT بثقة مهنية قوية وخبرة متراكمة.'
+      },
+      university: {
+        unlocked: xp >= 100 && (hasB2 || germanProf >= 0.45 || monthCount >= 2),
+        hintAr: 'يُفتح بتطوير لغتك الألمانية وجمع خبرة تقنية تأسيسية تؤهلك للدراسة الجامعية.'
+      },
+      freelance: {
+        unlocked: hasThinkpad || marketRep >= 56 || deliveries >= 2 || xp >= 80,
+        hintAr: 'يُفتح باكتساب جهاز عمل مناسب أو بناء سمعة نشطة في السوق والعمل الجانبي.'
+      },
+      studio: {
+        unlocked: money >= 1200 && marketRep >= 68 && schufa >= 76,
+        hintAr: 'يُفتح مع مدخرات متينة، سمعة قوية في السوق، وتصنيف SCHUFA موثوق.'
+      }
+    };
+
+    return BRANCH_ORDER.map((id) => {
+      const meta = CAREER_PATHS[id];
+      const rule = rules[id];
+      const unlocked = Boolean(rule?.unlocked || cp.unlockedPaths.includes(id));
+
+      if (unlocked && !cp.unlockedPaths.includes(id)) {
+        cp.unlockedPaths.push(id);
+      }
+
+      return {
+        ...meta,
+        unlocked,
+        active: cp.activePath === id,
+        hintAr: unlocked ? meta.descAr : rule.hintAr
+      };
+    });
+  }
+
+  getAvailableActions() {
+    const cp = this.ensure();
+    const meta = this.getActivePathMeta();
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const ecoMult = dynamicEconomyPulseSystem.getFreelanceRateMultiplier();
+    const demand = dynamicEconomyPulseSystem.getCurrentCycleMeta().demandLevel;
+
+    return meta.actions.map((act) => {
+      const doneToday = cp.actionCooldowns[act.id] === curDay;
+      const computedPay = act.marketScaled && act.basePay > 0
+        ? Math.round(act.basePay * ecoMult)
+        : act.basePay;
+
+      const tightNote = act.marketScaled && demand === 'tight'
+        ? ' (سوق تنافسي)'
+        : act.marketScaled && demand === 'high'
+          ? ' (طلب مرتفع +15%)'
+          : '';
+
+      return {
+        ...act,
+        computedPay,
+        doneToday,
+        tightNote
+      };
+    });
+  }
+
+  selectPath(pathId) {
+    if (!CAREER_PATHS[pathId]) return { ok: false, msg: 'مسار غير معروف' };
+    const cp = this.ensure();
+    if (cp.activePath === pathId) {
+      return { ok: false, msg: 'أنت بالفعل على هذا المسار.' };
+    }
+
+    if (pathId !== 'ausbildung') {
+      const statuses = this.getBranchStatuses();
+      const target = statuses.find((b) => b.id === pathId);
+      if (!target || !target.unlocked) {
+        return { ok: false, msg: `🔒 هذا المسار لم يُفتح بعد: ${target?.hintAr || ''}` };
+      }
+    }
+
+    const prevPathId = cp.activePath;
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const meta = CAREER_PATHS[pathId];
+
+    cp.activePath = pathId;
+    cp.pathSelectedDay = curDay;
+    if (!cp.unlockedPaths.includes(pathId)) cp.unlockedPaths.push(pathId);
+    cp.history.push({ pathId, day: curDay });
+
+    // 1. Major highlight in WorldMemorySystem
+    worldMemorySystem.recordMemory({
+      actorId: pathId === 'specialist' ? 'herr_schneider' : 'world',
+      circle: pathId === 'freelance' || pathId === 'studio' ? 'market' : 'work',
+      type: 'career_branch',
+      day: curDay,
+      location: 'Berlin',
+      sentiment: 'positive',
+      weight: 8,
+      summaryAr: `انتقلت في مسارك المهني إلى: ${meta.titleAr} (${meta.titleDe}).`,
+      summaryDe: `Karrierewechsel zu: ${meta.titleDe}.`,
+      tags: ['career_branch', pathId, 'milestone'],
+      dedupeKey: `career_branch_${pathId}_${curDay}`
+    });
+
+    if (pathId === 'specialist') worldMemorySystem.shiftCircle('work', 8, 'تخصص مهني في TechNova IT');
+    if (pathId === 'university') worldMemorySystem.shiftCircle('social', 5, 'بداية الدراسة الجامعية');
+    if (pathId === 'freelance') worldMemorySystem.shiftCircle('market', 7, 'بداية العمل التقني المستقل');
+    if (pathId === 'studio') worldMemorySystem.shiftCircle('market', 12, 'تأسيس الاستوديو التقني الخاص');
+
+    // 2. Authentic reactive NPC messages in SocialGraphSystem
+    this._sendPathReactionMessages(pathId);
+
+    // 3. Emit events so LifeCompass / HUD / Phone update organically
+    eventBus.emit('career:pathChanged', {
+      prevPathId,
+      pathId,
+      meta,
+      day: curDay
+    });
+    eventBus.emit('ui:toast', `🧭 مسارك الجديد: ${meta.icon} ${meta.titleAr}`);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+
+    return { ok: true, msg: `🎉 تم الانتقال إلى مسار: ${meta.titleAr}!` };
+  }
+
+  _sendPathReactionMessages(pathId) {
+    if (pathId === 'specialist') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'مبروك الترقية كمختص أنظمة في TechNova IT! من بداية فترة التجربة وأنا واثق بالتزامك. المسؤوليات أكبر الآن، ونحن نعتمد عليك.',
+        mood: 'proud'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'يا وحش! رسمياً صرت Specialist في الشركة 🔥 لا تنسَ تعزمني على قهوة.',
+        mood: 'excited'
+      });
+    } else if (pathId === 'university') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'قرار محترم بدراسة الهندسة المعلوماتية! سيبقى باب TechNova IT مفتوحاً لك إذا أردت عملاً طلابياً أو عودة لاحقاً.',
+        mood: 'warm'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'دخول الجامعة في برلين خطوة كبيرة! إذا احتجت ملخصات خوارزميات أو مراجعة، أنا موجود.',
+        mood: 'happy'
+      });
+    } else if (pathId === 'freelance') {
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'سمعت أنك تتجه للعمل المستقل (Freelance). قرار جريء — احرص على تنظيم وقتك ومراقبة ضغط السوق، وبالتوفيق!',
+        mood: 'respectful'
+      });
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'حلو كتير شغل الـ Freelance! أول ما يطلع عندك مشروع كبير وتحتاج مساعدة، خبرني فوراً.',
+        mood: 'excited'
+      });
+    } else if (pathId === 'studio') {
+      socialGraphSystem.pushMessage('lukas', {
+        text: 'مشروعك التقني الخاص في برلين؟! مو مصدق! فخور فيك جداً، إذا في مكان لمطور إضافي بالفريق أنا أول واحد 🚀',
+        mood: 'excited'
+      });
+      socialGraphSystem.pushMessage('herr_schneider', {
+        text: 'من Azubi إلى صاحب Tech-Studio خاص! إنجاز يُرفع له القبعة. إذا احتجت شريكاً تقنياً يوماً ما، تواصل معنا.',
+        mood: 'proud'
+      });
+    }
+  }
+
+  performPathAction(actionId) {
+    const cp = this.ensure();
+    const actions = this.getAvailableActions();
+    const act = actions.find((a) => a.id === actionId);
+    if (!act) return { ok: false, msg: 'الإجراء غير متاح لهذا المسار.' };
+
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    if (act.doneToday) {
+      return { ok: false, msg: '⏳ أنجزت هذه المهمة اليوم بالفعل — جرب غداً!' };
+    }
+
+    const player = gameState.state.player;
+    const money = Number(player?.money) || 0;
+    if (act.computedPay < 0 && money < Math.abs(act.computedPay)) {
+      return { ok: false, msg: `💸 رصيدك لا يكفي لهذه الخطوة (تحتاج ${Math.abs(act.computedPay)} €).` };
+    }
+
+    const needs = player?.needs;
+    if (needs && act.energy > 0 && (Number(needs.energy) || 0) < Math.max(12, act.energy)) {
+      return { ok: false, msg: '😴 طاقتك منخفضة الآن — ارتح قليلاً قبل بدء هذه المهمة.' };
+    }
+
+    cp.actionCooldowns[act.id] = curDay;
+    cp.contractsCompleted += 1;
+
+    if (act.computedPay !== 0) {
+      player.money = Math.round((money + act.computedPay) * 100) / 100;
+      addLedgerTransaction(`${act.icon} ${act.titleAr}`, act.computedPay);
+    }
+
+    const c = ausbildungSystem.ensure();
+    const vbWorkBoost = Boolean(gameState.state.socialGraph?.vitaminB?.activePerks?.workHurdleEase);
+    const awardedXp = act.xp ? Math.round(act.xp * (vbWorkBoost ? 1.15 : 1.0)) : 0;
+    if (awardedXp) {
+      c.xp += awardedXp;
+      if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    }
+
+    if (act.retainerDelta) {
+      cp.studioRetainers = Math.min(8, Math.max(1, (cp.studioRetainers || 2) + act.retainerDelta));
+    }
+
+    if (act.workRep) worldMemorySystem.shiftCircle('work', act.workRep, act.titleAr);
+    if (act.marketRep) worldMemorySystem.shiftCircle('market', act.marketRep, act.titleAr);
+    if (act.socialRep) worldMemorySystem.shiftCircle('social', act.socialRep, act.titleAr);
+
+    if (act.languageBonus) {
+      const il = innerLifeSystem.ensure();
+      il.languageProgressBonus = Math.min(0.6, (Number(il.languageProgressBonus) || 0) + act.languageBonus);
+    }
+
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    if (act.computedPay > 0 && timeSystem.getDayOfWeek(curDay) === 0) {
+      meta.sundayHeavyHustleDay = curDay;
+    }
+
+    if (act.debt > 0) {
+      const stackExtra = (act.computedPay > 0 && meta.workedDay === curDay) ? 4 : 0;
+      innerLifeSystem.addCognitiveDebt(act.debt + stackExtra, `career_${act.id}`);
+    } else if (act.debt < 0) {
+      innerLifeSystem.relieveCognitiveDebt(Math.abs(act.debt), `career_${act.id}`);
+    }
+
+    if (act.computedPay > 0) {
+      innerLifeSystem.checkLateNightHustle?.(`career_${act.id}`);
+    }
+
+    if (needs) {
+      if (act.energy) needs.energy = Math.max(5, (Number(needs.energy) || 80) - act.energy);
+      needs.mood = Math.min(100, (Number(needs.mood) || 75) + (act.computedPay >= 0 ? 5 : 2));
+    }
+
+    if (act.mins) timeSystem.advanceMinutes(act.mins);
+
+    eventBus.emit('career:pathActionCompleted', {
+      pathId: cp.activePath,
+      actionId: act.id,
+      pay: act.computedPay,
+      xp: awardedXp
+    });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+
+    const payText = act.computedPay > 0
+      ? `+${act.computedPay} €`
+      : act.computedPay < 0
+        ? `${act.computedPay} €`
+        : 'بدون تكلفة';
+
+    return {
+      ok: true,
+      msg: `${act.icon} أنجزت: ${act.titleAr} (${payText}${awardedXp ? ` · +${awardedXp} XP${vbWorkBoost ? ' (تزكية +15%)' : ''}` : ''})`
+    };
+  }
+
+  getMarketFeelSnapshot() {
+    const activePath = this.getActivePathId();
+    const isFreelance = activePath === 'freelance';
+    const isUniversity = activePath === 'university';
+    const head = dynamicEconomyPulseSystem.getEconomyHeadline();
+    const mult = isFreelance ? Number(head.freelanceMultiplier) || 1.0 : 1.0;
+    const pct = Math.round((mult - 1) * 100);
+    return {
+      activePath,
+      isFreelance,
+      isUniversity,
+      cycleId: head.cycleId,
+      icon: head.icon,
+      nameAr: head.nameAr,
+      color: head.color,
+      multiplier: mult,
+      multiplierLabel: `×${mult.toFixed(2)}`,
+      deltaPct: pct,
+      gigMultiplier: mult
+    };
+  }
+
+  getStudioFinanceSnapshot() {
+    const cp = this.ensure();
+    const marketRep = worldMemorySystem.getCircleScore('market');
+    const ecoMult = dynamicEconomyPulseSystem.getFreelanceRateMultiplier();
+    const overheadMult = dynamicEconomyPulseSystem.getPriceMultiplier('studioOverhead');
+    const retainers = Math.max(1, Number(cp.studioRetainers) || 2);
+    const repBonus = 1 + Math.max(0, marketRep - 50) * 0.008;
+    const revenue = Math.round(retainers * 260 * ecoMult * repBonus);
+    const overhead = Math.round((280 + retainers * 35) * overheadMult);
+    const net = revenue - overhead;
+
+    return {
+      retainers,
+      revenue,
+      overhead,
+      net
+    };
+  }
+
+  _handleNewDay(newDay) {
+    const cp = this.ensure();
+    // Auto-check unlocks gently so player gets notified when a door opens naturally
+    this.getBranchStatuses();
+
+    // Weekly recurring Studio revenue minus overhead on day 1 of each billing cycle
+    if (cp.activePath !== 'studio') return;
+    const curDay = Math.max(1, Math.floor(Number(newDay) || 1));
+    const cycleNum = Math.floor((curDay - 1) / CYCLE_DAYS) + 1;
+    const dayInCycle = ((curDay - 1) % CYCLE_DAYS) + 1;
+
+    if (dayInCycle === 1 && cycleNum > 1 && cp.lastStudioPayoutCycle < cycleNum) {
+      cp.lastStudioPayoutCycle = cycleNum;
+      const snap = this.getStudioFinanceSnapshot();
+      const player = gameState.state.player;
+      player.money = Math.round(((Number(player.money) || 0) + snap.net) * 100) / 100;
+      addLedgerTransaction(`🏢 صافي الاستوديو (${snap.retainers} عملاء)`, snap.net);
+
+      eventBus.emit('career:studioPayout', { cycleNum, ...snap });
+      eventBus.emit(
+        'ui:toast',
+        `🏢 دورة الاستوديو: إيراد +${snap.revenue} € · تكاليف -${snap.overhead} € · الصافي ${snap.net >= 0 ? '+' : ''}${snap.net} €`
+      );
+      eventBus.emit('hud:refresh');
+      eventBus.emit('phone:badge');
+    }
+  }
+}
+
+export const careerPathSystem = new CareerPathSystem();
+
+==========================================
 === FILE: src/systems/CinematicPostFX.js ===
 ==========================================
 import * as THREE from 'three';
@@ -543,1072 +1292,5 @@ export function createCrosshairHUD({ parent = document.body, existingDot = null,
       else dot.classList.remove('aim-reticle', 'locked');
     }
   };
-}
-
-==========================================
-=== FILE: src/systems/DailyEventsSystem.js ===
-==========================================
-/* ============================================================================
- * DailyEventsSystem.js
- * Dynamic, context-aware German life & IT Ausbildung events engine.
- * Zero circular imports — receives current state snapshot and returns events.
- * ============================================================================ */
-
-const EVENT_POOL = [
-  /* -------------------- 1. Health & Survival (Contextual) -------------------- */
-  {
-    id: 'krankmeldung',
-    priority: 100,
-    condition: ({ sched, needs }) =>
-      !sched.isWeekend && ((needs.energy ?? 80) <= 45 || (needs.stress ?? 15) >= 65),
-    build: ({ sched }) => ({
-      from: '🏥 نصيحة صحية (Krankmeldung)',
-      text: `طاقتك منخفضة أو توترك عالي صباح ${sched.dayNameAr}. بألمانيا فيك تروح للطبيب (Hausarzt) وتبعت إجازة مرضية رسمية (AU) للشركة وترتاح اليوم بدون خسارة ثقة.`,
-      choices: [
-        {
-          label: '🏥 إجازة مرضية رسمية اليوم (إعفاء دوام · +35 طاقة · -22 توتر)',
-          excuseToday: true,
-          energy: 35,
-          stress: -22,
-          mood: 10,
-          advanceMins: 45,
-          resultText: '🏥 تم إرسال الـ AU للشركة — يومك معفى رسمياً، ارتح واستعد طاقتك!'
-        },
-        {
-          label: '💪 رح أتحمّل وأداوم اليوم (+4 ثقة · -8 طاقة)',
-          trust: 4,
-          energy: -8,
-          stress: 5,
-          resultText: '💪 عزيمة قوية! Herr Schneider لاحظ التزامك (+4 ثقة).'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 2. Haus Nr. 14 & Nachbarn -------------------- */
-  {
-    id: 'dhl_neighbor_parcel',
-    priority: 10,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '📦 الجارة Frau Müller (3. OG)',
-      text: 'مرحباً يا جار! عامل DHL وصل وطردي ثقيل وأنا بالشغل — ممكن تستلمه عندك لالمسا؟',
-      choices: [
-        {
-          label: '📦 أكيد، بستلمه بكل سرور (+10 مزاج · +15 شبع هدية كيك)',
-          mood: 10,
-          hunger: 15,
-          stress: -4,
-          resultText: '🍰 استلمت الطرد وFrau Müller جابتلك قطعة كيك ألماني شكراً لك!'
-        },
-        {
-          label: '🚪 آسف، طالع مستعجل هلق (-3 مزاج)',
-          mood: -3,
-          resultText: '📦 الجارة رح تضطر تجيب الطرد بكرا من Paketshop.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'kehrwoche_stairs',
-    priority: 15,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '🧹 لوحة العمارة (Kehrwoche)',
-      text: 'دور شقة رقم 14 هالأسبوع بتنظيف بيت الدرج (Treppenhaus putzen)! شو بتعمل؟',
-      choices: [
-        {
-          label: '🧹 بنضّفه بنفسي (-14 طاقة · 40 د · +8 مزاج · +3 ثقة)',
-          energy: -14,
-          hygiene: -6,
-          mood: 8,
-          trust: 3,
-          advanceMins: 40,
-          resultText: '✨ بيت الدرج صار يلمع! الجيران وصاحب البيت مبسوطين منك.'
-        },
-        {
-          label: '💶 أدفع لجار يعملها عني (-12 € · بدون تعب)',
-          money: -12,
-          mood: 2,
-          resultText: '🧹 اتفقت مع جارك وخلصت موضوع الـ Kehrwoche بهدوء (-12 €).'
-        },
-        {
-          label: '🙈 بتجاهل الورقة (مخالفة من صاحب البيت -20 € · -8 مزاج)',
-          money: -20,
-          allowDebt: true,
-          mood: -8,
-          stress: 8,
-          resultText: '⚠️ صاحب البيت حطّ غرامة خدمة تنظيف (-20 €) على الشقة!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'muelltrennung_notice',
-    priority: 8,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '♻️ إدارة العمارة (Mülltrennung)',
-      text: 'تنبيه جديد على الـ Schwarzes Brett: البلدية شدّدت على فرز البلاستيك (Gelber Sack) والورق (Altpapier) قبل الثلاثاء.',
-      choices: [
-        {
-          label: '♻️ أفرز نفايات الشقة صح (-6 طاقة · +10 XP · +6 مزاج)',
-          energy: -6,
-          xp: 10,
-          mood: 6,
-          hygiene: 5,
-          resultText: '♻️ فرزت الكل صح — اندماج ألماني 100%!'
-        },
-        {
-          label: '⏳ بأجّلها لبعدين (-4 مزاج · +4 توتر)',
-          mood: -4,
-          stress: 4,
-          resultText: '♻️ أجّلت الفرز بس الورقة لسا عالباب.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'heizung_check',
-    priority: 7,
-    condition: ({ day }) => day >= 5,
-    build: () => ({
-      from: '🔧 فني التدفئة (Heizungsablesung)',
-      text: 'موعد فحص عدّاد التدفئة السنوي بالشقة — الفني محتاج 20 دقيقة بس.',
-      choices: [
-        {
-          label: '🔑 أستقبله وأرتّب الأمور (20 د · +28 € توفير تدفئة)',
-          money: 28,
-          advanceMins: 20,
-          mood: 7,
-          resultText: '🔥 استهلاكك للتدفئة كان اقتصادي ورجعلك فرق (+28 €)!'
-        },
-        {
-          label: '📅 أطلب موعد تاني برسوم بسيطة (-10 €)',
-          money: -10,
-          stress: 3,
-          resultText: '📅 تم تأجيل فحص العداد مقابل رسوم موعد بديل (-10 €).'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 3. TechNova IT & Berufsschule -------------------- */
-  {
-    id: 'overtime_migration',
-    priority: 22,
-    condition: ({ sched, day }) => sched.type === 'work' && day >= 2,
-    build: () => ({
-      from: '🏢 Herr Schneider (TechNova IT)',
-      text: 'عندنا نقل قاعدة بيانات عاجل لعميل كبير اليوم — تقدر تشتغل ساعتين إضافيتين (Überstunden) بمكافأة فورية؟',
-      choices: [
-        {
-          label: '⚡ موافق! (+55 € · +24 XP · +7 ثقة · -22 طاقة · +10 توتر)',
-          money: 55,
-          xp: 24,
-          trust: 7,
-          energy: -22,
-          stress: 10,
-          advanceMins: 60,
-          resultText: '🔥 نقلت القاعدة بدون ولا خطأ! المدير مبسوط وحوّل المكافأة (+55 €).'
-        },
-        {
-          label: '🕒 آسف، عندي دراسة ألماني المساء (+5 تركيز · -2 ثقة)',
-          focus: 5,
-          trust: -2,
-          mood: 3,
-          resultText: '📚 حافظت على وقت دراستك وتوازن يومك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'team_lunch_doener',
-    priority: 12,
-    condition: ({ sched }) => !sched.isWeekend,
-    build: () => ({
-      from: '🥙 Lukas & فريق TechNova',
-      text: 'الشباب طالعين استراحة غداء على محل الدونر الجديد — بتيجي معنا؟',
-      choices: [
-        {
-          label: '🥙 أكيد! (-9 € · +32 شبع · +12 مزاج · +4 ثقة فريق)',
-          money: -9,
-          hunger: 32,
-          mood: 12,
-          stress: -8,
-          trust: 4,
-          resultText: '🥙 أحلى غداء مع الفريق وتعرّفت عليهم أكتر!'
-        },
-        {
-          label: '🥪 بوفر المصاري وبآكل أكل البيت (+4 تركيز)',
-          focus: 4,
-          mood: 1,
-          resultText: '💶 وفّرت 9 € لهدفك الشهري.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'weekend_hotfix',
-    priority: 25,
-    condition: ({ sched, career }) => sched.isWeekend && (career.trust ?? 60) >= 55,
-    build: () => ({
-      from: '🚨 طوارئ TechNova (Wochenende)',
-      text: 'سيرفر عميل وقف بالعطلة! تقدر تعمل إصلاح سريع (Remote Hotfix) من البيت مقابل مكافأة عطلة؟',
-      choices: [
-        {
-          label: '💻 أدخل SSH وأصلّحه (+65 € · +30 XP · +8 ثقة · -18 طاقة)',
-          money: 65,
-          xp: 30,
-          trust: 8,
-          energy: -18,
-          stress: 9,
-          advanceMins: 50,
-          resultText: '🚀 أنقذت السيرفر خلال نص ساعة — مكافأة العطلة (+65 €) نزلت بحسابك!'
-        },
-        {
-          label: '🌿 العطلة للراحة (Feierabend ist heilig) (+10 مزاج · -8 توتر)',
-          mood: 10,
-          stress: -8,
-          resultText: '🌿 بألمانيا حقك بالراحة بالعطلة محفوظ — المدير تفهّم!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'berufsschule_study_group',
-    priority: 16,
-    condition: ({ sched }) => sched.type === 'school' || sched.isWeekend,
-    build: () => ({
-      from: '📚 Mia & Youssef (Berufsschule)',
-      text: 'عملنا جلسة مراجعة شبكات وC++ قبل الاختبار القادم (Klassenarbeit)، بتفوت معنا؟',
-      choices: [
-        {
-          label: '💻 يلا نراجع سوا (+28 XP · +12 تركيز · -12 طاقة · 45 د)',
-          xp: 28,
-          focus: 12,
-          energy: -12,
-          mood: 6,
-          advanceMins: 45,
-          resultText: '📘 راجعتوا الـ Subnetting والمؤشرات وصرت جاهز للاختبار (+28 XP)!'
-        },
-        {
-          label: '☕ براجع لحالي بعدين (+5 طاقة)',
-          energy: 5,
-          resultText: '☕ أخدت نفس وقررت تراجع على مهلك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'github_open_source',
-    priority: 11,
-    condition: ({ hasUpgrade }) => hasUpgrade('dual_monitor') || hasUpgrade('thinkpad'),
-    build: () => ({
-      from: '🐙 GitHub Notification',
-      text: 'مطور ألماني شاف كودك وعرض عليك تصلّح Bug صغير بمكتبة مفتوحة المصدر مقابل رعاية (Sponsor)!',
-      choices: [
-        {
-          label: '⚡ أصلّح الـ Bug وأرفع PR (+45 € · +32 XP · -14 طاقة)',
-          money: 45,
-          xp: 32,
-          energy: -14,
-          mood: 10,
-          advanceMins: 45,
-          resultText: '🎉 الـ Pull Request انقبل ونزلك دعم (+45 € · +32 XP)!'
-        },
-        {
-          label: '⏳ ما في وقت هالأسبوع',
-          mood: 0,
-          resultText: '📌 حفظت المشروع للمستقبل.'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 4. German Bureaucracy & Money -------------------- */
-  {
-    id: 'rundfunkbeitrag_gez',
-    priority: 24,
-    condition: ({ day }) => day >= 4 && day % 5 === 0,
-    build: () => ({
-      from: '🏛️ Rundfunkbeitrag (ARD/ZDF)',
-      text: 'وصلت الرسالة الألمانية الشهيرة بالبريد! مساهمة البث (GEZ) بقيمة 18,36 € للشقة.',
-      choices: [
-        {
-          label: '🤝 أقسمها مع شركاء السكن (WG) (-9 € · +5 مزاج)',
-          money: -9,
-          mood: 5,
-          resultText: '✅ دفعت نصيبك فقط (-9 €) وسجّلت رقم الـ Beitragsnummer!'
-        },
-        {
-          label: '💶 أدفعها كاملة فوراً (-18,36 €)',
-          money: -18.36,
-          stress: -3,
-          resultText: '✅ تم تسديد الـ Rundfunkbeitrag بدون أي وجع راس.'
-        },
-        {
-          label: '📥 أؤجلها مع فواتير الشهر (+18,36 € متأخرات)',
-          addOverdue: 18.36,
-          stress: 6,
-          resultText: '⚠️ أضيفت 18,36 € لقسم الفواتير المتأخرة بالميزانية.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'edeka_weekly_deal',
-    priority: 18,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '🛒 عروض EDEKA الأسبوعية',
-      text: 'تخفيض 40% اليوم على سلة طبخ أسبوعية + قنينتين عصير بـ Pfand بسعر 13 € فقط!',
-      choices: [
-        {
-          label: '🛒 اشتري سلة التوفير (-13 € · +3 وجبات بالثلاجة · +2 قنينة Pfand)',
-          money: -13,
-          addMeals: 3,
-          addPfand: 2,
-          mood: 7,
-          resultText: '🧊 ثلاجتك اتعبّت (+3 وجبات بيتية) ومعك +2 قنينة للـ Pfand!'
-        },
-        {
-          label: '❌ ما بحتاج مشتريات هلق',
-          mood: 0,
-          resultText: '🛒 تخطّيت عرض اليوم.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'bus42_delay',
-    priority: 12,
-    condition: ({ sched }) => !sched.isWeekend,
-    build: () => ({
-      from: '🚌 تطبيق المواصلات (VVS / Bus 42)',
-      text: 'تنبيه: خط الباص 42 متأخر 12 دقيقة بسبب أعمال صيانة بوسط المدينة!',
-      choices: [
-        {
-          label: '🥨 أستغل الوقت بفطور سريع بـ Bäckerei (-3,50 € · +18 شبع · +10 طاقة)',
-          money: -3.5,
-          hunger: 18,
-          energy: 10,
-          mood: 7,
-          resultText: '🥨 قهوة وبريتزل سخن خففوا عليك ضغط التأخير!'
-        },
-        {
-          label: '🎧 أسمع بودكاست ألماني أثناء الانتظار (+12 XP · +5 تركيز)',
-          xp: 12,
-          focus: 5,
-          mood: 4,
-          resultText: '🇩🇪 استغليت وقت الانتظار وحسّنت ألمانيتك (+12 XP)!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'strom_refund',
-    priority: 10,
-    condition: ({ day }) => day >= 6,
-    build: () => ({
-      from: '⚡ شركة الكهرباء (Stadtwerke)',
-      text: 'خبر حلو! مراجعة عدادك أظهرت توفير ممتاز بالكهرباء وإلك رصيد مسترد (Guthaben).',
-      choices: [
-        {
-          label: '💶 تحويل المبلغ لحسابي (+34 € · +10 مزاج)',
-          money: 34,
-          mood: 10,
-          stress: -6,
-          resultText: '🎉 نزل +34 € بحسابك البنكي!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'flohmarkt_book',
-    priority: 9,
-    condition: ({ sched }) => sched.isWeekend,
-    build: () => ({
-      from: '📚 سوق المستعمل (Flohmarkt)',
-      text: 'لقيت كتاب تحضير لامتحان IHK Fachinformatiker بحالة ممتازة بـ 14 € بس!',
-      choices: [
-        {
-          label: '📘 أشتريه فوراً (-14 € · +30 XP · +10 تركيز)',
-          money: -14,
-          xp: 30,
-          focus: 10,
-          mood: 8,
-          resultText: '📘 صفقة ممتازة! رح يفيدك كتير بامتحان الـ IHK (+30 XP).'
-        },
-        {
-          label: '🚶 بتفرّج بس وبكمّل مشي (+6 مزاج)',
-          mood: 6,
-          stress: -5,
-          resultText: '☀️ جولة حلوة بالسوق بدون مصاريف.'
-        }
-      ]
-    })
-  },
-
-  /* -------------------- 5. Family & Social -------------------- */
-  {
-    id: 'mama_video_call',
-    priority: 13,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '❤️ Mama (مكالمة فيديو)',
-      text: 'يا روحي صارلك يومين ما اتصلت! طمّني عنك وعن شغلك وأكلك بألمانيا.',
-      choices: [
-        {
-          label: '📞 نحكي نص ساعة رواق (30 د · +18 مزاج · -15 توتر)',
-          mood: 18,
-          stress: -15,
-          advanceMins: 30,
-          resultText: '❤️ مكالمة الأهل رجّعتلك روحك ومعنوياتك فوق!'
-        },
-        {
-          label: '🎁 أبعتلها حوالة هدية صغيرة (-30 € · +24 مزاج · -18 توتر)',
-          money: -30,
-          mood: 24,
-          stress: -18,
-          resultText: '❤️ فرحت أمك كتير ودعتلك بالتوفيق بألمانيا!'
-        }
-      ]
-    })
-  },
-  {
-    id: 'wg_cooking_night',
-    priority: 11,
-    condition: ({ day }) => day >= 2,
-    build: () => ({
-      from: '🍝 زملاء السكن (WG-Küche)',
-      text: 'عم نعمل طبخة معكرونة وسلطة جماعية بالمطبخ — تشاركنا بالتكلفة ونأكل سوا؟',
-      choices: [
-        {
-          label: '🍝 أكيد! (-7 € · +35 شبع · +14 مزاج · -10 توتر)',
-          money: -7,
-          hunger: 35,
-          mood: 14,
-          stress: -10,
-          addPfand: 1,
-          resultText: '🍝 سهرة طبخ وضحك مع زملاء الـ WG (+قنينة Pfand)!'
-        },
-        {
-          label: '💻 عندي شغل عاللابتوب اليوم (+8 تركيز)',
-          focus: 8,
-          resultText: '💻 استغليت المساء بهدوء بغرفتك.'
-        }
-      ]
-    })
-  },
-  {
-    id: 'rain_umbrella',
-    priority: 9,
-    condition: ({ day }) => day >= 3,
-    build: () => ({
-      from: '🌧️ نشرة الطقس (Wetterwarnung)',
-      text: 'الجو الألماني قلب فجأة ومطر قوي نازل اليوم! ما معك شمسية بالشنطة.',
-      choices: [
-        {
-          label: '☂️ أشتري شمسية جيب من المحطة (-9 € · +5 مزاج)',
-          money: -9,
-          mood: 5,
-          hygiene: 4,
-          resultText: '☂️ شمسية خفيفة أنقذتك من المطر!'
-        },
-        {
-          label: '🏃 أركض تحت المطر (-8 طاقة · -6 نظافة · +4 مزاج مغامرة)',
-          energy: -8,
-          hygiene: -6,
-          mood: 4,
-          resultText: '🌧️ وصلت مبلول شوي بس وفّرت 9 €!'
-        }
-      ]
-    })
-  }
-];
-
-class DailyEventsSystem {
-  /**
-   * Generates 1–2 fresh, non-repeating contextual events for a newly started day.
-   * Mutates career.seenEvents to prevent repeating recent events.
-   */
-  generateForDay({ day, sched, state, career, hasUpgrade }) {
-    const needs = state?.player?.needs || {};
-    const money = Number(state?.player?.money) || 0;
-    const seen = Array.isArray(career.seenEvents) ? career.seenEvents : (career.seenEvents = []);
-
-    const ctx = { day, sched, state, career, needs, money, hasUpgrade };
-    const results = [];
-
-    // 1. Always check high-priority contextual health event (Krankmeldung)
-    const krank = EVENT_POOL.find((e) => e.id === 'krankmeldung');
-    if (krank && krank.condition(ctx) && !seen.slice(-2).includes('krankmeldung')) {
-      results.push({ eventId: krank.id, ...krank.build(ctx) });
-      seen.push(krank.id);
-    }
-
-    // 2. Pick 1 fresh general German life / career event avoiding recent 6 events
-    const recent = new Set(seen.slice(-6));
-    let candidates = EVENT_POOL.filter(
-      (e) => e.id !== 'krankmeldung' && !recent.has(e.id) && e.condition(ctx)
-    );
-
-    if (candidates.length === 0) {
-      // Fallback if player played many days: allow older events
-      candidates = EVENT_POOL.filter((e) => e.id !== 'krankmeldung' && e.condition(ctx));
-    }
-
-    if (candidates.length > 0) {
-      // Weighted pick using priority + subtle randomness
-      const totalW = candidates.reduce((acc, e) => acc + (e.priority || 10), 0);
-      let roll = Math.random() * totalW;
-      let picked = candidates[0];
-      for (const c of candidates) {
-        roll -= c.priority || 10;
-        if (roll <= 0) {
-          picked = c;
-          break;
-        }
-      }
-      results.push({ eventId: picked.id, ...picked.build(ctx) });
-      seen.push(picked.id);
-    }
-
-    // Keep history compact
-    if (seen.length > 24) {
-      career.seenEvents = seen.slice(-16);
-    }
-
-    return results;
-  }
-}
-
-export const dailyEventsSystem = new DailyEventsSystem();
-
-==========================================
-=== FILE: src/systems/DeliveryGigSystem.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
-
-/**
- * DeliveryGigSystem.js
- * Real-time in-world 3D delivery gig ("Liefer-Blitz") inside GermanStreetScene.js.
- * - Zero blocking modals, zero per-frame allocations, shared cached beacon geometry/materials.
- * - Pickups: Döner (open daily incl. Sundays!), Bäckerei, Café.
- * - Drop-offs: real street doorways with glowing 3D ring + vertical light beacon.
- * - Payouts logged cleanly into germanEconomySystem / Sparkasse transaction ledger.
- */
-
-const PICKUP_SHOPS = [
-  { id: 'doener', nameAr: 'Döner & Imbiss', nameDe: 'Döner & Imbiss', icon: '🥙', x: 19.2, z: 4.5, openSunday: true },
-  { id: 'bakery', nameAr: 'Bäckerei Müller', nameDe: 'Bäckerei Müller', icon: '🥨', x: -5.2, z: 4.5, openSunday: false },
-  { id: 'cafe', nameAr: 'Café am Markt', nameDe: 'Café am Markt', icon: '☕', x: 0.6, z: -8.6, openSunday: true }
-];
-
-const DROPOFF_DOORS = [
-  { id: 'nr14', nameAr: 'بناية Nr. 14', nameDe: 'Haus Nr. 14', x: -15.5, z: 4.7 },
-  { id: 'spaeti', nameAr: 'جانب Späti (West)', nameDe: 'Lindenstraße West', x: -24.8, z: 4.7 },
-  { id: 'apotheke', nameAr: 'مدخل Apotheke', nameDe: 'Apotheke Eingang', x: 7.5, z: 4.7 },
-  { id: 'sparkasse', nameAr: 'مدخل Sparkasse', nameDe: 'Sparkasse Eingang', x: -19.8, z: -8.8 },
-  { id: 'edeka', nameAr: 'ساحة EDEKA', nameDe: 'EDEKA Vorplatz', x: 10.8, z: -8.8 },
-  { id: 'busstop', nameAr: 'موقف الباص 42', nameDe: 'Haltestelle Bus 42', x: 10.6, z: 2.8 },
-  { id: 'east_apt', nameAr: 'بناية الشرق (Ost)', nameDe: 'Ost-Eingang', x: 22.8, z: -8.6 },
-  { id: 'west_apt', nameAr: 'الشارع الغربي (Nr. 2)', nameDe: 'Lindenstraße Nr. 2', x: -24.0, z: -8.6 }
-];
-
-let _beaconCache = null;
-
-function _markShared(obj) {
-  if (obj && obj.userData) obj.userData._sharedCache = true;
-  return obj;
-}
-
-function getSharedBeaconAssets() {
-  if (_beaconCache) return _beaconCache;
-
-  const ringGeo = _markShared(new THREE.RingGeometry(0.68, 0.96, 32));
-  const innerGeo = _markShared(new THREE.RingGeometry(0.18, 0.56, 24));
-  const pillarGeo = _markShared(new THREE.CylinderGeometry(0.46, 0.62, 5.2, 16, 1, true));
-  const handBagGeo = _markShared(new RoundedBoxGeometry(0.24, 0.22, 0.18, 2, 0.025));
-
-  const mPickupRing = _markShared(new THREE.MeshBasicMaterial({ color: '#f97316', transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
-  const mPickupPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
-  const mDropRing = _markShared(new THREE.MeshBasicMaterial({ color: '#22c55e', transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false }));
-  const mDropPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#4ade80', transparent: true, opacity: 0.20, side: THREE.DoubleSide, depthWrite: false }));
-  const mHandBag = _markShared(new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.55, metalness: 0.06 }));
-
-  _beaconCache = {
-    geo: { ringGeo, innerGeo, pillarGeo, handBagGeo },
-    mat: { mPickupRing, mPickupPillar, mDropRing, mDropPillar, mHandBag }
-  };
-  return _beaconCache;
-}
-
-export function getDeliveryStats() {
-  const meta = (gameState.state.meta = gameState.state.meta || {});
-  return {
-    completed: Number(meta.deliveriesCompleted) || 0,
-    streak: Number(meta.deliveryStreak) || 0
-  };
-}
-
-export class DeliveryGigSystem {
-  constructor(opts = {}) {
-    this._streetGroup = opts.streetGroup || opts.scene;
-    this._camera = opts.camera;
-    this._rootEl = opts.rootEl;
-    this._tr = opts.tr || ((ar) => ar);
-    this._toast = opts.toast || ((m) => eventBus.emit('ui:toast', m));
-    this._onHudRefresh = opts.onHudRefresh || (() => {});
-    this._onSfx = opts.onSfx || (() => {});
-    this._onBagChange = opts.onBagChange || (() => {});
-    this._isScooterRiding = opts.isScooterRiding || (() => false);
-
-    this._assets = getSharedBeaconAssets();
-    this._active = false;
-    this._stage = 'idle'; // 'idle' | 'toPickup' | 'toDropoff'
-    this._currentOrder = null;
-    this._timeLeft = 0;
-    this._totalTime = 60;
-    this._lastUiSec = -1;
-    this._lastUiDist = -1;
-    this._lastUiArrow = '';
-    this._lastPickupId = '';
-    this._lastDropId = '';
-
-    // 3D Beacon Group (reused across every order — zero per-frame allocations)
-    this._beacon = new THREE.Group();
-    const { geo, mat } = this._assets;
-    this._ringMesh = new THREE.Mesh(geo.ringGeo, mat.mPickupRing);
-    this._ringMesh.rotation.x = -Math.PI / 2;
-    this._ringMesh.position.y = 0.04;
-    this._beacon.add(this._ringMesh);
-
-    this._innerMesh = new THREE.Mesh(geo.innerGeo, mat.mPickupRing);
-    this._innerMesh.rotation.x = -Math.PI / 2;
-    this._innerMesh.position.y = 0.05;
-    this._beacon.add(this._innerMesh);
-
-    this._pillarMesh = new THREE.Mesh(geo.pillarGeo, mat.mPickupPillar);
-    this._pillarMesh.position.y = 2.6;
-    this._beacon.add(this._pillarMesh);
-
-    this._beacon.visible = false;
-    this._streetGroup.add(this._beacon);
-
-    // Optional on-foot carried thermal bag attached to lower-right camera view
-    this._handBag = new THREE.Mesh(geo.handBagGeo, mat.mHandBag);
-    this._handBag.position.set(0.28, -0.34, -0.52);
-    this._handBag.rotation.set(0.18, -0.32, 0.08);
-    this._handBag.visible = false;
-    this._camera?.add(this._handBag);
-
-    this._buildUI();
-
-    // Listen to Phone UI quick-toggle event
-    this._unsubToggle = eventBus.on('delivery:toggleShift', (preferredShopId) => {
-      if (this._active) this.stopShift();
-      else this.startShift(preferredShopId || null);
-    });
-  }
-
-  _buildUI() {
-    if (!document.getElementById('gs-delivery-styles')) {
-      const st = document.createElement('style');
-      st.id = 'gs-delivery-styles';
-      st.textContent = `
-        .lb-pill {
-          position: absolute;
-          top: 52px;
-          left: 50%;
-          transform: translateX(-50%);
-          z-index: 9;
-          display: none;
-          align-items: center;
-          gap: 7px;
-          padding: 5px 11px;
-          border-radius: 999px;
-          background: rgba(15, 23, 42, 0.88);
-          border: 1px solid rgba(249, 115, 22, 0.65);
-          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
-          color: #f8fafc;
-          font-size: 0.74rem;
-          font-weight: 800;
-          white-space: nowrap;
-          pointer-events: auto !important;
-          max-width: 92vw;
-        }
-        .lb-pill.visible { display: inline-flex; }
-        .lb-pill.dropoff { border-color: rgba(34, 197, 94, 0.7); }
-        .lb-pill.late { border-color: rgba(239, 68, 68, 0.75); }
-        .lb-heat {
-          width: 40px;
-          height: 5px;
-          border-radius: 99px;
-          background: rgba(255, 255, 255, 0.16);
-          overflow: hidden;
-        }
-        .lb-heat-fill {
-          height: 100%;
-          width: 100%;
-          background: #22c55e;
-          transition: width 0.25s linear;
-        }
-        .lb-end-btn {
-          background: rgba(239, 68, 68, 0.22);
-          border: 1px solid rgba(248, 113, 113, 0.55);
-          color: #fecaca;
-          border-radius: 999px;
-          padding: 2px 7px;
-          font-size: 0.66rem;
-          font-weight: 800;
-          cursor: pointer;
-        }
-        .lb-shift-btn {
-          display: none;
-          background: linear-gradient(135deg, #f97316, #ea580c);
-          color: #fff;
-          border: 1.5px solid rgba(255, 255, 255, 0.55);
-          padding: 8px 14px;
-          border-radius: 12px;
-          font-size: 0.78rem;
-          font-weight: 800;
-          cursor: pointer;
-          pointer-events: auto !important;
-          box-shadow: 0 6px 18px rgba(234, 88, 12, 0.42);
-        }
-        .lb-shift-btn.visible { display: inline-flex; align-items: center; gap: 6px; }
-      `;
-      document.head.appendChild(st);
-    }
-
-    const pill = document.createElement('div');
-    pill.className = 'lb-pill';
-    pill.id = 'lb-pill';
-    pill.innerHTML = `
-      <span id="lb-icon">🛵</span>
-      <span id="lb-arrow">↑</span>
-      <span id="lb-target">--</span>
-      <span id="lb-dist" style="color:#38bdf8;">0m</span>
-      <span id="lb-timer" style="color:#fbbf24; font-variant-numeric:tabular-nums;">60s</span>
-      <span class="lb-heat"><span class="lb-heat-fill" id="lb-heat-fill"></span></span>
-      <span id="lb-streak" style="color:#4ade80; display:none;">🔥×0</span>
-      <button type="button" class="lb-end-btn" id="lb-end-btn">${this._tr('إنهاء', 'Ende', 'End')}</button>
-    `;
-    this._rootEl.appendChild(pill);
-    this._pillEl = pill;
-    this._elIcon = pill.querySelector('#lb-icon');
-    this._elArrow = pill.querySelector('#lb-arrow');
-    this._elTarget = pill.querySelector('#lb-target');
-    this._elDist = pill.querySelector('#lb-dist');
-    this._elTimer = pill.querySelector('#lb-timer');
-    this._elHeatFill = pill.querySelector('#lb-heat-fill');
-    this._elStreak = pill.querySelector('#lb-streak');
-
-    this._onEndClick = () => this.stopShift();
-    pill.querySelector('#lb-end-btn').addEventListener('click', this._onEndClick);
-
-    const actionWrap = this._rootEl.querySelector('.gs-action-wrap');
-    if (actionWrap) {
-      const shiftBtn = document.createElement('button');
-      shiftBtn.type = 'button';
-      shiftBtn.className = 'lb-shift-btn';
-      shiftBtn.id = 'lb-shift-btn';
-      shiftBtn.textContent = this._tr('🛵 بدء توصيل الطلبات (Liefer-Blitz)', '🛵 Liefer-Blitz starten', '🛵 Start Delivery (Liefer-Blitz)');
-      this._onShiftBtnClick = () => this.startShift(this._nearbyShopIdForBtn);
-      shiftBtn.addEventListener('click', this._onShiftBtnClick);
-      actionWrap.appendChild(shiftBtn);
-      this._shiftBtn = shiftBtn;
-    }
-    this._nearbyShopIdForBtn = null;
-  }
-
-  isActive() {
-    return this._active;
-  }
-
-  _availableShops() {
-    const isSunday = germanEconomySystem.isSunday();
-    const isBakeryOpen = germanEconomySystem.isBakeryOpen();
-    return PICKUP_SHOPS.filter((s) => {
-      if (!isSunday) return true;
-      if (s.id === 'bakery') return isBakeryOpen;
-      return s.openSunday;
-    });
-  }
-
-  startShift(preferredShopId = null) {
-    this._active = true;
-    this._queueNextOrder(preferredShopId);
-    this._onSfx('scan');
-  }
-
-  stopShift() {
-    if (!this._active) return;
-    this._active = false;
-    this._stage = 'idle';
-    this._currentOrder = null;
-    this._beacon.visible = false;
-    this._handBag.visible = false;
-    this._onBagChange(false);
-    this._pillEl?.classList.remove('visible', 'dropoff', 'late');
-    this._toast(this._tr('🛵 تم إنهاء شفت Liefer-Blitz', '🛵 Liefer-Blitz Schicht beendet', '🛵 Liefer-Blitz shift ended'));
-  }
-
-  _queueNextOrder(preferredShopId = null) {
-    const shops = this._availableShops();
-    const pool = shops.length ? shops : [PICKUP_SHOPS[0]];
-    let shop = null;
-    if (preferredShopId) {
-      shop = pool.find((s) => s.id === preferredShopId) || null;
-    }
-    if (!shop) {
-      const candidates = pool.filter((s) => s.id !== this._lastPickupId);
-      const pickFrom = candidates.length ? candidates : pool;
-      shop = pickFrom[Math.floor(Math.random() * pickFrom.length)];
-    }
-
-    const dropCandidates = DROPOFF_DOORS.filter(
-      (d) => d.id !== this._lastDropId && Math.hypot(d.x - shop.x, d.z - shop.z) > 10
-    );
-    const drop = dropCandidates[Math.floor(Math.random() * dropCandidates.length)] || DROPOFF_DOORS[0];
-
-    const dist = Math.hypot(drop.x - shop.x, drop.z - shop.z);
-    const rawBasePay = Math.round(Math.min(13, Math.max(6, 5 + dist * 0.2)));
-    const isFreelance = gameState.state?.careerPath?.activePath === 'freelance';
-    const marketMult = isFreelance
-      ? Number(dynamicEconomyPulseSystem.getFreelanceRateMultiplier?.() || 1.0)
-      : 1.0;
-    const basePay = Math.max(4, Math.round(rawBasePay * marketMult));
-    const marketNoteAr = isFreelance && Math.abs(marketMult - 1) >= 0.01
-      ? ` · سوق ×${marketMult.toFixed(2)}`
-      : '';
-    const totalTime = Math.round(Math.min(75, Math.max(45, 36 + dist * 0.85)));
-
-    this._lastPickupId = shop.id;
-    this._lastDropId = drop.id;
-    this._currentOrder = { shop, drop, basePay, totalTime, marketMult };
-    this._stage = 'toPickup';
-    this._timeLeft = totalTime;
-    this._totalTime = totalTime;
-    this._lastUiSec = -1;
-    this._lastUiDist = -1;
-    this._lastUiArrow = '';
-
-    this._onBagChange(false);
-    this._handBag.visible = false;
-    this._placeBeacon(shop.x, shop.z, 'pickup');
-    this._pillEl?.classList.add('visible');
-    this._pillEl?.classList.remove('dropoff', 'late');
-
-    this._toast(this._tr(
-      `🛵 طلب جديد! استلم من ${shop.icon} ${shop.nameAr} → ${drop.nameAr} (€${basePay}+${marketNoteAr})`,
-      `🛵 Neuer Auftrag: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`,
-      `🛵 New Order: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`
-    ));
-  }
-
-  _placeBeacon(x, z, type) {
-    const { mat } = this._assets;
-    const isDrop = type === 'dropoff';
-    this._ringMesh.material = isDrop ? mat.mDropRing : mat.mPickupRing;
-    this._innerMesh.material = isDrop ? mat.mDropRing : mat.mPickupRing;
-    this._pillarMesh.material = isDrop ? mat.mDropPillar : mat.mPickupPillar;
-    const onWalk = z > 2.02 || z < -6.22;
-    this._beacon.position.set(x, onWalk ? 0.14 : 0.0, z);
-    this._beacon.visible = true;
-  }
-
-  setStartPromptForShop(shopId) {
-    if (!this._shiftBtn) return;
-    const valid = !this._active && (shopId === 'doener' || shopId === 'bakery' || shopId === 'cafe');
-    this._nearbyShopIdForBtn = valid ? shopId : null;
-    this._shiftBtn.classList.toggle('visible', valid);
-  }
-
-  getActiveInteractSpot(playerPos) {
-    if (!this._active || !this._currentOrder || !playerPos) return null;
-
-    if (this._stage === 'toPickup') {
-      const s = this._currentOrder.shop;
-      if (Math.hypot(playerPos.x - s.x, playerPos.z - s.z) <= 3.1) {
-        return {
-          id: 'deliveryPickup',
-          style: 'success',
-          label: this._tr(`📦 استلام الطلب من ${s.icon} ${s.nameAr}`, `📦 Bestellung abholen (${s.nameDe})`, `📦 Pick Up Order (${s.nameDe})`)
-        };
-      }
-    } else if (this._stage === 'toDropoff') {
-      const d = this._currentOrder.drop;
-      if (Math.hypot(playerPos.x - d.x, playerPos.z - d.z) <= 3.1) {
-        return {
-          id: 'deliveryDropoff',
-          style: 'success',
-          label: this._tr(`✅ تسليم الطلب عند ${d.nameAr}`, `✅ Bestellung liefern (${d.nameDe})`, `✅ Deliver Order (${d.nameDe})`)
-        };
-      }
-    }
-    return null;
-  }
-
-  handlePickup() {
-    if (!this._active || this._stage !== 'toPickup' || !this._currentOrder) return;
-    this._stage = 'toDropoff';
-    const d = this._currentOrder.drop;
-    this._placeBeacon(d.x, d.z, 'dropoff');
-    this._pillEl?.classList.add('dropoff');
-    this._onBagChange(true);
-    this._handBag.visible = !this._isScooterRiding();
-    this._onSfx('scan');
-    this._toast(this._tr(
-      `📦 استلمت الطلب! وصّله إلى ${d.nameAr} وهو ساخن!`,
-      `📦 Abgeholt! Schnell zu ${d.nameDe}!`,
-      `📦 Picked up! Deliver hot to ${d.nameDe}!`
-    ));
-  }
-
-  handleDropoff() {
-    if (!this._active || this._stage !== 'toDropoff' || !this._currentOrder) return;
-    const meta = (gameState.state.meta = gameState.state.meta || {});
-    const isLate = this._timeLeft <= 0;
-    const ratio = this._totalTime > 0 ? Math.max(0, this._timeLeft / this._totalTime) : 0;
-
-    let base = this._currentOrder.basePay;
-    let tip = 0;
-    let streakBonus = 0;
-    let streak = Number(meta.deliveryStreak) || 0;
-
-    if (isLate) {
-      base = 3;
-      tip = 0;
-      streak = 0;
-    } else {
-      tip = Math.round(ratio * 4);
-      if (ratio >= 0.35) {
-        streak += 1;
-        if (streak >= 2) streakBonus = Math.min(4, streak - 1);
-      } else {
-        streak = 0;
-      }
-    }
-
-    const total = base + tip + streakBonus;
-    gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + total) * 100) / 100;
-    meta.deliveriesCompleted = (Number(meta.deliveriesCompleted) || 0) + 1;
-    meta.deliveryStreak = streak;
-
-    const label = isLate
-      ? `🛵 توصيل متأخر Liefer-Blitz (${this._currentOrder.shop.nameDe})`
-      : `🛵 Liefer-Blitz +${tip}€ Trinkgeld${streakBonus ? ` (Streak ×${streak})` : ''}`;
-    germanEconomySystem.addTransaction(label, total);
-
-    this._onBagChange(false);
-    this._handBag.visible = false;
-    this._onSfx('buy');
-    this._onHudRefresh();
-
-    const msg = isLate
-      ? this._tr(`✅ تم التسليم (+${total} € — تأخرت عن الوقت، بدون إكرامية)`, `✅ Geliefert (+${total} € — verspätet)`, `✅ Delivered (+${total} € — late)`)
-      : this._tr(
-          `💶 تسليم ممتاز! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak 🔥×${streak}` : ''})`,
-          `💶 Super! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak` : ''})`,
-          `💶 Delivered! +${total} € (${base}€ + ${tip}€ tip${streakBonus ? ` + ${streakBonus}€ streak` : ''})`
-        );
-    this._toast(msg);
-
-    this._queueNextOrder();
-  }
-
-  update(dt, { playerPos, yaw }) {
-    // Sync handheld vs scooter-mounted thermal bag visibility
-    if (this._stage === 'toDropoff') {
-      const riding = this._isScooterRiding();
-      if (this._handBag.visible === riding) {
-        this._handBag.visible = !riding;
-      }
-    } else if (this._handBag.visible) {
-      this._handBag.visible = false;
-    }
-
-    if (!this._active || !this._currentOrder) return;
-
-    // Pulse 3D beacon cleanly
-    if (this._beacon.visible) {
-      const t = performance.now() * 0.0045;
-      const pulse = 1 + Math.sin(t) * 0.09;
-      this._ringMesh.scale.set(pulse, pulse, 1);
-      this._innerMesh.scale.set(1.05 - Math.sin(t) * 0.08, 1.05 - Math.sin(t) * 0.08, 1);
-      this._pillarMesh.rotation.y += dt * 0.65;
-    }
-
-    // Countdown timer
-    if (this._timeLeft > 0) {
-      this._timeLeft = Math.max(0, this._timeLeft - dt);
-    }
-
-    const sec = Math.ceil(this._timeLeft);
-    const target = this._stage === 'toPickup' ? this._currentOrder.shop : this._currentOrder.drop;
-    const dx = target.x - playerPos.x;
-    const dz = target.z - playerPos.z;
-    const dist = Math.round(Math.hypot(dx, dz));
-
-    // Relative bearing arrow (no allocations)
-    const targetAngle = Math.atan2(-dx, -dz);
-    let diff = targetAngle - yaw;
-    while (diff > Math.PI) diff -= Math.PI * 2;
-    while (diff < -Math.PI) diff += Math.PI * 2;
-    const arrow = Math.abs(diff) < 0.42 ? '↑' : diff > 0 ? '←' : '→';
-
-    if (sec !== this._lastUiSec || dist !== this._lastUiDist || arrow !== this._lastUiArrow) {
-      this._lastUiSec = sec;
-      this._lastUiDist = dist;
-      this._lastUiArrow = arrow;
-
-      const ratio = this._totalTime > 0 ? Math.max(0, this._timeLeft / this._totalTime) : 0;
-      if (this._elIcon) this._elIcon.textContent = this._stage === 'toPickup' ? target.icon : '🏠';
-      if (this._elArrow) this._elArrow.textContent = arrow;
-      if (this._elTarget) this._elTarget.textContent = this._stage === 'toPickup' ? this._tr('استلام', 'Abholen', 'Pickup') : this._tr('تسليم', 'Liefern', 'Drop');
-      if (this._elDist) this._elDist.textContent = `${dist}m`;
-      if (this._elTimer) this._elTimer.textContent = sec > 0 ? `${sec}s` : this._tr('متأخر', 'Spät', 'Late');
-
-      if (this._elHeatFill) {
-        this._elHeatFill.style.width = `${Math.round(ratio * 100)}%`;
-        this._elHeatFill.style.background = ratio > 0.5 ? '#22c55e' : ratio > 0.2 ? '#f59e0b' : '#ef4444';
-      }
-      this._pillEl?.classList.toggle('late', sec <= 0);
-
-      const streak = Number(gameState.state.meta?.deliveryStreak) || 0;
-      if (this._elStreak) {
-        this._elStreak.style.display = streak >= 1 ? 'inline' : 'none';
-        if (streak >= 1) this._elStreak.textContent = `🔥×${streak}`;
-      }
-    }
-  }
-
-  dispose() {
-    if (this._unsubToggle) {
-      this._unsubToggle();
-      this._unsubToggle = null;
-    }
-    if (this._pillEl) {
-      this._pillEl.querySelector('#lb-end-btn')?.removeEventListener('click', this._onEndClick);
-      this._pillEl.remove();
-      this._pillEl = null;
-    }
-    if (this._shiftBtn) {
-      this._shiftBtn.removeEventListener('click', this._onShiftBtnClick);
-      this._shiftBtn.remove();
-      this._shiftBtn = null;
-    }
-    this._streetGroup?.remove(this._beacon);
-    this._camera?.remove(this._handBag);
-    document.getElementById('gs-delivery-styles')?.remove();
-  }
 }
 

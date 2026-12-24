@@ -1,1701 +1,1688 @@
 ==========================================
-=== FILE: src/systems/GermanNightAtmosphere.js ===
+=== FILE: src/systems/GermanMailbox3DMode.js ===
 ==========================================
 import * as THREE from 'three';
-import { timeSystem } from './TimeSystem.js';
-import { SCENE_ANCHORS } from '../core/SceneRegistry.js';
-import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
-
-const TIME_MODES = ['auto', 'dusk', 'night'];
-const TIME_MODE_LABELS = {
-  auto:  { icon: '🕒', text: 'جو تلقائي', col: '#e2e8f0' },
-  dusk:  { icon: '🌆', text: 'غروب ألماني', col: '#fb923c' },
-  night: { icon: '🌙', text: 'ليل وإنارة', col: '#93c5fd' }
-};
-
-const _duskSky = new THREE.Color('#c87659');
-const _nightSky = new THREE.Color('#0b1428');
-const _rainNightSky = new THREE.Color('#0d1726');
-const _duskFog = new THREE.Color('#b06c5c');
-const _nightFog = new THREE.Color('#0f1a33');
-const _duskSun = new THREE.Color('#ff9a52');
-const _nightSun = new THREE.Color('#4f74b8');
-const _tmpCol = new THREE.Color();
-
-function createLightPoolTex() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
-  const g = c.getContext('2d');
-  const rad = g.createRadialGradient(64, 64, 4, 64, 64, 62);
-  rad.addColorStop(0.0, 'rgba(255, 224, 150, 0.82)');
-  rad.addColorStop(0.38, 'rgba(251, 191, 36, 0.34)');
-  rad.addColorStop(0.75, 'rgba(245, 158, 11, 0.08)');
-  rad.addColorStop(1.0, 'rgba(245, 158, 11, 0.0)');
-  g.fillStyle = rad;
-  g.fillRect(0, 0, 128, 128);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
-function createStarTex() {
-  const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const g = c.getContext('2d');
-  const rad = g.createRadialGradient(16, 16, 1, 16, 16, 14);
-  rad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-  rad.addColorStop(0.45, 'rgba(219, 234, 254, 0.65)');
-  rad.addColorStop(1, 'rgba(219, 234, 254, 0)');
-  g.fillStyle = rad;
-  g.fillRect(0, 0, 32, 32);
-  return new THREE.CanvasTexture(c);
-}
-
-function computeAtmosphereFactors(hour) {
-  let dusk = 0;
-  let night = 0;
-
-  if (hour >= 17.5 && hour < 19.2) {
-    dusk = (hour - 17.5) / 1.7;
-  } else if (hour >= 19.2 && hour < 20.8) {
-    const t = (hour - 19.2) / 1.6;
-    dusk = 1 - t;
-    night = t;
-  } else if (hour >= 20.8 || hour < 5.2) {
-    night = 1;
-  } else if (hour >= 5.2 && hour < 6.5) {
-    const t = (hour - 5.2) / 1.3;
-    night = 1 - t;
-    dusk = t * 0.7;
-  } else if (hour >= 6.5 && hour < 7.6) {
-    dusk = (1 - (hour - 6.5) / 1.1) * 0.7;
-  }
-
-  return {
-    dusk: Math.max(0, Math.min(1, dusk)),
-    night: Math.max(0, Math.min(1, night))
-  };
-}
-
-export function attachGermanNightAtmosphere(scene, renderer = null, { preset = 'street', weather = null } = {}) {
-  if (!scene || preset !== 'street') return { dispose() {} };
-
-  let disposed = false;
-  let mode = 'auto';
-  let rafId = null;
-  let lastEval = 0;
-
-  const geos = [];
-  const mats = [];
-  const texs = [];
-  const gTrack = (g) => { geos.push(g); return g; };
-  const mTrack = (m) => { mats.push(m); return m; };
-
-  const origBg = scene.background instanceof THREE.Color ? scene.background.clone() : new THREE.Color('#8ec5f5');
-  const origFogColor = scene.fog?.color ? scene.fog.color.clone() : null;
-
-  const dirLights = [];
-  const ambLights = [];
-  scene.traverse((obj) => {
-    if (obj.isDirectionalLight) {
-      dirLights.push({ light: obj, intensity: obj.intensity, color: obj.color.clone() });
-    } else if (obj.isAmbientLight || obj.isHemisphereLight) {
-      ambLights.push({ light: obj, intensity: obj.intensity });
-    }
-  });
-
-  const nightGroup = new THREE.Group();
-  nightGroup.name = 'azubi-german-night-atmosphere';
-  scene.add(nightGroup);
-
-  const STAR_COUNT = 240;
-  const starPos = new Float32Array(STAR_COUNT * 3);
-  for (let i = 0; i < STAR_COUNT; i++) {
-    const theta = Math.random() * Math.PI * 2;
-    const r = 28 + Math.random() * 44;
-    starPos[i * 3 + 0] = Math.cos(theta) * r;
-    starPos[i * 3 + 1] = 24 + Math.random() * 24;
-    starPos[i * 3 + 2] = Math.sin(theta) * r;
-  }
-  const starGeo = gTrack(new THREE.BufferGeometry());
-  starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-  const starTex = createStarTex();
-  texs.push(starTex);
-  const starMat = mTrack(new THREE.PointsMaterial({
-    map: starTex,
-    color: '#e0f2fe',
-    size: 0.72,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending
-  }));
-  const stars = new THREE.Points(starGeo, starMat);
-  stars.frustumCulled = false;
-  nightGroup.add(stars);
-
-  const moonMat = mTrack(new THREE.MeshBasicMaterial({
-    color: '#fef3c7',
-    transparent: true,
-    opacity: 0,
-    fog: false
-  }));
-  const moon = new THREE.Mesh(gTrack(new THREE.SphereGeometry(2.1, 16, 12)), moonMat);
-  moon.position.set(-28, 32, -38);
-  nightGroup.add(moon);
-
-  // Align ground light pools directly under the REAL streetlamp fixtures (no floating spheres!)
-  const poolTex = createLightPoolTex();
-  texs.push(poolTex);
-
-  const poolMat = mTrack(new THREE.MeshBasicMaterial({
-    map: poolTex,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending
-  }));
-  const poolGeo = gTrack(new THREE.PlaneGeometry(5.6, 5.6));
-
-  const lampXs = SCENE_ANCHORS.street.lampXs;
-  const lampHeadZ = SCENE_ANCHORS.street.lampHeadZ;
-  for (const lx of lampXs) {
-    const pool = new THREE.Mesh(poolGeo, poolMat);
-    pool.rotation.x = -Math.PI / 2;
-    pool.position.set(lx, 0.022, lampHeadZ);
-    pool.renderOrder = 2;
-    nightGroup.add(pool);
-  }
-
-  // Warm additive ground pools already sit under every streetlamp; keep PointLights
-  // owned solely by AtmosphereModule so street stays <= 2 PointLights on mobile.
-  const warmLights = [];
-
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const chip = document.createElement('button');
-  chip.type = 'button';
-  chip.dir = 'rtl';
-  chip.style.display = 'none';
-  hostParent.appendChild(chip);
-
-  const updateChipLabel = () => {
-    const m = TIME_MODE_LABELS[mode];
-    chip.textContent = `${m.icon} ${m.text}`;
-  };
-  updateChipLabel();
-
-  let wasActiveOverride = false;
-
-  const applyAtmosphere = (now, force = false) => {
-    if (disposed) return;
-    if (!force && now - lastEval < 180) return;
-    lastEval = now;
-
-    const hour =
-      mode === 'dusk' ? 18.85 :
-      mode === 'night' ? 22.5 :
-      timeSystem.getNormalizedDayTime() * 24;
-
-    const { dusk, night } = computeAtmosphereFactors(hour);
-    const lampStrength = Math.min(1, dusk * 0.65 + night * 1.0);
-    const isRainy = weather?.getMode?.() === 'rainy';
-
-    const showNightLayer = lampStrength > 0.04;
-    nightGroup.visible = showNightLayer;
-
-    if (showNightLayer) {
-      const twinkle = 0.88 + Math.sin(now * 0.0024) * 0.12;
-      starMat.opacity = isRainy ? night * 0.15 : night * 0.85 * twinkle;
-      moonMat.opacity = isRainy ? night * 0.25 : night * 0.92;
-      poolMat.opacity = lampStrength * (isRainy ? 0.65 : 0.42);
-
-      const lightIntensity = lampStrength * (isRainy ? 2.4 : 1.9);
-      for (let i = 0; i < warmLights.length; i++) {
-        warmLights[i].intensity = lightIntensity;
-      }
-
-      if (scene.background instanceof THREE.Color) {
-        _tmpCol.copy(origBg);
-        if (dusk > 0.01) _tmpCol.lerp(_duskSky, dusk * 0.85);
-        if (night > 0.01) _tmpCol.lerp(isRainy ? _rainNightSky : _nightSky, night);
-        scene.background.copy(_tmpCol);
-      }
-
-      if (scene.fog?.color && origFogColor) {
-        _tmpCol.copy(origFogColor);
-        if (dusk > 0.01) _tmpCol.lerp(_duskFog, dusk * 0.82);
-        if (night > 0.01) _tmpCol.lerp(_nightFog, night);
-        scene.fog.color.copy(_tmpCol);
-      }
-
-      for (const d of dirLights) {
-        _tmpCol.copy(d.color);
-        if (dusk > 0.01) _tmpCol.lerp(_duskSun, dusk * 0.85);
-        if (night > 0.01) _tmpCol.lerp(_nightSun, night * 0.9);
-        d.light.color.copy(_tmpCol);
-        const mult = (1 - night * 0.72) * (isRainy ? 0.65 : 1);
-        d.light.intensity = d.intensity * Math.max(0.18, mult);
-      }
-      for (const a of ambLights) {
-        a.light.intensity = a.intensity * (1 - night * 0.56);
-      }
-      wasActiveOverride = true;
-    } else if (wasActiveOverride) {
-      wasActiveOverride = false;
-      for (const d of dirLights) {
-        d.light.color.copy(d.color);
-        d.light.intensity = d.intensity;
-      }
-      for (const a of ambLights) {
-        a.light.intensity = a.intensity;
-      }
-      if (weather?.setMode && weather?.getMode) {
-        weather.setMode(weather.getMode());
-      } else {
-        if (scene.background instanceof THREE.Color) scene.background.copy(origBg);
-        if (scene.fog?.color && origFogColor) scene.fog.color.copy(origFogColor);
-      }
-    }
-  };
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-    if (document.hidden || isFullScreenUIOverlayOpen() || document.querySelector('.ed-root')) return;
-    applyAtmosphere(now, false);
-  };
-
-  applyAtmosphere(performance.now(), true);
-  rafId = requestAnimationFrame(tick);
-
-  return {
-    setMode(next) {
-      if (!TIME_MODES.includes(next)) return;
-      mode = next;
-      updateChipLabel();
-      applyAtmosphere(performance.now(), true);
-    },
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      chip.remove();
-      nightGroup.parent?.remove(nightGroup);
-      geos.forEach((g) => g.dispose());
-      mats.forEach((m) => m.dispose());
-      texs.forEach((t) => t.dispose());
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/GermanPBRMaterials.js ===
-==========================================
-import * as THREE from 'three';
-import { markShared } from '../core/GraphicsCache.js';
-
-const _pbrCache = new Map();
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
+import {
+  getRendererThermalConfig,
+  isFullScreenUIOverlayOpen,
+  shouldRenderFrame
+} from './SmartThermalOptimizer.js';
+import {
+  playSnap,
+  playPaper,
+  playSuccess,
+  playCash,
+  spawnFloatingPop
+} from './JuiceFeedbackSystem.js';
 
 /* ============================================================================
- * GermanPBRMaterials.js
- * Procedural German Architectural PBR Engine (Color + Sobel Normal + Roughness):
- *  - Street: Berliner Gehweg (granite slabs + Kopfsteinpflaster cobbles),
- *            weathered German bitumen asphalt with wheel-track roughness,
- *            Gründerzeit Altbau stucco plaster & Terracotta Dachziegel roofs
- *  - Apartment: Authentic German Raufasertapete wallpaper, Eichenparkett oak
- *               planks with bevel joints, and bevelled kitchen ceramics
- *  - Shop / Office: Architectural terrazzo stone tiles & matte architectural plaster
- * Preserves all custom signage, screens, glass & product labels automatically.
+ * GermanMailbox3DMode.js
+ * True 3D Interactive German Briefkasten & Physical Envelope Opening:
+ *  - Replaces the 2D HTML list modal while sharing 100% of save data
+ *    (gameState.state.meta.mailOpened & mailHandled)
+ *  - Step 0: Tap the 3D wall-mounted Briefkasten door -> metallic lock click
+ *            -> hinged front flap swings open revealing stacked 3D envelopes!
+ *  - Step 1: Tap any 3D Deutsche Post envelope inside -> slides right in front
+ *            of the camera so you can inspect the 0,85 € stamp & sender
+ *  - Step 2: Tap the sealed 3D envelope flap -> crisp paper-tear SFX -> flap
+ *            flips open and the DIN-5008 official letter sheet slides upward!
+ *  - Step 3: Tap your decision -> physical 3D green ERLEDIGT stamp imprints
+ *            onto the paper with stamp thud SFX & awards money / XP / trust!
+ *  - Uses class 'mb-backdrop' so SmartThermalOptimizer pauses background shadows.
  * ============================================================================ */
 
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-const _center = new THREE.Vector3();
+let activeMail3D = null;
 
-/* ---------------- Fast Seeded Noise & Sobel Normal Map Builder ---------------- */
+const GERMAN_LETTERS = [
+  {
+    id: 'buergeramt_anmeldung',
+    unlockDay: 1,
+    senderDe: 'Bürgeramt Berlin-Mitte',
+    subjectDe: 'Amtliche Meldebestätigung',
+    subjectAr: 'تأكيد تسجيل السكن الرسمي (Anmeldung)',
+    stampColor: '#1d4ed8',
+    bodyLines: [
+      'تم تسجيل عنوان سكنك بنجاح في Lindenstraße 14.',
+      'هذه أهم ورقة رسمية لفتح الحساب البنكي واستلام',
+      'الرقم الضريبي الألماني (Steuer-ID).'
+    ],
+    choices: [
+      {
+        label: '✅ حفظ الورقة وتفعيل Steuer-ID (+25 € · +20 XP)',
+        money: 25,
+        xp: 20,
+        mood: 8,
+        tx: '🏛️ تأكيد Anmeldung والرقم الضريبي'
+      }
+    ]
+  },
+  {
+    id: 'tk_krankenkasse',
+    unlockDay: 1,
+    senderDe: 'Techniker Krankenkasse (TK)',
+    subjectDe: 'Elektronische Gesundheitskarte',
+    subjectAr: 'وصول بطاقة التأمين الصحي (TK)',
+    stampColor: '#0284c7',
+    bodyLines: [
+      'وصلت بطاقة التأمين الصحي الألمانية بالبريد!',
+      'فعّل برنامج المكافآت الصحي في TK لاستلام',
+      'بونص فوري ورفع مزاجك اليومي.'
+    ],
+    choices: [
+      {
+        label: '💳 تفعيل البطاقة وبرنامج المكافآت (+15 € · +12 XP)',
+        money: 15,
+        xp: 12,
+        mood: 10,
+        tx: '🏥 بونص التأمين الصحي TK'
+      }
+    ]
+  },
+  {
+    id: 'gez_rundfunk',
+    unlockDay: 2,
+    senderDe: 'ARD ZDF Beitragsservice',
+    subjectDe: 'Rundfunkbeitrag (GEZ)',
+    subjectAr: 'فاتورة التلفزيون والإذاعة الشهيرة (GEZ)',
+    stampColor: '#dc2626',
+    bodyLines: [
+      'أشهر ظرف ألماني! الرسم الشهري 18,36 € للشقة.',
+      'بما أنك ساكن في WG، يمكنك تقسيم الفاتورة بالنص',
+      'مع زميل السكن لتوفير نصف المبلغ.'
+    ],
+    choices: [
+      {
+        label: '🤝 تقسيمها مع زميل الـ WG (-9,18 € · +15 XP)',
+        money: -9.18,
+        xp: 15,
+        mood: 4,
+        tx: '📺 حصة Rundfunkbeitrag (WG)'
+      },
+      {
+        label: '💶 دفع الفاتورة كاملة (-18,36 € · +10 XP)',
+        money: -18.36,
+        xp: 10,
+        mood: 0,
+        tx: '📺 فاتورة Rundfunkbeitrag كاملة'
+      }
+    ]
+  },
+  {
+    id: 'technova_praise',
+    unlockDay: 3,
+    senderDe: 'TechNova IT GmbH',
+    subjectDe: 'Zwischenfeedback & Prämie',
+    subjectAr: 'تقييم ومكافأة أداء من Herr Schneider',
+    stampColor: '#15803d',
+    bodyLines: [
+      'مديرك Herr Schneider أشاد بشغلك بالشبكات',
+      'وصيانة الـ PC، وبعتلك عرض توثيق إضافي مقابل',
+      'مكافأة مالية فورية وثقة أعلى بالشركة.'
+    ],
+    choices: [
+      {
+        label: '⚡ قبول التوثيق الإضافي (+55 € · +25 XP · +6% ثقة)',
+        money: 55,
+        xp: 25,
+        trust: 6,
+        energy: -10,
+        tx: '🏢 مكافأة أداء TechNova IT'
+      },
+      {
+        label: '🙏 شكر المدير والراحة (+20 € · +10 طاقة)',
+        money: 20,
+        xp: 10,
+        trust: 2,
+        energy: 10,
+        tx: '🏢 تقدير TechNova IT'
+      }
+    ]
+  },
+  {
+    id: 'finanzamt_tax',
+    unlockDay: 5,
+    senderDe: 'Finanzamt Berlin',
+    subjectDe: 'Steuerbescheid Rückerstattung',
+    subjectAr: 'استرجاع ضريبي من Finanzamt!',
+    stampColor: '#7c3aed',
+    bodyLines: [
+      'تم قبول إقرارك الضريبي (Steuererklärung) بنجاح!',
+      'احتُسبت مصاريف تجهيزات الـ IT والتنقل وسيتم',
+      'تحويل مبلغ الاسترجاع لحسابك فوراً.'
+    ],
+    dynamicBonus: () => {
+      const ups = gameState.state.career?.upgrades?.length || 0;
+      return 125 + Math.min(85, ups * 25);
+    },
+    choices: [
+      {
+        label: '🏦 استلام الاسترجاع الضريبي فوراً (+35 XP)',
+        useDynamicMoney: true,
+        xp: 35,
+        mood: 14,
+        tx: '💶 استرجاع ضريبي Finanzamt'
+      }
+    ]
+  },
+  {
+    id: 'strom_rebate',
+    unlockDay: 7,
+    senderDe: 'Vattenfall Strom Berlin',
+    subjectDe: 'Guthaben Jahresabrechnung',
+    subjectAr: 'رصيد مسترجع من شركة الكهرباء',
+    stampColor: '#0f766e',
+    bodyLines: [
+      'استهلاكك للكهرباء بالشقة كان منظماً واقتصادياً.',
+      'شركة الكهرباء أرجعت لك فرق الفاتورة كرصيد',
+      'مباشر لحسابك البنكي.'
+    ],
+    choices: [
+      {
+        label: '💰 استلام رصيد الكهرباء (+48 € · +12 XP)',
+        money: 48,
+        xp: 12,
+        mood: 8,
+        tx: '⚡ استرجاع فاتورة الكهرباء'
+      }
+    ]
+  },
+  {
+    id: 'ihk_letter',
+    unlockDay: 9,
+    senderDe: 'IHK Berlin',
+    subjectDe: 'Ausbildungsnachweis Bestätigung',
+    subjectAr: 'رسالة رسمية من غرفة IHK',
+    stampColor: '#b45309',
+    bodyLines: [
+      'أكدت غرفة التجارة والصناعة IHK ملف تدريبك',
+      'وأرسلت حزمة نماذج تدريبية رسمية تساعدك على',
+      'التفوّق في الامتحان النهائي.'
+    ],
+    choices: [
+      {
+        label: '📘 دراسة حزمة IHK الرسمية (+45 XP · +5% ثقة)',
+        money: 0,
+        xp: 45,
+        trust: 5,
+        mood: 10,
+        tx: ''
+      }
+    ]
+  }
+];
 
-function makeRng(seed = 4219) {
-  let s = seed >>> 0;
-  return () => {
-    s = (s * 1664525 + 1013904223) >>> 0;
-    return s / 4294967296;
-  };
+function ensureMailState() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (!Array.isArray(meta.mailOpened)) meta.mailOpened = [];
+  if (!Array.isArray(meta.mailHandled)) meta.mailHandled = [];
+  return meta;
 }
 
-/**
- * Converts a grayscale Float32Array heightmap (0..1) into a true Tangent-Space
- * Normal Map CanvasTexture using a wrap-around Sobel kernel.
- */
-function buildNormalMapFromHeight(height, w, h, strength = 2.4) {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  const g = c.getContext('2d');
-  const img = g.createImageData(w, h);
-  const d = img.data;
+function getUnlockedLetters() {
+  const day = Number(gameState.state.time?.day) || 1;
+  return GERMAN_LETTERS.filter((l) => day >= l.unlockDay);
+}
 
-  const at = (x, y) => height[((y + h) % h) * w + ((x + w) % w)];
+export function getUnreadMailCount() {
+  const meta = ensureMailState();
+  const handled = new Set(meta.mailHandled);
+  return getUnlockedLetters().filter((l) => !handled.has(l.id)).length;
+}
 
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const tl = at(x - 1, y - 1);
-      const t  = at(x,     y - 1);
-      const tr = at(x + 1, y - 1);
-      const l  = at(x - 1, y);
-      const r  = at(x + 1, y);
-      const bl = at(x - 1, y + 1);
-      const b  = at(x,     y + 1);
-      const br = at(x + 1, y + 1);
+function injectMail3DStyles() {
+  if (document.getElementById('azubi-mb3d-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-mb3d-styles';
+  s.textContent = `
+    .mb3d-root {
+      position: fixed;
+      inset: 0;
+      z-index: 9758;
+      background: #090d16;
+      overflow: hidden;
+      pointer-events: auto !important;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .mb3d-canvas { position: absolute; inset: 0; z-index: 1; }
+    .mb3d-canvas canvas { width: 100% !important; height: 100% !important; display: block; }
 
-      const dx = (tr + 2 * r + br) - (tl + 2 * l + bl);
-      const dy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+    .mb3d-top {
+      position: absolute;
+      top: calc(10px + env(safe-area-inset-top, 0px));
+      left: 12px;
+      right: 12px;
+      z-index: 5;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      pointer-events: none;
+    }
+    .mb3d-pill {
+      background: rgba(10, 15, 28, 0.88);
+      border: 1px solid rgba(250, 204, 21, 0.5);
+      border-radius: 12px;
+      padding: 6px 12px;
+      font-size: 0.76rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      pointer-events: auto;
+    }
+    .mb3d-btn {
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      background: rgba(15, 23, 42, 0.92);
+      color: #f8fafc;
+      border-radius: 11px;
+      padding: 7px 12px;
+      font-size: 0.76rem;
+      font-weight: 800;
+      cursor: pointer;
+      pointer-events: auto;
+      touch-action: manipulation;
+    }
+    .mb3d-btn:active { transform: scale(0.95); }
+    .mb3d-btn.danger {
+      background: rgba(185, 28, 28, 0.84);
+      border-color: rgba(248, 113, 113, 0.65);
+    }
 
-      let nx = -dx * strength;
-      let ny = -dy * strength;
-      let nz = 1.0;
-      const invLen = 1 / Math.hypot(nx, ny, nz);
-      nx *= invLen;
-      ny *= invLen;
-      nz *= invLen;
+    .mb3d-bottom {
+      position: absolute;
+      left: 50%;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+      transform: translateX(-50%);
+      z-index: 5;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 7px;
+      pointer-events: none;
+      width: min(540px, 94vw);
+    }
+    .mb3d-hint {
+      background: rgba(8, 13, 24, 0.90);
+      border: 1.5px solid rgba(250, 204, 21, 0.58);
+      border-radius: 999px;
+      padding: 6px 15px;
+      font-size: 0.77rem;
+      font-weight: 800;
+      text-align: center;
+      box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+    }
+    .mb3d-choices {
+      display: none;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 7px;
+      pointer-events: auto;
+      width: 100%;
+    }
+    .mb3d-choices.show { display: flex; }
+    .mb3d-choice-btn {
+      border: 1.5px solid rgba(56, 189, 248, 0.75);
+      background: linear-gradient(135deg, #0284c7, #0369a1);
+      color: #ffffff;
+      border-radius: 12px;
+      padding: 9px 14px;
+      font-size: 0.78rem;
+      font-weight: 900;
+      cursor: pointer;
+      touch-action: manipulation;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+    }
+    .mb3d-choice-btn:active { transform: scale(0.96); }
+    .mb3d-choice-btn.sec {
+      background: rgba(15, 23, 42, 0.92);
+      border-color: rgba(148, 163, 184, 0.5);
+      color: #e2e8f0;
+    }
+  `;
+  document.head.appendChild(s);
+}
 
-      const idx = (y * w + x) * 4;
-      d[idx + 0] = Math.round((nx * 0.5 + 0.5) * 255);
-      d[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-      d[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-      d[idx + 3] = 255;
+class GermanMailbox3DSession {
+  constructor({ onClose = () => {} } = {}) {
+    this.onClose = onClose;
+    this._active = true;
+    this._geos = [];
+    this._mats = [];
+    this._texs = [];
+
+    // State: 'closed' | 'open_box' | 'envelope' | 'reading' | 'stamped'
+    this._stage = 'closed';
+    this._doorAngle = 0;
+    this._flapAngle = 0;
+    this._sheetSlide = 0;
+    this._activeLetter = null;
+
+    this._yaw = 0.0;
+    this._pitch = 0.04;
+    this._dist = 1.22;
+    this._targetYaw = 0.0;
+    this._targetPitch = 0.04;
+    this._targetDist = 1.22;
+    this._lookAt = new THREE.Vector3(0, 0.02, 0);
+    this._targetLookAt = new THREE.Vector3(0, 0.02, 0);
+
+    this._interactables = [];
+    this._stackEnvelopes = [];
+    this._raycaster = new THREE.Raycaster();
+    this._ndc = new THREE.Vector2();
+    this._clock = new THREE.Clock();
+    this._audioCtx = null;
+
+    this._mount();
+  }
+
+  _g(geo) { this._geos.push(geo); return geo; }
+  _m(opts) { const m = new THREE.MeshStandardMaterial(opts); this._mats.push(m); return m; }
+  _bm(opts) { const m = new THREE.MeshBasicMaterial(opts); this._mats.push(m); return m; }
+
+  _makeTex(w, h, draw) {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    draw(c.getContext('2d'), w, h);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(t);
+    return t;
+  }
+
+  _put(geo, mat, x, y, z, parent, rot = null) {
+    const mesh = new THREE.Mesh(this._g(geo), mat);
+    mesh.position.set(x, y, z);
+    if (rot) mesh.rotation.set(rot[0], rot[1], rot[2]);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  _tagHit(mesh, payload) {
+    mesh.userData.hit = payload;
+    this._interactables.push(mesh);
+    return mesh;
+  }
+
+  _sfx(type) {
+    if (type === 'unlock') {
+      playSnap();
+    } else if (type === 'tear') {
+      playPaper();
+    } else if (type === 'stamp') {
+      playSnap();
+      playSuccess();
     }
   }
-  g.putImageData(img, 0, 0);
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-function makeCanvasTex(canvas, isColor = true, repX = 1, repY = 1) {
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repX, repY);
-  if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-/* ---------------- 1. Authentic German Gründerzeit Altbau Stucco ---------------- */
-
-function createAltbauStuccoPBR(pool, repX = 2.5, repY = 2.5) {
-  const S = 256;
-  const rng = makeRng(1888);
-  const height = new Float32Array(S * S);
-
-  const colC = document.createElement('canvas');
-  colC.width = colC.height = S;
-  const cg = colC.getContext('2d');
-
-  const roughC = document.createElement('canvas');
-  roughC.width = roughC.height = S;
-  const rg = roughC.getContext('2d');
-
-  // Neutral white base so each building's existing vertex/material tint shines through!
-  const colImg = cg.createImageData(S, S);
-  const rImg = rg.createImageData(S, S);
-
-  for (let y = 0; y < S; y++) {
-    // Subtle German Bossierung (horizontal stone rustication grooves)
-    const bandMod = y % 64;
-    const isGroove = bandMod < 3;
-    // Slight realistic rain-streak darkening near top/bottom of each repeat band
-    const weatherShade = 1.0 - Math.sin((y / S) * Math.PI) * 0.03;
-
-    for (let x = 0; x < S; x++) {
-      const grain = (rng() - 0.5) * 0.16;
-      const hVal = isGroove ? 0.18 + grain * 0.3 : 0.68 + grain;
-      height[y * S + x] = Math.max(0, Math.min(1, hVal));
-
-      const lum = Math.max(175, Math.min(255, Math.round((isGroove ? 208 : 244 + grain * 55) * weatherShade)));
-      const roughVal = isGroove ? 242 : Math.round(212 + grain * 45);
-
-      const i = (y * S + x) * 4;
-      colImg.data[i] = lum;
-      colImg.data[i + 1] = lum;
-      colImg.data[i + 2] = Math.max(170, lum - 3);
-      colImg.data[i + 3] = 255;
-
-      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = roughVal;
-      rImg.data[i + 3] = 255;
-    }
+  _getPendingLetters() {
+    const meta = ensureMailState();
+    const handled = new Set(meta.mailHandled);
+    return getUnlockedLetters().filter((l) => !handled.has(l.id));
   }
-  cg.putImageData(colImg, 0, 0);
-  rg.putImageData(rImg, 0, 0);
 
-  const map = makeCanvasTex(colC, true, repX, repY);
-  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
-  const normalMap = buildNormalMapFromHeight(height, S, S, 2.2);
-  normalMap.repeat.set(repX, repY);
-  pool.push(map, roughnessMap, normalMap);
+  _mount() {
+    injectMail3DStyles();
+    ausbildungSystem.ensure();
 
-  return { map, roughnessMap, normalMap, normalScale: new THREE.Vector2(0.45, 0.45) };
-}
+    this.root = document.createElement('div');
+    // Includes 'mb-backdrop' so SmartThermalOptimizer pauses background shadows
+    this.root.className = 'mb3d-root mb-backdrop';
+    this.root.dir = 'rtl';
+    this.root.innerHTML = `
+      <div class="mb3d-canvas" id="mb3d-canvas"></div>
 
-/* ---------------- 2. Berliner Gehweg (Granite Slabs + Kopfsteinpflaster) ---------------- */
+      <div class="mb3d-top">
+        <div class="mb3d-pill">
+          <span style="color:#fde047;">📬 صندوق البريد الألماني</span>
+          <span>·</span>
+          <span id="mb3d-count"></span>
+        </div>
+        <button type="button" class="mb3d-btn danger" id="mb3d-exit">✕ خروج</button>
+      </div>
 
-function createBerlinerSidewalkPBR(pool, repX = 18, repY = 3.5) {
-  const S = 256;
-  const rng = makeRng(1904);
-  const height = new Float32Array(S * S);
+      <div class="mb3d-bottom">
+        <div class="mb3d-hint" id="mb3d-hint"></div>
+        <div class="mb3d-choices" id="mb3d-choices"></div>
+      </div>
+    `;
+    document.body.appendChild(this.root);
 
-  const colC = document.createElement('canvas');
-  colC.width = colC.height = S;
-  const cg = colC.getContext('2d');
-  const colImg = cg.createImageData(S, S);
+    this._init3D();
+    this._bindEvents();
+    this._refreshStackAndUI();
 
-  const roughC = document.createElement('canvas');
-  roughC.width = roughC.height = S;
-  const rg = roughC.getContext('2d');
-  const rImg = rg.createImageData(S, S);
+    this._clock.start();
+    this._loop();
+  }
 
-  for (let y = 0; y < S; y++) {
-    // Classic Berlin pattern: outer mosaic cobblestones (Kopfsteinpflaster) + central big Gehwegplatten slabs!
-    const inCenterSlab = y >= 54 && y <= 202;
+  _init3D() {
+    const wrap = this.root.querySelector('#mb3d-canvas');
+    const w = Math.max(window.innerWidth, 320);
+    const h = Math.max(window.innerHeight, 240);
 
-    for (let x = 0; x < S; x++) {
-      let hVal = 0.72;
-      let baseR = 166, baseG = 169, baseB = 172;
-      let rough = 205;
+    this._scene = new THREE.Scene();
+    this._scene.background = new THREE.Color('#131926');
+    this._scene.fog = new THREE.Fog('#131926', 2.8, 7.2);
 
-      const speckle = (rng() - 0.5) * 18;
+    this._camera = new THREE.PerspectiveCamera(44, w / h, 0.04, 18);
+    this._scene.add(this._camera);
 
-      if (inCenterSlab) {
-        const localY = y - 54;
-        const slabSeamX = x % 128 < 4 || x % 128 > 125;
-        const slabSeamY = localY < 4 || localY > 144 || Math.abs(localY - 74) < 2;
-        if (slabSeamX || slabSeamY) {
-          hVal = 0.22;
-          baseR = 96; baseG = 100; baseB = 105;
-          rough = 245;
-        } else {
-          // Subtle granite variation per slab
-          const slabId = Math.floor(x / 128) + (localY > 74 ? 2 : 0);
-          const toneShift = (slabId % 2 === 0 ? 5 : -4);
-          hVal = 0.76 + (rng() - 0.5) * 0.08;
-          baseR = 178 + toneShift + speckle;
-          baseG = 180 + toneShift + speckle;
-          baseB = 184 + toneShift + speckle;
-          rough = 192 + speckle;
+    const thermalCfg = getRendererThermalConfig();
+    this._renderer = new THREE.WebGLRenderer({
+      antialias: thermalCfg.antialias,
+      powerPreference: thermalCfg.powerPreference
+    });
+    this._renderer.setPixelRatio(thermalCfg.pixelRatio);
+    this._renderer.setSize(w, h);
+    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this._renderer.toneMappingExposure = 1.06;
+    wrap.appendChild(this._renderer.domElement);
+
+    const amb = new THREE.AmbientLight('#e2e8f0', 0.68);
+    const hemi = new THREE.HemisphereLight('#fef3c7', '#1e293b', 0.58);
+    const key = new THREE.DirectionalLight('#fff8eb', 1.38);
+    key.position.set(1.2, 1.8, 2.2);
+    const fill = new THREE.DirectionalLight('#bae6fd', 0.55);
+    fill.position.set(-1.6, 0.8, 1.4);
+    this._scene.add(amb, hemi, key, fill);
+
+    this._buildWallAndBriefkasten();
+    this._buildInspectEnvelopeRig();
+  }
+
+  _buildWallAndBriefkasten() {
+    // Altbau hallway stucco wall behind the Briefkasten
+    const mWall = this._m({ color: '#d8d2c5', roughness: 0.92 });
+    const mDoorTrim = this._m({ color: '#7c4a26', roughness: 0.7 });
+    this._put(new THREE.PlaneGeometry(4.2, 3.2), mWall, 0, 0, -0.26, this._scene);
+    this._put(new THREE.BoxGeometry(0.18, 3.2, 0.06), mDoorTrim, -0.82, 0, -0.23, this._scene);
+
+    // 3D Wall-Mounted German Briefkasten Cabinet
+    this._boxRoot = new THREE.Group();
+    this._boxRoot.position.set(0, 0.02, -0.14);
+    this._scene.add(this._boxRoot);
+
+    const mBody = this._m({ color: '#1e293b', roughness: 0.4, metalness: 0.6 });
+    const mInside = this._m({ color: '#0b1120', roughness: 0.8 });
+    const mPostYellow = this._m({ color: '#facc15', roughness: 0.34, metalness: 0.2 });
+    const mChrome = this._m({ color: '#cbd5e1', roughness: 0.22, metalness: 0.88 });
+
+    // Hollow cabinet back, top, bottom, left, right so stacked envelopes sit visibly INSIDE!
+    this._put(new THREE.BoxGeometry(0.56, 0.66, 0.024), mInside, 0, 0, -0.11, this._boxRoot);
+    this._put(new RoundedBoxGeometry(0.58, 0.036, 0.24, 2, 0.008), mBody, 0, 0.33, 0, this._boxRoot);
+    this._put(new RoundedBoxGeometry(0.58, 0.032, 0.24, 2, 0.008), mBody, 0, -0.33, 0, this._boxRoot);
+    this._put(new RoundedBoxGeometry(0.032, 0.66, 0.24, 2, 0.008), mBody, -0.28, 0, 0, this._boxRoot);
+    this._put(new RoundedBoxGeometry(0.032, 0.66, 0.24, 2, 0.008), mBody, 0.28, 0, 0, this._boxRoot);
+    // Top rain hood + mail slot flap
+    this._put(new RoundedBoxGeometry(0.60, 0.045, 0.27, 2, 0.01), mPostYellow, 0, 0.355, 0.015, this._boxRoot, [0.10, 0, 0]);
+
+    // Hinged Front Mailbox Door (pivots at bottom edge y = -0.31!)
+    this._doorPivot = new THREE.Group();
+    this._doorPivot.position.set(0, -0.31, 0.115);
+    this._boxRoot.add(this._doorPivot);
+
+    this._put(new RoundedBoxGeometry(0.55, 0.62, 0.022, 2, 0.006), mBody, 0, 0.31, 0, this._doorPivot);
+    // Yellow Deutsche Post header stripe + metallic keyhole cylinder
+    this._put(new THREE.BoxGeometry(0.49, 0.09, 0.012), mPostYellow, 0, 0.52, 0.012, this._doorPivot);
+    this._put(new THREE.CylinderGeometry(0.024, 0.024, 0.018, 16), mChrome, 0.19, 0.42, 0.014, this._doorPivot, [Math.PI / 2, 0, 0]);
+    this._put(new THREE.BoxGeometry(0.006, 0.022, 0.022), mInside, 0.19, 0.42, 0.016, this._doorPivot);
+
+    // Nameplate on door ("Lindenstraße 14 · WG")
+    const pName = gameState.state.player?.name || 'Azubi IT';
+    const plateTex = this._makeTex(320, 96, (g, w, h) => {
+      g.fillStyle = '#f8fafc'; g.fillRect(0, 0, w, h);
+      g.strokeStyle = '#334155'; g.lineWidth = 5; g.strokeRect(4, 4, w - 8, h - 8);
+      g.fillStyle = '#0f172a'; g.font = 'bold 28px sans-serif'; g.textAlign = 'center';
+      g.fillText(pName, w / 2, 42);
+      g.fillStyle = '#475569'; g.font = 'bold 20px sans-serif';
+      g.fillText('Lindenstraße 14 · WG', w / 2, 76);
+    });
+    this._put(new THREE.PlaneGeometry(0.32, 0.095), this._bm({ map: plateTex }), -0.04, 0.25, 0.014, this._doorPivot);
+
+    this._boxLedMat = this._m({ color: '#f97316', emissive: '#f97316', emissiveIntensity: 0 });
+    this._put(new THREE.SphereGeometry(0.022, 10, 8), this._boxLedMat, 0.19, 0.16, 0.018, this._doorPivot);
+
+    // Door touch hitbox
+    const doorHit = this._put(new THREE.BoxGeometry(0.58, 0.64, 0.08), this._bm({ visible: false }), 0, 0.31, 0.03, this._doorPivot);
+    this._tagHit(doorHit, { kind: 'door' });
+
+    // Container for physical stacked 3D envelopes resting INSIDE the cabinet
+    this._stackGroup = new THREE.Group();
+    this._stackGroup.position.set(0, -0.22, -0.02);
+    this._boxRoot.add(this._stackGroup);
+  }
+
+  _buildInspectEnvelopeRig() {
+    // Physical 3D Sealed Envelope + Sliding Official Paper Sheet held right in front of the camera!
+    this._inspectGroup = new THREE.Group();
+    this._inspectGroup.position.set(0, -0.04, 0.42);
+    this._inspectGroup.visible = false;
+    this._scene.add(this._inspectGroup);
+
+    this._envFrontCanvas = document.createElement('canvas');
+    this._envFrontCanvas.width = 512;
+    this._envFrontCanvas.height = 300;
+    this._envFrontTex = new THREE.CanvasTexture(this._envFrontCanvas);
+    this._envFrontTex.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(this._envFrontTex);
+
+    const mPaperEnv = this._m({ color: '#f1f5f9', roughness: 0.82 });
+    const mEnvFront = this._m({ map: this._envFrontTex, roughness: 0.78 });
+
+    // Envelope pocket body
+    this._put(new RoundedBoxGeometry(0.56, 0.33, 0.016, 2, 0.004), mPaperEnv, 0, 0, 0, this._inspectGroup);
+    this._put(new THREE.PlaneGeometry(0.55, 0.32), mEnvFront, 0, 0, 0.0095, this._inspectGroup);
+
+    // Hinged Sealed Top Envelope Flap (flips open upward on tap!)
+    this._flapPivot = new THREE.Group();
+    this._flapPivot.position.set(0, 0.162, 0.009);
+    this._inspectGroup.add(this._flapPivot);
+
+    const flapShape = new THREE.Shape();
+    flapShape.moveTo(-0.275, 0);
+    flapShape.lineTo(0.275, 0);
+    flapShape.lineTo(0, -0.145);
+    flapShape.closePath();
+    const flapGeo = new THREE.ShapeGeometry(flapShape);
+    this._flapMat = this._m({ color: '#e2e8f0', roughness: 0.78, side: THREE.DoubleSide });
+    this._put(flapGeo, this._flapMat, 0, 0, 0.002, this._flapPivot);
+
+    // Red wax / peel seal dot on flap tip
+    this._sealMat = this._m({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.45, roughness: 0.35 });
+    this._put(new THREE.CylinderGeometry(0.022, 0.022, 0.008, 16), this._sealMat, 0, -0.115, 0.006, this._flapPivot, [Math.PI / 2, 0, 0]);
+
+    // Generous envelope tap hitbox
+    const envHit = this._put(new THREE.BoxGeometry(0.60, 0.38, 0.09), this._bm({ visible: false }), 0, 0, 0.03, this._inspectGroup);
+    this._tagHit(envHit, { kind: 'envelope_open' });
+
+    // Official DIN-5008 3D Paper Letter Sheet that slides UP out of the opened envelope!
+    this._sheetCanvas = document.createElement('canvas');
+    this._sheetCanvas.width = 640;
+    this._sheetCanvas.height = 512;
+    this._sheetTex = new THREE.CanvasTexture(this._sheetCanvas);
+    this._sheetTex.colorSpace = THREE.SRGBColorSpace;
+    this._texs.push(this._sheetTex);
+
+    this._sheetMesh = this._put(
+      new THREE.BoxGeometry(0.52, 0.42, 0.005),
+      this._m({ map: this._sheetTex, roughness: 0.85 }),
+      0, 0.0, 0.004, this._inspectGroup
+    );
+    this._sheetMesh.visible = false;
+  }
+
+  _drawEnvelopeTexture(letter) {
+    const g = this._envFrontCanvas.getContext('2d');
+    const w = 512, h = 300;
+    const pName = gameState.state.player?.name || 'Azubi IT';
+
+    g.fillStyle = '#f8fafc'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#cbd5e1'; g.lineWidth = 6; g.strokeRect(4, 4, w - 8, h - 8);
+
+    // Deutsche Post Stamp top-right
+    g.fillStyle = letter.stampColor || '#1d4ed8';
+    g.fillRect(364, 22, 122, 82);
+    g.strokeStyle = '#ffffff'; g.lineWidth = 3; g.setLineDash([6, 4]);
+    g.strokeRect(370, 28, 110, 70); g.setLineDash([]);
+    g.fillStyle = '#ffffff'; g.font = 'bold 16px sans-serif'; g.textAlign = 'center';
+    g.fillText('DEUTSCHE POST', 425, 56);
+    g.font = 'bold 26px sans-serif';
+    g.fillText('0,85 €', 425, 88);
+
+    // Sender top-left
+    g.textAlign = 'left';
+    g.fillStyle = '#475569'; g.font = 'bold 18px sans-serif';
+    g.fillText(`Absender: ${letter.senderDe}`, 26, 48);
+
+    // Transparent address window box
+    g.fillStyle = '#ffffff'; g.fillRect(26, 152, 320, 112);
+    g.strokeStyle = '#94a3b8'; g.lineWidth = 2; g.strokeRect(26, 152, 320, 112);
+    g.fillStyle = '#0f172a'; g.font = 'bold 24px sans-serif';
+    g.fillText(pName, 42, 192);
+    g.font = '20px sans-serif';
+    g.fillText('Lindenstraße 14 (WG)', 42, 224);
+    g.fillText('10115 Berlin · Germany', 42, 250);
+
+    this._envFrontTex.needsUpdate = true;
+  }
+
+  _drawLetterSheetTexture(letter, stamped = false) {
+    const g = this._sheetCanvas.getContext('2d');
+    const w = 640, h = 512;
+
+    g.fillStyle = '#fffdf7'; g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#cbd5e1'; g.lineWidth = 6; g.strokeRect(6, 6, w - 12, h - 12);
+
+    // Official DIN-5008 Top Header Bar
+    g.fillStyle = letter.stampColor || '#1e3a8a';
+    g.fillRect(22, 22, w - 44, 68);
+    g.fillStyle = '#ffffff';
+    g.textAlign = 'left';
+    g.font = 'bold 24px sans-serif';
+    g.fillText(letter.senderDe, 38, 56);
+    g.font = '18px sans-serif';
+    g.fillStyle = 'rgba(255,255,255,0.88)';
+    g.fillText(letter.subjectDe, 38, 80);
+
+    // Arabic Title & Body (Right-aligned for crystal-clear reading on mobile!)
+    g.textAlign = 'right';
+    g.fillStyle = '#0f172a';
+    g.font = 'bold 28px sans-serif';
+    g.fillText(letter.subjectAr, w - 34, 145);
+
+    g.strokeStyle = '#cbd5e1'; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(34, 166); g.lineTo(w - 34, 166); g.stroke();
+
+    g.fillStyle = '#334155';
+    g.font = 'bold 24px sans-serif';
+    (letter.bodyLines || []).forEach((line, i) => {
+      g.fillText(line, w - 34, 218 + i * 44);
+    });
+
+    if (typeof letter.dynamicBonus === 'function') {
+      const amt = letter.dynamicBonus();
+      g.fillStyle = '#15803d';
+      g.font = 'bold 28px sans-serif';
+      g.fillText(`مبلغ الاسترجاع المحتسب لك: +${amt} €`, w - 34, 376);
+    }
+
+    // German footer line
+    g.textAlign = 'left';
+    g.fillStyle = '#64748b';
+    g.font = '17px monospace';
+    g.fillText('Mit freundlichen Grüßen · Lindenstraße 14, Berlin', 34, h - 32);
+
+    // Physical Stamped Ink Mark when completed!
+    if (stamped) {
+      g.save();
+      g.translate(w * 0.34, h * 0.68);
+      g.rotate(-0.22);
+      g.strokeStyle = '#16a34a';
+      g.lineWidth = 8;
+      g.strokeRect(-122, -40, 244, 80);
+      g.fillStyle = '#16a34a';
+      g.font = '900 38px sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('ERLEDIGT ✓', 0, 2);
+      g.restore();
+    }
+
+    this._sheetTex.needsUpdate = true;
+  }
+
+  _rebuildInsideStack() {
+    // Clear previous inside envelopes & their hitboxes
+    while (this._stackGroup.children.length > 0) {
+      this._stackGroup.remove(this._stackGroup.children[0]);
+    }
+    this._interactables = this._interactables.filter((m) => m.userData?.hit?.kind !== 'stack_env');
+    this._stackEnvelopes.length = 0;
+
+    const pending = this._getPendingLetters();
+    pending.slice(0, 4).forEach((letter, i) => {
+      const mEnv = this._m({ color: '#f8fafc', roughness: 0.78 });
+      const mStripe = this._m({ color: letter.stampColor || '#1d4ed8', roughness: 0.5 });
+
+      const grp = new THREE.Group();
+      grp.position.set((i - 1) * 0.03, i * 0.032, -0.02 + i * 0.025);
+      grp.rotation.set(-0.25, (i % 2 === 0 ? 1 : -1) * 0.08, 0);
+      this._stackGroup.add(grp);
+
+      this._put(new RoundedBoxGeometry(0.38, 0.22, 0.014, 2, 0.003), mEnv, 0, 0.11, 0, grp);
+      this._put(new THREE.BoxGeometry(0.10, 0.06, 0.016), mStripe, 0.11, 0.16, 0.002, grp);
+
+      const hit = this._put(new THREE.BoxGeometry(0.42, 0.26, 0.08), this._bm({ visible: false }), 0, 0.11, 0.03, grp);
+      this._tagHit(hit, { kind: 'stack_env', letter });
+      this._stackEnvelopes.push(grp);
+    });
+  }
+
+  _refreshStackAndUI() {
+    this._rebuildInsideStack();
+    const pending = this._getPendingLetters();
+    const cntEl = this.root.querySelector('#mb3d-count');
+    const hintEl = this.root.querySelector('#mb3d-hint');
+    const chEl = this.root.querySelector('#mb3d-choices');
+
+    if (cntEl) {
+      cntEl.innerHTML = pending.length > 0
+        ? `رسائل جديدة: <strong style="color:#f87171;">${pending.length}</strong>`
+        : `<strong style="color:#4ade80;">لا توجد رسائل جديدة</strong>`;
+    }
+
+    if (chEl) {
+      chEl.innerHTML = '';
+      chEl.classList.remove('show');
+    }
+
+    if (this._stage === 'closed') {
+      this._inspectGroup.visible = false;
+      this._targetDist = 1.24; this._targetYaw = 0.0; this._targetPitch = 0.05;
+      this._targetLookAt.set(0, 0.02, -0.08);
+      if (hintEl) {
+        hintEl.textContent = pending.length > 0
+          ? '1️⃣ اضغط على باب صندوق البريد لفتحه وتفقّد الظروف'
+          : '📭 صندوق البريد فارغ حالياً — تفقّده في الأيام القادمة!';
+      }
+    } else if (this._stage === 'open_box') {
+      this._inspectGroup.visible = false;
+      this._flapPivot.visible = true;
+      this._sheetMesh.position.z = 0.004;
+      this._targetDist = 1.02; this._targetYaw = 0.0; this._targetPitch = 0.14;
+      this._targetLookAt.set(0, -0.06, -0.06);
+      if (hintEl) {
+        hintEl.textContent = pending.length > 0
+          ? `2️⃣ اضغط على أي ظرف بريد داخل الصندوق لسحبه (${pending.length} متبقي)`
+          : '✅ تم التعامل مع جميع رسائل اليوم — يمكنك إغلاق الصندوق!';
+      }
+    } else if (this._stage === 'envelope' && this._activeLetter) {
+      this._inspectGroup.visible = true;
+      this._flapPivot.visible = true;
+      this._sheetMesh.visible = false;
+      this._sheetMesh.position.z = 0.004;
+      this._targetDist = 0.92; this._targetYaw = 0.0; this._targetPitch = 0.0;
+      this._targetLookAt.set(0, -0.02, 0.42);
+      if (hintEl) hintEl.textContent = '3️⃣ اضغط على لسان الظرف لتمزيقه وسحب الرسالة الرسمية';
+    } else if ((this._stage === 'reading' || this._stage === 'stamped') && this._activeLetter) {
+      this._inspectGroup.visible = true;
+      this._sheetMesh.visible = true;
+      this._targetDist = 0.98; this._targetYaw = 0.0; this._targetPitch = 0.02;
+      this._targetLookAt.set(0, 0.18, 0.48);
+
+      if (this._stage === 'reading') {
+        if (hintEl) hintEl.textContent = `📄 ${this._activeLetter.senderDe} — اختر الإجراء المناسب للختم:`;
+        if (chEl) {
+          const letter = this._activeLetter;
+          const dynAmt = typeof letter.dynamicBonus === 'function' ? letter.dynamicBonus() : null;
+          letter.choices.forEach((ch, ci) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'mb3d-choice-btn';
+            btn.textContent = ch.useDynamicMoney && dynAmt
+              ? `🏦 استلام الاسترجاع الضريبي (+${dynAmt} € · +${ch.xp} XP)`
+              : ch.label;
+            btn.addEventListener('click', () => this._applyLetterChoice(letter, ci));
+            chEl.appendChild(btn);
+          });
+          chEl.classList.add('show');
         }
       } else {
-        // Mosaic cobblestone strips (Kopfsteinpflaster)
-        const row = Math.floor(y / 18);
-        const cx = (x + (row % 2) * 9) % 18;
-        const cy = y % 18;
-        const isMortar = cx < 3 || cy < 3;
-        if (isMortar) {
-          hVal = 0.16;
-          baseR = 84; baseG = 88; baseB = 92;
-          rough = 248;
-        } else {
-          const stoneHash = ((row * 31 + Math.floor((x + (row % 2) * 9) / 18) * 17) % 11) - 5;
-          // Slightly domed cobble top
-          const dx = (cx - 10.5) / 7.5;
-          const dy = (cy - 10.5) / 7.5;
-          const dome = Math.max(0, 1 - (dx * dx + dy * dy) * 0.45);
-          hVal = 0.56 + dome * 0.32 + (rng() - 0.5) * 0.06;
-          baseR = 148 + stoneHash * 4 + speckle * 0.6;
-          baseG = 146 + stoneHash * 3 + speckle * 0.6;
-          baseB = 144 + stoneHash * 3 + speckle * 0.6;
-          rough = 175 + speckle;
-        }
-      }
-
-      height[y * S + x] = Math.max(0, Math.min(1, hVal));
-      const i = (y * S + x) * 4;
-      colImg.data[i + 0] = Math.max(40, Math.min(240, Math.round(baseR)));
-      colImg.data[i + 1] = Math.max(40, Math.min(240, Math.round(baseG)));
-      colImg.data[i + 2] = Math.max(40, Math.min(240, Math.round(baseB)));
-      colImg.data[i + 3] = 255;
-
-      const rv = Math.max(120, Math.min(255, Math.round(rough)));
-      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = rv;
-      rImg.data[i + 3] = 255;
-    }
-  }
-  cg.putImageData(colImg, 0, 0);
-  rg.putImageData(rImg, 0, 0);
-
-  const map = makeCanvasTex(colC, true, repX, repY);
-  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
-  const normalMap = buildNormalMapFromHeight(height, S, S, 3.0);
-  normalMap.repeat.set(repX, repY);
-  pool.push(map, roughnessMap, normalMap);
-
-  return { map, roughnessMap, normalMap, normalScale: new THREE.Vector2(0.58, 0.58) };
-}
-
-/* ---------------- 3. Weathered German Asphalt with Wheel-Track Sheen ---------------- */
-
-function createGermanAsphaltPBR(pool, repX = 16, repY = 3) {
-  const S = 256;
-  const rng = makeRng(2026);
-  const height = new Float32Array(S * S);
-
-  const roughC = document.createElement('canvas');
-  roughC.width = roughC.height = S;
-  const rg = roughC.getContext('2d');
-  const rImg = rg.createImageData(S, S);
-
-  for (let y = 0; y < S; y++) {
-    // Subtle polished tire wear paths along both lanes
-    const vNorm = y / S;
-    const trackA = Math.exp(-Math.pow((vNorm - 0.28) / 0.08, 2));
-    const trackB = Math.exp(-Math.pow((vNorm - 0.72) / 0.08, 2));
-    const wear = Math.max(trackA, trackB);
-
-    for (let x = 0; x < S; x++) {
-      const fine = rng();
-      const pebble = fine > 0.88 ? 0.92 : fine < 0.12 ? 0.25 : 0.5 + (fine - 0.5) * 0.4;
-      height[y * S + x] = pebble;
-
-      // Worn wheel tracks are slightly smoother than outer bitumen
-      const rv = Math.max(125, Math.min(248, Math.round(226 - wear * 46 + (fine - 0.5) * 32)));
-      const i = (y * S + x) * 4;
-      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = rv;
-      rImg.data[i + 3] = 255;
-    }
-  }
-  rg.putImageData(rImg, 0, 0);
-
-  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
-  const normalMap = buildNormalMapFromHeight(height, S, S, 2.0);
-  normalMap.repeat.set(repX, repY);
-  pool.push(roughnessMap, normalMap);
-
-  return { roughnessMap, normalMap, normalScale: new THREE.Vector2(0.42, 0.42) };
-}
-
-/* ---------------- 4. German Terracotta Roof Tiles (Dachziegel) ---------------- */
-
-function createRoofTilesPBR(pool, repX = 6, repY = 4) {
-  const S = 256;
-  const rng = makeRng(771);
-  const height = new Float32Array(S * S);
-
-  const colC = document.createElement('canvas');
-  colC.width = colC.height = S;
-  const cg = colC.getContext('2d');
-  const colImg = cg.createImageData(S, S);
-
-  for (let y = 0; y < S; y++) {
-    const row = Math.floor(y / 32);
-    const ry = y % 32;
-    for (let x = 0; x < S; x++) {
-      const rx = (x + (row % 2) * 16) % 32;
-      const arch = Math.sin((rx / 32) * Math.PI);
-      const stepLip = ry < 4 ? 0.2 : 0.5 + (ry / 32) * 0.25;
-      const hVal = Math.max(0, Math.min(1, stepLip * 0.65 + arch * 0.35));
-      height[y * S + x] = hVal;
-
-      const shade = 0.72 + hVal * 0.34 + (rng() - 0.5) * 0.06;
-      const i = (y * S + x) * 4;
-      colImg.data[i + 0] = Math.min(255, Math.round(235 * shade));
-      colImg.data[i + 1] = Math.min(255, Math.round(220 * shade));
-      colImg.data[i + 2] = Math.min(255, Math.round(212 * shade));
-      colImg.data[i + 3] = 255;
-    }
-  }
-  cg.putImageData(colImg, 0, 0);
-
-  const map = makeCanvasTex(colC, true, repX, repY);
-  const normalMap = buildNormalMapFromHeight(height, S, S, 3.2);
-  normalMap.repeat.set(repX, repY);
-  pool.push(map, normalMap);
-
-  return { map, normalMap, normalScale: new THREE.Vector2(0.62, 0.62) };
-}
-
-/* ---------------- 5. German Raufasertapete (Iconic WG Woodchip Wallpaper) ---------------- */
-
-function createRaufaserPBR(pool, repX = 4, repY = 2.5) {
-  const S = 256;
-  const rng = makeRng(309);
-  const height = new Float32Array(S * S);
-
-  const roughC = document.createElement('canvas');
-  roughC.width = roughC.height = S;
-  const rg = roughC.getContext('2d');
-  const rImg = rg.createImageData(S, S);
-
-  // Base smooth paper with subtle scattered organic woodchip flecks
-  for (let i = 0; i < S * S; i++) {
-    height[i] = 0.45 + (rng() - 0.5) * 0.08;
-  }
-  for (let k = 0; k < 520; k++) {
-    const cx = Math.floor(rng() * S);
-    const cy = Math.floor(rng() * S);
-    const rad = 1 + Math.floor(rng() * 2.4);
-    const bump = 0.24 + rng() * 0.22;
-    for (let dy = -rad; dy <= rad; dy++) {
-      for (let dx = -rad; dx <= rad; dx++) {
-        if (dx * dx + dy * dy <= rad * rad) {
-          const px = (cx + dx + S) % S;
-          const py = (cy + dy + S) % S;
-          height[py * S + px] = Math.min(1, height[py * S + px] + bump);
+        if (hintEl) hintEl.textContent = '✅ تم ختم الرسالة الرسمية بنجاح (ERLEDIGT)!';
+        if (chEl) {
+          const left = this._getPendingLetters().length;
+          const nextBtn = document.createElement('button');
+          nextBtn.type = 'button';
+          nextBtn.className = left > 0 ? 'mb3d-choice-btn' : 'mb3d-choice-btn sec';
+          nextBtn.textContent = left > 0 ? `📬 العودة للصندوق (${left} رسائل متبقية)` : '✅ إغلاق صندوق البريد';
+          nextBtn.addEventListener('click', () => {
+            if (left > 0) {
+              this._stage = 'open_box';
+              this._activeLetter = null;
+              this._flapAngle = 0;
+              this._flapPivot.visible = true;
+              this._sheetSlide = 0;
+              this._sheetMesh.position.z = 0.004;
+              this._refreshStackAndUI();
+            } else {
+              this.destroy();
+            }
+          });
+          chEl.appendChild(nextBtn);
+          chEl.classList.add('show');
         }
       }
     }
   }
 
-  for (let i = 0; i < S * S; i++) {
-    const rv = Math.round(218 + (height[i] - 0.5) * 32);
-    rImg.data[i * 4 + 0] = rImg.data[i * 4 + 1] = rImg.data[i * 4 + 2] = Math.max(190, Math.min(250, rv));
-    rImg.data[i * 4 + 3] = 255;
+  _applyLetterChoice(letter, choiceIdx) {
+    const ch = letter.choices[choiceIdx];
+    if (!ch) return;
+
+    const meta = ensureMailState();
+    if (meta.mailHandled.includes(letter.id)) return;
+
+    const p = gameState.state.player;
+    const c = ausbildungSystem.ensure();
+    const deltaMoney = ch.useDynamicMoney && typeof letter.dynamicBonus === 'function'
+      ? letter.dynamicBonus()
+      : Number(ch.money) || 0;
+
+    if (deltaMoney < 0 && (p.money || 0) < Math.abs(deltaMoney)) {
+      eventBus.emit('ui:toast', `💸 تحتاج ${Math.abs(deltaMoney).toFixed(2)} € لدفع هذه الفاتورة`);
+      return;
+    }
+
+    meta.mailHandled.push(letter.id);
+    if (deltaMoney !== 0) {
+      p.money = Math.round(((p.money || 0) + deltaMoney) * 100) / 100;
+      if (ch.tx) ausbildungSystem.addTransaction(ch.tx, deltaMoney);
+    }
+    if (ch.xp) {
+      c.xp += ch.xp;
+      meta.ausbildungXp = c.xp;
+    }
+    if (ch.trust) {
+      c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
+    }
+    if (p.needs) {
+      if (ch.mood) p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 75) + ch.mood));
+      if (ch.energy) p.needs.energy = Math.max(5, Math.min(100, (p.needs.energy ?? 80) + ch.energy));
+    }
+
+    this._sfx('stamp');
+    if (deltaMoney > 0) playCash();
+    this._stage = 'stamped';
+    this._drawLetterSheetTexture(letter, true);
+
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    const moneyTxt = deltaMoney > 0 ? `+${deltaMoney} €` : deltaMoney < 0 ? `${deltaMoney} €` : '';
+    const xpTxt = ch.xp ? `+${ch.xp} XP` : '';
+    const popTxt = [moneyTxt, xpTxt].filter(Boolean).join(' · ');
+    if (popTxt) spawnFloatingPop(popTxt, { tone: deltaMoney > 0 ? 'cash' : deltaMoney < 0 ? 'err' : 'ok', y: 108 });
+    eventBus.emit('ui:toast', `📬 تمت معالجة رسالة ${letter.senderDe} (${popTxt})`);
+    this._refreshStackAndUI();
   }
-  rg.putImageData(rImg, 0, 0);
 
-  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
-  const normalMap = buildNormalMapFromHeight(height, S, S, 1.55);
-  normalMap.repeat.set(repX, repY);
-  pool.push(roughnessMap, normalMap);
+  _handleHit(hit) {
+    if (!hit) return;
 
-  return { roughnessMap, normalMap, normalScale: new THREE.Vector2(0.32, 0.32) };
-}
-
-/* ---------------- 6. German Eichenparkett (Oak Wood Planks with Satin Sheen) ---------------- */
-
-function createOakParquetPBR(pool, repX = 4.5, repY = 4.5) {
-  const S = 256;
-  const rng = makeRng(812);
-  const height = new Float32Array(S * S);
-
-  const colC = document.createElement('canvas');
-  colC.width = colC.height = S;
-  const cg = colC.getContext('2d');
-  const colImg = cg.createImageData(S, S);
-
-  const roughC = document.createElement('canvas');
-  roughC.width = roughC.height = S;
-  const rg = roughC.getContext('2d');
-  const rImg = rg.createImageData(S, S);
-
-  const plankH = 32;
-  const plankOffsets = [0, 96, 174, 48, 132, 210, 72, 160];
-  const plankTones = [1.02, 0.94, 0.98, 1.05, 0.91, 1.0, 0.95, 1.03];
-
-  for (let y = 0; y < S; y++) {
-    const pRow = Math.floor(y / plankH);
-    const py = y % plankH;
-    const isHSeam = py === 0 || py === plankH - 1;
-    const offX = plankOffsets[pRow % plankOffsets.length];
-    const tone = plankTones[pRow % plankTones.length];
-
-    for (let x = 0; x < S; x++) {
-      const px = (x + offX) % 128;
-      const isVSeam = px === 0 || px === 127;
-      const seam = isHSeam || isVSeam;
-
-      const grainWave =
-        Math.sin((y * 0.42 + Math.sin(x * 0.04 + pRow) * 2.8)) * 0.5 +
-        Math.sin(y * 1.15 + pRow * 3.1) * 0.25;
-      const hVal = seam ? 0.14 : 0.72 + grainWave * 0.08 + (rng() - 0.5) * 0.03;
-      height[y * S + x] = Math.max(0, Math.min(1, hVal));
-
-      const i = (y * S + x) * 4;
-      if (seam) {
-        colImg.data[i + 0] = 115;
-        colImg.data[i + 1] = 88;
-        colImg.data[i + 2] = 62;
-        rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = 240;
-      } else {
-        const gShift = grainWave * 14;
-        colImg.data[i + 0] = Math.min(255, Math.round((214 + gShift) * tone));
-        colImg.data[i + 1] = Math.min(255, Math.round((176 + gShift * 0.85) * tone));
-        colImg.data[i + 2] = Math.min(255, Math.round((132 + gShift * 0.65) * tone));
-        const rv = Math.round(118 + grainWave * 22 + (pRow % 2) * 14);
-        rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = Math.max(85, Math.min(185, rv));
+    if (hit.kind === 'door' && this._stage === 'closed') {
+      this._sfx('unlock');
+      this._stage = 'open_box';
+      this._refreshStackAndUI();
+    } else if (hit.kind === 'stack_env' && this._stage === 'open_box') {
+      this._activeLetter = hit.letter;
+      this._stage = 'envelope';
+      this._flapAngle = 0;
+      this._sheetSlide = 0;
+      this._drawEnvelopeTexture(hit.letter);
+      this._drawLetterSheetTexture(hit.letter, false);
+      this._sfx('unlock');
+      this._refreshStackAndUI();
+    } else if (hit.kind === 'envelope_open' && this._stage === 'envelope' && this._activeLetter) {
+      const meta = ensureMailState();
+      if (!meta.mailOpened.includes(this._activeLetter.id)) {
+        meta.mailOpened.push(this._activeLetter.id);
       }
-      colImg.data[i + 3] = 255;
-      rImg.data[i + 3] = 255;
+      this._sfx('tear');
+      this._stage = 'reading';
+      this._refreshStackAndUI();
     }
   }
-  cg.putImageData(colImg, 0, 0);
-  rg.putImageData(rImg, 0, 0);
 
-  const map = makeCanvasTex(colC, true, repX, repY);
-  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
-  const normalMap = buildNormalMapFromHeight(height, S, S, 2.3);
-  normalMap.repeat.set(repX, repY);
-  pool.push(map, roughnessMap, normalMap);
+  _bindEvents() {
+    const dom = this._renderer.domElement;
+    let pointerDown = false;
+    let downX = 0, downY = 0, lastX = 0, lastY = 0;
+    let moved = false;
 
-  return { map, roughnessMap, normalMap, normalScale: new THREE.Vector2(0.45, 0.45) };
-}
+    const onDown = (e) => {
+      pointerDown = true;
+      moved = false;
+      downX = lastX = e.clientX;
+      downY = lastY = e.clientY;
+    };
 
-/* ---------------- 7. Architectural Stone / Terrazzo Tile (EDEKA / Kitchen) ---------------- */
-
-function createStoneTilePBR(pool, repX = 8, repY = 8) {
-  const S = 256;
-  const rng = makeRng(519);
-  const height = new Float32Array(S * S);
-
-  const roughC = document.createElement('canvas');
-  roughC.width = roughC.height = S;
-  const rg = roughC.getContext('2d');
-  const rImg = rg.createImageData(S, S);
-
-  for (let y = 0; y < S; y++) {
-    const ty = y % 64;
-    for (let x = 0; x < S; x++) {
-      const tx = x % 64;
-      const grout = tx < 3 || ty < 3;
-      const bevel = !grout && (tx === 3 || ty === 3 || tx === 63 || ty === 63);
-      const hVal = grout ? 0.16 : bevel ? 0.58 : 0.84 + (rng() - 0.5) * 0.04;
-      height[y * S + x] = hVal;
-
-      const rv = grout ? 242 : Math.round(108 + (rng() - 0.5) * 28);
-      const i = (y * S + x) * 4;
-      rImg.data[i] = rImg.data[i + 1] = rImg.data[i + 2] = rv;
-      rImg.data[i + 3] = 255;
-    }
-  }
-  rg.putImageData(rImg, 0, 0);
-
-  const roughnessMap = makeCanvasTex(roughC, false, repX, repY);
-  const normalMap = buildNormalMapFromHeight(height, S, S, 2.6);
-  normalMap.repeat.set(repX, repY);
-  pool.push(roughnessMap, normalMap);
-
-  return { roughnessMap, normalMap, normalScale: new THREE.Vector2(0.48, 0.48) };
-}
-
-/* ---------------- Apply PBR Material Upgrades Safely Per Scene ---------------- */
-
-function applyPbrPatch(mat, pbr, savedList, { applyMap = true, baseRoughness = null } = {}) {
-  if (!mat || (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial)) return;
-  if (mat.userData?._germanPbrDone || mat.userData?._realPbr) return;
-
-  savedList.push({
-    mat,
-    map: mat.map,
-    normalMap: mat.normalMap,
-    normalScale: mat.normalScale ? mat.normalScale.clone() : null,
-    roughnessMap: mat.roughnessMap,
-    roughness: mat.roughness,
-    bumpMap: mat.bumpMap
-  });
-
-  mat.userData = mat.userData || {};
-  mat.userData._germanPbrDone = true;
-
-  if (applyMap && pbr.map && !mat.map) {
-    mat.map = pbr.map;
-  }
-  if (pbr.normalMap) {
-    mat.normalMap = pbr.normalMap;
-    mat.normalScale.copy(pbr.normalScale || new THREE.Vector2(0.45, 0.45));
-    // Clear micro-bump so real Sobel normalMap renders cleanly without double-bumping
-    mat.bumpMap = null;
-  }
-  if (pbr.roughnessMap) {
-    mat.roughnessMap = pbr.roughnessMap;
-    mat.roughness = baseRoughness !== null ? baseRoughness : 1.0;
-  } else if (baseRoughness !== null) {
-    mat.roughness = baseRoughness;
-  }
-  mat.needsUpdate = true;
-}
-
-function getCachedPBR(preset, key, builder) {
-  const fullKey = `${preset}:${key}`;
-  const found = _pbrCache.get(fullKey);
-  if (found) return found;
-  const created = [];
-  const pbr = builder(created);
-  created.forEach((t) => {
-    if (t) {
-      t.anisotropy = Math.min(t.anisotropy || 1, 2);
-      markShared(t);
-    }
-  });
-  _pbrCache.set(fullKey, pbr);
-  return pbr;
-}
-
-export function attachGermanPBRMaterials(scene, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  const savedMats = [];
-
-  try {
-    if (preset === 'street') {
-      const stucco = getCachedPBR(preset, 'stucco', (p) => createAltbauStuccoPBR(p, 2.5, 2.5));
-      const sidewalk = getCachedPBR(preset, 'sidewalk', (p) => createBerlinerSidewalkPBR(p, 18, 3.2));
-      const asphalt = getCachedPBR(preset, 'asphalt', (p) => createGermanAsphaltPBR(p, 16, 3));
-      const roofTiles = getCachedPBR(preset, 'roofTiles', (p) => createRoofTilesPBR(p, 6, 3.5));
-
-      const hsl = { h: 0, s: 0, l: 0 };
-
-      scene.traverse((obj) => {
-        if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
-        const m = obj.material;
-        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
-        if (m.transparent || (Number(m.emissiveIntensity) || 0) > 0.35) return;
-
-        obj.updateWorldMatrix(true, false);
-        _box.setFromObject(obj);
-        _box.getSize(_size);
-        _box.getCenter(_center);
-        m.color.getHSL(hsl);
-
-        // 1. Wide Road Asphalt
-        const isGround = _size.y <= 0.42 && _box.max.y <= 0.36 && _box.min.y >= -0.6 && _size.x * _size.z >= 18;
-        if (isGround) {
-          if (hsl.l < 0.36) {
-            applyPbrPatch(m, asphalt, savedMats, { applyMap: false, baseRoughness: 0.92 });
-          } else if (hsl.s < 0.22 && hsl.l >= 0.36) {
-            applyPbrPatch(m, sidewalk, savedMats, { applyMap: !m.map, baseRoughness: 0.95 });
-          }
-          return;
-        }
-
-        // 2. Tall German Building Walls (preserve custom signs/maps)
-        if (!m.map && _size.y >= 4.0 && (_size.x >= 3.0 || _size.z >= 3.0) && Math.abs(_center.z) >= 4.2) {
-          applyPbrPatch(m, stucco, savedMats, { applyMap: true, baseRoughness: 0.96 });
-          return;
-        }
-
-        // 3. Elevated Roof Slabs / Pitched Roofs
-        if (!m.map && _box.min.y >= 4.8 && _size.y <= 3.6 && _size.x * _size.z >= 10) {
-          applyPbrPatch(m, roofTiles, savedMats, { applyMap: true, baseRoughness: 0.86 });
-        }
-      });
-    } else if (preset === 'interior') {
-      const raufaser = getCachedPBR(preset, 'raufaser', (p) => createRaufaserPBR(p, 4.5, 2.5));
-      const oakFloor = getCachedPBR(preset, 'oakFloor', (p) => createOakParquetPBR(p, 4.5, 4.5));
-      const tile = getCachedPBR(preset, 'tile', (p) => createStoneTilePBR(p, 6, 6));
-      const hsl = { h: 0, s: 0, l: 0 };
-
-      scene.traverse((obj) => {
-        if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
-        const m = obj.material;
-        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
-        if (m.transparent || (Number(m.emissiveIntensity) || 0) > 0.35) return;
-
-        obj.updateWorldMatrix(true, false);
-        _box.setFromObject(obj);
-        _box.getSize(_size);
-        m.color.getHSL(hsl);
-
-        // Floor surfaces near y = 0
-        if (_size.y <= 0.18 && Math.abs(_box.max.y) <= 0.16 && _size.x * _size.z >= 2.2) {
-          if (hsl.l > 0.72 && hsl.s < 0.22) {
-            // Kitchen / Bath ceramic tile zone
-            applyPbrPatch(m, tile, savedMats, { applyMap: false, baseRoughness: 0.75 });
-          } else {
-            // Main WG warm German oak floor
-            applyPbrPatch(m, oakFloor, savedMats, { applyMap: !m.map, baseRoughness: 0.85 });
-          }
-          return;
-        }
-
-        // Tall Room Walls -> Iconic German Raufasertapete wallpaper!
-        if (!m.map && _size.y >= 2.15 && (_size.x >= 1.6 || _size.z >= 1.6) && Math.min(_size.x, _size.z) <= 0.45) {
-          if (hsl.l > 0.55) {
-            applyPbrPatch(m, raufaser, savedMats, { applyMap: false, baseRoughness: 0.96 });
-          }
-        }
-      });
-    } else {
-      // EDEKA Shop & TechNova IT Office: clean stone tile & matte plaster normals
-      const tile = getCachedPBR(preset, 'tile', (p) => createStoneTilePBR(p, 10, 10));
-      const plaster = getCachedPBR(preset, 'plaster', (p) => createRaufaserPBR(p, 6, 3));
-
-      scene.traverse((obj) => {
-        if (!obj.isMesh || !obj.geometry || !obj.material || Array.isArray(obj.material)) return;
-        const m = obj.material;
-        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
-        if (m.transparent || (Number(m.emissiveIntensity) || 0) > 0.35) return;
-
-        obj.updateWorldMatrix(true, false);
-        _box.setFromObject(obj);
-        _box.getSize(_size);
-
-        if (_size.y <= 0.2 && Math.abs(_box.max.y) <= 0.2 && _size.x * _size.z >= 12) {
-          applyPbrPatch(m, tile, savedMats, { applyMap: false, baseRoughness: 0.72 });
-        } else if (!m.map && _size.y >= 2.5 && (_size.x >= 4.0 || _size.z >= 4.0) && Math.min(_size.x, _size.z) <= 0.55) {
-          applyPbrPatch(m, plaster, savedMats, { applyMap: false, baseRoughness: 0.94 });
-        }
-      });
-    }
-  } catch {
-    // Non-fatal visual enhancement
-  }
-
-  return {
-    dispose() {
-      for (const s of savedMats) {
-        if (!s.mat) continue;
-        s.mat.map = s.map;
-        s.mat.normalMap = s.normalMap;
-        if (s.normalScale && s.mat.normalScale) s.mat.normalScale.copy(s.normalScale);
-        s.mat.roughnessMap = s.roughnessMap;
-        s.mat.roughness = s.roughness;
-        s.mat.bumpMap = s.bumpMap;
-        if (s.mat.userData) delete s.mat.userData._germanPbrDone;
-        s.mat.needsUpdate = true;
+    const onMove = (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
+      if (moved) {
+        this._targetYaw = THREE.MathUtils.clamp(this._targetYaw - dx * 0.005, -0.45, 0.45);
+        this._targetPitch = THREE.MathUtils.clamp(this._targetPitch + dy * 0.004, -0.15, 0.35);
       }
+    };
+
+    const onUp = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      if (moved) return;
+
+      const rect = dom.getBoundingClientRect();
+      this._ndc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this._ndc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      this._raycaster.setFromCamera(this._ndc, this._camera);
+
+      const hits = this._raycaster.intersectObjects(this._interactables, false);
+      if (hits.length === 0) return;
+
+      // Prioritize stage-appropriate hitbox so opened door never blocks inside envelopes
+      const want =
+        this._stage === 'closed' ? 'door' :
+        this._stage === 'open_box' ? 'stack_env' :
+        this._stage === 'envelope' ? 'envelope_open' : '';
+
+      const matched = hits.find((h) => h.object?.userData?.hit?.kind === want);
+      if (matched) this._handleHit(matched.object.userData.hit);
+    };
+
+    dom.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+
+    const onExit = () => this.destroy();
+    const onResize = () => {
+      if (!this._renderer || !this._camera) return;
+      const w = Math.max(window.innerWidth, 320);
+      const h = Math.max(window.innerHeight, 240);
+      this._camera.aspect = w / h;
+      this._camera.updateProjectionMatrix();
+      this._renderer.setSize(w, h);
+    };
+
+    this.root.querySelector('#mb3d-exit')?.addEventListener('click', onExit);
+    window.addEventListener('resize', onResize);
+
+    this._unbind = () => {
+      dom.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('resize', onResize);
+    };
+  }
+
+  _loop() {
+    if (!this._active) return;
+    this._rafId = requestAnimationFrame(() => this._loop());
+    const now = performance.now();
+    if (document.hidden || isFullScreenUIOverlayOpen(this.root)) {
+      this._clock.getDelta();
+      this._lastRenderTime = 0;
+      return;
     }
-  };
+    if (!shouldRenderFrame(this._lastRenderTime || 0, now)) return;
+    this._lastRenderTime = now;
+
+    const dt = Math.min(this._clock.getDelta(), 0.05);
+    const t = this._clock.elapsedTime;
+
+    // 1. Smooth Camera Framing
+    const lf = Math.min(1, dt * 7.5);
+    this._yaw += (this._targetYaw - this._yaw) * lf;
+    this._pitch += (this._targetPitch - this._pitch) * lf;
+    this._dist += (this._targetDist - this._dist) * lf;
+    this._lookAt.lerp(this._targetLookAt, lf);
+
+    const cx = this._lookAt.x + Math.sin(this._yaw) * Math.cos(this._pitch) * this._dist;
+    const cy = this._lookAt.y + Math.sin(this._pitch) * this._dist;
+    const cz = this._lookAt.z + Math.cos(this._yaw) * Math.cos(this._pitch) * this._dist;
+    this._camera.position.set(cx, cy, cz);
+    this._camera.lookAt(this._lookAt);
+
+    // 2. Smooth 3D Mailbox Door Swing & Status LED
+    const targetDoor = this._stage === 'closed' ? 0 : 1.72;
+    this._doorAngle += (targetDoor - this._doorAngle) * Math.min(1, dt * 8.5);
+    this._doorPivot.rotation.x = this._doorAngle;
+
+    const unread = this._getPendingLetters().length;
+    this._boxLedMat.emissiveIntensity = unread > 0 ? 1.2 + Math.sin(t * 6) * 0.7 : 0;
+
+    // 3. Smooth 3D Envelope Flap Tear & Official Letter Slide-Out
+    const opening = this._stage === 'reading' || this._stage === 'stamped';
+    const targetFlap = opening ? 2.65 : 0;
+    this._flapAngle += (targetFlap - this._flapAngle) * Math.min(1, dt * 10);
+    this._flapPivot.rotation.x = this._flapAngle;
+    this._flapPivot.visible = !(opening && this._flapAngle > 1.25);
+
+    const targetSlide = opening ? 0.23 : 0;
+    this._sheetSlide += (targetSlide - this._sheetSlide) * Math.min(1, dt * 8.5);
+    this._sheetMesh.position.y = this._sheetSlide;
+    const targetSheetZ = opening ? 0.065 : 0.004;
+    this._sheetMesh.position.z += (targetSheetZ - this._sheetMesh.position.z) * Math.min(1, dt * 10);
+
+    // Subtle floating breath on the active envelope/paper
+    if (this._inspectGroup.visible) {
+      this._inspectGroup.rotation.y = Math.sin(t * 1.4) * 0.035;
+      this._sealMat.emissiveIntensity = this._stage === 'envelope' ? 0.6 + Math.sin(t * 6) * 0.5 : 0.0;
+    }
+
+    this._renderer.render(this._scene, this._camera);
+  }
+
+  destroy() {
+    if (!this._active) return;
+    this._active = false;
+    if (this._rafId) {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    this._unbind?.();
+    if (this._audioCtx) {
+      this._audioCtx.close().catch(() => {});
+      this._audioCtx = null;
+    }
+    this._geos.forEach((g) => g?.dispose?.());
+    this._mats.forEach((m) => m?.dispose?.());
+    this._texs.forEach((t) => t?.dispose?.());
+    if (this._renderer) {
+      this._renderer.dispose();
+      this._renderer.forceContextLoss();
+      this._renderer = null;
+    }
+    this.root?.remove();
+    if (activeMail3D === this) activeMail3D = null;
+    this.onClose?.();
+  }
+}
+
+export function closeMailbox3D() {
+  if (activeMail3D) {
+    activeMail3D.destroy();
+    activeMail3D = null;
+  }
+}
+
+export function openMailbox3D(opts = {}) {
+  closeMailbox3D();
+  activeMail3D = new GermanMailbox3DSession(opts);
+  return activeMail3D;
 }
 
 ==========================================
-=== FILE: src/systems/GermanSoundscapeSystem.js ===
+=== FILE: src/systems/GermanMailboxSystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
-import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
+import { ausbildungSystem } from './AusbildungSystem.js';
 
 /* ============================================================================
- * GermanSoundscapeSystem.js
- * Zero-MB procedural Web Audio ambient soundscapes tailored per 3D location:
- *  - 'shop' (EDEKA): Chiller aisle hum + distant scanner beeps + German PA chime
- *  - 'office' (TechNova / School): Server/HVAC drone + subtle colleague typing
- *  - 'interior' (Apartment): Soft warm lo-fi study chord pad + cozy room tone
- *  - 'street' (Lindenstraße): Airy city breeze + distant traffic + daytime birds
- * Shares the single lazily-created AudioContext singleton from AudioAndPhone.js.
+ * GermanMailboxSystem.js
+ * Authentic German "Briefkasten" (Physical Postal Mailbox) for your WG:
+ *  - Sealed Deutsche Post envelopes with 0,85 € stamps addressed to your WG
+ *  - Tactile paper-tear opening sound + official German DIN-5008 style letters:
+ *      * Bürgeramt Anmeldung (Meldebestätigung)
+ *      * Techniker Krankenkasse (TK Gesundheitskarte & Bonus)
+ *      * ARD ZDF Rundfunkbeitrag (GEZ — split with WG roommate or pay full!)
+ *      * TechNova IT Early Feedback Bonus from Herr Schneider
+ *      * Finanzamt Steuererklärung (German Tax Refund scaling with your gear!)
+ *      * IHK Ausbildungsnachweis Confirmation & Energy Credit Rebate
+ *  - Unread badge updates automatically every game day — ZERO edits to scenes!
  * ============================================================================ */
 
-let _cachedPinkNoiseCtx = null;
-let _cachedPinkNoiseBuf = null;
+let activeMailEl = null;
+let mailAudio = null;
 
-function getAmbienceGain() {
-  const s = gameState.state?.settings || {};
-  if (s.muted) return 0;
-  const norm = (v, def) => {
-    if (typeof v !== 'number' || Number.isNaN(v)) return def;
-    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
-  };
-  const master = norm(s.masterVolume ?? s.master ?? s.volumeMaster ?? s.volume, 0.8);
-  const music = norm(s.musicVolume ?? s.music ?? s.volumeMusic, 0.55);
-  return master * music;
-}
+function playPaperSfx(type) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!mailAudio) mailAudio = new Ctx();
+    if (mailAudio.state === 'suspended') mailAudio.resume();
+    const ctx = mailAudio;
+    const now = ctx.currentTime;
 
-function getSharedPinkNoiseBuffer(ctx, seconds = 3) {
-  if (_cachedPinkNoiseCtx === ctx && _cachedPinkNoiseBuf) return _cachedPinkNoiseBuf;
-  const len = Math.floor(ctx.sampleRate * seconds);
-  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-  const data = buf.getChannelData(0);
-  let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-  for (let i = 0; i < len; i++) {
-    const w = Math.random() * 2 - 1;
-    b0 = 0.99886 * b0 + w * 0.0555179;
-    b1 = 0.99332 * b1 + w * 0.0750759;
-    b2 = 0.96900 * b2 + w * 0.1538520;
-    b3 = 0.86650 * b3 + w * 0.3104856;
-    b4 = 0.55000 * b4 + w * 0.5329522;
-    b5 = -0.7616 * b5 - w * 0.0168980;
-    data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.06;
-    b6 = w * 0.115926;
+    if (type === 'tear') {
+      const len = Math.floor(ctx.sampleRate * 0.22);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.sin((i / len) * Math.PI);
+      }
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const flt = ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(1900, now);
+      flt.frequency.exponentialRampToValueAtTime(3400, now + 0.2);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      src.connect(flt).connect(g).connect(ctx.destination);
+      src.start(now);
+    } else if (type === 'stamp') {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = 'triangle';
+      o.frequency.setValueAtTime(520, now);
+      o.frequency.exponentialRampToValueAtTime(780, now + 0.14);
+      g.gain.setValueAtTime(0.08, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      o.connect(g).connect(ctx.destination);
+      o.start(now);
+      o.stop(now + 0.18);
+    }
+  } catch {
+    // Ignore audio errors
   }
-  _cachedPinkNoiseCtx = ctx;
-  _cachedPinkNoiseBuf = buf;
-  return buf;
 }
 
-export function attachGermanSoundscape(scene, renderer = null, { preset = 'interior' } = {}) {
-  if (!scene) return { dispose() {} };
-
-  let disposed = false;
-  let started = false;
-  let ctx = null;
-  let masterGain = null;
-  let noiseBuf = null;
-  const activeNodes = [];
-  const timers = [];
-
-  const scheduleLoop = (minMs, maxMs, fn) => {
-    const run = () => {
-      if (disposed) return;
-      const delay = minMs + Math.random() * (maxMs - minMs);
-      const id = setTimeout(() => {
-        if (disposed) return;
-        if (ctx && ctx.state === 'running' && getAmbienceGain() > 0.01) {
-          try { fn(); } catch { /* ignore */ }
-        }
-        run();
-      }, delay);
-      timers.push(id);
-    };
-    run();
-  };
-
-  const syncVolume = () => {
-    if (!ctx || !masterGain || disposed) return;
-    const base =
-      preset === 'shop' ? 0.22 :
-      preset === 'office' ? 0.19 :
-      preset === 'street' ? 0.20 :
-      0.16;
-    const target = Math.max(0.0001, getAmbienceGain() * base);
-    masterGain.gain.setTargetAtTime(target, ctx.currentTime, 0.35);
-  };
-
-  const playTone = (freq, dur, vol, wave = 'sine', delay = 0, freqEnd = null) => {
-    if (!ctx || !masterGain) return;
-    const t0 = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t0 + Math.min(0.04, dur * 0.25));
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(g).connect(masterGain);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.03);
-  };
-
-  const playNoiseBurst = ({ dur = 0.06, freq = 1400, q = 1.2, vol = 0.12, delay = 0, type = 'bandpass', freqEnd = null }) => {
-    if (!ctx || !masterGain || !noiseBuf) return;
-    const t0 = ctx.currentTime + delay;
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuf;
-    const f = ctx.createBiquadFilter();
-    f.type = type;
-    f.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) f.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    f.Q.value = q;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, vol), t0 + Math.min(0.02, dur * 0.2));
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(f).connect(g).connect(masterGain);
-    src.start(t0, Math.random() * 1.5);
-    src.stop(t0 + dur + 0.04);
-  };
-
-  const addContinuousBed = ({ noiseFreq = 420, noiseQ = 0.7, noiseGain = 0.28, humFreq = 0, humGain = 0 }) => {
-    const src = ctx.createBufferSource();
-    src.buffer = noiseBuf;
-    src.loop = true;
-    const flt = ctx.createBiquadFilter();
-    flt.type = 'lowpass';
-    flt.frequency.value = noiseFreq;
-    flt.Q.value = noiseQ;
-    const g = ctx.createGain();
-    g.gain.value = noiseGain;
-    src.connect(flt).connect(g).connect(masterGain);
-    src.start();
-    activeNodes.push(src);
-
-    if (humFreq > 0 && humGain > 0) {
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.value = humFreq;
-      const hg = ctx.createGain();
-      hg.gain.value = humGain;
-      osc.connect(hg).connect(masterGain);
-      osc.start();
-      activeNodes.push(osc);
-    }
-  };
-
-  const startSoundscape = () => {
-    if (disposed) return;
-    if (started) {
-      if (ctx) resumeSharedAudioContext();
-      return;
-    }
-
-    ctx = getSharedAudioContext();
-    if (!ctx) return;
-    started = true;
-    resumeSharedAudioContext();
-
-    masterGain = ctx.createGain();
-    masterGain.gain.value = 0.0001;
-    masterGain.connect(ctx.destination);
-    noiseBuf = getSharedPinkNoiseBuffer(ctx, 3);
-
-    if (preset === 'shop') {
-      // EDEKA: Supermarket chiller hum + distant checkout beeps + 3-note German PA chime
-      addContinuousBed({ noiseFreq: 380, noiseGain: 0.36, humFreq: 98, humGain: 0.05 });
-
-      scheduleLoop(5500, 12000, () => {
-        // Distant Kasse barcode scanner beep
-        playTone(2240, 0.075, 0.07, 'sine', 0);
-        if (Math.random() > 0.55) playTone(2240, 0.075, 0.06, 'sine', 0.22);
-      });
-
-      scheduleLoop(18000, 32000, () => {
-        // Classic soft German supermarket intercom chime (G4 - B4 - D5)
-        playTone(392.0, 0.35, 0.09, 'triangle', 0.0);
-        playTone(493.88, 0.35, 0.09, 'triangle', 0.26);
-        playTone(587.33, 0.55, 0.10, 'triangle', 0.52);
-      });
-    } else if (preset === 'office') {
-      // TechNova IT / Berufsschule: Quiet HVAC + server hum + subtle keyboard typing bursts
-      addContinuousBed({ noiseFreq: 460, noiseGain: 0.26, humFreq: 118, humGain: 0.045 });
-
-      scheduleLoop(3500, 8500, () => {
-        const keys = 4 + Math.floor(Math.random() * 6);
-        for (let i = 0; i < keys; i++) {
-          playNoiseBurst({
-            dur: 0.025,
-            freq: 2100 + Math.random() * 1100,
-            q: 2.2,
-            vol: 0.08 + Math.random() * 0.05,
-            delay: i * (0.075 + Math.random() * 0.04)
-          });
-        }
-      });
-    } else if (preset === 'street') {
-      // German Neighborhood Street: Soft breeze + occasional distant car whoosh + daytime birds
-      addContinuousBed({ noiseFreq: 620, noiseGain: 0.28 });
-
-      scheduleLoop(9000, 17000, () => {
-        // Distant passing car soft whoosh
-        playNoiseBurst({
-          dur: 1.8,
-          freq: 220,
-          freqEnd: 520,
-          q: 0.9,
-          vol: 0.16,
-          type: 'bandpass'
-        });
-      });
-
-      scheduleLoop(6000, 13000, () => {
-        const hour = timeSystem.getNormalizedDayTime() * 24;
-        if (hour < 6 || hour > 19.5) return; // Birds sing during daytime only
-        const f0 = 2600 + Math.random() * 900;
-        playTone(f0, 0.09, 0.045, 'sine', 0, f0 * 1.24);
-        playTone(f0 * 1.15, 0.11, 0.04, 'sine', 0.13, f0 * 0.92);
-      });
-    } else {
-      // Apartment: Cozy room tone + ultra-soft warm lo-fi study chord progression
-      addContinuousBed({ noiseFreq: 280, noiseGain: 0.14 });
-
-      const chords = [
-        [220.0, 261.63, 329.63, 392.0], // Am7
-        [174.61, 220.0, 261.63, 329.63], // Fmaj7
-        [261.63, 329.63, 392.0, 493.88], // Cmaj7
-        [196.0, 246.94, 293.66, 392.0]   // G6
-      ];
-      let chordIdx = 0;
-
-      const playWarmChord = () => {
-        if (disposed || !ctx || ctx.state !== 'running') return;
-        const notes = chords[chordIdx % chords.length];
-        chordIdx++;
-        notes.forEach((hz, i) => {
-          playTone(hz, 5.8, 0.042, 'sine', i * 0.14);
-        });
-      };
-
-      const firstId = setTimeout(playWarmChord, 1200);
-      timers.push(firstId);
-      scheduleLoop(6800, 7600, playWarmChord);
-    }
-
-    syncVolume();
-  };
-
-  const onGesture = () => startSoundscape();
-  window.addEventListener('pointerdown', onGesture, { passive: true });
-  window.addEventListener('keydown', onGesture, { passive: true });
-
-  const unsubSettings = eventBus.on('settings:changed', syncVolume);
-
-  // Attempt immediate start if audio context is already unlocked by prior interaction
-  startSoundscape();
-
-  return {
-    syncVolume,
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      window.removeEventListener('pointerdown', onGesture);
-      window.removeEventListener('keydown', onGesture);
-      unsubSettings?.();
-      timers.forEach((id) => clearTimeout(id));
-      timers.length = 0;
-
-      activeNodes.forEach((n) => {
-        try { n.stop?.(); } catch { /* ignore */ }
-        try { n.disconnect?.(); } catch { /* ignore */ }
-      });
-      activeNodes.length = 0;
-
-      if (ctx) {
-        const cRef = ctx;
-        const gRef = masterGain;
-        ctx = null;
-        masterGain = null;
-        if (gRef) {
-          try {
-            gRef.gain.setTargetAtTime(0.0001, cRef.currentTime, 0.05);
-          } catch { /* ignore */ }
-          setTimeout(() => {
-            try { gRef.disconnect?.(); } catch { /* ignore */ }
-          }, 120);
-        }
+const GERMAN_LETTERS = [
+  {
+    id: 'buergeramt_anmeldung',
+    unlockDay: 1,
+    senderDe: 'Bürgeramt Berlin-Mitte',
+    subjectDe: 'Amtliche Meldebestätigung (Anmeldung)',
+    subjectAr: 'تأكيد تسجيل السكن الرسمي (Anmeldung)',
+    stampColor: '#1d4ed8',
+    icon: '🏛️',
+    bodyAr: 'تم تسجيل عنوان سكنك بنجاح في Lindenstraße 14! هي أهم ورقة ببداية حياتك بألمانيا لفتح الحساب البنكي واستلام الرقم الضريبي (Steuer-ID).',
+    choices: [
+      {
+        label: '✅ حفظ الورقة وتفعيل الرقم الضريبي (+25 € مكافأة بداية · +20 XP)',
+        money: 25,
+        xp: 20,
+        mood: 8,
+        tx: '🏛️ تأكيد Anmeldung والرقم الضريبي'
       }
+    ]
+  },
+  {
+    id: 'tk_krankenkasse',
+    unlockDay: 1,
+    senderDe: 'Techniker Krankenkasse (TK)',
+    subjectDe: 'Ihre elektronische Gesundheitskarte (eGK)',
+    subjectAr: 'وصول بطاقة التأمين الصحي الألماني (TK)',
+    stampColor: '#0284c7',
+    icon: '🏥',
+    bodyAr: 'وصلت بطاقة التأمين الصحي الخاصة بك بالبريد! برنامج المكافآت في TK بيعطيك بونص سنوي إذا حافظت على صحتك ونشاطك.',
+    choices: [
+      {
+        label: '💳 تفعيل البطاقة وبرنامج المكافآت (+15 € بونص صحي · +10 مزاج)',
+        money: 15,
+        xp: 12,
+        mood: 10,
+        tx: '🏥 بونص التأمين الصحي TK'
+      }
+    ]
+  },
+  {
+    id: 'gez_rundfunk',
+    unlockDay: 2,
+    senderDe: 'ARD ZDF Deutschlandradio',
+    subjectDe: 'Rundfunkbeitrag — Beitragsservice Köln',
+    subjectAr: 'رسالة رسوم التلفزيون والإذاعة الشهيرة (GEZ)',
+    stampColor: '#dc2626',
+    icon: '📺',
+    bodyAr: 'أشهر ظرف بيوصل لكل ساكن جديد بألمانيا! الرسم الشهري 18,36 € للشقة كاملة — بس لأنك ساكن بـ WG بتقدر تقسمها مع زميلك بالنص.',
+    choices: [
+      {
+        label: '🤝 تقسيم الفاتورة مع زميل الـ WG (-9,18 € · +15 XP ذكاء معيشي)',
+        money: -9.18,
+        xp: 15,
+        mood: 4,
+        tx: '📺 حصة Rundfunkbeitrag (WG)'
+      },
+      {
+        label: '💶 دفع الفاتورة كاملة لوحدك (-18,36 € · +10 XP)',
+        money: -18.36,
+        xp: 10,
+        mood: 0,
+        tx: '📺 فاتورة Rundfunkbeitrag كاملة'
+      }
+    ]
+  },
+  {
+    id: 'technova_praise',
+    unlockDay: 3,
+    senderDe: 'TechNova IT GmbH — Personalabteilung',
+    subjectDe: 'Zwischenfeedback & Leistungsprämie',
+    subjectAr: 'تقييم إيجابي ومكافأة أداء من Herr Schneider',
+    stampColor: '#15803d',
+    icon: '🏢',
+    bodyAr: 'Herr Schneider لاحظ التزامك وحماسك بمهام الشبكة والصيانة، وبعتلك عرض تستلم مهمة توثيق إضافية مقابل مكافأة فورية!',
+    choices: [
+      {
+        label: '⚡ قبول التوثيق الإضافي (+55 € · +25 XP · +6% ثقة الشركة)',
+        money: 55,
+        xp: 25,
+        trust: 6,
+        energy: -10,
+        tx: '🏢 مكافأة أداء TechNova IT'
+      },
+      {
+        label: '🙏 شكر المدير والتركيز عالدراسة (+20 € · +10 طاقة)',
+        money: 20,
+        xp: 10,
+        trust: 2,
+        energy: 10,
+        tx: '🏢 تقدير TechNova IT'
+      }
+    ]
+  },
+  {
+    id: 'finanzamt_tax',
+    unlockDay: 5,
+    senderDe: 'Finanzamt Berlin — Einkommensteuer',
+    subjectDe: 'Steuerbescheid — Rückerstattung (Werbungskosten)',
+    subjectAr: 'استرجاع ضريبي من مصلحة الضرائب (Finanzamt)!',
+    stampColor: '#7c3aed',
+    icon: '💶',
+    bodyAr: 'قدّمت إقرارك الضريبي (Steuererklärung) وحسبت مصاريف اللابتوب وتذكرة التنقل! مصلحة الضرائب وافقت على تحويل مبلغ الاسترجاع لحسابك فوراً.',
+    dynamicBonus: () => {
+      const ups = gameState.state.career?.upgrades?.length || 0;
+      return 125 + Math.min(85, ups * 25);
+    },
+    choices: [
+      {
+        label: '🏦 تحويل الاسترجاع الضريبي لحسابك فوراً (+XP +مزاج)',
+        useDynamicMoney: true,
+        xp: 35,
+        mood: 14,
+        tx: '💶 استرجاع ضريبي Finanzamt'
+      }
+    ]
+  },
+  {
+    id: 'strom_rebate',
+    unlockDay: 7,
+    senderDe: 'Vattenfall Strom — Jahresabrechnung',
+    subjectDe: 'Guthaben aus Ihrer Stromabrechnung',
+    subjectAr: 'رصيد مسترجع من شركة الكهرباء (Guthaben)',
+    stampColor: '#0f766e',
+    icon: '⚡',
+    bodyAr: 'استهلاكك للكهرباء هالفترة كان اقتصادي ومنظّم — شركة الكهرباء رجّعتلك فرق الفاتورة كرصيد مباشر.',
+    choices: [
+      {
+        label: '💰 استلام رصيد الكهرباء (+48 € · +8 مزاج)',
+        money: 48,
+        xp: 12,
+        mood: 8,
+        tx: '⚡ استرجاع فاتورة الكهرباء'
+      }
+    ]
+  },
+  {
+    id: 'ihk_letter',
+    unlockDay: 9,
+    senderDe: 'IHK — Industrie- und Handelskammer',
+    subjectDe: 'Bestätigung Ausbildungsnachweis & Prüfungsvorbereitung',
+    subjectAr: 'رسالة رسمية من غرفة التجارة والصناعة (IHK)',
+    stampColor: '#b45309',
+    icon: '🎓',
+    bodyAr: 'غرفة IHK أكدت تسجيل ملف تدريبك بنجاح وأرسلتلك حزمة نماذج تدريبية رسمية بتساعدك تتفوّق بالامتحان النهائي.',
+    choices: [
+      {
+        label: '📘 دراسة حزمة IHK الرسمية (+45 XP · +5% ثقة الشركة)',
+        money: 0,
+        xp: 45,
+        trust: 5,
+        mood: 10,
+        tx: ''
+      }
+    ]
+  }
+];
+
+function ensureMailState() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  if (!Array.isArray(meta.mailOpened)) meta.mailOpened = [];
+  if (!Array.isArray(meta.mailHandled)) meta.mailHandled = [];
+  return meta;
+}
+
+function getUnlockedLetters() {
+  const day = Number(gameState.state.time?.day) || 1;
+  return GERMAN_LETTERS.filter((l) => day >= l.unlockDay);
+}
+
+export function getUnreadMailCount() {
+  const meta = ensureMailState();
+  const handled = new Set(meta.mailHandled);
+  return getUnlockedLetters().filter((l) => !handled.has(l.id)).length;
+}
+
+function injectMailStyles() {
+  if (document.getElementById('azubi-mailbox-styles')) return;
+  const s = document.createElement('style');
+  s.id = 'azubi-mailbox-styles';
+  s.textContent = `
+    .mb-btn {
+      position: fixed;
+      left: 144px;
+      top: 158px;
+      z-index: 44;
+      height: 34px;
+      padding: 0 11px;
+      border-radius: 11px;
+      border: 1px solid rgba(251, 191, 36, 0.56);
+      background: rgba(15, 23, 42, 0.84);
+      backdrop-filter: blur(8px);
+      color: #fef3c7;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      font-size: 0.73rem;
+      font-weight: 800;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      pointer-events: auto !important;
+      touch-action: manipulation;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+      white-space: nowrap;
     }
-  };
+    .mb-badge {
+      position: absolute; top: -5px; right: -5px;
+      min-width: 17px; height: 17px; padding: 0 4px;
+      border-radius: 999px; background: #ef4444; color: #fff;
+      font-size: 0.64rem; font-weight: 900;
+      display: none; align-items: center; justify-content: center;
+    }
+    body.azubi-clean-hud .mb-btn {
+      opacity: 0.08 !important;
+      pointer-events: none !important;
+    }
+
+    .mb-backdrop {
+      position: fixed; inset: 0; z-index: 9725;
+      background: rgba(2, 6, 23, 0.84);
+      backdrop-filter: blur(8px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 10px;
+      pointer-events: auto !important;
+      user-select: none; -webkit-user-select: none;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      color: #f8fafc;
+    }
+    .mb-backdrop * { box-sizing: border-box; }
+    .mb-shell {
+      width: min(560px, 96vw);
+      max-height: 90dvh;
+      display: flex; flex-direction: column;
+      background: linear-gradient(155deg, #0b1220 0%, #16223c 100%);
+      border: 1.5px solid rgba(251, 191, 36, 0.5);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 26px 66px rgba(0, 0, 0, 0.82);
+    }
+    .mb-head {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 10px 14px;
+      background: #060b16;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+    }
+    .mb-list {
+      padding: 11px 13px; overflow-y: auto; flex: 1;
+      display: flex; flex-direction: column; gap: 9px;
+    }
+
+    /* Sealed German Envelope Card */
+    .mb-envelope {
+      position: relative;
+      background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+      color: #0f172a;
+      border: 2px solid #cbd5e1;
+      border-radius: 12px;
+      padding: 11px 12px;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    }
+    .mb-envelope.done {
+      opacity: 0.62;
+      background: #1e293b;
+      color: #cbd5e1;
+      border-color: #334155;
+    }
+    .mb-stamp {
+      display: inline-block;
+      padding: 2px 6px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.85);
+      border-radius: 4px;
+      color: #fff;
+      font-size: 0.6rem;
+      font-weight: 900;
+      direction: ltr;
+    }
+    .mb-open-btn {
+      margin-top: 8px; width: 100%; border: none; border-radius: 9px;
+      padding: 8px 12px; font-weight: 900; font-size: 0.78rem;
+      cursor: pointer; touch-action: manipulation;
+      background: linear-gradient(135deg, #facc15, #eab308); color: #1e293b;
+    }
+
+    /* Opened Official Paper Letter */
+    .mb-paper {
+      background: #fffdf8;
+      color: #0f172a;
+      border: 2px solid #94a3b8;
+      border-radius: 12px;
+      padding: 13px 14px;
+    }
+    .mb-choice-btn {
+      width: 100%; text-align: right; border: none; border-radius: 9px;
+      padding: 9px 11px; margin-top: 6px;
+      font-weight: 800; font-size: 0.76rem;
+      cursor: pointer; touch-action: manipulation;
+      background: linear-gradient(135deg, #0284c7, #0369a1); color: #ffffff;
+    }
+  `;
+  document.head.appendChild(s);
 }
 
-==========================================
-=== FILE: src/systems/GermanWeatherSystem.js ===
-==========================================
-import * as THREE from 'three';
-import { gameState } from '../core/GameState.js';
-
-/* ============================================================================
- * GermanWeatherSystem.js
- * Dynamic 3D German weather for street scenes (zero edits to GermanStreetScene):
- *  - Single draw-call 3D slanted rain streaks following the player camera
- *  - Automatic wet reflective asphalt + glossy road puddles during rain
- *  - Sky/fog/sun mood adaptation + PostFX bloom sync
- *  - Gentle procedural Web Audio rain ambience (respects settings volume/mute)
- *  - Minimal bottom-center weather chip (tap to cycle Clear / Overcast / Rain)
- * ============================================================================ */
-
-const WEATHER_MODES = ['clear', 'overcast', 'rainy'];
-const WEATHER_META = {
-  clear:    { icon: '☀️', label: 'صافي', temp: '17°C', color: '#fde047' },
-  overcast: { icon: '☁️', label: 'غائم', temp: '12°C', color: '#cbd5e1' },
-  rainy:    { icon: '🌧️', label: 'ماطر', temp: '8°C',  color: '#38bdf8' }
-};
-
-const _camPos = new THREE.Vector3();
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-
-function pickInitialWeather() {
-  const day = Number(gameState.state?.time?.day) || 1;
-  const msgs = gameState.state?.career?.messages || [];
-  const hasRainNotice = msgs.some((m) => m && m.day === day && String(m.from || '').includes('الطقس'));
-  if (hasRainNotice) return 'rainy';
-
-  const mod = day % 3;
-  if (mod === 0) return 'rainy';
-  if (mod === 2) return 'overcast';
-  return 'clear';
+export function closeMailboxModal() {
+  if (activeMailEl) {
+    activeMailEl.remove();
+    activeMailEl = null;
+  }
 }
 
-function getRainVolume() {
-  const s = gameState.state?.settings || {};
-  if (s.muted) return 0;
-  const norm = (v, def) => {
-    if (typeof v !== 'number' || Number.isNaN(v)) return def;
-    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
-  };
-  const master = norm(s.masterVolume ?? s.master ?? s.volume, 0.8);
-  const music = norm(s.musicVolume ?? s.music ?? s.sfxVolume, 0.6);
-  return master * music * 0.18;
-}
+export function openMailboxModal({ onBadgeChange = () => {} } = {}) {
+  closeMailboxModal();
+  injectMailStyles();
+  ausbildungSystem.ensure();
 
-export function attachGermanWeather(scene, renderer = null, { postFX = null } = {}) {
-  if (!scene) return { dispose() {} };
+  const backdrop = document.createElement('div');
+  backdrop.className = 'mb-backdrop';
+  backdrop.addEventListener('pointerdown', (e) => e.stopPropagation());
+  backdrop.addEventListener('pointermove', (e) => e.stopPropagation());
+  backdrop.addEventListener('click', (e) => {
+    if (e.target === backdrop) closeMailboxModal();
+  });
 
-  let disposed = false;
-  let currentMode = 'clear';
-  let rafId = null;
-  let lastTime = performance.now();
-  let cameraRef = null;
+  const shell = document.createElement('div');
+  shell.className = 'mb-shell';
+  shell.dir = 'rtl';
+  backdrop.appendChild(shell);
+  document.body.appendChild(backdrop);
+  activeMailEl = backdrop;
 
-  /* ---------------- Snapshot Original Street Atmosphere ---------------- */
+  const render = () => {
+    const meta = ensureMailState();
+    const openedSet = new Set(meta.mailOpened);
+    const handledSet = new Set(meta.mailHandled);
+    const letters = getUnlockedLetters();
+    const pName = gameState.state.player?.name || 'Azubi IT';
 
-  const origBg = scene.background instanceof THREE.Color ? scene.background.clone() : null;
-  const origFog = scene.fog
-    ? { color: scene.fog.color.clone(), near: scene.fog.near, far: scene.fog.far }
-    : null;
+    const itemsHtml = letters
+      .slice()
+      .reverse()
+      .map((l) => {
+        const isHandled = handledSet.has(l.id);
+        const isOpened = openedSet.has(l.id);
+        const dynAmt = typeof l.dynamicBonus === 'function' ? l.dynamicBonus() : null;
 
-  const sunLights = [];
-  const wetTargets = [];
-
-  const captureSceneTargets = () => {
-    const seenMat = new Set();
-    scene.traverse((obj) => {
-      if (obj.isCamera && !cameraRef) cameraRef = obj;
-
-      if (obj.isDirectionalLight && sunLights.length < 2) {
-        sunLights.push({
-          light: obj,
-          origIntensity: obj.intensity,
-          origColor: obj.color.clone()
-        });
-      }
-
-      // Detect street asphalt / sidewalk meshes near y = 0 for wet reflections
-      if (obj.isMesh && obj.geometry && obj.material && !Array.isArray(obj.material)) {
-        const m = obj.material;
-        if (!m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) return;
-        if (seenMat.has(m)) return;
-
-        obj.updateWorldMatrix(true, false);
-        _box.setFromObject(obj);
-        _box.getSize(_size);
-
-        const isGroundSurface =
-          _size.y <= 0.35 &&
-          _box.max.y <= 0.32 &&
-          _box.min.y >= -0.6 &&
-          _size.x * _size.z >= 14;
-
-        if (isGroundSurface) {
-          seenMat.add(m);
-          wetTargets.push({
-            mat: m,
-            roughness: Number.isFinite(m.roughness) ? m.roughness : 0.85,
-            metalness: Number.isFinite(m.metalness) ? m.metalness : 0.05,
-            envMapIntensity: Number.isFinite(m.envMapIntensity) ? m.envMapIntensity : 0.8,
-            color: m.color ? m.color.clone() : null
-          });
+        if (isHandled) {
+          return `
+            <div class="mb-envelope done">
+              <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.76rem;">
+                <strong>${l.icon} ${l.subjectAr}</strong>
+                <span style="color:#4ade80; font-weight:800;">✓ مُعالَج</span>
+              </div>
+              <div style="font-size:0.67rem; opacity:0.8; margin-top:2px;" dir="ltr">${l.senderDe}</div>
+            </div>
+          `;
         }
-      }
+
+        if (!isOpened) {
+          return `
+            <div class="mb-envelope">
+              <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+                <div>
+                  <div style="font-size:0.66rem; color:#475569; font-weight:700;" dir="ltr">Absender: ${l.senderDe}</div>
+                  <div style="font-size:0.84rem; font-weight:900; margin-top:2px;">${l.icon} ${l.subjectAr}</div>
+                  <div style="font-size:0.68rem; color:#334155; margin-top:2px;" dir="ltr">An: ${pName} · Lindenstraße 14 (WG)</div>
+                </div>
+                <span class="mb-stamp" style="background:${l.stampColor};">DEUTSCHE POST<br>0,85 €</span>
+              </div>
+              <button type="button" class="mb-open-btn" data-open="${l.id}">✉️ فتح الظرف وقراءة الرسالة</button>
+            </div>
+          `;
+        }
+
+        return `
+          <div class="mb-paper">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #1e3a8a; padding-bottom:6px; margin-bottom:7px;">
+              <div>
+                <div style="font-weight:900; color:#1e3a8a; font-size:0.8rem;" dir="ltr">${l.senderDe}</div>
+                <div style="font-size:0.7rem; color:#475569;" dir="ltr">${l.subjectDe}</div>
+              </div>
+              <span style="font-size:1.25rem;">${l.icon}</span>
+            </div>
+            <div style="font-size:0.82rem; font-weight:800; margin-bottom:4px;">${l.subjectAr}</div>
+            <div style="font-size:0.75rem; color:#334155; line-height:1.5; margin-bottom:7px;">
+              ${l.bodyAr}
+              ${dynAmt ? `<br><strong style="color:#15803d;">مبلغ الاسترجاع المحتسب لك: +${dynAmt} €</strong>` : ''}
+            </div>
+            ${l.choices
+              .map((ch, ci) => {
+                const lbl = ch.useDynamicMoney && dynAmt
+                  ? `🏦 استلام الاسترجاع الضريبي (+${dynAmt} € · +${ch.xp} XP)`
+                  : ch.label;
+                return `<button type="button" class="mb-choice-btn" data-act-mail="${l.id}" data-cidx="${ci}">${lbl}</button>`;
+              })
+              .join('')}
+          </div>
+        `;
+      })
+      .join('');
+
+    shell.innerHTML = `
+      <div class="mb-head">
+        <div>
+          <strong style="font-size:0.92rem; color:#fde047;">📬 صندوق البريد الألماني (Briefkasten)</strong>
+          <div style="font-size:0.68rem; color:#94a3b8;">Lindenstraße 14 · ${timeSystem.getFormattedDate()}</div>
+        </div>
+        <button type="button" id="mb-close" style="background:rgba(239,68,68,0.24); color:#fecaca; border:1px solid rgba(239,68,68,0.48); border-radius:8px; padding:4px 10px; font-weight:800; cursor:pointer;">✕</button>
+      </div>
+      <div class="mb-list">
+        ${itemsHtml || '<div style="text-align:center; color:#94a3b8; padding:24px;">صندوق البريد فارغ حالياً — تفقّده بالأيام القادمة!</div>'}
+      </div>
+    `;
+
+    shell.querySelector('#mb-close')?.addEventListener('click', closeMailboxModal);
+
+    shell.querySelectorAll('[data-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.open;
+        const m = ensureMailState();
+        if (!m.mailOpened.includes(id)) m.mailOpened.push(id);
+        playPaperSfx('tear');
+        render();
+      });
+    });
+
+    shell.querySelectorAll('[data-act-mail]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.actMail;
+        const ci = Number(btn.dataset.cidx);
+        const letter = GERMAN_LETTERS.find((x) => x.id === id);
+        if (!letter) return;
+        const ch = letter.choices[ci];
+        if (!ch) return;
+
+        const m = ensureMailState();
+        if (m.mailHandled.includes(id)) return;
+
+        const p = gameState.state.player;
+        const c = ausbildungSystem.ensure();
+        const deltaMoney = ch.useDynamicMoney && typeof letter.dynamicBonus === 'function'
+          ? letter.dynamicBonus()
+          : Number(ch.money) || 0;
+
+        if (deltaMoney < 0 && (p.money || 0) < Math.abs(deltaMoney)) {
+          eventBus.emit('ui:toast', `💸 تحتاج ${Math.abs(deltaMoney).toFixed(2)} € لدفع هذه الفاتورة`);
+          return;
+        }
+
+        m.mailHandled.push(id);
+        if (deltaMoney !== 0) {
+          p.money = Math.round(((p.money || 0) + deltaMoney) * 100) / 100;
+          if (ch.tx) ausbildungSystem.addTransaction(ch.tx, deltaMoney);
+        }
+        if (ch.xp) {
+          c.xp += ch.xp;
+          m.ausbildungXp = c.xp;
+        }
+        if (ch.trust) {
+          c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
+        }
+        if (p.needs) {
+          if (ch.mood) p.needs.mood = Math.max(0, Math.min(100, (p.needs.mood ?? 75) + ch.mood));
+          if (ch.energy) p.needs.energy = Math.max(5, Math.min(100, (p.needs.energy ?? 80) + ch.energy));
+        }
+
+        playPaperSfx('stamp');
+        eventBus.emit('hud:refresh');
+        eventBus.emit('phone:badge');
+        const moneyTxt = deltaMoney > 0 ? `+${deltaMoney} €` : deltaMoney < 0 ? `${deltaMoney} €` : '';
+        const xpTxt = ch.xp ? `+${ch.xp} XP` : '';
+        eventBus.emit('ui:toast', `📬 تمت معالجة رسالة ${letter.senderDe} (${[moneyTxt, xpTxt].filter(Boolean).join(' · ')})`);
+        onBadgeChange();
+        render();
+      });
     });
   };
-  captureSceneTargets();
 
-  /* ---------------- 3D Slanted Rain Streaks (1 Draw Call!) ---------------- */
+  render();
+}
 
-  const DROP_COUNT = 620;
-  const VOL_XZ = 24;
-  const VOL_Y = 13.5;
+export function attachGermanMailboxHUD(scene, renderer = null, { preset = 'interior' } = {}) {
+  if (!scene || preset !== 'interior') return { dispose() {} };
 
-  const positions = new Float32Array(DROP_COUNT * 6);
-  const speeds = new Float32Array(DROP_COUNT);
-  const offsets = new Float32Array(DROP_COUNT * 3);
-
-  for (let i = 0; i < DROP_COUNT; i++) {
-    offsets[i * 3 + 0] = (Math.random() - 0.5) * VOL_XZ;
-    offsets[i * 3 + 1] = Math.random() * VOL_Y;
-    offsets[i * 3 + 2] = (Math.random() - 0.5) * VOL_XZ;
-    speeds[i] = 13.5 + Math.random() * 5.0;
-  }
-
-  const rainGeo = new THREE.BufferGeometry();
-  rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const rainMat = new THREE.LineBasicMaterial({
-    color: '#dbeafe',
-    transparent: true,
-    opacity: 0.44,
-    depthWrite: false
-  });
-  const rainLines = new THREE.LineSegments(rainGeo, rainMat);
-  rainLines.frustumCulled = false;
-  rainLines.visible = false;
-  scene.add(rainLines);
-
-  /* ---------------- Glossy Rain Puddle Decals ---------------- */
-
-  const puddlesGroup = new THREE.Group();
-  puddlesGroup.visible = false;
-  const puddleGeo = new THREE.CircleGeometry(1, 20);
-  const puddleMat = new THREE.MeshStandardMaterial({
-    color: '#1e293b',
-    roughness: 0.04,
-    metalness: 0.28,
-    envMapIntensity: 1.9,
-    transparent: true,
-    opacity: 0.52,
-    depthWrite: false
-  });
-
-  const puddleCoords = [
-    [-1.8, 2.2, 0.95], [2.4, 3.8, 1.15], [-4.5, 6.2, 1.3], [5.2, 1.5, 1.0],
-    [-8.5, 3.4, 1.25], [9.4, 4.1, 1.1], [-12.0, 2.0, 1.35], [14.0, 3.0, 1.2],
-    [0.6, 8.2, 1.4], [-6.2, -1.5, 1.05], [7.8, -1.2, 1.15], [-16.0, 4.5, 1.3]
-  ];
-  for (const [px, pz, rad] of puddleCoords) {
-    const p = new THREE.Mesh(puddleGeo, puddleMat);
-    p.rotation.x = -Math.PI / 2;
-    p.position.set(px, 0.016, pz);
-    p.scale.set(rad, rad * 0.72, 1);
-    puddlesGroup.add(p);
-  }
-  scene.add(puddlesGroup);
-
-  /* ---------------- Procedural Rain Ambience (Web Audio) ---------------- */
-
-  let audioCtx = null;
-  let rainGain = null;
-  let rainSource = null;
-
-  const ensureRainAudio = () => {
-    if (audioCtx) {
-      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
-      return;
-    }
-    try {
-      const Ctx = window.AudioContext || window.webkitAudioContext;
-      if (!Ctx) return;
-      audioCtx = new Ctx();
-
-      const len = Math.floor(audioCtx.sampleRate * 2.5);
-      const buf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
-      const data = buf.getChannelData(0);
-      let b0 = 0;
-      let b1 = 0;
-      let b2 = 0;
-      for (let i = 0; i < len; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.997 * b0 + white * 0.029;
-        b1 = 0.985 * b1 + white * 0.032;
-        b2 = 0.95 * b2 + white * 0.048;
-        data[i] = (b0 + b1 + b2 + white * 0.14) * 0.6;
-      }
-
-      rainSource = audioCtx.createBufferSource();
-      rainSource.buffer = buf;
-      rainSource.loop = true;
-
-      const lowFilter = audioCtx.createBiquadFilter();
-      lowFilter.type = 'lowpass';
-      lowFilter.frequency.value = 1850;
-
-      const highFilter = audioCtx.createBiquadFilter();
-      highFilter.type = 'highpass';
-      highFilter.frequency.value = 260;
-
-      rainGain = audioCtx.createGain();
-      rainGain.gain.value = 0.0001;
-
-      rainSource.connect(lowFilter);
-      lowFilter.connect(highFilter);
-      highFilter.connect(rainGain);
-      rainGain.connect(audioCtx.destination);
-      rainSource.start();
-    } catch {
-      // Ignore Web Audio failures
-    }
-  };
-
-  const syncRainSound = (rainy) => {
-    if (rainy) ensureRainAudio();
-    if (!audioCtx || !rainGain) return;
-    const targetVol = rainy ? Math.max(0.0001, getRainVolume()) : 0.0001;
-    rainGain.gain.setTargetAtTime(targetVol, audioCtx.currentTime, 0.35);
-  };
-
-  /* ---------------- Compact Bottom-Center Weather Pill ---------------- */
-
+  injectMailStyles();
   const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const pill = document.createElement('button');
-  pill.type = 'button';
-  pill.dir = 'rtl';
-  pill.style.cssText = `
-    position: absolute;
-    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 9;
-    background: rgba(15, 23, 42, 0.78);
-    border: 1px solid rgba(148, 163, 184, 0.36);
-    backdrop-filter: blur(8px);
-    color: #f8fafc;
-    padding: 5px 11px;
-    border-radius: 999px;
-    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    font-size: 0.71rem;
-    font-weight: 800;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: pointer;
-    pointer-events: auto !important;
-    touch-action: manipulation;
-    white-space: nowrap;
-  `;
-  pill.addEventListener('pointerdown', (e) => e.stopPropagation());
-  pill.addEventListener('click', (e) => {
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'mb-btn';
+  btn.dir = 'rtl';
+  btn.innerHTML = '<span>📬 البريد</span><span class="mb-badge" id="mb-badge">0</span>';
+
+  const badge = btn.querySelector('#mb-badge');
+  const syncBadge = () => {
+    if (!badge) return;
+    const cnt = getUnreadMailCount();
+    if (cnt > 0) {
+      badge.textContent = String(cnt);
+      badge.style.display = 'inline-flex';
+    } else {
+      badge.style.display = 'none';
+    }
+  };
+
+  btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+  btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    const nextIdx = (WEATHER_MODES.indexOf(currentMode) + 1) % WEATHER_MODES.length;
-    setMode(WEATHER_MODES[nextIdx]);
+    openMailboxModal({ onBadgeChange: syncBadge });
   });
-  hostParent.appendChild(pill);
+  hostParent.appendChild(btn);
 
-  const onUserGesture = () => {
-    if (!disposed && currentMode === 'rainy') syncRainSound(true);
-  };
-  window.addEventListener('pointerdown', onUserGesture, { passive: true });
-
-  /* ---------------- Apply Weather State ---------------- */
-
-  const setMode = (mode) => {
-    if (disposed) return;
-    currentMode = WEATHER_MODES.includes(mode) ? mode : 'clear';
-    if (gameState?.state?.meta) {
-      gameState.state.meta.currentWeather = currentMode;
-    }
-    const isRain = currentMode === 'rainy';
-    const isCloudy = currentMode === 'overcast';
-    const meta = WEATHER_META[currentMode];
-
-    pill.innerHTML = `<span>${meta.icon}</span><span style="color:${meta.color};">${meta.label} · ${meta.temp}</span>`;
-    pill.style.borderColor = isRain ? 'rgba(56, 189, 248, 0.65)' : 'rgba(148, 163, 184, 0.35)';
-
-    rainLines.visible = isRain;
-    puddlesGroup.visible = isRain;
-
-    // 1. Sky & Fog atmosphere
-    if (origBg && scene.background instanceof THREE.Color) {
-      if (isRain) scene.background.set('#5f7086');
-      else if (isCloudy) scene.background.set('#8999ad');
-      else scene.background.copy(origBg);
-    }
-    if (origFog && scene.fog) {
-      if (isRain) {
-        scene.fog.color.set('#64768c');
-        scene.fog.near = Math.min(origFog.near, 8);
-        scene.fog.far = Math.min(origFog.far, 46);
-      } else if (isCloudy) {
-        scene.fog.color.set('#96a5b8');
-        scene.fog.near = origFog.near;
-        scene.fog.far = Math.min(origFog.far, 64);
-      } else {
-        scene.fog.color.copy(origFog.color);
-        scene.fog.near = origFog.near;
-        scene.fog.far = origFog.far;
-      }
-    }
-
-    // 2. Sunlight adaptation
-    for (const s of sunLights) {
-      if (isRain) {
-        s.light.intensity = s.origIntensity * 0.44;
-        s.light.color.set('#b8cbe0');
-      } else if (isCloudy) {
-        s.light.intensity = s.origIntensity * 0.68;
-        s.light.color.set('#dce6f2');
-      } else {
-        s.light.intensity = s.origIntensity;
-        s.light.color.copy(s.origColor);
-      }
-    }
-
-    // 3. Wet reflective asphalt & sidewalks
-    for (const t of wetTargets) {
-      if (isRain) {
-        t.mat.roughness = Math.min(t.roughness, 0.18);
-        t.mat.metalness = Math.max(t.metalness, 0.14);
-        t.mat.envMapIntensity = Math.max(t.envMapIntensity, 1.55);
-        if (t.color && t.mat.color) {
-          t.mat.color.copy(t.color).multiplyScalar(0.76);
-        }
-      } else {
-        t.mat.roughness = t.roughness;
-        t.mat.metalness = t.metalness;
-        t.mat.envMapIntensity = t.envMapIntensity;
-        if (t.color && t.mat.color) {
-          t.mat.color.copy(t.color);
-        }
-      }
-      t.mat.needsUpdate = true;
-    }
-
-    postFX?.setWeatherMood?.({ rainy: isRain });
-    syncRainSound(isRain);
-  };
-
-  /* ---------------- Animation Loop ---------------- */
-
-  const tick = (now) => {
-    if (disposed) return;
-    rafId = requestAnimationFrame(tick);
-    const dt = Math.min((now - lastTime) / 1000, 0.05);
-    lastTime = now;
-
-    if (!rainLines.visible) return;
-
-    if (!cameraRef) {
-      scene.traverse((o) => {
-        if (o.isCamera && !cameraRef) cameraRef = o;
-      });
-    }
-
-    if (cameraRef) cameraRef.getWorldPosition(_camPos);
-    else _camPos.set(0, 1.6, 0);
-
-    const posAttr = rainGeo.attributes.position;
-    const arr = posAttr.array;
-
-    for (let i = 0; i < DROP_COUNT; i++) {
-      let ox = offsets[i * 3 + 0];
-      let oy = offsets[i * 3 + 1];
-      let oz = offsets[i * 3 + 2];
-
-      oy -= speeds[i] * dt;
-      ox += 0.9 * dt;
-      if (oy < 0.05) {
-        oy = VOL_Y - Math.random() * 1.5;
-        ox = (Math.random() - 0.5) * VOL_XZ;
-        oz = (Math.random() - 0.5) * VOL_XZ;
-      }
-
-      offsets[i * 3 + 0] = ox;
-      offsets[i * 3 + 1] = oy;
-      offsets[i * 3 + 2] = oz;
-
-      const wx = _camPos.x + ox;
-      const wy = oy;
-      const wz = _camPos.z + oz;
-
-      const pIdx = i * 6;
-      arr[pIdx + 0] = wx;
-      arr[pIdx + 1] = wy;
-      arr[pIdx + 2] = wz;
-      arr[pIdx + 3] = wx + 0.055;
-      arr[pIdx + 4] = wy - 0.52;
-      arr[pIdx + 5] = wz + 0.035;
-    }
-    posAttr.needsUpdate = true;
-  };
-
-  setMode(pickInitialWeather());
-  rafId = requestAnimationFrame(tick);
+  const unsubHud = eventBus.on('hud:refresh', syncBadge);
+  const unsubDay = eventBus.on('time:newDay', syncBadge);
+  syncBadge();
 
   return {
-    setMode,
-    getMode: () => currentMode,
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      window.removeEventListener('pointerdown', onUserGesture);
-      pill.remove();
-
-      // Restore original street materials & atmosphere cleanly
-      for (const t of wetTargets) {
-        t.mat.roughness = t.roughness;
-        t.mat.metalness = t.metalness;
-        t.mat.envMapIntensity = t.envMapIntensity;
-        if (t.color && t.mat.color) t.mat.color.copy(t.color);
-        t.mat.needsUpdate = true;
-      }
-
-      scene.remove(rainLines);
-      scene.remove(puddlesGroup);
-      rainGeo.dispose();
-      rainMat.dispose();
-      puddleGeo.dispose();
-      puddleMat.dispose();
-
-      if (rainSource) {
-        try { rainSource.stop(); } catch { /* ignore */ }
-      }
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-        audioCtx = null;
-      }
+      unsubHud?.();
+      unsubDay?.();
+      closeMailboxModal();
+      btn.remove();
     }
   };
 }

@@ -1,4 +1,1089 @@
 ==========================================
+=== FILE: src/systems/DailyEventsSystem.js ===
+==========================================
+/* ============================================================================
+ * DailyEventsSystem.js
+ * Dynamic, context-aware German life & IT Ausbildung events engine.
+ * Zero circular imports — receives current state snapshot and returns events.
+ * ============================================================================ */
+
+const EVENT_POOL = [
+  /* -------------------- 1. Health & Survival (Contextual) -------------------- */
+  {
+    id: 'krankmeldung',
+    priority: 100,
+    condition: ({ sched, needs }) =>
+      !sched.isWeekend && ((needs.energy ?? 80) <= 45 || (needs.stress ?? 15) >= 65),
+    build: ({ sched }) => ({
+      from: '🏥 نصيحة صحية (Krankmeldung)',
+      text: `طاقتك منخفضة أو توترك عالي صباح ${sched.dayNameAr}. بألمانيا فيك تروح للطبيب (Hausarzt) وتبعت إجازة مرضية رسمية (AU) للشركة وترتاح اليوم بدون خسارة ثقة.`,
+      choices: [
+        {
+          label: '🏥 إجازة مرضية رسمية اليوم (إعفاء دوام · +35 طاقة · -22 توتر)',
+          excuseToday: true,
+          energy: 35,
+          stress: -22,
+          mood: 10,
+          advanceMins: 45,
+          resultText: '🏥 تم إرسال الـ AU للشركة — يومك معفى رسمياً، ارتح واستعد طاقتك!'
+        },
+        {
+          label: '💪 رح أتحمّل وأداوم اليوم (+4 ثقة · -8 طاقة)',
+          trust: 4,
+          energy: -8,
+          stress: 5,
+          resultText: '💪 عزيمة قوية! Herr Schneider لاحظ التزامك (+4 ثقة).'
+        }
+      ]
+    })
+  },
+
+  /* -------------------- 2. Haus Nr. 14 & Nachbarn -------------------- */
+  {
+    id: 'dhl_neighbor_parcel',
+    priority: 10,
+    condition: ({ day }) => day >= 2,
+    build: () => ({
+      from: '📦 الجارة Frau Müller (3. OG)',
+      text: 'مرحباً يا جار! عامل DHL وصل وطردي ثقيل وأنا بالشغل — ممكن تستلمه عندك لالمسا؟',
+      choices: [
+        {
+          label: '📦 أكيد، بستلمه بكل سرور (+10 مزاج · +15 شبع هدية كيك)',
+          mood: 10,
+          hunger: 15,
+          stress: -4,
+          resultText: '🍰 استلمت الطرد وFrau Müller جابتلك قطعة كيك ألماني شكراً لك!'
+        },
+        {
+          label: '🚪 آسف، طالع مستعجل هلق (-3 مزاج)',
+          mood: -3,
+          resultText: '📦 الجارة رح تضطر تجيب الطرد بكرا من Paketshop.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'kehrwoche_stairs',
+    priority: 15,
+    condition: ({ day }) => day >= 3,
+    build: () => ({
+      from: '🧹 لوحة العمارة (Kehrwoche)',
+      text: 'دور شقة رقم 14 هالأسبوع بتنظيف بيت الدرج (Treppenhaus putzen)! شو بتعمل؟',
+      choices: [
+        {
+          label: '🧹 بنضّفه بنفسي (-14 طاقة · 40 د · +8 مزاج · +3 ثقة)',
+          energy: -14,
+          hygiene: -6,
+          mood: 8,
+          trust: 3,
+          advanceMins: 40,
+          resultText: '✨ بيت الدرج صار يلمع! الجيران وصاحب البيت مبسوطين منك.'
+        },
+        {
+          label: '💶 أدفع لجار يعملها عني (-12 € · بدون تعب)',
+          money: -12,
+          mood: 2,
+          resultText: '🧹 اتفقت مع جارك وخلصت موضوع الـ Kehrwoche بهدوء (-12 €).'
+        },
+        {
+          label: '🙈 بتجاهل الورقة (مخالفة من صاحب البيت -20 € · -8 مزاج)',
+          money: -20,
+          allowDebt: true,
+          mood: -8,
+          stress: 8,
+          resultText: '⚠️ صاحب البيت حطّ غرامة خدمة تنظيف (-20 €) على الشقة!'
+        }
+      ]
+    })
+  },
+  {
+    id: 'muelltrennung_notice',
+    priority: 8,
+    condition: ({ day }) => day >= 2,
+    build: () => ({
+      from: '♻️ إدارة العمارة (Mülltrennung)',
+      text: 'تنبيه جديد على الـ Schwarzes Brett: البلدية شدّدت على فرز البلاستيك (Gelber Sack) والورق (Altpapier) قبل الثلاثاء.',
+      choices: [
+        {
+          label: '♻️ أفرز نفايات الشقة صح (-6 طاقة · +10 XP · +6 مزاج)',
+          energy: -6,
+          xp: 10,
+          mood: 6,
+          hygiene: 5,
+          resultText: '♻️ فرزت الكل صح — اندماج ألماني 100%!'
+        },
+        {
+          label: '⏳ بأجّلها لبعدين (-4 مزاج · +4 توتر)',
+          mood: -4,
+          stress: 4,
+          resultText: '♻️ أجّلت الفرز بس الورقة لسا عالباب.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'heizung_check',
+    priority: 7,
+    condition: ({ day }) => day >= 5,
+    build: () => ({
+      from: '🔧 فني التدفئة (Heizungsablesung)',
+      text: 'موعد فحص عدّاد التدفئة السنوي بالشقة — الفني محتاج 20 دقيقة بس.',
+      choices: [
+        {
+          label: '🔑 أستقبله وأرتّب الأمور (20 د · +28 € توفير تدفئة)',
+          money: 28,
+          advanceMins: 20,
+          mood: 7,
+          resultText: '🔥 استهلاكك للتدفئة كان اقتصادي ورجعلك فرق (+28 €)!'
+        },
+        {
+          label: '📅 أطلب موعد تاني برسوم بسيطة (-10 €)',
+          money: -10,
+          stress: 3,
+          resultText: '📅 تم تأجيل فحص العداد مقابل رسوم موعد بديل (-10 €).'
+        }
+      ]
+    })
+  },
+
+  /* -------------------- 3. TechNova IT & Berufsschule -------------------- */
+  {
+    id: 'overtime_migration',
+    priority: 22,
+    condition: ({ sched, day }) => sched.type === 'work' && day >= 2,
+    build: () => ({
+      from: '🏢 Herr Schneider (TechNova IT)',
+      text: 'عندنا نقل قاعدة بيانات عاجل لعميل كبير اليوم — تقدر تشتغل ساعتين إضافيتين (Überstunden) بمكافأة فورية؟',
+      choices: [
+        {
+          label: '⚡ موافق! (+55 € · +24 XP · +7 ثقة · -22 طاقة · +10 توتر)',
+          money: 55,
+          xp: 24,
+          trust: 7,
+          energy: -22,
+          stress: 10,
+          advanceMins: 60,
+          resultText: '🔥 نقلت القاعدة بدون ولا خطأ! المدير مبسوط وحوّل المكافأة (+55 €).'
+        },
+        {
+          label: '🕒 آسف، عندي دراسة ألماني المساء (+5 تركيز · -2 ثقة)',
+          focus: 5,
+          trust: -2,
+          mood: 3,
+          resultText: '📚 حافظت على وقت دراستك وتوازن يومك.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'team_lunch_doener',
+    priority: 12,
+    condition: ({ sched }) => !sched.isWeekend,
+    build: () => ({
+      from: '🥙 Lukas & فريق TechNova',
+      text: 'الشباب طالعين استراحة غداء على محل الدونر الجديد — بتيجي معنا؟',
+      choices: [
+        {
+          label: '🥙 أكيد! (-9 € · +32 شبع · +12 مزاج · +4 ثقة فريق)',
+          money: -9,
+          hunger: 32,
+          mood: 12,
+          stress: -8,
+          trust: 4,
+          resultText: '🥙 أحلى غداء مع الفريق وتعرّفت عليهم أكتر!'
+        },
+        {
+          label: '🥪 بوفر المصاري وبآكل أكل البيت (+4 تركيز)',
+          focus: 4,
+          mood: 1,
+          resultText: '💶 وفّرت 9 € لهدفك الشهري.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'weekend_hotfix',
+    priority: 25,
+    condition: ({ sched, career }) => sched.isWeekend && (career.trust ?? 60) >= 55,
+    build: () => ({
+      from: '🚨 طوارئ TechNova (Wochenende)',
+      text: 'سيرفر عميل وقف بالعطلة! تقدر تعمل إصلاح سريع (Remote Hotfix) من البيت مقابل مكافأة عطلة؟',
+      choices: [
+        {
+          label: '💻 أدخل SSH وأصلّحه (+65 € · +30 XP · +8 ثقة · -18 طاقة)',
+          money: 65,
+          xp: 30,
+          trust: 8,
+          energy: -18,
+          stress: 9,
+          advanceMins: 50,
+          resultText: '🚀 أنقذت السيرفر خلال نص ساعة — مكافأة العطلة (+65 €) نزلت بحسابك!'
+        },
+        {
+          label: '🌿 العطلة للراحة (Feierabend ist heilig) (+10 مزاج · -8 توتر)',
+          mood: 10,
+          stress: -8,
+          resultText: '🌿 بألمانيا حقك بالراحة بالعطلة محفوظ — المدير تفهّم!'
+        }
+      ]
+    })
+  },
+  {
+    id: 'berufsschule_study_group',
+    priority: 16,
+    condition: ({ sched }) => sched.type === 'school' || sched.isWeekend,
+    build: () => ({
+      from: '📚 Mia & Youssef (Berufsschule)',
+      text: 'عملنا جلسة مراجعة شبكات وC++ قبل الاختبار القادم (Klassenarbeit)، بتفوت معنا؟',
+      choices: [
+        {
+          label: '💻 يلا نراجع سوا (+28 XP · +12 تركيز · -12 طاقة · 45 د)',
+          xp: 28,
+          focus: 12,
+          energy: -12,
+          mood: 6,
+          advanceMins: 45,
+          resultText: '📘 راجعتوا الـ Subnetting والمؤشرات وصرت جاهز للاختبار (+28 XP)!'
+        },
+        {
+          label: '☕ براجع لحالي بعدين (+5 طاقة)',
+          energy: 5,
+          resultText: '☕ أخدت نفس وقررت تراجع على مهلك.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'github_open_source',
+    priority: 11,
+    condition: ({ hasUpgrade }) => hasUpgrade('dual_monitor') || hasUpgrade('thinkpad'),
+    build: () => ({
+      from: '🐙 GitHub Notification',
+      text: 'مطور ألماني شاف كودك وعرض عليك تصلّح Bug صغير بمكتبة مفتوحة المصدر مقابل رعاية (Sponsor)!',
+      choices: [
+        {
+          label: '⚡ أصلّح الـ Bug وأرفع PR (+45 € · +32 XP · -14 طاقة)',
+          money: 45,
+          xp: 32,
+          energy: -14,
+          mood: 10,
+          advanceMins: 45,
+          resultText: '🎉 الـ Pull Request انقبل ونزلك دعم (+45 € · +32 XP)!'
+        },
+        {
+          label: '⏳ ما في وقت هالأسبوع',
+          mood: 0,
+          resultText: '📌 حفظت المشروع للمستقبل.'
+        }
+      ]
+    })
+  },
+
+  /* -------------------- 4. German Bureaucracy & Money -------------------- */
+  {
+    id: 'rundfunkbeitrag_gez',
+    priority: 24,
+    condition: ({ day }) => day >= 4 && day % 5 === 0,
+    build: () => ({
+      from: '🏛️ Rundfunkbeitrag (ARD/ZDF)',
+      text: 'وصلت الرسالة الألمانية الشهيرة بالبريد! مساهمة البث (GEZ) بقيمة 18,36 € للشقة.',
+      choices: [
+        {
+          label: '🤝 أقسمها مع شركاء السكن (WG) (-9 € · +5 مزاج)',
+          money: -9,
+          mood: 5,
+          resultText: '✅ دفعت نصيبك فقط (-9 €) وسجّلت رقم الـ Beitragsnummer!'
+        },
+        {
+          label: '💶 أدفعها كاملة فوراً (-18,36 €)',
+          money: -18.36,
+          stress: -3,
+          resultText: '✅ تم تسديد الـ Rundfunkbeitrag بدون أي وجع راس.'
+        },
+        {
+          label: '📥 أؤجلها مع فواتير الشهر (+18,36 € متأخرات)',
+          addOverdue: 18.36,
+          stress: 6,
+          resultText: '⚠️ أضيفت 18,36 € لقسم الفواتير المتأخرة بالميزانية.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'edeka_weekly_deal',
+    priority: 18,
+    condition: ({ day }) => day >= 2,
+    build: () => ({
+      from: '🛒 عروض EDEKA الأسبوعية',
+      text: 'تخفيض 40% اليوم على سلة طبخ أسبوعية + قنينتين عصير بـ Pfand بسعر 13 € فقط!',
+      choices: [
+        {
+          label: '🛒 اشتري سلة التوفير (-13 € · +3 وجبات بالثلاجة · +2 قنينة Pfand)',
+          money: -13,
+          addMeals: 3,
+          addPfand: 2,
+          mood: 7,
+          resultText: '🧊 ثلاجتك اتعبّت (+3 وجبات بيتية) ومعك +2 قنينة للـ Pfand!'
+        },
+        {
+          label: '❌ ما بحتاج مشتريات هلق',
+          mood: 0,
+          resultText: '🛒 تخطّيت عرض اليوم.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'bus42_delay',
+    priority: 12,
+    condition: ({ sched }) => !sched.isWeekend,
+    build: () => ({
+      from: '🚌 تطبيق المواصلات (VVS / Bus 42)',
+      text: 'تنبيه: خط الباص 42 متأخر 12 دقيقة بسبب أعمال صيانة بوسط المدينة!',
+      choices: [
+        {
+          label: '🥨 أستغل الوقت بفطور سريع بـ Bäckerei (-3,50 € · +18 شبع · +10 طاقة)',
+          money: -3.5,
+          hunger: 18,
+          energy: 10,
+          mood: 7,
+          resultText: '🥨 قهوة وبريتزل سخن خففوا عليك ضغط التأخير!'
+        },
+        {
+          label: '🎧 أسمع بودكاست ألماني أثناء الانتظار (+12 XP · +5 تركيز)',
+          xp: 12,
+          focus: 5,
+          mood: 4,
+          resultText: '🇩🇪 استغليت وقت الانتظار وحسّنت ألمانيتك (+12 XP)!'
+        }
+      ]
+    })
+  },
+  {
+    id: 'strom_refund',
+    priority: 10,
+    condition: ({ day }) => day >= 6,
+    build: () => ({
+      from: '⚡ شركة الكهرباء (Stadtwerke)',
+      text: 'خبر حلو! مراجعة عدادك أظهرت توفير ممتاز بالكهرباء وإلك رصيد مسترد (Guthaben).',
+      choices: [
+        {
+          label: '💶 تحويل المبلغ لحسابي (+34 € · +10 مزاج)',
+          money: 34,
+          mood: 10,
+          stress: -6,
+          resultText: '🎉 نزل +34 € بحسابك البنكي!'
+        }
+      ]
+    })
+  },
+  {
+    id: 'flohmarkt_book',
+    priority: 9,
+    condition: ({ sched }) => sched.isWeekend,
+    build: () => ({
+      from: '📚 سوق المستعمل (Flohmarkt)',
+      text: 'لقيت كتاب تحضير لامتحان IHK Fachinformatiker بحالة ممتازة بـ 14 € بس!',
+      choices: [
+        {
+          label: '📘 أشتريه فوراً (-14 € · +30 XP · +10 تركيز)',
+          money: -14,
+          xp: 30,
+          focus: 10,
+          mood: 8,
+          resultText: '📘 صفقة ممتازة! رح يفيدك كتير بامتحان الـ IHK (+30 XP).'
+        },
+        {
+          label: '🚶 بتفرّج بس وبكمّل مشي (+6 مزاج)',
+          mood: 6,
+          stress: -5,
+          resultText: '☀️ جولة حلوة بالسوق بدون مصاريف.'
+        }
+      ]
+    })
+  },
+
+  /* -------------------- 5. Family & Social -------------------- */
+  {
+    id: 'mama_video_call',
+    priority: 13,
+    condition: ({ day }) => day >= 3,
+    build: () => ({
+      from: '❤️ Mama (مكالمة فيديو)',
+      text: 'يا روحي صارلك يومين ما اتصلت! طمّني عنك وعن شغلك وأكلك بألمانيا.',
+      choices: [
+        {
+          label: '📞 نحكي نص ساعة رواق (30 د · +18 مزاج · -15 توتر)',
+          mood: 18,
+          stress: -15,
+          advanceMins: 30,
+          resultText: '❤️ مكالمة الأهل رجّعتلك روحك ومعنوياتك فوق!'
+        },
+        {
+          label: '🎁 أبعتلها حوالة هدية صغيرة (-30 € · +24 مزاج · -18 توتر)',
+          money: -30,
+          mood: 24,
+          stress: -18,
+          resultText: '❤️ فرحت أمك كتير ودعتلك بالتوفيق بألمانيا!'
+        }
+      ]
+    })
+  },
+  {
+    id: 'wg_cooking_night',
+    priority: 11,
+    condition: ({ day }) => day >= 2,
+    build: () => ({
+      from: '🍝 زملاء السكن (WG-Küche)',
+      text: 'عم نعمل طبخة معكرونة وسلطة جماعية بالمطبخ — تشاركنا بالتكلفة ونأكل سوا؟',
+      choices: [
+        {
+          label: '🍝 أكيد! (-7 € · +35 شبع · +14 مزاج · -10 توتر)',
+          money: -7,
+          hunger: 35,
+          mood: 14,
+          stress: -10,
+          addPfand: 1,
+          resultText: '🍝 سهرة طبخ وضحك مع زملاء الـ WG (+قنينة Pfand)!'
+        },
+        {
+          label: '💻 عندي شغل عاللابتوب اليوم (+8 تركيز)',
+          focus: 8,
+          resultText: '💻 استغليت المساء بهدوء بغرفتك.'
+        }
+      ]
+    })
+  },
+  {
+    id: 'rain_umbrella',
+    priority: 9,
+    condition: ({ day }) => day >= 3,
+    build: () => ({
+      from: '🌧️ نشرة الطقس (Wetterwarnung)',
+      text: 'الجو الألماني قلب فجأة ومطر قوي نازل اليوم! ما معك شمسية بالشنطة.',
+      choices: [
+        {
+          label: '☂️ أشتري شمسية جيب من المحطة (-9 € · +5 مزاج)',
+          money: -9,
+          mood: 5,
+          hygiene: 4,
+          resultText: '☂️ شمسية خفيفة أنقذتك من المطر!'
+        },
+        {
+          label: '🏃 أركض تحت المطر (-8 طاقة · -6 نظافة · +4 مزاج مغامرة)',
+          energy: -8,
+          hygiene: -6,
+          mood: 4,
+          resultText: '🌧️ وصلت مبلول شوي بس وفّرت 9 €!'
+        }
+      ]
+    })
+  }
+];
+
+class DailyEventsSystem {
+  /**
+   * Generates 1–2 fresh, non-repeating contextual events for a newly started day.
+   * Mutates career.seenEvents to prevent repeating recent events.
+   */
+  generateForDay({ day, sched, state, career, hasUpgrade }) {
+    const needs = state?.player?.needs || {};
+    const money = Number(state?.player?.money) || 0;
+    const seen = Array.isArray(career.seenEvents) ? career.seenEvents : (career.seenEvents = []);
+
+    const ctx = { day, sched, state, career, needs, money, hasUpgrade };
+    const results = [];
+
+    // 1. Always check high-priority contextual health event (Krankmeldung)
+    const krank = EVENT_POOL.find((e) => e.id === 'krankmeldung');
+    if (krank && krank.condition(ctx) && !seen.slice(-2).includes('krankmeldung')) {
+      results.push({ eventId: krank.id, ...krank.build(ctx) });
+      seen.push(krank.id);
+    }
+
+    // 2. Pick 1 fresh general German life / career event avoiding recent 6 events
+    const recent = new Set(seen.slice(-6));
+    let candidates = EVENT_POOL.filter(
+      (e) => e.id !== 'krankmeldung' && !recent.has(e.id) && e.condition(ctx)
+    );
+
+    if (candidates.length === 0) {
+      // Fallback if player played many days: allow older events
+      candidates = EVENT_POOL.filter((e) => e.id !== 'krankmeldung' && e.condition(ctx));
+    }
+
+    if (candidates.length > 0) {
+      // Weighted pick using priority + subtle randomness
+      const totalW = candidates.reduce((acc, e) => acc + (e.priority || 10), 0);
+      let roll = Math.random() * totalW;
+      let picked = candidates[0];
+      for (const c of candidates) {
+        roll -= c.priority || 10;
+        if (roll <= 0) {
+          picked = c;
+          break;
+        }
+      }
+      results.push({ eventId: picked.id, ...picked.build(ctx) });
+      seen.push(picked.id);
+    }
+
+    // Keep history compact
+    if (seen.length > 24) {
+      career.seenEvents = seen.slice(-16);
+    }
+
+    return results;
+  }
+}
+
+export const dailyEventsSystem = new DailyEventsSystem();
+
+==========================================
+=== FILE: src/systems/DeliveryGigSystem.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
+import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+
+/**
+ * DeliveryGigSystem.js
+ * Real-time in-world 3D delivery gig ("Liefer-Blitz") inside GermanStreetScene.js.
+ * - Zero blocking modals, zero per-frame allocations, shared cached beacon geometry/materials.
+ * - Pickups: Döner (open daily incl. Sundays!), Bäckerei, Café.
+ * - Drop-offs: real street doorways with glowing 3D ring + vertical light beacon.
+ * - Payouts logged cleanly into germanEconomySystem / Sparkasse transaction ledger.
+ */
+
+const PICKUP_SHOPS = [
+  { id: 'doener', nameAr: 'Döner & Imbiss', nameDe: 'Döner & Imbiss', icon: '🥙', x: 19.2, z: 4.5, openSunday: true },
+  { id: 'bakery', nameAr: 'Bäckerei Müller', nameDe: 'Bäckerei Müller', icon: '🥨', x: -5.2, z: 4.5, openSunday: false },
+  { id: 'cafe', nameAr: 'Café am Markt', nameDe: 'Café am Markt', icon: '☕', x: 0.6, z: -8.6, openSunday: true }
+];
+
+const DROPOFF_DOORS = [
+  { id: 'nr14', nameAr: 'بناية Nr. 14', nameDe: 'Haus Nr. 14', x: -15.5, z: 4.7 },
+  { id: 'spaeti', nameAr: 'جانب Späti (West)', nameDe: 'Lindenstraße West', x: -24.8, z: 4.7 },
+  { id: 'apotheke', nameAr: 'مدخل Apotheke', nameDe: 'Apotheke Eingang', x: 7.5, z: 4.7 },
+  { id: 'sparkasse', nameAr: 'مدخل Sparkasse', nameDe: 'Sparkasse Eingang', x: -19.8, z: -8.8 },
+  { id: 'edeka', nameAr: 'ساحة EDEKA', nameDe: 'EDEKA Vorplatz', x: 10.8, z: -8.8 },
+  { id: 'busstop', nameAr: 'موقف الباص 42', nameDe: 'Haltestelle Bus 42', x: 10.6, z: 2.8 },
+  { id: 'east_apt', nameAr: 'بناية الشرق (Ost)', nameDe: 'Ost-Eingang', x: 22.8, z: -8.6 },
+  { id: 'west_apt', nameAr: 'الشارع الغربي (Nr. 2)', nameDe: 'Lindenstraße Nr. 2', x: -24.0, z: -8.6 }
+];
+
+let _beaconCache = null;
+
+function _markShared(obj) {
+  if (obj && obj.userData) obj.userData._sharedCache = true;
+  return obj;
+}
+
+function getSharedBeaconAssets() {
+  if (_beaconCache) return _beaconCache;
+
+  const ringGeo = _markShared(new THREE.RingGeometry(0.68, 0.96, 32));
+  const innerGeo = _markShared(new THREE.RingGeometry(0.18, 0.56, 24));
+  const pillarGeo = _markShared(new THREE.CylinderGeometry(0.46, 0.62, 5.2, 16, 1, true));
+  const handBagGeo = _markShared(new RoundedBoxGeometry(0.24, 0.22, 0.18, 2, 0.025));
+
+  const mPickupRing = _markShared(new THREE.MeshBasicMaterial({ color: '#f97316', transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+  const mPickupPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
+  const mDropRing = _markShared(new THREE.MeshBasicMaterial({ color: '#22c55e', transparent: true, opacity: 0.88, side: THREE.DoubleSide, depthWrite: false }));
+  const mDropPillar = _markShared(new THREE.MeshBasicMaterial({ color: '#4ade80', transparent: true, opacity: 0.20, side: THREE.DoubleSide, depthWrite: false }));
+  const mHandBag = _markShared(new THREE.MeshStandardMaterial({ color: '#ea580c', roughness: 0.55, metalness: 0.06 }));
+
+  _beaconCache = {
+    geo: { ringGeo, innerGeo, pillarGeo, handBagGeo },
+    mat: { mPickupRing, mPickupPillar, mDropRing, mDropPillar, mHandBag }
+  };
+  return _beaconCache;
+}
+
+export function getDeliveryStats() {
+  const meta = (gameState.state.meta = gameState.state.meta || {});
+  return {
+    completed: Number(meta.deliveriesCompleted) || 0,
+    streak: Number(meta.deliveryStreak) || 0
+  };
+}
+
+export class DeliveryGigSystem {
+  constructor(opts = {}) {
+    this._streetGroup = opts.streetGroup || opts.scene;
+    this._camera = opts.camera;
+    this._rootEl = opts.rootEl;
+    this._tr = opts.tr || ((ar) => ar);
+    this._toast = opts.toast || ((m) => eventBus.emit('ui:toast', m));
+    this._onHudRefresh = opts.onHudRefresh || (() => {});
+    this._onSfx = opts.onSfx || (() => {});
+    this._onBagChange = opts.onBagChange || (() => {});
+    this._isScooterRiding = opts.isScooterRiding || (() => false);
+
+    this._assets = getSharedBeaconAssets();
+    this._active = false;
+    this._stage = 'idle'; // 'idle' | 'toPickup' | 'toDropoff'
+    this._currentOrder = null;
+    this._timeLeft = 0;
+    this._totalTime = 60;
+    this._lastUiSec = -1;
+    this._lastUiDist = -1;
+    this._lastUiArrow = '';
+    this._lastPickupId = '';
+    this._lastDropId = '';
+
+    // 3D Beacon Group (reused across every order — zero per-frame allocations)
+    this._beacon = new THREE.Group();
+    const { geo, mat } = this._assets;
+    this._ringMesh = new THREE.Mesh(geo.ringGeo, mat.mPickupRing);
+    this._ringMesh.rotation.x = -Math.PI / 2;
+    this._ringMesh.position.y = 0.04;
+    this._beacon.add(this._ringMesh);
+
+    this._innerMesh = new THREE.Mesh(geo.innerGeo, mat.mPickupRing);
+    this._innerMesh.rotation.x = -Math.PI / 2;
+    this._innerMesh.position.y = 0.05;
+    this._beacon.add(this._innerMesh);
+
+    this._pillarMesh = new THREE.Mesh(geo.pillarGeo, mat.mPickupPillar);
+    this._pillarMesh.position.y = 2.6;
+    this._beacon.add(this._pillarMesh);
+
+    this._beacon.visible = false;
+    this._streetGroup.add(this._beacon);
+
+    // Optional on-foot carried thermal bag attached to lower-right camera view
+    this._handBag = new THREE.Mesh(geo.handBagGeo, mat.mHandBag);
+    this._handBag.position.set(0.28, -0.34, -0.52);
+    this._handBag.rotation.set(0.18, -0.32, 0.08);
+    this._handBag.visible = false;
+    this._camera?.add(this._handBag);
+
+    this._buildUI();
+
+    // Listen to Phone UI quick-toggle event
+    this._unsubToggle = eventBus.on('delivery:toggleShift', (preferredShopId) => {
+      if (this._active) this.stopShift();
+      else this.startShift(preferredShopId || null);
+    });
+  }
+
+  _buildUI() {
+    if (!document.getElementById('gs-delivery-styles')) {
+      const st = document.createElement('style');
+      st.id = 'gs-delivery-styles';
+      st.textContent = `
+        .lb-pill {
+          position: absolute;
+          top: 52px;
+          left: 50%;
+          transform: translateX(-50%);
+          z-index: 9;
+          display: none;
+          align-items: center;
+          gap: 7px;
+          padding: 5px 11px;
+          border-radius: 999px;
+          background: rgba(15, 23, 42, 0.88);
+          border: 1px solid rgba(249, 115, 22, 0.65);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+          color: #f8fafc;
+          font-size: 0.74rem;
+          font-weight: 800;
+          white-space: nowrap;
+          pointer-events: auto !important;
+          max-width: 92vw;
+        }
+        .lb-pill.visible { display: inline-flex; }
+        .lb-pill.dropoff { border-color: rgba(34, 197, 94, 0.7); }
+        .lb-pill.late { border-color: rgba(239, 68, 68, 0.75); }
+        .lb-heat {
+          width: 40px;
+          height: 5px;
+          border-radius: 99px;
+          background: rgba(255, 255, 255, 0.16);
+          overflow: hidden;
+        }
+        .lb-heat-fill {
+          height: 100%;
+          width: 100%;
+          background: #22c55e;
+          transition: width 0.25s linear;
+        }
+        .lb-end-btn {
+          background: rgba(239, 68, 68, 0.22);
+          border: 1px solid rgba(248, 113, 113, 0.55);
+          color: #fecaca;
+          border-radius: 999px;
+          padding: 2px 7px;
+          font-size: 0.66rem;
+          font-weight: 800;
+          cursor: pointer;
+        }
+        .lb-shift-btn {
+          display: none;
+          background: linear-gradient(135deg, #f97316, #ea580c);
+          color: #fff;
+          border: 1.5px solid rgba(255, 255, 255, 0.55);
+          padding: 8px 14px;
+          border-radius: 12px;
+          font-size: 0.78rem;
+          font-weight: 800;
+          cursor: pointer;
+          pointer-events: auto !important;
+          box-shadow: 0 6px 18px rgba(234, 88, 12, 0.42);
+        }
+        .lb-shift-btn.visible { display: inline-flex; align-items: center; gap: 6px; }
+      `;
+      document.head.appendChild(st);
+    }
+
+    const pill = document.createElement('div');
+    pill.className = 'lb-pill';
+    pill.id = 'lb-pill';
+    pill.innerHTML = `
+      <span id="lb-icon">🛵</span>
+      <span id="lb-arrow">↑</span>
+      <span id="lb-target">--</span>
+      <span id="lb-dist" style="color:#38bdf8;">0m</span>
+      <span id="lb-timer" style="color:#fbbf24; font-variant-numeric:tabular-nums;">60s</span>
+      <span class="lb-heat"><span class="lb-heat-fill" id="lb-heat-fill"></span></span>
+      <span id="lb-streak" style="color:#4ade80; display:none;">🔥×0</span>
+      <button type="button" class="lb-end-btn" id="lb-end-btn">${this._tr('إنهاء', 'Ende', 'End')}</button>
+    `;
+    this._rootEl.appendChild(pill);
+    this._pillEl = pill;
+    this._elIcon = pill.querySelector('#lb-icon');
+    this._elArrow = pill.querySelector('#lb-arrow');
+    this._elTarget = pill.querySelector('#lb-target');
+    this._elDist = pill.querySelector('#lb-dist');
+    this._elTimer = pill.querySelector('#lb-timer');
+    this._elHeatFill = pill.querySelector('#lb-heat-fill');
+    this._elStreak = pill.querySelector('#lb-streak');
+
+    this._onEndClick = () => this.stopShift();
+    pill.querySelector('#lb-end-btn').addEventListener('click', this._onEndClick);
+
+    const actionWrap = this._rootEl.querySelector('.gs-action-wrap');
+    if (actionWrap) {
+      const shiftBtn = document.createElement('button');
+      shiftBtn.type = 'button';
+      shiftBtn.className = 'lb-shift-btn';
+      shiftBtn.id = 'lb-shift-btn';
+      shiftBtn.textContent = this._tr('🛵 بدء توصيل الطلبات (Liefer-Blitz)', '🛵 Liefer-Blitz starten', '🛵 Start Delivery (Liefer-Blitz)');
+      this._onShiftBtnClick = () => this.startShift(this._nearbyShopIdForBtn);
+      shiftBtn.addEventListener('click', this._onShiftBtnClick);
+      actionWrap.appendChild(shiftBtn);
+      this._shiftBtn = shiftBtn;
+    }
+    this._nearbyShopIdForBtn = null;
+  }
+
+  isActive() {
+    return this._active;
+  }
+
+  _availableShops() {
+    const isSunday = germanEconomySystem.isSunday();
+    const isBakeryOpen = germanEconomySystem.isBakeryOpen();
+    return PICKUP_SHOPS.filter((s) => {
+      if (!isSunday) return true;
+      if (s.id === 'bakery') return isBakeryOpen;
+      return s.openSunday;
+    });
+  }
+
+  startShift(preferredShopId = null) {
+    this._active = true;
+    this._queueNextOrder(preferredShopId);
+    this._onSfx('scan');
+  }
+
+  stopShift() {
+    if (!this._active) return;
+    this._active = false;
+    this._stage = 'idle';
+    this._currentOrder = null;
+    this._beacon.visible = false;
+    this._handBag.visible = false;
+    this._onBagChange(false);
+    this._pillEl?.classList.remove('visible', 'dropoff', 'late');
+    this._toast(this._tr('🛵 تم إنهاء شفت Liefer-Blitz', '🛵 Liefer-Blitz Schicht beendet', '🛵 Liefer-Blitz shift ended'));
+  }
+
+  _queueNextOrder(preferredShopId = null) {
+    const shops = this._availableShops();
+    const pool = shops.length ? shops : [PICKUP_SHOPS[0]];
+    let shop = null;
+    if (preferredShopId) {
+      shop = pool.find((s) => s.id === preferredShopId) || null;
+    }
+    if (!shop) {
+      const candidates = pool.filter((s) => s.id !== this._lastPickupId);
+      const pickFrom = candidates.length ? candidates : pool;
+      shop = pickFrom[Math.floor(Math.random() * pickFrom.length)];
+    }
+
+    const dropCandidates = DROPOFF_DOORS.filter(
+      (d) => d.id !== this._lastDropId && Math.hypot(d.x - shop.x, d.z - shop.z) > 10
+    );
+    const drop = dropCandidates[Math.floor(Math.random() * dropCandidates.length)] || DROPOFF_DOORS[0];
+
+    const dist = Math.hypot(drop.x - shop.x, drop.z - shop.z);
+    const rawBasePay = Math.round(Math.min(13, Math.max(6, 5 + dist * 0.2)));
+    const isFreelance = gameState.state?.careerPath?.activePath === 'freelance';
+    const marketMult = isFreelance
+      ? Number(dynamicEconomyPulseSystem.getFreelanceRateMultiplier?.() || 1.0)
+      : 1.0;
+    const basePay = Math.max(4, Math.round(rawBasePay * marketMult));
+    const marketNoteAr = isFreelance && Math.abs(marketMult - 1) >= 0.01
+      ? ` · سوق ×${marketMult.toFixed(2)}`
+      : '';
+    const totalTime = Math.round(Math.min(75, Math.max(45, 36 + dist * 0.85)));
+
+    this._lastPickupId = shop.id;
+    this._lastDropId = drop.id;
+    this._currentOrder = { shop, drop, basePay, totalTime, marketMult };
+    this._stage = 'toPickup';
+    this._timeLeft = totalTime;
+    this._totalTime = totalTime;
+    this._lastUiSec = -1;
+    this._lastUiDist = -1;
+    this._lastUiArrow = '';
+
+    this._onBagChange(false);
+    this._handBag.visible = false;
+    this._placeBeacon(shop.x, shop.z, 'pickup');
+    this._pillEl?.classList.add('visible');
+    this._pillEl?.classList.remove('dropoff', 'late');
+
+    this._toast(this._tr(
+      `🛵 طلب جديد! استلم من ${shop.icon} ${shop.nameAr} → ${drop.nameAr} (€${basePay}+${marketNoteAr})`,
+      `🛵 Neuer Auftrag: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`,
+      `🛵 New Order: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`
+    ));
+  }
+
+  _placeBeacon(x, z, type) {
+    const { mat } = this._assets;
+    const isDrop = type === 'dropoff';
+    this._ringMesh.material = isDrop ? mat.mDropRing : mat.mPickupRing;
+    this._innerMesh.material = isDrop ? mat.mDropRing : mat.mPickupRing;
+    this._pillarMesh.material = isDrop ? mat.mDropPillar : mat.mPickupPillar;
+    const onWalk = z > 2.02 || z < -6.22;
+    this._beacon.position.set(x, onWalk ? 0.14 : 0.0, z);
+    this._beacon.visible = true;
+  }
+
+  setStartPromptForShop(shopId) {
+    if (!this._shiftBtn) return;
+    const valid = !this._active && (shopId === 'doener' || shopId === 'bakery' || shopId === 'cafe');
+    this._nearbyShopIdForBtn = valid ? shopId : null;
+    this._shiftBtn.classList.toggle('visible', valid);
+  }
+
+  getActiveInteractSpot(playerPos) {
+    if (!this._active || !this._currentOrder || !playerPos) return null;
+
+    if (this._stage === 'toPickup') {
+      const s = this._currentOrder.shop;
+      if (Math.hypot(playerPos.x - s.x, playerPos.z - s.z) <= 3.1) {
+        return {
+          id: 'deliveryPickup',
+          style: 'success',
+          label: this._tr(`📦 استلام الطلب من ${s.icon} ${s.nameAr}`, `📦 Bestellung abholen (${s.nameDe})`, `📦 Pick Up Order (${s.nameDe})`)
+        };
+      }
+    } else if (this._stage === 'toDropoff') {
+      const d = this._currentOrder.drop;
+      if (Math.hypot(playerPos.x - d.x, playerPos.z - d.z) <= 3.1) {
+        return {
+          id: 'deliveryDropoff',
+          style: 'success',
+          label: this._tr(`✅ تسليم الطلب عند ${d.nameAr}`, `✅ Bestellung liefern (${d.nameDe})`, `✅ Deliver Order (${d.nameDe})`)
+        };
+      }
+    }
+    return null;
+  }
+
+  handlePickup() {
+    if (!this._active || this._stage !== 'toPickup' || !this._currentOrder) return;
+    this._stage = 'toDropoff';
+    const d = this._currentOrder.drop;
+    this._placeBeacon(d.x, d.z, 'dropoff');
+    this._pillEl?.classList.add('dropoff');
+    this._onBagChange(true);
+    this._handBag.visible = !this._isScooterRiding();
+    this._onSfx('scan');
+    this._toast(this._tr(
+      `📦 استلمت الطلب! وصّله إلى ${d.nameAr} وهو ساخن!`,
+      `📦 Abgeholt! Schnell zu ${d.nameDe}!`,
+      `📦 Picked up! Deliver hot to ${d.nameDe}!`
+    ));
+  }
+
+  handleDropoff() {
+    if (!this._active || this._stage !== 'toDropoff' || !this._currentOrder) return;
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    const isLate = this._timeLeft <= 0;
+    const ratio = this._totalTime > 0 ? Math.max(0, this._timeLeft / this._totalTime) : 0;
+
+    let base = this._currentOrder.basePay;
+    let tip = 0;
+    let streakBonus = 0;
+    let streak = Number(meta.deliveryStreak) || 0;
+
+    if (isLate) {
+      base = 3;
+      tip = 0;
+      streak = 0;
+    } else {
+      tip = Math.round(ratio * 4);
+      if (ratio >= 0.35) {
+        streak += 1;
+        if (streak >= 2) streakBonus = Math.min(4, streak - 1);
+      } else {
+        streak = 0;
+      }
+    }
+
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    if (Number(meta.deliveriesTodayDay) !== curDay) {
+      meta.deliveriesTodayDay = curDay;
+      meta.deliveriesTodayCount = 0;
+    }
+    const todayCount = (Number(meta.deliveriesTodayCount) || 0) + 1;
+    meta.deliveriesTodayCount = todayCount;
+    const isDimReturn = todayCount > 3;
+
+    const rawTotal = base + tip + streakBonus;
+    const total = isDimReturn ? Math.max(2, Math.round(rawTotal * 0.75)) : rawTotal;
+    gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + total) * 100) / 100;
+    meta.deliveriesCompleted = (Number(meta.deliveriesCompleted) || 0) + 1;
+    meta.deliveryStreak = streak;
+
+    if (isDimReturn) {
+      if (germanEconomySystem.isSunday?.(curDay)) {
+        meta.sundayHeavyHustleDay = curDay;
+      }
+      eventBus.emit('delivery:extraGrindDebt', { count: todayCount, debt: 4, day: curDay });
+    }
+
+    const label = isLate
+      ? `🛵 توصيل متأخر Liefer-Blitz (${this._currentOrder.shop.nameDe})`
+      : `🛵 Liefer-Blitz +${tip}€ Trinkgeld${streakBonus ? ` (Streak ×${streak})` : ''}${isDimReturn ? ' · إرهاق 75%' : ''}`;
+    germanEconomySystem.addTransaction(label, total);
+
+    this._onBagChange(false);
+    this._handBag.visible = false;
+    this._onSfx('buy');
+    this._onHudRefresh();
+
+    const dimNoteAr = isDimReturn ? ` · إرهاق يومي (75% - توصيلة #${todayCount})` : '';
+    const msg = isLate
+      ? this._tr(`✅ تم التسليم (+${total} € — تأخرت عن الوقت، بدون إكرامية${dimNoteAr})`, `✅ Geliefert (+${total} € — verspätet)`, `✅ Delivered (+${total} € — late)`)
+      : this._tr(
+          `💶 تسليم ممتاز! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak 🔥×${streak}` : ''}${dimNoteAr})`,
+          `💶 Super! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak` : ''}${isDimReturn ? ' · 75%' : ''})`,
+          `💶 Delivered! +${total} € (${base}€ + ${tip}€ tip${streakBonus ? ` + ${streakBonus}€ streak` : ''}${isDimReturn ? ' · 75%' : ''})`
+        );
+    this._toast(msg);
+
+    this._queueNextOrder();
+  }
+
+  update(dt, { playerPos, yaw }) {
+    // Sync handheld vs scooter-mounted thermal bag visibility
+    if (this._stage === 'toDropoff') {
+      const riding = this._isScooterRiding();
+      if (this._handBag.visible === riding) {
+        this._handBag.visible = !riding;
+      }
+    } else if (this._handBag.visible) {
+      this._handBag.visible = false;
+    }
+
+    if (!this._active || !this._currentOrder) return;
+
+    // Pulse 3D beacon cleanly
+    if (this._beacon.visible) {
+      const t = performance.now() * 0.0045;
+      const pulse = 1 + Math.sin(t) * 0.09;
+      this._ringMesh.scale.set(pulse, pulse, 1);
+      this._innerMesh.scale.set(1.05 - Math.sin(t) * 0.08, 1.05 - Math.sin(t) * 0.08, 1);
+      this._pillarMesh.rotation.y += dt * 0.65;
+    }
+
+    // Countdown timer
+    if (this._timeLeft > 0) {
+      this._timeLeft = Math.max(0, this._timeLeft - dt);
+    }
+
+    const sec = Math.ceil(this._timeLeft);
+    const target = this._stage === 'toPickup' ? this._currentOrder.shop : this._currentOrder.drop;
+    const dx = target.x - playerPos.x;
+    const dz = target.z - playerPos.z;
+    const dist = Math.round(Math.hypot(dx, dz));
+
+    // Relative bearing arrow (no allocations)
+    const targetAngle = Math.atan2(-dx, -dz);
+    let diff = targetAngle - yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    const arrow = Math.abs(diff) < 0.42 ? '↑' : diff > 0 ? '←' : '→';
+
+    if (sec !== this._lastUiSec || dist !== this._lastUiDist || arrow !== this._lastUiArrow) {
+      this._lastUiSec = sec;
+      this._lastUiDist = dist;
+      this._lastUiArrow = arrow;
+
+      const ratio = this._totalTime > 0 ? Math.max(0, this._timeLeft / this._totalTime) : 0;
+      if (this._elIcon) this._elIcon.textContent = this._stage === 'toPickup' ? target.icon : '🏠';
+      if (this._elArrow) this._elArrow.textContent = arrow;
+      if (this._elTarget) this._elTarget.textContent = this._stage === 'toPickup' ? this._tr('استلام', 'Abholen', 'Pickup') : this._tr('تسليم', 'Liefern', 'Drop');
+      if (this._elDist) this._elDist.textContent = `${dist}m`;
+      if (this._elTimer) this._elTimer.textContent = sec > 0 ? `${sec}s` : this._tr('متأخر', 'Spät', 'Late');
+
+      if (this._elHeatFill) {
+        this._elHeatFill.style.width = `${Math.round(ratio * 100)}%`;
+        this._elHeatFill.style.background = ratio > 0.5 ? '#22c55e' : ratio > 0.2 ? '#f59e0b' : '#ef4444';
+      }
+      this._pillEl?.classList.toggle('late', sec <= 0);
+
+      const streak = Number(gameState.state.meta?.deliveryStreak) || 0;
+      if (this._elStreak) {
+        this._elStreak.style.display = streak >= 1 ? 'inline' : 'none';
+        if (streak >= 1) this._elStreak.textContent = `🔥×${streak}`;
+      }
+    }
+  }
+
+  dispose() {
+    if (this._unsubToggle) {
+      this._unsubToggle();
+      this._unsubToggle = null;
+    }
+    if (this._pillEl) {
+      this._pillEl.querySelector('#lb-end-btn')?.removeEventListener('click', this._onEndClick);
+      this._pillEl.remove();
+      this._pillEl = null;
+    }
+    if (this._shiftBtn) {
+      this._shiftBtn.removeEventListener('click', this._onShiftBtnClick);
+      this._shiftBtn.remove();
+      this._shiftBtn = null;
+    }
+    this._streetGroup?.remove(this._beacon);
+    this._camera?.remove(this._handBag);
+    document.getElementById('gs-delivery-styles')?.remove();
+  }
+}
+
+==========================================
 === FILE: src/systems/DynamicEconomyPulseSystem.js ===
 ==========================================
 import { gameState } from '../core/GameState.js';
@@ -112,7 +1197,7 @@ export const HOUSING_TIERS = {
     baseRent: 640,
     deposit: 650,
     minSchufa: 78,
-    dailyDebtRelief: 5,
+    dailyDebtRelief: 3,
     dailyMoodBoost: 3
   }
 };
@@ -224,7 +1309,7 @@ class DynamicEconomyPulseSystem {
       else if (bestRep < 45) mult -= 0.06;
     }
 
-    return Math.round(clamp(mult, 0.8, 1.35) * 100) / 100;
+    return Math.round(clamp(mult, 0.8, 1.25) * 100) / 100;
   }
 
   getHousingTier() {
@@ -477,1067 +1562,4 @@ class DynamicEconomyPulseSystem {
 }
 
 export const dynamicEconomyPulseSystem = new DynamicEconomyPulseSystem();
-
-==========================================
-=== FILE: src/systems/GermanArchitectureKit.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-
-const _box = new THREE.Box3();
-const _size = new THREE.Vector3();
-const _center = new THREE.Vector3();
-const _hsl = { h: 0, s: 0, l: 0 };
-
-function createGermanSkyDome(scene, pool) {
-  const geo = new THREE.SphereGeometry(92, 24, 16);
-  pool.geos.push(geo);
-
-  const mat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    fog: false,
-    transparent: true,
-    uniforms: {
-      uTopColor:     { value: new THREE.Color('#2f6ec4') },
-      uHorizonColor: { value: new THREE.Color('#d9ecff') },
-      uGroundColor:  { value: new THREE.Color('#8ea2b8') },
-      uSunDir:       { value: new THREE.Vector3(-0.42, 0.48, -0.76).normalize() },
-      uSunColor:     { value: new THREE.Color('#fff5d6') },
-      uOpacity:      { value: 1.0 }
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vWorldDir;
-      void main() {
-        vWorldDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uTopColor;
-      uniform vec3 uHorizonColor;
-      uniform vec3 uGroundColor;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform float uOpacity;
-      varying vec3 vWorldDir;
-
-      void main() {
-        vec3 dir = normalize(vWorldDir);
-        float h = dir.y;
-        vec3 sky = h >= 0.0
-          ? mix(uHorizonColor, uTopColor, pow(clamp(h, 0.0, 1.0), 0.58))
-          : mix(uHorizonColor, uGroundColor, clamp(-h * 4.0, 0.0, 1.0));
-
-        float sunAmt = max(dot(dir, normalize(uSunDir)), 0.0);
-        sky += uSunColor * (pow(sunAmt, 14.0) * 0.24 + pow(sunAmt, 220.0) * 0.65);
-
-        gl_FragColor = vec4(sky, uOpacity);
-      }
-    `
-  });
-  pool.mats.push(mat);
-
-  const dome = new THREE.Mesh(geo, mat);
-  dome.renderOrder = -10;
-  scene.add(dome);
-
-  return {
-    mesh: dome,
-    syncWithSceneBg(bg) {
-      if (!(bg instanceof THREE.Color)) return;
-      bg.getHSL(_hsl);
-      if (_hsl.l < 0.24) {
-        dome.visible = false;
-        return;
-      }
-      dome.visible = true;
-      const dayFactor = THREE.MathUtils.clamp((_hsl.l - 0.24) / 0.34, 0, 1);
-      mat.uniforms.uOpacity.value = dayFactor;
-
-      if (_hsl.h < 0.15 && _hsl.s > 0.25) {
-        mat.uniforms.uTopColor.value.set('#2c3e6e');
-        mat.uniforms.uHorizonColor.value.copy(bg).offsetHSL(0, 0.08, 0.08);
-        mat.uniforms.uSunColor.value.set('#ff9e58');
-      } else if (_hsl.s < 0.24) {
-        mat.uniforms.uTopColor.value.copy(bg).multiplyScalar(0.84);
-        mat.uniforms.uHorizonColor.value.copy(bg).multiplyScalar(1.12);
-        mat.uniforms.uSunColor.value.set('#cbd5e1');
-      } else {
-        mat.uniforms.uTopColor.value.set('#2d6dc4');
-        mat.uniforms.uHorizonColor.value.set('#dceeff');
-        mat.uniforms.uSunColor.value.set('#fff6d6');
-      }
-    }
-  };
-}
-
-function buildCleanStreetLandmarks(root, helpers) {
-  const { put, mTrack, bTrack, makeTex } = helpers;
-  const sidewalkY = 0.14;
-
-  const mAnthracite = mTrack({ color: '#1f2937', roughness: 0.42, metalness: 0.62 });
-  const mSteel = mTrack({ color: '#94a3b8', roughness: 0.30, metalness: 0.78 });
-  const mCopperGreen = mTrack({ color: '#2d6a5c', roughness: 0.46, metalness: 0.38 });
-  const mPostYellow = mTrack({ color: '#facc15', roughness: 0.34, metalness: 0.22 });
-
-  /* 1. Berliner Litfaßsäule placed cleanly on open Far Sidewalk (-13.5, -7.8) */
-  const lit = new THREE.Group();
-  lit.position.set(-13.5, sidewalkY, -7.8);
-  root.add(lit);
-
-  const posterTex = makeTex(512, 256, (g, w, h) => {
-    g.fillStyle = '#f8fafc'; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#0f172a'; g.fillRect(8, 12, 156, 232);
-    g.fillStyle = '#38bdf8'; g.fillRect(8, 12, 156, 44);
-    g.fillStyle = '#0f172a'; g.font = 'bold 20px sans-serif'; g.textAlign = 'center';
-    g.fillText('BERLIN IT', 86, 41);
-    g.fillStyle = '#facc15'; g.font = 'bold 18px sans-serif';
-    g.fillText('AUSBILDUNG', 86, 118);
-    g.fillStyle = '#e2e8f0'; g.font = '15px sans-serif';
-    g.fillText('IHK · 2026', 86, 156);
-
-    g.fillStyle = '#991b1b'; g.fillRect(174, 12, 156, 232);
-    g.fillStyle = '#fef3c7'; g.font = 'bold 21px sans-serif';
-    g.fillText('KONZERT', 252, 66);
-    g.fillText('HAUS', 252, 96);
-    g.fillStyle = '#facc15'; g.font = 'bold 16px sans-serif';
-    g.fillText('SYMPHONIE', 252, 162);
-
-    g.fillStyle = '#fef3c7'; g.fillRect(340, 12, 164, 232);
-    g.fillStyle = '#b45309'; g.fillRect(340, 12, 164, 52);
-    g.fillStyle = '#ffffff'; g.font = 'bold 20px sans-serif';
-    g.fillText('FRISCH!', 422, 46);
-    g.fillStyle = '#78350f'; g.font = 'bold 22px sans-serif';
-    g.fillText('BREZEL', 422, 130);
-    g.fillText('1,20 €', 422, 174);
-  });
-
-  put(new THREE.CylinderGeometry(0.62, 0.66, 0.36, 22), mAnthracite, 0, 0.18, 0, lit);
-  put(new THREE.CylinderGeometry(0.56, 0.56, 2.05, 22), mTrack({ map: posterTex, roughness: 0.62 }), 0, 1.38, 0, lit);
-  const capPts = [
-    new THREE.Vector2(0.58, 0.0),
-    new THREE.Vector2(0.64, 0.06),
-    new THREE.Vector2(0.60, 0.14),
-    new THREE.Vector2(0.46, 0.32),
-    new THREE.Vector2(0.18, 0.44),
-    new THREE.Vector2(0.0,  0.50)
-  ];
-  put(new THREE.LatheGeometry(capPts, 22), mCopperGreen, 0, 2.40, 0, lit);
-
-  /* 2. Yellow Deutsche Post Street Postbox cleanly beside Haus Nr. 14 (-13.0, 5.75) */
-  const pb = new THREE.Group();
-  pb.position.set(-13.0, sidewalkY, 5.75);
-  pb.rotation.y = Math.PI;
-  root.add(pb);
-
-  const postTex = makeTex(192, 224, (g, w, h) => {
-    g.fillStyle = '#facc15'; g.fillRect(0, 0, w, h);
-    g.fillStyle = '#0f172a'; g.fillRect(24, 24, 144, 18);
-    g.strokeStyle = '#0f172a'; g.lineWidth = 7;
-    g.beginPath(); g.arc(96, 98, 26, 0, Math.PI * 2); g.stroke();
-    g.fillStyle = '#0f172a'; g.fillRect(66, 94, 60, 8);
-    g.fillStyle = '#ffffff'; g.fillRect(28, 142, 136, 60);
-    g.strokeStyle = '#0f172a'; g.lineWidth = 3; g.strokeRect(28, 142, 136, 60);
-    g.fillStyle = '#0f172a'; g.font = 'bold 16px sans-serif'; g.textAlign = 'center';
-    g.fillText('Deutsche Post', 96, 165);
-    g.font = 'bold 14px sans-serif';
-    g.fillText('Mo-Sa 17:00', 96, 188);
-  });
-
-  put(new THREE.CylinderGeometry(0.038, 0.042, 1.12, 10), mSteel, 0, 0.56, 0, pb);
-  put(new RoundedBoxGeometry(0.42, 0.52, 0.28, 2, 0.025), mPostYellow, 0, 1.24, 0, pb);
-  put(new THREE.BoxGeometry(0.45, 0.04, 0.34), mPostYellow, 0, 1.51, 0.02, pb, [0.18, 0, 0]);
-  put(new THREE.PlaneGeometry(0.36, 0.44), bTrack({ map: postTex }), 0, 1.24, 0.143, pb);
-}
-
-function buildGermanApartmentDetails(root, helpers) {
-  const { put, gTrack, mTrack } = helpers;
-
-  const mWhiteTrim = mTrack({ color: '#f4f4f0', roughness: 0.45 });
-  const mThermoCap = mTrack({ color: '#e2e8f0', roughness: 0.4 });
-  const mChrome = mTrack({ color: '#cbd5e1', roughness: 0.18, metalness: 0.88 });
-
-  // Verified Apartment bounds: x[-3.38..3.38], z[-3.37..3.58], ceiling y=2.80
-  const W = 6.76;
-  const D = 6.95;
-  const cx = 0;
-  const cz = 0.105;
-  const cY = 2.76;
-
-  // White Altbau Ceiling Crown Moulding
-  put(new THREE.BoxGeometry(W, 0.08, 0.06), mWhiteTrim, cx, cY, -3.34, root);
-  put(new THREE.BoxGeometry(W, 0.08, 0.06), mWhiteTrim, cx, cY, 3.55, root);
-  put(new THREE.BoxGeometry(0.06, 0.08, D), mWhiteTrim, -3.35, cY, cz, root);
-  put(new THREE.BoxGeometry(0.06, 0.08, D), mWhiteTrim, 3.35, cY, cz, root);
-
-  // Schuko Light Switch & Wall Socket on clear East wall (x=3.36, z=0.95)
-  const sw = new THREE.Group();
-  sw.position.set(3.365, 1.12, 0.95);
-  sw.rotation.y = -Math.PI / 2;
-  root.add(sw);
-  put(new RoundedBoxGeometry(0.085, 0.085, 0.014, 2, 0.004), mWhiteTrim, 0, 0, 0, sw);
-  put(new RoundedBoxGeometry(0.056, 0.056, 0.018, 2, 0.003), mThermoCap, 0, 0, 0.004, sw);
-  put(new RoundedBoxGeometry(0.085, 0.085, 0.014, 2, 0.004), mWhiteTrim, 0, -0.78, 0, sw);
-  put(new THREE.CylinderGeometry(0.022, 0.022, 0.012, 14), mChrome, 0, -0.78, 0.004, sw, [Math.PI / 2, 0, 0]);
-
-  // Soft Diagonal Window Sunbeams streaming from the REAL North window (x=0, z=-3.45)
-  const beamMat = new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    uniforms: {
-      uColor: { value: new THREE.Color('#fff1c9') },
-      uOpacity: { value: 0.065 }
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uColor;
-      uniform float uOpacity;
-      varying vec2 vUv;
-      void main() {
-        float edgeX = sin(vUv.x * 3.14159265);
-        float fadeY = smoothstep(0.0, 0.35, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
-        float alpha = edgeX * edgeX * fadeY * uOpacity;
-        gl_FragColor = vec4(uColor, alpha);
-      }
-    `
-  });
-  helpers.mats.push(beamMat);
-
-  const beamGeo = gTrack(new THREE.PlaneGeometry(1.3, 2.8));
-  for (let i = 0; i < 2; i++) {
-    const beam = new THREE.Mesh(beamGeo, beamMat);
-    beam.position.set(-0.35 + i * 0.65, 1.45, -2.55);
-    beam.rotation.set(-0.48, 0.08 * (i === 0 ? -1 : 1), 0);
-    beam.renderOrder = 3;
-    root.add(beam);
-  }
-}
-
-export function attachGermanArchitectureKit(scene, { preset = 'interior' } = {}) {
-  if (!scene || (preset !== 'street' && preset !== 'interior')) {
-    return { dispose() {} };
-  }
-
-  let disposed = false;
-  let rafId = null;
-  let lastSync = 0;
-
-  const geos = [];
-  const mats = [];
-  const texs = [];
-
-  const helpers = {
-    geos,
-    mats,
-    texs,
-    gTrack: (g) => { geos.push(g); return g; },
-    mTrack: (opts) => { const m = new THREE.MeshStandardMaterial(opts); mats.push(m); return m; },
-    bTrack: (opts) => { const m = new THREE.MeshBasicMaterial(opts); mats.push(m); return m; },
-    makeTex: (w, h, draw) => {
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      draw(c.getContext('2d'), w, h);
-      const t = new THREE.CanvasTexture(c);
-      t.colorSpace = THREE.SRGBColorSpace;
-      texs.push(t);
-      return t;
-    },
-    put: (geo, mat, x, y, z, parent, rot = null) => {
-      const m = new THREE.Mesh(geo, mat);
-      geos.push(geo);
-      m.position.set(x, y, z);
-      if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-      parent.add(m);
-      return m;
-    }
-  };
-
-  const root = new THREE.Group();
-  root.name = `azubi-german-arch-${preset}`;
-  scene.add(root);
-
-  let skyDome = null;
-
-  try {
-    if (preset === 'street') {
-      skyDome = createGermanSkyDome(root, helpers);
-      buildCleanStreetLandmarks(root, helpers);
-    } else if (preset === 'interior') {
-      buildGermanApartmentDetails(root, helpers);
-    }
-  } catch {
-    // Graceful non-fatal fallback
-  }
-
-  if (skyDome) {
-    const tick = (now) => {
-      if (disposed) return;
-      rafId = requestAnimationFrame(tick);
-      if (now - lastSync >= 180) {
-        lastSync = now;
-        skyDome.syncWithSceneBg(scene.background);
-      }
-    };
-    skyDome.syncWithSceneBg(scene.background);
-    rafId = requestAnimationFrame(tick);
-  }
-
-  return {
-    dispose() {
-      if (disposed) return;
-      disposed = true;
-      if (rafId) {
-        cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-      root.parent?.remove(root);
-      geos.forEach((g) => g?.dispose?.());
-      mats.forEach((m) => m?.dispose?.());
-      texs.forEach((t) => t?.dispose?.());
-    }
-  };
-}
-
-==========================================
-=== FILE: src/systems/GermanEconomySystem.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
-import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
-
-/* ============================================================================
- * GermanEconomySystem.js
- * Comprehensive German Economy, SCHUFA Credit Score, Bills & Daily Rules:
- *  - Real days of the week synced to game date (Sonntagsruhe & Saturday reminder)
- *  - Realistic recurring German bills: Warmmiete, Strom & WLAN, ARD ZDF GEZ
- *  - SCHUFA score tracking (0–100, default 72) with Mahnungen & late fees
- *  - One-tap SEPA Überweisung execution with audio feedback
- *  - Ruhezeit quiet hours monitoring (22:00–07:00) with neighborReputation (0–100)
- * ============================================================================ */
-
-const CYCLE_DAYS = 7; // 1 full German week = 1 billing cycle / month
-
-export const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
-export const WEEKDAYS_DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
-export const WEEKDAYS_DE_FULL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
-
-let ecoAudioCtx = null;
-
-function getEcoAudioCtx() {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!ecoAudioCtx) ecoAudioCtx = new Ctx();
-    if (ecoAudioCtx.state === 'suspended') ecoAudioCtx.resume();
-    return ecoAudioCtx;
-  } catch {
-    return null;
-  }
-}
-
-function playSound(type) {
-  const ctx = getEcoAudioCtx();
-  if (!ctx) return;
-  const now = ctx.currentTime;
-
-  try {
-    if (type === 'sepa') {
-      // Pleasant banking transaction chime (ascending major triad)
-      [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now + i * 0.08);
-        g.gain.setValueAtTime(0.001, now + i * 0.08);
-        g.gain.exponentialRampToValueAtTime(0.07, now + i * 0.08 + 0.015);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.08 + 0.22);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(now + i * 0.08);
-        osc.stop(now + i * 0.08 + 0.25);
-      });
-    } else if (type === 'knock') {
-      // Heavy wall knocking thud for Ruhezeit complaint
-      [0, 0.16, 0.32].forEach((delay) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(110, now + delay);
-        osc.frequency.exponentialRampToValueAtTime(45, now + delay + 0.1);
-        g.gain.setValueAtTime(0.09, now + delay);
-        g.gain.exponentialRampToValueAtTime(0.001, now + delay + 0.12);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(now + delay);
-        osc.stop(now + delay + 0.14);
-      });
-    } else if (type === 'warn') {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'square';
-      osc.frequency.setValueAtTime(260, now);
-      osc.frequency.exponentialRampToValueAtTime(180, now + 0.2);
-      g.gain.setValueAtTime(0.08, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.connect(g).connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.24);
-    }
-  } catch {
-    // Ignore audio context errors
-  }
-}
-
-class GermanEconomySystem {
-  constructor() {
-    this._bound = false;
-    this._bindEvents();
-  }
-
-  _bindEvents() {
-    if (this._bound) return;
-    this._bound = true;
-
-    eventBus.on('time:newDay', (payload) => {
-      const { prevDay, day, dayRoll } = payload || {};
-      this._handleDayRollover(prevDay, day, dayRoll);
-    });
-
-    eventBus.on('time:tick', (payload) => {
-      const { day, hour } = payload || {};
-      this._checkSaturdayReminder(day, hour);
-    });
-
-    eventBus.on('state:loaded', () => {
-      this.ensure();
-    });
-
-    eventBus.on('state:reset', () => {
-      this.ensure();
-    });
-  }
-
-  ensure() {
-    const st = gameState.state;
-    if (!st.economy || typeof st.economy !== 'object') {
-      st.economy = {
-        schufa: 72,
-        neighborReputation: 65,
-        bills: [],
-        mailbox: [],
-        lastMailDay: 0,
-        sundayReminderDay: 0,
-        lastRuhezeitComplaintDay: 0
-      };
-    }
-
-    const eco = st.economy;
-    if (!Number.isFinite(Number(eco.schufa))) eco.schufa = 72;
-    if (!Number.isFinite(Number(eco.neighborReputation))) eco.neighborReputation = 65;
-    if (!Array.isArray(eco.bills)) eco.bills = [];
-    if (!Array.isArray(eco.mailbox)) eco.mailbox = [];
-    if (!Number.isFinite(Number(eco.lastMailDay))) eco.lastMailDay = 0;
-    if (!Number.isFinite(Number(eco.sundayReminderDay))) eco.sundayReminderDay = 0;
-
-    // Seed initial bills for cycle 1 if empty
-    if (eco.bills.length === 0) {
-      this._seedInitialBills();
-    }
-
-    return eco;
-  }
-
-  _seedInitialBills() {
-    const currentDay = Number(gameState.state.time?.day) || 1;
-    const eco = gameState.state.economy;
-    if (!eco) return;
-
-    eco.bills = [
-      {
-        id: 'bill_rent_c1',
-        category: 'rent',
-        titleAr: 'إيجار الشقة الشهري (Warmmiete)',
-        titleDe: 'Warmmiete (Lindenstraße 14, WG)',
-        senderDe: 'Hausverwaltung Lindenstraße 14',
-        amount: 420.00,
-        issuedDay: 1,
-        dueDay: 5,
-        status: 'pending',
-        mahnstufe: 0,
-        lateFee: 0,
-        paidDay: null,
-        cycle: 1
-      },
-      {
-        id: 'bill_strom_c1',
-        category: 'strom',
-        titleAr: 'فاتورة الكهرباء والإنترنت (Strom & WLAN)',
-        titleDe: 'Abschlagsrechnung Strom & Highspeed-WLAN',
-        senderDe: 'Stadtwerke Berlin GmbH',
-        amount: 55.00,
-        issuedDay: 1,
-        dueDay: 4,
-        status: 'pending',
-        mahnstufe: 0,
-        lateFee: 0,
-        paidDay: null,
-        cycle: 1
-      },
-      {
-        id: 'bill_gez_c1',
-        category: 'gez',
-        titleAr: 'رسوم البث الإذاعي والتلفزيوني (ARD ZDF / GEZ)',
-        titleDe: 'Rundfunkbeitrag (Beitragsservice Köln)',
-        senderDe: 'ARD ZDF Deutschlandradio Beitragsservice',
-        amount: 18.36,
-        issuedDay: 1,
-        dueDay: 3,
-        status: 'pending',
-        mahnstufe: 0,
-        lateFee: 0,
-        paidDay: null,
-        cycle: 1
-      }
-    ];
-  }
-
-  /* ---------------- Weekday & Calendar Helpers ---------------- */
-
-  getWeekday(dayOverride = null) {
-    return timeSystem.getDayOfWeek(dayOverride); // 0 = Sunday, 1 = Monday, ... 6 = Saturday
-  }
-
-  getWeekdayInfo(dayOverride = null) {
-    const dow = this.getWeekday(dayOverride);
-    return {
-      index: dow,
-      nameAr: WEEKDAYS_AR[dow] || 'اليوم',
-      nameDeShort: WEEKDAYS_DE_SHORT[dow] || 'So',
-      nameDeFull: WEEKDAYS_DE_FULL[dow] || 'Sonntag',
-      isSunday: dow === 0,
-      isSaturday: dow === 6,
-      isWeekend: dow === 0 || dow === 6
-    };
-  }
-
-  /* ---------------- SCHUFA Credit Score ---------------- */
-
-  getSchufa() {
-    const eco = this.ensure();
-    return Math.max(0, Math.min(100, Math.round(Number(eco.schufa) || 72)));
-  }
-
-  getSchufaRating(scoreOverride = null) {
-    const s = Number.isFinite(scoreOverride) ? scoreOverride : this.getSchufa();
-    if (s >= 90) {
-      return {
-        labelAr: 'ممتاز',
-        labelDe: 'Hervorragend',
-        badge: '🟢 ممتاز (Hervorragend)',
-        color: '#22c55e',
-        bg: 'rgba(34, 197, 94, 0.16)',
-        descAr: 'تصنيف ائتماني ممتاز — يفتح جميع عقود التقسيط وإيجار الشقق بسهولة'
-      };
-    }
-    if (s >= 70) {
-      return {
-        labelAr: 'جيد جداً / إيجابي',
-        labelDe: 'Positiv / Gut',
-        badge: '🔵 إيجابي (Positiv)',
-        color: '#38bdf8',
-        bg: 'rgba(56, 189, 248, 0.16)',
-        descAr: 'تصنيف ائتماني جيد ومعتمد لدى البنوك والشركات الألمانية'
-      };
-    }
-    if (s >= 50) {
-      return {
-        labelAr: 'مقبول / يحتاج حذر',
-        labelDe: 'Ausreichend',
-        badge: '🟡 مقبول (Ausreichend)',
-        color: '#fbbf24',
-        bg: 'rgba(251, 191, 36, 0.16)',
-        descAr: 'تصنيف متوسط — تجنّب التأخر في سداد الفواتير لتفادي تدهور التقييم'
-      };
-    }
-    return {
-      labelAr: 'حرج / سلبي',
-      labelDe: 'Kritisch / Negativ',
-      badge: '🔴 حرج (Negativer Eintrag)',
-      color: '#ef4444',
-      bg: 'rgba(239, 68, 68, 0.16)',
-      descAr: 'تحذير: توجد قيود سلبية لدى SCHUFA تؤثر على العقود والبطاقات البنكية'
-    };
-  }
-
-  updateSchufa(delta, reason = '') {
-    const eco = this.ensure();
-    const prev = this.getSchufa();
-    const next = Math.max(0, Math.min(100, prev + Math.round(delta)));
-    eco.schufa = next;
-
-    if (delta !== 0) {
-      const sign = delta > 0 ? '+' : '';
-      const color = delta > 0 ? '#4ade80' : '#f87171';
-      eventBus.emit('economy:schufaChanged', { prev, next, delta, reason });
-      eventBus.emit('hud:refresh');
-    }
-    return next;
-  }
-
-  /* ---------------- Neighbor Reputation (Ruhezeit) ---------------- */
-
-  getNeighborReputation() {
-    const eco = this.ensure();
-    return Math.max(0, Math.min(100, Math.round(Number(eco.neighborReputation) || 65)));
-  }
-
-  getNeighborRating(scoreOverride = null) {
-    const r = Number.isFinite(scoreOverride) ? scoreOverride : this.getNeighborReputation();
-    if (r >= 75) {
-      return {
-        labelAr: 'جيران ودودون ومتعاونون',
-        labelDe: 'Gute Nachbarschaft',
-        badge: '🤝 ممتاز',
-        color: '#22c55e'
-      };
-    }
-    if (r >= 50) {
-      return {
-        labelAr: 'علاقة طبيعية وهادئة',
-        labelDe: 'Ruhige Nachbarschaft',
-        badge: '🏠 عادي',
-        color: '#38bdf8'
-      };
-    }
-    return {
-      labelAr: 'جيران متوترون ويشتكون',
-      labelDe: 'Lärmbeschwerden drohen',
-      badge: '⚠️ شكاوى',
-      color: '#ef4444'
-    };
-  }
-
-  updateNeighborReputation(delta, reason = '') {
-    const eco = this.ensure();
-    const prev = this.getNeighborReputation();
-    const next = Math.max(0, Math.min(100, prev + Math.round(delta)));
-    eco.neighborReputation = next;
-    eventBus.emit('economy:reputationChanged', { prev, next, delta, reason });
-    eventBus.emit('hud:refresh');
-    return next;
-  }
-
-  /* ---------------- Ruhezeit (22:00–07:00) ---------------- */
-
-  isRuhezeit(hourOverride = null) {
-    const h = Number.isFinite(hourOverride)
-      ? hourOverride
-      : (timeSystem.getNormalizedDayTime() * 24);
-    return h >= 22.0 || h < 7.0;
-  }
-
-  triggerRuhezeitNoise(source = 'general') {
-    if (!this.isRuhezeit()) return { isRuhezeit: false };
-
-    const currentDay = Number(gameState.state.time?.day) || 1;
-    const eco = this.ensure();
-
-    // Prevent spamming complaints on the same in-game night
-    if (eco.lastRuhezeitComplaintDay === currentDay) {
-      return { isRuhezeit: true, penalized: false };
-    }
-    eco.lastRuhezeitComplaintDay = currentDay;
-
-    playSound('knock');
-    this.updateNeighborReputation(-6, 'Ruhezeit-Lärm nach 22:00');
-
-    const p = gameState.state.player;
-    if (p?.needs) {
-      p.needs.stress = Math.min(100, (p.needs.stress ?? 15) + 12);
-      p.needs.mood = Math.max(0, (p.needs.mood ?? 80) - 8);
-    }
-
-    eventBus.emit('economy:ruhezeitNoise', { source, day: currentDay });
-
-    eventBus.emit(
-      'ui:toast',
-      '🔇 Ruhezeit! الجيران يشتكون من الضجة بعد العاشرة ليلاً (Herr Becker يطرق على الجدار)'
-    );
-
-    return { isRuhezeit: true, penalized: true };
-  }
-
-  /* ---------------- Sonntagsruhe (Sunday Shop Closing) ---------------- */
-
-  isSunday(dayOverride = null) {
-    return this.getWeekday(dayOverride) === 0;
-  }
-
-  isEdekaOpen(dayOverride = null, hourOverride = null) {
-    if (this.isSunday(dayOverride)) return false;
-    const h = Number.isFinite(hourOverride)
-      ? hourOverride
-      : (timeSystem.getNormalizedDayTime() * 24);
-    return h >= 7.0 && h < 22.0;
-  }
-
-  isBakeryOpen(dayOverride = null, hourOverride = null) {
-    const isSun = this.isSunday(dayOverride);
-    const h = Number.isFinite(hourOverride)
-      ? hourOverride
-      : (timeSystem.getNormalizedDayTime() * 24);
-    if (isSun) {
-      // German Bakeries open Sunday mornings only (07:00–12:00)
-      return h >= 7.0 && h < 12.0;
-    }
-    return h >= 6.5 && h < 18.5;
-  }
-
-  _checkSaturdayReminder(day, hour) {
-    const dow = this.getWeekday(day);
-    if (dow !== 6) return; // Only Saturday
-    if (hour < 16) return; // After 16:00
-
-    const eco = this.ensure();
-    if (eco.sundayReminderDay === day) return;
-    eco.sundayReminderDay = day;
-
-    eventBus.emit(
-      'ui:toast',
-      '🛒 تذكير: غداً الأحد — EDEKA مغلق (Sonntagsruhe)، جهّز أغراضك اليوم!'
-    );
-  }
-
-  /* ---------------- Bills & SEPA Überweisung ---------------- */
-
-  getBills() {
-    const eco = this.ensure();
-    return eco.bills;
-  }
-
-  getActiveBills() {
-    return this.getBills().filter((b) => b.status !== 'paid');
-  }
-
-  getOverdueBills() {
-    return this.getBills().filter((b) => b.status === 'mahnung1' || b.status === 'mahnung2' || b.status === 'abmahnung');
-  }
-
-  payBill(billId) {
-    const eco = this.ensure();
-    const bill = eco.bills.find((b) => b.id === billId);
-    if (!bill) return { ok: false, msg: 'الفاتورة غير موجودة' };
-    if (bill.status === 'paid') return { ok: false, msg: 'تم تسديد الفاتورة بالفعل' };
-
-    const totalDue = Math.round((bill.amount + (bill.lateFee || 0)) * 100) / 100;
-    const player = gameState.state.player;
-    const curMoney = Number(player?.money || 0);
-
-    if (curMoney < totalDue) {
-      playSound('warn');
-      return { ok: false, msg: `💸 الرصيد لا يكفي للتحويل البنكي (تحتاج ${totalDue.toFixed(2)} €)` };
-    }
-
-    // Deduct funds
-    player.money = Math.round((curMoney - totalDue) * 100) / 100;
-    const curDay = Number(gameState.state.time?.day) || 1;
-
-    // Record positive SCHUFA impact
-    const schufaGain = bill.mahnstufe > 0 ? 2 : 3;
-    this.updateSchufa(schufaGain, `SEPA-Zahlung: ${bill.titleDe}`);
-
-    // Update bill
-    bill.status = 'paid';
-    bill.paidDay = curDay;
-
-    // Log transaction
-    this.addTransaction(`🏦 SEPA: ${bill.titleDe}`, -totalDue);
-
-    // Audio confirmation
-    playSound('sepa');
-
-    // Relieve player stress
-    if (player.needs) {
-      player.needs.stress = Math.max(0, (player.needs.stress ?? 15) - 8);
-      player.needs.mood = Math.min(100, (player.needs.mood ?? 75) + 4);
-    }
-
-    eventBus.emit('economy:billPaid', { bill, totalDue, schufaGain });
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-
-    return {
-      ok: true,
-      msg: `✅ تم التحويل البنكي SEPA بنجاح (-${totalDue.toFixed(2)} € · +${schufaGain} SCHUFA)!`
-    };
-  }
-
-  addTransaction(title, amount) {
-    const c = gameState.state.career;
-    const day = Number(gameState.state.time?.day) || 1;
-    if (c && Array.isArray(c.transactions)) {
-      c.transactions.unshift({
-        day,
-        title,
-        amount: Math.round(amount * 100) / 100
-      });
-      if (c.transactions.length > 20) c.transactions.length = 20;
-    }
-  }
-
-  /* ---------------- Day Rollover & Mahnung Escalation ---------------- */
-
-  _handleDayRollover(prevDay, newDay, dayRoll) {
-    const eco = this.ensure();
-    const currentDay = newDay;
-
-    // 1. Escalate overdue bills into 1. Mahnung / 2. Mahnung / Abmahnung
-    eco.bills.forEach((bill) => {
-      if (bill.status === 'paid') return;
-
-      const daysOverdue = currentDay - bill.dueDay;
-      if (daysOverdue > 0) {
-        if (bill.mahnstufe === 0) {
-          // Escalation to 1. Mahnung
-          bill.mahnstufe = 1;
-          bill.status = 'mahnung1';
-          bill.lateFee = 5.00;
-          this.updateSchufa(-5, `1. Mahnung: ${bill.titleDe}`);
-          eventBus.emit('economy:mahnung', { bill, level: 1 });
-          eventBus.emit('ui:toast', `⚠️ 1. Mahnung: تأخر سداد ${bill.titleAr} (+5 € غرامة · -5 SCHUFA)!`);
-        } else if (daysOverdue >= 3 && bill.mahnstufe === 1) {
-          // Escalation to 2. Mahnung
-          bill.mahnstufe = 2;
-          bill.status = 'mahnung2';
-          bill.lateFee = 15.00;
-          this.updateSchufa(-8, `2. Mahnung: ${bill.titleDe}`);
-          eventBus.emit('economy:mahnung', { bill, level: 2 });
-          eventBus.emit('ui:toast', `🚨 2. Mahnung: إنذار أخير لسداد ${bill.titleAr} (+10 € غرامة · -8 SCHUFA)!`);
-        } else if (daysOverdue >= 5 && bill.category === 'rent' && bill.mahnstufe === 2) {
-          // Formal Abmahnung vom Vermieter for unpaid rent
-          bill.mahnstufe = 3;
-          bill.status = 'abmahnung';
-          bill.lateFee = 25.00;
-          this.updateSchufa(-15, 'Abmahnung vom Vermieter (Warmmiete)');
-          this.updateNeighborReputation(-12, 'Vermieter-Abmahnung');
-          eventBus.emit('economy:mahnung', { bill, level: 3 });
-          const p = gameState.state.player;
-          if (p?.needs) p.needs.stress = Math.min(100, (p.needs.stress ?? 20) + 25);
-          eventBus.emit('ui:toast', '⛔ Abmahnung vom Vermieter: إنذار رسمي خطير من المؤجر بسبب تأخر الإيجار!');
-        }
-      }
-    });
-
-    // 2. Generate recurring bills every CYCLE_DAYS (week / month)
-    const cycleNum = Math.floor((currentDay - 1) / CYCLE_DAYS) + 1;
-    const dayInCycle = ((currentDay - 1) % CYCLE_DAYS) + 1;
-
-    if (dayInCycle === 1 && cycleNum > 1) {
-      const hasCycleBills = eco.bills.some((b) => b.cycle === cycleNum);
-      if (!hasCycleBills) {
-        const econMod = seasonAndCalendarSystem.getEconomicModifiers();
-        const pulseUtilMult = dynamicEconomyPulseSystem.getPriceMultiplier('utilities');
-        const rentAmount = dynamicEconomyPulseSystem.getCurrentCycleRent();
-        const housingMeta = dynamicEconomyPulseSystem.getHousingMeta();
-        const stromAmount = Math.round(55.00 * (econMod.stromMultiplier || 1) * pulseUtilMult * 100) / 100;
-        const notes = [];
-        if (econMod.season === 'winter') notes.push('تدفئة شتوية +12%');
-        if (pulseUtilMult > 1.05) notes.push(`غلاء السوق +${Math.round((pulseUtilMult - 1) * 100)}%`);
-        const stromNote = notes.length ? ` (${notes.join(' · ')})` : '';
-        eco.bills.push(
-          {
-            id: `bill_rent_c${cycleNum}`,
-            category: 'rent',
-            titleAr: `إيجار الشقة الشهري (${housingMeta.id === 'modern_studio' ? '2-Zimmer Altbau' : 'Warmmiete'})`,
-            titleDe: `${housingMeta.titleDe} · Monat ${cycleNum}`,
-            senderDe: housingMeta.id === 'modern_studio' ? 'Altbau Verwaltung Berlin' : 'Hausverwaltung Lindenstraße 14',
-            amount: rentAmount,
-            issuedDay: currentDay,
-            dueDay: currentDay + 4,
-            status: 'pending',
-            mahnstufe: 0,
-            lateFee: 0,
-            paidDay: null,
-            cycle: cycleNum
-          },
-          {
-            id: `bill_strom_c${cycleNum}`,
-            category: 'strom',
-            titleAr: `فاتورة الكهرباء والتدفئة والإنترنت (Strom & WLAN)${stromNote}`,
-            titleDe: `Abschlagsrechnung Strom & WLAN (Monat ${cycleNum})`,
-            senderDe: 'Stadtwerke Berlin GmbH',
-            amount: stromAmount,
-            issuedDay: currentDay,
-            dueDay: currentDay + 3,
-            status: 'pending',
-            mahnstufe: 0,
-            lateFee: 0,
-            paidDay: null,
-            cycle: cycleNum
-          },
-          {
-            id: `bill_gez_c${cycleNum}`,
-            category: 'gez',
-            titleAr: 'رسوم البث التلفزيوني (ARD ZDF / GEZ)',
-            titleDe: `Rundfunkbeitrag (Monat ${cycleNum})`,
-            senderDe: 'ARD ZDF Deutschlandradio Beitragsservice',
-            amount: 18.36,
-            issuedDay: currentDay,
-            dueDay: currentDay + 3,
-            status: 'pending',
-            mahnstufe: 0,
-            lateFee: 0,
-            paidDay: null,
-            cycle: cycleNum
-          }
-        );
-        eventBus.emit('ui:toast', `📬 صدرت فواتير الشهر الجديد (Warmmiete ${rentAmount.toFixed(0)}€, Strom ${stromAmount.toFixed(2)}€, GEZ) — تفقّد Sparkasse!`);
-      }
-    }
-
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-  }
-}
-
-export const germanEconomySystem = new GermanEconomySystem();
-
-==========================================
-=== FILE: src/systems/GermanLifeModule.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from './TimeSystem.js';
-import { showSceneToast } from '../core/SceneRegistry.js';
-
-const SHOP_CLOSE_HOUR = 22;
-const SHOP_OPEN_HOUR = 6;
-const RUHZEIT_START = 22;
-const RUHZEIT_END = 6;
-
-class GermanLifeModule {
-  constructor() {
-    this._initialized = false;
-    this._lastNoiseCheck = 0;
-    this._noiseAccum = 0;
-    this._lastPos = null;
-    this._lastComplaintNight = null;
-    this._captureHandler = null;
-  }
-
-  init() {
-    if (this._initialized) return;
-    this._initialized = true;
-    this._captureHandler = (e) => this._onCaptureClick(e);
-    document.addEventListener('click', this._captureHandler, true);
-    this._loop = this._loop.bind(this);
-    requestAnimationFrame(this._loop);
-  }
-
-  _isSunday() {
-    return timeSystem.getDayOfWeek() === 0;
-  }
-
-  _isShopOpen() {
-    if (this._isSunday()) return false;
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    if (h < SHOP_OPEN_HOUR || h >= SHOP_CLOSE_HOUR) return false;
-    return true;
-  }
-
-  _getNightDay() {
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    const day = gameState.state.time?.day || 1;
-    if (h >= RUHZEIT_START) return day;
-    if (h < RUHZEIT_END) return day - 1;
-    return null;
-  }
-
-  _onCaptureClick(e) {
-    const target = e.target.closest && e.target.closest('#gs-interact-btn');
-    if (!target || !target.classList.contains('visible')) return;
-
-    const txt = target.textContent || '';
-    // Späti & Sparkasse 24h ATM remain open; regular shops close on Sunday & after 22:00
-    const isRegularShop = /قهوة|بريتزل|بريتسل|صيدلية|دونر|مقهى|سوبرماركت|Kaffee|Brezel|Brot|Apotheke|Döner|Café|EDEKA|Coffee|Pretzel|Pharmacy|Doner|Groceries/i.test(txt);
-    if (!isRegularShop) return;
-
-    if (this._isShopOpen()) return;
-
-    e.stopImmediatePropagation();
-    e.preventDefault();
-
-    if (this._isSunday()) {
-      showSceneToast('🚫 اليوم أحد (Sonntag)! المحلات مغلقة — فقط Späti و Sparkasse ATM مفتوحان');
-    } else {
-      showSceneToast('🚫 المحلات أغلقت (22:00–06:00) — يمكنك الشراء من Späti أو الصراف الآلي');
-    }
-  }
-
-  _loop() {
-    if (!this._initialized) return;
-    requestAnimationFrame(this._loop);
-    const now = performance.now();
-    if (now - this._lastNoiseCheck < 600) return;
-    this._lastNoiseCheck = now;
-    this._checkNoise();
-  }
-
-  _checkNoise() {
-    if (!document.getElementById('hud-interact-btn') || document.querySelector('.gs-root, .st-root, .wi-root, .ed-root')) {
-      this._noiseAccum = 0;
-      this._lastPos = null;
-      return;
-    }
-
-    const nightDay = this._getNightDay();
-    if (nightDay === null) {
-      this._noiseAccum = 0;
-      this._lastPos = null;
-      return;
-    }
-
-    const pos = gameState.state.player.pos;
-    if (!pos) return;
-
-    if (!this._lastPos) {
-      this._lastPos = { x: pos.x, z: pos.z };
-      return;
-    }
-
-    const dist = Math.hypot(pos.x - this._lastPos.x, pos.z - this._lastPos.z);
-    this._lastPos.x = pos.x;
-    this._lastPos.z = pos.z;
-
-    if (dist > 0.15) {
-      this._noiseAccum += dist;
-    } else {
-      this._noiseAccum = Math.max(0, this._noiseAccum - 0.05);
-    }
-
-    if (this._noiseAccum > 10 && this._lastComplaintNight !== nightDay) {
-      this._lastComplaintNight = nightDay;
-      this._noiseAccum = 0;
-      showSceneToast('🔊 الجار يطرق الباب: "Es ist Ruhezeit (22:00–06:00)! هدوء من فضلك!"');
-      const needs = gameState.state.player.needs;
-      if (needs) {
-        needs.stress = Math.min(100, (needs.stress ?? 15) + 12);
-        needs.mood = Math.max(0, (needs.mood ?? 80) - 8);
-      }
-      eventBus.emit('hud:refresh');
-    }
-  }
-}
-
-export const germanLifeModule = new GermanLifeModule();
 

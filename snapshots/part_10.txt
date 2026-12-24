@@ -896,6 +896,15 @@ function createDefaultCareerPathState() {
   };
 }
 
+export const ALL_PHONE_TABS = ['messages', 'shop', 'budget', 'career', 'compass'];
+
+export function computeUnlockedPhoneTabsForDay(day = 1) {
+  const d = Math.max(1, Math.floor(Number(day) || 1));
+  if (d >= 3) return [...ALL_PHONE_TABS];
+  if (d >= 2) return ['messages', 'shop', 'budget'];
+  return ['messages', 'shop'];
+}
+
 function createDefaultState() {
   return {
     meta: {
@@ -905,7 +914,18 @@ function createDefaultState() {
       updatedAt: null,
       ownsScooter: false,
       deliveriesCompleted: 0,
-      deliveryStreak: 0
+      deliveryStreak: 0,
+      unlockedPhoneTabs: ['messages', 'shop'],
+      day1StaggerSent: { mama: false, lukas: false },
+      midDayEventDay: 0,
+      fridayInviteDay: 0,
+      sundayCallDay: 0,
+      sundayTeaDay: 0,
+      sundayHeavyHustleDay: 0,
+      deliveriesTodayDay: 0,
+      deliveriesTodayCount: 0,
+      lastLateNightWarnDay: 0,
+      lastSleepBonus: null
     },
     settings: {
       language: 'de',
@@ -996,13 +1016,39 @@ class GameState {
       return out;
     };
 
+    const saveDay = Math.max(1, Math.floor(Number(data.time?.day) || 1));
+    const minTabs = computeUnlockedPhoneTabsForDay(saveDay);
+    const rawTabs = Array.isArray(data.meta?.unlockedPhoneTabs)
+      ? data.meta.unlockedPhoneTabs.filter((t) => ALL_PHONE_TABS.includes(t))
+      : [];
+    const unlockedPhoneTabs = Array.from(new Set([...minTabs, ...rawTabs]));
+    const rawStagger = data.meta?.day1StaggerSent && typeof data.meta.day1StaggerSent === 'object'
+      ? data.meta.day1StaggerSent
+      : {};
+
     this.state = {
       meta: {
         ...base.meta,
-        ...(data.meta || {}),
+        ...stripNullish(data.meta),
         ownsScooter: Boolean(data.meta?.ownsScooter ?? data.player?.ownsScooter ?? false),
         deliveriesCompleted: Math.max(0, Number(data.meta?.deliveriesCompleted ?? data.career?.deliveriesCompleted) || 0),
-        deliveryStreak: Math.max(0, Number(data.meta?.deliveryStreak ?? data.career?.deliveryStreak) || 0)
+        deliveryStreak: Math.max(0, Number(data.meta?.deliveryStreak ?? data.career?.deliveryStreak) || 0),
+        unlockedPhoneTabs,
+        day1StaggerSent: {
+          mama: Boolean(rawStagger.mama || saveDay >= 2),
+          lukas: Boolean(rawStagger.lukas || saveDay >= 2)
+        },
+        midDayEventDay: Number.isFinite(Number(data.meta?.midDayEventDay)) ? Math.max(0, Math.floor(Number(data.meta.midDayEventDay))) : 0,
+        fridayInviteDay: Number.isFinite(Number(data.meta?.fridayInviteDay)) ? Math.max(0, Math.floor(Number(data.meta.fridayInviteDay))) : 0,
+        sundayCallDay: Number.isFinite(Number(data.meta?.sundayCallDay)) ? Math.max(0, Math.floor(Number(data.meta.sundayCallDay))) : 0,
+        sundayTeaDay: Number.isFinite(Number(data.meta?.sundayTeaDay)) ? Math.max(0, Math.floor(Number(data.meta.sundayTeaDay))) : 0,
+        sundayHeavyHustleDay: Number.isFinite(Number(data.meta?.sundayHeavyHustleDay)) ? Math.max(0, Math.floor(Number(data.meta.sundayHeavyHustleDay))) : 0,
+        deliveriesTodayDay: Number.isFinite(Number(data.meta?.deliveriesTodayDay)) ? Math.max(0, Math.floor(Number(data.meta.deliveriesTodayDay))) : 0,
+        deliveriesTodayCount: Number.isFinite(Number(data.meta?.deliveriesTodayCount)) ? Math.max(0, Math.floor(Number(data.meta.deliveriesTodayCount))) : 0,
+        lastLateNightWarnDay: Number.isFinite(Number(data.meta?.lastLateNightWarnDay)) ? Math.max(0, Math.floor(Number(data.meta.lastLateNightWarnDay))) : 0,
+        lastSleepBonus: data.meta?.lastSleepBonus && typeof data.meta.lastSleepBonus === 'object'
+          ? { ...data.meta.lastSleepBonus }
+          : null
       },
       settings: { ...base.settings, ...currentSettings },
       time: { ...base.time, ...stripNullish(data.time) },
