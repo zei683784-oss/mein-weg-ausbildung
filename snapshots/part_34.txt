@@ -1,4 +1,724 @@
 ==========================================
+=== FILE: src/world/StreetPedestrians.js ===
+==========================================
+import * as THREE from 'three';
+import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { buildStylizedNPC } from './StylizedNPCBuilder.js';
+import { loadModelAsset } from '../core/ModelAssetManager.js';
+import { markShared, safeDisposeGeo, safeDisposeMat } from '../core/GraphicsCache.js';
+
+const NPC_NAMES = [
+  'Frau Müller',
+  'Herr Becker',
+  'Lukas (Azubi)',
+  'Anna',
+  'Herr Weber',
+  'Jonas',
+  'Frau Klein',
+  'Markus',
+  'Sofia',
+  'Herr Hoffmann'
+];
+
+const PED_GLB_SPECS = {
+  female: {
+    file: 'street/ped_female.glb',
+    height: 1.68,
+    naturalWalkSpeed: 1.21,
+    bodyMatName: 'f001_body',
+    tints: [null, '#5c6e58', '#3e5166', '#9e8368', '#6e3440']
+  },
+  male: {
+    file: 'street/ped_male.glb',
+    height: 1.77,
+    naturalWalkSpeed: 1.01,
+    bodyMatName: 'm001_body',
+    tints: [null, '#424852', '#2f4159', '#4f6780', '#736355']
+  }
+};
+
+// Module-level cached recolored clothing materials (shared across sessions, zero VRAM bloat)
+const _clothingMatCache = new Map();
+
+// Reusable scratch math objects (used strictly during one-time load normalization, never in update())
+const _normBox = new THREE.Box3();
+const _normSize = new THREE.Vector3();
+const _normCenter = new THREE.Vector3();
+
+function getRecoloredClothingMaterial(gender, baseMat, targetHex) {
+  if (!targetHex || !baseMat?.map?.image || typeof document === 'undefined') {
+    return baseMat;
+  }
+  const key = `${gender}|${targetHex.toLowerCase()}`;
+  const cached = _clothingMatCache.get(key);
+  if (cached) return cached;
+
+  const img = baseMat.map.image;
+  const w = Math.min(512, img.width || 512);
+  const h = Math.min(512, img.height || 512);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const cleanHex = targetHex.replace('#', '');
+  const tr = parseInt(cleanHex.slice(0, 2), 16);
+  const tg = parseInt(cleanHex.slice(2, 4), 16);
+  const tb = parseInt(cleanHex.slice(4, 6), 16);
+
+  for (let py = 0; py < h; py++) {
+    const v = py / h;
+    for (let px = 0; px < w; px++) {
+      const u = px / w;
+      const idx = (py * w + px) * 4;
+      const r = d[idx];
+      const g = d[idx + 1];
+      const b = d[idx + 2];
+
+      // Skip pure black UV gutter
+      if (r < 12 && g < 12 && b < 12) continue;
+
+      let isShirt = false;
+      if (gender === 'female') {
+        // Female atlas: rose blouse sits in torso, bottom hem & sleeve cuffs; skip jeans (v > 0.55 & blue) & skin/shoes
+        const isJeansBlue = b > r + 18 && b > g + 8 && v > 0.55;
+        const isSkin = r > 155 && g > 108 && b > 82 && (r - b) > 32 && (r - g) < 55;
+        const isPinkBlouse = r > g + 16 && r > b + 6 && v > 0.04 && v < 0.99;
+        isShirt = (!isJeansBlue && !isSkin && isPinkBlouse);
+      } else {
+        // Male atlas: dark olive button-down shirt sits in center column & sleeve band; skip jeans (top corners) & skin (bottom corners)
+        const inCenterShirt = u > 0.29 && u < 0.71 && v > 0.03 && v < 0.92;
+        const inSleeves = v > 0.42 && v < 0.62 && (u <= 0.30 || u >= 0.70);
+        const isDarkOlive = r < 115 && g < 115 && b < 105 && Math.abs(r - g) < 22 && (g - b) >= -6;
+        isShirt = (inCenterShirt || inSleeves) && isDarkOlive;
+      }
+
+      if (isShirt) {
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        // Preserve fabric fold shading, stitching, buttons, and AO shadows
+        const refLum = gender === 'female' ? 0.55 : 0.23;
+        const shade = Math.max(0.25, Math.min(1.55, lum / refLum));
+        d[idx] = Math.min(255, Math.round(tr * shade));
+        d[idx + 1] = Math.min(255, Math.round(tg * shade));
+        d[idx + 2] = Math.min(255, Math.round(tb * shade));
+      }
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const tex = markShared(new THREE.CanvasTexture(canvas));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.flipY = baseMat.map.flipY;
+  tex.anisotropy = 2;
+  tex.needsUpdate = true;
+
+  const mat = baseMat.clone();
+  mat.map = tex;
+  mat.envMapIntensity = 0.42;
+  mat.userData = { ...(mat.userData || {}), _sharedCache: true, _pbrUpgraded: true };
+  mat.needsUpdate = true;
+  _clothingMatCache.set(key, mat);
+  return mat;
+}
+
+export class StreetPedestrians {
+  constructor(parentGroup) {
+    this._parent = parentGroup;
+    this._root = new THREE.Group();
+    this._root.name = 'german-pedestrians';
+    this._root.userData._newTree = true;
+    parentGroup.add(this._root);
+
+    this._npcs = [];
+    this._umbrellaScale = 0;
+
+    this._spawnAll();
+  }
+
+  _createNpcMesh(idx, opts = {}) {
+    return buildStylizedNPC({
+      idx,
+      hasBackpack: opts.hasBackpack,
+      hasLaptopBag: opts.hasLaptopBag,
+      hasBag: opts.hasBag,
+      hasPhone: opts.hasPhone,
+      glasses: idx % 3 === 0,
+      hairStyle: idx,
+      withUmbrella: true,
+      includeShadow: true
+    });
+  }
+
+  _attachRealisticHuman(npc, idx) {
+    const gender = npc.gender || (idx % 2 === 0 ? 'female' : 'male');
+    const spec = PED_GLB_SPECS[gender];
+    if (!spec) return;
+
+    loadModelAsset(spec.file).then((asset) => {
+      if (!asset || !asset.scene || this._root.userData._disposed || npc.boarded) return;
+
+      // Clone rigged human cleanly with independent skeleton binding
+      const clone = SkeletonUtils.clone(asset.scene);
+
+      // Measure & normalize to real-world European human height (~1.68m female / ~1.77m male)
+      clone.updateMatrixWorld(true);
+      _normBox.setFromObject(clone);
+      _normBox.getSize(_normSize);
+      const scale = _normSize.y > 1e-4 ? spec.height / _normSize.y : 1;
+      clone.scale.multiplyScalar(scale);
+      clone.updateMatrixWorld(true);
+
+      _normBox.setFromObject(clone);
+      _normBox.getCenter(_normCenter);
+      clone.position.x -= _normCenter.x;
+      clone.position.z -= _normCenter.z;
+      clone.position.y -= _normBox.min.y;
+
+      const tintHex = spec.tints[Math.floor(idx / 2) % spec.tints.length];
+      clone.traverse((obj) => {
+        if (!obj || !obj.isMesh) return;
+        obj.frustumCulled = true;
+        obj.castShadow = false;
+        obj.receiveShadow = true;
+        const m = obj.material;
+        if (!m) return;
+        if (m.name === spec.bodyMatName && tintHex) {
+          obj.material = getRecoloredClothingMaterial(gender, m, tintHex);
+        } else if (m.isMeshStandardMaterial) {
+          m.envMapIntensity = 0.42;
+          if (m.name && m.name.toLowerCase().includes('opacity')) {
+            m.alphaTest = 0.4;
+            m.transparent = false;
+            m.depthWrite = true;
+            m.side = THREE.DoubleSide;
+          }
+          m.needsUpdate = true;
+        }
+      });
+
+      // Independent AnimationMixer synced to movement speed
+      const mixer = new THREE.AnimationMixer(clone);
+      const clips = asset.animations || [];
+      const idleClip = clips.find((c) => c.name === 'Idle') || null;
+      const walkClip = clips.find((c) => c.name === 'Walk') || null;
+      const phoneClip = clips.find((c) => c.name === 'Phone') || null;
+
+      const actions = {
+        idle: idleClip ? mixer.clipAction(idleClip) : null,
+        walk: walkClip ? mixer.clipAction(walkClip) : null,
+        phone: phoneClip ? mixer.clipAction(phoneClip) : null
+      };
+
+      const startKey =
+        npc.role === 'walk' && actions.walk ? 'walk'
+          : npc.hasPhone && actions.phone ? 'phone'
+            : actions.idle ? 'idle'
+              : actions.walk ? 'walk'
+                : null;
+
+      if (actions.walk) {
+        const speedRatio = (npc.speed || 1.25) / (asset.extras?.walkNaturalSpeed || spec.naturalWalkSpeed);
+        actions.walk.timeScale = Math.max(0.75, Math.min(1.45, speedRatio));
+      }
+
+      if (startKey && actions[startKey]) {
+        const act = actions[startKey];
+        act.play();
+        if (act.getClip().duration > 0) {
+          act.time = Math.random() * act.getClip().duration;
+        }
+      }
+
+      // Hide fallback procedural NPC meshes while keeping the grounded contact shadow decal
+      for (let i = 0; i < npc.group.children.length; i++) {
+        const ch = npc.group.children[i];
+        if (ch !== npc.shadow) ch.visible = false;
+      }
+
+      npc.group.add(clone);
+      npc.glbRoot = clone;
+      npc.mixer = mixer;
+      npc.actions = actions;
+      npc.activeActionKey = startKey;
+    });
+  }
+
+  _spawnAll() {
+    const configs = [
+      // Near sidewalk walkers (clear of Radweg z=2.58, signs z=3.2, clutter z=5.5)
+      { role: 'walk',      gender: 'female', x: -21, z: 3.95,  dir: 1,  speed: 1.35, hasBackpack: true },
+      { role: 'walk',      gender: 'male',   x: -2,  z: 4.45,  dir: -1, speed: 1.22, hasBag: true },
+      { role: 'walk',      gender: 'male',   x: 16,  z: 3.95,  dir: -1, speed: 1.42, hasLaptopBag: true },
+      // Far sidewalk walkers (outside Sparkasse, Café, EDEKA)
+      { role: 'walk',      gender: 'female', x: -16, z: -8.1,  dir: 1,  speed: 1.28, hasBag: true },
+      { role: 'walk',      gender: 'male',   x: 8,   z: -8.75, dir: -1, speed: 1.38, hasBackpack: true },
+      { role: 'walk',      gender: 'male',   x: 24,  z: -8.1,  dir: -1, speed: 1.20 },
+      // Crosswalk NPCs (obey German Ampel strictly!)
+      { role: 'crosswalk', gender: 'female', x: 1.6, z: 3.45,  targetSide: -1, speed: 1.32, hasBackpack: true },
+      { role: 'crosswalk', gender: 'male',   x: 2.4, z: -7.1,  targetSide: 1,  speed: 1.26, hasBag: true },
+      // Bus Stop (Haltestelle 42) commuters
+      { role: 'busWait',   gender: 'female', x: 10.2, z: 4.55, yaw: Math.PI, hasPhone: true },
+      { role: 'busWait',   gender: 'male',   x: 12.1, z: 4.45, yaw: Math.PI - 0.22, hasBackpack: true, boardsBus: true }
+    ];
+
+    configs.forEach((cfg, idx) => {
+      const rig = this._createNpcMesh(idx, cfg);
+      const y = 0.14;
+      rig.group.position.set(cfg.x, y, cfg.z);
+      if (cfg.role === 'walk') {
+        rig.group.rotation.y = cfg.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      } else if (cfg.role === 'busWait') {
+        rig.group.rotation.y = cfg.yaw;
+      } else if (cfg.role === 'crosswalk') {
+        rig.group.rotation.y = cfg.targetSide < 0 ? Math.PI : 0;
+      }
+      this._root.add(rig.group);
+
+      const npc = {
+        ...rig,
+        ...cfg,
+        name: NPC_NAMES[idx % NPC_NAMES.length],
+        y,
+        phase: Math.random() * Math.PI * 2,
+        idleTimer: Math.random() * 5,
+        greeted: false,
+        boarded: false,
+        crossing: false,
+        glbRoot: null,
+        mixer: null,
+        actions: null,
+        activeActionKey: null
+      };
+      this._npcs.push(npc);
+      this._attachRealisticHuman(npc, idx);
+    });
+  }
+
+  _switchAction(npc, targetKey) {
+    if (!npc.actions || !targetKey || npc.activeActionKey === targetKey) return;
+    const next = npc.actions[targetKey];
+    if (!next) return;
+    const prev = npc.activeActionKey ? npc.actions[npc.activeActionKey] : null;
+    if (prev && prev !== next) prev.fadeOut(0.22);
+    next.reset().fadeIn(0.22).play();
+    npc.activeActionKey = targetKey;
+  }
+
+  getNearbyNpc(playerPos, maxDist = 2.45) {
+    if (!playerPos) return null;
+    let closest = null;
+    let bestD = maxDist;
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
+      if (npc.boarded) continue;
+      const d = Math.hypot(playerPos.x - npc.x, playerPos.z - npc.z);
+      if (d < bestD) {
+        bestD = d;
+        closest = npc;
+      }
+    }
+    return closest;
+  }
+
+  getGreetingLine(npc, { hour = 9, rain = 0, lang = 'ar' } = {}) {
+    const isMorning = hour >= 5 && hour < 11.5;
+    const isEvening = hour >= 18 || hour < 5;
+
+    if (npc.role === 'busWait') {
+      if (lang === 'de') return `${npc.name}: "Linie 42 hat heute wieder 2 Minuten Verspätung, typisch!"`;
+      if (lang === 'en') return `${npc.name}: "Bus 42 is 2 minutes late again, classic!"`;
+      return `${npc.name}: "الباص 42 متأخر دقيقتين كالعادة — Morgen!"`;
+    }
+    if (rain > 0.3) {
+      if (lang === 'de') return `${npc.name}: "Typisches deutsches Wetter heute! Bleib trocken!"`;
+      if (lang === 'en') return `${npc.name}: "Classic German rain today! Stay dry!"`;
+      return `${npc.name}: "طقس ألماني بامتياز اليوم! دير بالك من المطر"`;
+    }
+    if (isMorning) {
+      if (lang === 'de') return `${npc.name}: "Guten Morgen! Viel Erfolg bei der Ausbildung!"`;
+      if (lang === 'en') return `${npc.name}: "Guten Morgen! Good luck with your Ausbildung!"`;
+      return `${npc.name}: "Guten Morgen! بالتوفيق بالأوسبيلدونغ اليوم!"`;
+    }
+    if (isEvening) {
+      if (lang === 'de') return `${npc.name}: "Guten Abend! Schönen Feierabend noch!"`;
+      if (lang === 'en') return `${npc.name}: "Good evening! Enjoy your Feierabend!"`;
+      return `${npc.name}: "Guten Abend! مساء الخير وFeierabend سعيد!"`;
+    }
+    if (lang === 'de') return `${npc.name}: "Hallo! Alles gut? Die Brötchen bei Müller sind super!"`;
+    if (lang === 'en') return `${npc.name}: "Hallo! The Brötchen at Bäckerei Müller are fresh today!"`;
+    return `${npc.name}: "Hallo! الصمون بمخبز Müller اليوم طازة وممتاز!"`;
+  }
+
+  update(dt, { pedGreen = true, rain = 0, busState = 'hidden', playerPos = null } = {}) {
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
+      if (npc.boarded) continue;
+
+      let moving = false;
+
+      if (npc.role === 'walk') {
+        // Pause politely if right in front of the player
+        let blockedByPlayer = false;
+        if (playerPos && Math.abs(playerPos.z - npc.z) < 0.75) {
+          const ahead = npc.dir > 0 ? playerPos.x - npc.x : npc.x - playerPos.x;
+          if (ahead > 0 && ahead < 1.35) blockedByPlayer = true;
+        }
+        if (!blockedByPlayer) {
+          npc.x += npc.dir * npc.speed * dt;
+          if (npc.x > 34) {
+            npc.dir = -1;
+            npc.group.rotation.y = -Math.PI / 2;
+          } else if (npc.x < -34) {
+            npc.dir = 1;
+            npc.group.rotation.y = Math.PI / 2;
+          }
+          moving = true;
+        }
+      } else if (npc.role === 'crosswalk') {
+        const nearZ = 3.45;
+        const farZ = -7.1;
+        const destZ = npc.targetSide < 0 ? farZ : nearZ;
+
+        // Start crossing only on pedestrian GREEN; once on the asphalt, finish safely
+        if (!npc.crossing && pedGreen) {
+          npc.crossing = true;
+        }
+        if (npc.crossing) {
+          const step = Math.sign(destZ - npc.z) * npc.speed * dt;
+          if (Math.abs(destZ - npc.z) <= Math.abs(step) + 0.04) {
+            npc.z = destZ;
+            npc.crossing = false;
+            npc.targetSide *= -1;
+            npc.group.rotation.y = npc.targetSide < 0 ? Math.PI : 0;
+          } else {
+            npc.z += step;
+            moving = true;
+          }
+        } else {
+          npc.idleTimer += dt;
+          if (!npc.glbRoot && npc.head) {
+            npc.head.rotation.y = Math.sin(npc.idleTimer * 1.1) * 0.35;
+          }
+        }
+        const onSidewalk = npc.z > 2.02 || npc.z < -6.22;
+        const targetY = onSidewalk ? 0.14 : 0.0;
+        npc.y += (targetY - npc.y) * Math.min(1, dt * 12);
+      } else if (npc.role === 'busWait') {
+        npc.idleTimer += dt;
+        if (npc.boardsBus && busState === 'boarding') {
+          // Walk toward Bus 42 front door (x ≈ 14.6, z ≈ 1.65) and board!
+          const tx = 14.6;
+          const tz = 1.65;
+          const dx = tx - npc.x;
+          const dz = tz - npc.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < 0.45) {
+            npc.boarded = true;
+            npc.group.visible = false;
+            if (npc.mixer) npc.mixer.stopAllAction();
+            continue;
+          }
+          npc.x += (dx / dist) * 1.4 * dt;
+          npc.z += (dz / dist) * 1.4 * dt;
+          npc.group.rotation.y = Math.atan2(dx, dz);
+          moving = true;
+        } else if (!npc.glbRoot && npc.head) {
+          npc.head.rotation.y = Math.sin(npc.idleTimer * 0.8) * 0.22;
+        }
+      }
+
+      if (npc.mixer) {
+        // Real motion-captured GLB animation cross-fade (natural hip bob already inside clip)
+        const targetKey = moving ? 'walk' : (npc.hasPhone && npc.actions?.phone ? 'phone' : 'idle');
+        this._switchAction(npc, targetKey);
+        npc.mixer.update(dt);
+        npc.group.position.set(npc.x, npc.y, npc.z);
+        if (npc.shadow) npc.shadow.position.y = 0.012;
+      } else if (moving) {
+        // Fallback limb swing while GLB loads
+        npc.phase += dt * 7.8;
+        const sw = Math.sin(npc.phase) * 0.52;
+        const bob = Math.abs(Math.sin(npc.phase)) * 0.03;
+        npc.legL.rotation.x = sw;
+        npc.legR.rotation.x = -sw;
+        npc.armL.rotation.x = -sw * 0.62;
+        if (!npc.hasPhone) npc.armR.rotation.x = sw * 0.62;
+        npc.group.position.set(npc.x, npc.y + bob, npc.z);
+        if (npc.shadow) npc.shadow.position.y = 0.012 - bob;
+      } else {
+        npc.legL.rotation.x *= 0.85;
+        npc.legR.rotation.x *= 0.85;
+        npc.armL.rotation.x *= 0.85;
+        if (!npc.hasPhone) npc.armR.rotation.x *= 0.85;
+        npc.group.position.set(npc.x, npc.y, npc.z);
+        if (npc.shadow) npc.shadow.position.y = 0.012;
+      }
+
+      if (npc.umbrella) npc.umbrella.visible = false;
+    }
+  }
+
+  dispose() {
+    this._root.userData._disposed = true;
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
+      if (npc.mixer) {
+        npc.mixer.stopAllAction();
+        if (npc.glbRoot) npc.mixer.uncacheRoot(npc.glbRoot);
+        npc.mixer = null;
+      }
+    }
+    this._root.traverse((o) => {
+      safeDisposeGeo(o.geometry);
+      if (o.material) {
+        if (Array.isArray(o.material)) o.material.forEach((m) => safeDisposeMat(m));
+        else safeDisposeMat(o.material);
+      }
+    });
+    this._parent?.remove(this._root);
+    this._npcs = [];
+  }
+}
+
+==========================================
+=== FILE: src/world/StreetProps.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { createCanvasTexture } from './GermanWorldTextures.js';
+
+const PI = Math.PI;
+
+export function createStreetLamp() {
+  const g = new THREE.Group();
+  const matMetal = new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.4, metalness: 0.7 });
+  const matLamp = new THREE.MeshStandardMaterial({
+    color: '#fef9c3',
+    emissive: '#fde047',
+    emissiveIntensity: 0.35
+  });
+
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 5.4, 10), matMetal);
+  pole.position.y = 2.7;
+  pole.castShadow = true;
+  g.add(pole);
+
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), matMetal);
+  arm.position.set(0, 5.35, 0.4);
+  g.add(arm);
+
+  const head = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.14, 0.55, 2, 0.04), matMetal);
+  head.position.set(0, 5.3, 0.78);
+  g.add(head);
+
+  const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, 0.44), matLamp);
+  bulb.position.set(0, 5.22, 0.78);
+  g.add(bulb);
+
+  return { group: g, lampMat: matLamp };
+}
+
+export function createTrafficLight() {
+  const g = new THREE.Group();
+  const matMetal = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45, metalness: 0.5 });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 3.8, 10), matMetal);
+  pole.position.y = 1.9;
+  g.add(pole);
+
+  const box = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.92, 0.26, 2, 0.03), matMetal);
+  box.position.set(0, 3.55, 0);
+  g.add(box);
+
+  const mk = (color, emissive, y, active) => {
+    const mat = new THREE.MeshStandardMaterial({
+      color,
+      emissive,
+      emissiveIntensity: active ? 1.6 : 0.08,
+      roughness: 0.25
+    });
+    const m = new THREE.Mesh(new THREE.CircleGeometry(0.095, 16), mat);
+    m.position.set(0, y, 0.135);
+    g.add(m);
+    return mat;
+  };
+  const red = mk('#ef4444', '#ef4444', 3.82, true);
+  const yellow = mk('#eab308', '#eab308', 3.55, false);
+  const green = mk('#22c55e', '#22c55e', 3.28, false);
+
+  return { group: g, red, yellow, green };
+}
+
+export function createGermanBus42(texturesSink = []) {
+  const g = new THREE.Group();
+  const matYellow = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.38, metalness: 0.15 });
+  const matBlack = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.45 });
+  const matGlass = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.12, metalness: 0.35 });
+  const matInterior = new THREE.MeshStandardMaterial({
+    color: '#fef3c7',
+    emissive: '#fbbf24',
+    emissiveIntensity: 0.45,
+    roughness: 0.5
+  });
+  const matTire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
+  const matHead = new THREE.MeshStandardMaterial({ color: '#fff', emissive: '#fef08a', emissiveIntensity: 1.5 });
+  const matTail = new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 1.4 });
+
+  // Dimensions: length 10.5m (along Z), width 2.5m (X), height 3.0m (Y)
+  const body = new THREE.Mesh(new RoundedBoxGeometry(2.5, 2.65, 10.4, 3, 0.16), matYellow);
+  body.position.y = 1.75;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  // Black window band
+  const band = new THREE.Mesh(new THREE.BoxGeometry(2.54, 1.15, 9.6), matBlack);
+  band.position.y = 2.05;
+  g.add(band);
+
+  // Lit interior windows on sides
+  [-1.275, 1.275].forEach((sx) => {
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.95, 8.8), matInterior);
+    win.position.set(sx, 2.05, 0);
+    g.add(win);
+  });
+  // Windshield + rear window
+  const frontWin = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.15, 0.08), matGlass);
+  frontWin.position.set(0, 2.02, -5.19);
+  g.add(frontWin);
+  const rearWin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.95, 0.08), matGlass);
+  rearWin.position.set(0, 2.08, 5.19);
+  g.add(rearWin);
+
+  // Destination LED sign "42 Berufsschule"
+  const destTex = createCanvasTexture(512, 96, (ctx, w, h) => {
+    ctx.fillStyle = '#090d16';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#fbbf24';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 44px monospace';
+    ctx.fillText('42  BERUFSSCHULE', w / 2, h / 2);
+  }, 1, 1, texturesSink);
+  const destSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.7, 0.34),
+    new THREE.MeshBasicMaterial({ map: destTex })
+  );
+  destSign.position.set(0, 2.68, -5.215);
+  destSign.rotation.y = PI;
+  g.add(destSign);
+
+  // Side route sign
+  const sideTex = createCanvasTexture(256, 64, (ctx, w, h) => {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#facc15';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 34px sans-serif';
+    ctx.fillText('LINIE 42', w / 2, h / 2);
+  }, 1, 1, texturesSink);
+  [-1.28, 1.28].forEach((sx, i) => {
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.26), new THREE.MeshBasicMaterial({ map: sideTex }));
+    p.position.set(sx, 2.65, i === 0 ? -3.2 : 3.2);
+    p.rotation.y = i === 0 ? -PI / 2 : PI / 2;
+    g.add(p);
+  });
+
+  // Headlights & taillights
+  [-0.82, 0.82].forEach((hx) => {
+    const hl = new THREE.Mesh(new THREE.CircleGeometry(0.14, 14), matHead);
+    hl.position.set(hx, 0.95, -5.21);
+    hl.rotation.y = PI;
+    g.add(hl);
+
+    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.06), matTail);
+    tl.position.set(hx, 1.15, 5.21);
+    g.add(tl);
+  });
+
+  // Wheels
+  [[-1.22, -3.3], [1.22, -3.3], [-1.22, 3.2], [1.22, 3.2]].forEach(([wx, wz]) => {
+    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.32, 16), matTire);
+    wheel.rotation.z = PI / 2;
+    wheel.position.set(wx, 0.52, wz);
+    wheel.castShadow = true;
+    g.add(wheel);
+  });
+
+  return g;
+}
+
+export function createParkedCar(color = '#334155') {
+  const g = new THREE.Group();
+  const matBody = new THREE.MeshStandardMaterial({ color, roughness: 0.32, metalness: 0.55 });
+  const matGlass = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.1, metalness: 0.4 });
+  const matTire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
+
+  const lower = new THREE.Mesh(new RoundedBoxGeometry(1.85, 0.68, 4.3, 3, 0.14), matBody);
+  lower.position.y = 0.68;
+  lower.castShadow = true;
+  lower.receiveShadow = true;
+  g.add(lower);
+
+  const cabin = new THREE.Mesh(new RoundedBoxGeometry(1.62, 0.58, 2.25, 2, 0.12), matGlass);
+  cabin.position.set(0, 1.24, -0.1);
+  g.add(cabin);
+
+  [[-0.88, -1.35], [0.88, -1.35], [-0.88, 1.35], [0.88, 1.35]].forEach(([x, z]) => {
+    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.22, 14), matTire);
+    w.rotation.z = PI / 2;
+    w.position.set(x, 0.34, z);
+    g.add(w);
+  });
+  return g;
+}
+
+export function createTree(seed = 1) {
+  const g = new THREE.Group();
+  const matTrunk = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.92 });
+  const matLeaf = new THREE.MeshStandardMaterial({ color: seed % 2 ? '#15803d' : '#166534', roughness: 0.85 });
+
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 2.4, 10), matTrunk);
+  trunk.position.y = 1.2;
+  trunk.castShadow = true;
+  g.add(trunk);
+
+  const c1 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.25, 1), matLeaf);
+  c1.position.set(0, 3.1, 0);
+  c1.scale.set(1.1, 0.95, 1.1);
+  c1.castShadow = true;
+  g.add(c1);
+
+  const c2 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.9, 1), matLeaf);
+  c2.position.set(0.45, 3.75, 0.25);
+  c2.castShadow = true;
+  g.add(c2);
+  return g;
+}
+
+export function createGermanWasteBins() {
+  const g = new THREE.Group();
+  const mk = (x, color, label) => {
+    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
+    const matDark = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.6 });
+    const bin = new THREE.Mesh(new RoundedBoxGeometry(0.58, 0.95, 0.62, 2, 0.04), mat);
+    bin.position.set(x, 0.48, 0);
+    bin.castShadow = true;
+    g.add(bin);
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.66), matDark);
+    lid.position.set(x, 0.98, 0);
+    g.add(lid);
+  };
+  mk(-0.68, '#eab308', 'Gelber Sack');
+  mk(0, '#16a34a', 'Altglas');
+  mk(0.68, '#334155', 'Restmüll');
+  return g;
+}
+
+==========================================
 === FILE: src/world/StylizedNPCBuilder.js ===
 ==========================================
 import * as THREE from 'three';

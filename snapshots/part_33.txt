@@ -15,37 +15,82 @@ import {
 import { loadNormalizedClone } from '../core/ModelAssetManager.js';
 
 const CAR_GLB_SPECS = {
-  sedan: 'car_sedan.glb',
-  hatchback: 'car_hatchback.glb',
-  dhl: 'car_delivery.glb',
-  polizei: 'car_police.glb'
+  sedan: {
+    file: 'street/car_sedan.glb',
+    length: 4.55,
+    recolor: true,
+    paintLumMin: 0.62,
+    paintSatMax: 0.14,
+    lightYFactor: 0.42,
+    tailYFactor: 0.50,
+    lightZFactor: 0.34,
+    lightXInset: 0.14,
+    tailXInset: 0.10
+  },
+  hatchback: {
+    file: 'street/car_hatchback.glb',
+    length: 4.10,
+    recolor: false,
+    lightYFactor: 0.42,
+    tailYFactor: 0.52,
+    lightZFactor: 0.34,
+    lightXInset: 0.14,
+    tailXInset: 0.08
+  },
+  dhl: {
+    file: 'street/car_delivery.glb',
+    length: 5.25,
+    recolor: true,
+    paintLumMin: 0.72,
+    paintSatMax: 0.12,
+    lightYFactor: 0.38,
+    tailYFactor: 0.44,
+    lightZFactor: 0.36,
+    lightXInset: 0.14,
+    tailXInset: 0.08
+  },
+  polizei: {
+    file: 'street/car_police.glb',
+    length: 4.30,
+    recolor: false,
+    lightYFactor: 0.40,
+    tailYFactor: 0.50,
+    lightZFactor: 0.34,
+    lightXInset: 0.14,
+    tailXInset: 0.08
+  }
 };
-const GLB_WHEEL_NAMES = [
-  'wheel-front-left',
-  'wheel-front-right',
-  'wheel-back-left',
-  'wheel-back-right'
+
+const CYCLIST_GLB_SPECS = [
+  { file: 'street/cyclist_city.glb', height: 1.72, lampY: 1.02, lampX: 0.62 },
+  { file: 'street/cyclist_road.glb', height: 1.54, lampY: 0.88, lampX: 0.54 }
 ];
+
+const _glbPaintMatCache = new Map();
+const _tmpBox = new THREE.Box3();
+const _tmpSize = new THREE.Vector3();
 
 /* ============================================================================
  * StreetLivingTraffic.js
- * Sleek low-poly European vehicles (hatchback, sedan, DHL van, Polizei) with:
- *  - Sculpted ExtrudeGeometry side silhouettes + tapered cabins + side mirrors
- *  - Angled dark-tinted glossy glass (roughness 0.12, metalness 0.65)
- *  - Merged & cached per-archetype sub-part geometries for minimal draw calls
- *  - ONE shared cached German-style EU license plate CanvasTexture
- *  - Realistic European paint palette (roughness 0.25, metalness 0.35)
+ * Genuine realistic CC0 European vehicles (BMW-style sedan, compact hatchback,
+ * Mercedes Sprinter-style delivery van, European police car) & realistic
+ * GLB cyclists loaded from `public/models/street/`:
+ *  - Cached once per session via ModelAssetManager (zero duplicate fetches)
+ *  - Selective paint recolorizer cached per (model, color) — preserves tires,
+ *    dark glass, chrome grilles, alloy rims, and red taillights
+ *  - Exact Box3 normalization to real-world lengths, flush y = 0 tire grounding,
+ *    +Z front rotated +PI/2 to align strictly with +X/-X lane travel
+ *  - Flush-mounted emissive headlights/taillights/brake lights & police strobes
  *  - Soft radial contact shadow decal under every vehicle & cyclist
- *  - Exact collision bounds (halfL / width) preserved
  * ============================================================================ */
 
 export const EUROPEAN_PAINT_PALETTE = {
-  silver: '#c5cdd6',
-  anthracite: '#2f3640',
+  silver: '#c8d0d9',
+  anthracite: '#454e5c',
   pearl: '#eef2f6',
-  navy: '#1e3557',
-  burgundy: '#6e1e2e',
-  steel: '#4b6b8a',
+  navy: '#274670',
+  burgundy: '#7a2538',
+  steel: '#567594',
   dhl: '#f2c21a',
   polizei: '#d4dce6'
 };
@@ -588,33 +633,163 @@ export function createEuropeanCarRig(
     policeLamps
   };
 
-  // Swap in real cached CC0 GLB vehicle (rotated +PI/2 so GLB +Z front faces +X lane travel)
-  const glbFile = CAR_GLB_SPECS[type] || CAR_GLB_SPECS.sedan;
-  if (glbFile) {
-    loadNormalizedClone(glbFile, {
-      targetLength: arch.length,
+  // Swap in genuine realistic CC0 GLB vehicle (rotated +PI/2 so GLB +Z front faces +X lane travel)
+  const spec = CAR_GLB_SPECS[type] || CAR_GLB_SPECS.sedan;
+  if (spec) {
+    const targetHex = type === 'dhl' ? EUROPEAN_PAINT_PALETTE.dhl : (color || EUROPEAN_PAINT_PALETTE.silver);
+    loadNormalizedClone(spec.file, {
+      targetLength: spec.length,
       rotationY: Math.PI / 2,
       alignBottom: true,
-      maxEnvIntensity: 0.45,
+      maxEnvIntensity: 0.82,
       castShadow: false,
       receiveShadow: true
     }).then((glbWrap) => {
       if (!glbWrap || g.userData._disposed) return;
       proceduralGroup.visible = false;
+
+      // Apply selective cached car-paint color variant (keeps tires, glass, alloy rims, taillights intact)
+      const isDefaultSilver = (type === 'sedan' && targetHex.toLowerCase() === EUROPEAN_PAINT_PALETTE.silver.toLowerCase());
+      glbWrap.traverse((obj) => {
+        if (!obj || !obj.isMesh || !obj.material) return;
+        obj.frustumCulled = true;
+        if (spec.recolor && !isDefaultSilver && obj.material.map) {
+          obj.material = getRecoloredVehicleMaterial(
+            spec.file,
+            obj.material,
+            targetHex,
+            spec.paintLumMin,
+            spec.paintSatMax
+          );
+        } else if (obj.material.isMeshStandardMaterial) {
+          obj.material.envMapIntensity = 0.82;
+          obj.material.needsUpdate = true;
+        }
+      });
+
+      glbWrap.updateMatrixWorld(true);
+      _tmpBox.setFromObject(glbWrap);
+      _tmpBox.getSize(_tmpSize);
+      const glbHalfL = _tmpSize.x / 2;
+      const glbHalfW = _tmpSize.z / 2;
+      const glbH = _tmpSize.y;
+
+      // Keep collision bounds accurate to actual realistic GLB vehicle dimensions
+      rig.halfL = Math.max(arch.halfL, glbHalfL);
+      rig.width = Math.max(1.72, Math.min(2.25, _tmpSize.z));
+
+      // Flush-mounted emissive headlight & taillight lenses for dusk/night & braking
+      if (dynamicLights) {
+        const lg = getSharedLightLensGeos();
+        const hlY = glbH * spec.lightYFactor;
+        const tlY = glbH * spec.tailYFactor;
+        const lz = glbHalfW * 0.62;
+        const hlX = glbHalfL - spec.lightXInset;
+        const tlX = -glbHalfL + spec.tailXInset;
+
+        const fL = new THREE.Mesh(lg.headLens, headMat);
+        fL.position.set(hlX, hlY, -lz);
+        const fR = new THREE.Mesh(lg.headLens, headMat);
+        fR.position.set(hlX, hlY, lz);
+        const rL = new THREE.Mesh(lg.tailLens, brakeMat);
+        rL.position.set(tlX, tlY, -lz * 1.04);
+        const rR = new THREE.Mesh(lg.tailLens, brakeMat);
+        rR.position.set(tlX, tlY, lz * 1.04);
+        glbWrap.add(fL, fR, rL, rR);
+
+        // Twin flashing blue roof LED strobes for European Polizei car
+        if (type === 'polizei' && policeLamps) {
+          const pl = new THREE.Mesh(lg.policeLens, policeLamps[0]);
+          pl.position.set(-0.08, glbH - 0.055, -0.26);
+          const pr = new THREE.Mesh(lg.policeLens, policeLamps[1]);
+          pr.position.set(-0.08, glbH - 0.055, 0.26);
+          glbWrap.add(pl, pr);
+        }
+      }
+
+      // Clean DHL side branding decals on realistic white/yellow Mercedes Sprinter van
+      if (type === 'dhl') {
+        const dhlGeo = getDhlLogoGeo(glbHalfW * 2);
+        const dhlDecal = new THREE.Mesh(dhlGeo, M.dhlLogo);
+        dhlDecal.position.set(-0.35, -0.10, 0);
+        glbWrap.add(dhlDecal);
+      }
+
       g.add(glbWrap);
-      const glbWheels = [];
-      for (let i = 0; i < GLB_WHEEL_NAMES.length; i++) {
-        const w = glbWrap.getObjectByName(GLB_WHEEL_NAMES[i]);
-        if (w) glbWheels.push(w);
-      }
-      if (glbWheels.length > 0) {
-        rig.wheels = glbWheels;
-        rig.wheelAxis = 'x';
-      }
+      // Mint GLBs are single-mesh baked assets — clear hidden fallback wheel refs
+      rig.wheels = [];
     });
   }
 
   return rig;
+}
+
+let _sharedLensGeos = null;
+function getSharedLightLensGeos() {
+  if (_sharedLensGeos) return _sharedLensGeos;
+  _sharedLensGeos = {
+    headLens: markShared(new THREE.BoxGeometry(0.06, 0.08, 0.24)),
+    tailLens: markShared(new THREE.BoxGeometry(0.05, 0.085, 0.26)),
+    policeLens: markShared(new THREE.BoxGeometry(0.14, 0.075, 0.28)),
+    bikeLamp: markShared(new THREE.SphereGeometry(0.036, 8, 6))
+  };
+  return _sharedLensGeos;
+}
+
+function getRecoloredVehicleMaterial(cachePrefix, baseMat, targetHex, lumMin = 0.56, satMax = 0.16) {
+  const key = `${cachePrefix}|${targetHex.toLowerCase()}`;
+  const existing = _glbPaintMatCache.get(key);
+  if (existing) return existing;
+
+  const img = baseMat?.map?.image;
+  if (!img || typeof document === 'undefined') return baseMat;
+
+  const w = Math.min(512, img.width || 512);
+  const h = Math.min(512, img.height || 512);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const cleanHex = targetHex.replace('#', '');
+  const tr = parseInt(cleanHex.slice(0, 2), 16);
+  const tg = parseInt(cleanHex.slice(2, 4), 16);
+  const tb = parseInt(cleanHex.slice(4, 6), 16);
+
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+    if (lum >= lumMin && sat <= satMax) {
+      // Preserve baked body curve shading, AO seams, and panel contrast
+      const shade = Math.min(1.22, lum / 0.84);
+      d[i] = Math.min(255, Math.round(tr * shade));
+      d[i + 1] = Math.min(255, Math.round(tg * shade));
+      d[i + 2] = Math.min(255, Math.round(tb * shade));
+    }
+  }
+  ctx.putImageData(imgData, 0, 0);
+
+  const recoloredTex = markShared(new THREE.CanvasTexture(canvas));
+  recoloredTex.colorSpace = THREE.SRGBColorSpace;
+  recoloredTex.flipY = baseMat.map.flipY;
+  recoloredTex.anisotropy = 2;
+  recoloredTex.needsUpdate = true;
+
+  const mat = baseMat.clone();
+  mat.map = recoloredTex;
+  mat.envMapIntensity = 0.82;
+  mat.userData = { ...(mat.userData || {}), _sharedCache: true, _pbrUpgraded: true };
+  mat.needsUpdate = true;
+  _glbPaintMatCache.set(key, mat);
+  return mat;
 }
 
 let _dhlLogoGeo = null;
@@ -853,12 +1028,12 @@ export class StreetLivingTraffic {
 
   _spawnVehicles() {
     // Eastbound (+1, z = -0.35) and Westbound (-1, z = -3.15)
-    // Authentic European paint palette
+    // Authentic European paint palette (all backed by cached realistic GLBs)
     const specs = [
       { dir: 1,  z: -0.35, x: -34, type: 'sedan',     color: EUROPEAN_PAINT_PALETTE.anthracite, maxSpeed: 8.2 },
       { dir: 1,  z: -0.35, x: -58, type: 'dhl',       color: EUROPEAN_PAINT_PALETTE.dhl,        maxSpeed: 7.4 },
       { dir: 1,  z: -0.35, x: 34,  type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.burgundy,   maxSpeed: 8.6 },
-      { dir: -1, z: -3.15, x: 26,  type: 'hatchback', color: EUROPEAN_PAINT_PALETTE.pearl,      maxSpeed: 8.4 },
+      { dir: -1, z: -3.15, x: 26,  type: 'sedan',     color: EUROPEAN_PAINT_PALETTE.silver,     maxSpeed: 8.4 },
       { dir: -1, z: -3.15, x: 52,  type: 'polizei',   color: EUROPEAN_PAINT_PALETTE.polizei,    maxSpeed: 8.8 },
       { dir: -1, z: -3.15, x: -24, type: 'sedan',     color: EUROPEAN_PAINT_PALETTE.navy,       maxSpeed: 8.0 }
     ];
@@ -885,52 +1060,56 @@ export class StreetLivingTraffic {
     });
   }
 
-  _buildCyclist(jacketColor, bikeColor) {
+  _buildCyclist(jacketColor, bikeColor, glbSpec = null) {
     const g = new THREE.Group();
     g.userData._newTree = true;
     g.userData._hasContactShadow = true;
 
-    g.add(createContactShadowMesh(1.55, 0.56, 0.44, 0, 0.012, 0));
+    g.add(createContactShadowMesh(1.68, 0.66, 0.46, 0, 0.012, 0));
+
+    // Smooth PBR fallback shown briefly until cached realistic GLB cyclist attaches
+    const fallback = new THREE.Group();
+    g.add(fallback);
 
     const frameMat = new THREE.MeshStandardMaterial({ color: bikeColor, roughness: 0.3, metalness: 0.48, envMapIntensity: 0.7 });
     const skinMat = new THREE.MeshStandardMaterial({ color: '#e5b899', roughness: 0.78 });
     const jacketMat = new THREE.MeshStandardMaterial({ color: jacketColor, roughness: 0.8 });
     const pantsMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.85 });
     const helmetMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.35, envMapIntensity: 0.45 });
-    const lampMat = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 1.4 });
+    const lampMat = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef9c3', emissiveIntensity: 0.65 });
 
     const frontW = new THREE.Mesh(this._sharedGeos.bikeWheel, this._sharedMats.tire);
     frontW.position.set(0.55, 0.34, 0);
     const rearW = new THREE.Mesh(this._sharedGeos.bikeWheel, this._sharedMats.tire);
     rearW.position.set(-0.55, 0.34, 0);
 
-    const topTube = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.88, 6), frameMat);
+    const topTube = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.88, 8), frameMat);
     topTube.rotation.z = Math.PI / 2;
     topTube.position.set(0.02, 0.76, 0);
-    const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.68, 6), frameMat);
+    const fork = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.68, 8), frameMat);
     fork.position.set(0.46, 0.65, 0);
     fork.rotation.z = 0.28;
-    const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.62, 6), frameMat);
+    const seatPost = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.62, 8), frameMat);
     seatPost.position.set(-0.24, 0.64, 0);
     seatPost.rotation.z = 0.2;
-    const handleBar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.56, 6), this._sharedMats.darkTrim);
+    const handleBar = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.56, 8), this._sharedMats.darkTrim);
     handleBar.rotation.x = Math.PI / 2;
     handleBar.position.set(0.38, 0.98, 0);
-    const frontLamp = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.06), lampMat);
+    const frontLamp = new THREE.Mesh(getSharedLightLensGeos().bikeLamp, lampMat);
     frontLamp.position.set(0.52, 0.92, 0);
 
     const torso = new THREE.Mesh(new RoundedBoxGeometry(0.24, 0.5, 0.34, 2, 0.06), jacketMat);
     torso.position.set(-0.08, 1.24, 0);
     torso.rotation.z = -0.28;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 8), skinMat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.125, 12, 10), skinMat);
     head.position.set(0.04, 1.58, 0);
     const helmet = new THREE.Mesh(
-      new THREE.SphereGeometry(0.14, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      new THREE.SphereGeometry(0.14, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55),
       helmetMat
     );
     helmet.position.set(0.04, 1.6, 0);
 
-    const legGeo = new THREE.CylinderGeometry(0.056, 0.046, 0.52, 7);
+    const legGeo = new THREE.CylinderGeometry(0.056, 0.046, 0.52, 8);
     const legL = new THREE.Group();
     legL.position.set(-0.18, 0.96, 0.12);
     const legLMesh = new THREE.Mesh(legGeo, pantsMat);
@@ -943,21 +1122,54 @@ export class StreetLivingTraffic {
     legRMesh.position.y = -0.26;
     legR.add(legRMesh);
 
-    g.add(frontW, rearW, topTube, fork, seatPost, handleBar, frontLamp, torso, head, helmet, legL, legR);
-    return { group: g, frontW, rearW, legL, legR, phase: Math.random() * 6 };
+    fallback.add(frontW, rearW, topTube, fork, seatPost, handleBar, frontLamp, torso, head, helmet, legL, legR);
+
+    const rig = {
+      group: g,
+      glbWrap: null,
+      frontW,
+      rearW,
+      legL,
+      legR,
+      lampMat,
+      phase: Math.random() * 6
+    };
+
+    if (glbSpec && glbSpec.file) {
+      loadNormalizedClone(glbSpec.file, {
+        targetHeight: glbSpec.height,
+        rotationY: Math.PI / 2,
+        alignBottom: true,
+        maxEnvIntensity: 0.72,
+        castShadow: false,
+        receiveShadow: true
+      }).then((wrap) => {
+        if (!wrap || g.userData._disposed) return;
+        fallback.visible = false;
+        // Front LED bike lamp mounted cleanly at the handlebars
+        const glbLamp = new THREE.Mesh(getSharedLightLensGeos().bikeLamp, lampMat);
+        glbLamp.position.set(glbSpec.lampX, glbSpec.lampY, 0);
+        wrap.add(glbLamp);
+        g.add(wrap);
+        rig.glbWrap = wrap;
+      });
+    }
+
+    return rig;
   }
 
   _spawnCyclists() {
     const specs = [
-      { x: -38, speed: 4.5, jacket: '#0284c7', bike: '#dc2626' },
-      { x: 18,  speed: 4.1, jacket: '#15803d', bike: '#1e293b' }
+      { x: -38, speed: 3.9, jacket: '#d6c8ad', bike: '#5eb89f', glb: CYCLIST_GLB_SPECS[0] },
+      { x: 18,  speed: 5.1, jacket: '#dc2626', bike: '#1e293b', glb: CYCLIST_GLB_SPECS[1] }
     ];
     specs.forEach((sp) => {
-      const rig = this._buildCyclist(sp.jacket, sp.bike);
+      const rig = this._buildCyclist(sp.jacket, sp.bike, sp.glb);
       rig.group.position.set(sp.x, 0.146, 2.58);
       this._root.add(rig.group);
       this._cyclists.push({
         ...rig,
+        rig,
         x: sp.x,
         speed: sp.speed,
         maxSpeed: sp.speed
@@ -966,12 +1178,15 @@ export class StreetLivingTraffic {
   }
 
   isBlocked(x, z, r = 0.34) {
-    for (const car of this._cars) {
+    for (let i = 0; i < this._cars.length; i++) {
+      const car = this._cars[i];
+      const halfL = car.rig ? car.rig.halfL : car.halfL;
+      const width = car.rig ? car.rig.width : car.width;
       if (
-        x + r > car.x - car.halfL &&
-        x - r < car.x + car.halfL &&
-        z + r > car.z - car.width / 2 - 0.1 &&
-        z - r < car.z + car.width / 2 + 0.1
+        x + r > car.x - halfL &&
+        x - r < car.x + halfL &&
+        z + r > car.z - width / 2 - 0.1 &&
+        z - r < car.z + width / 2 + 0.1
       ) {
         return true;
       }
@@ -1000,18 +1215,20 @@ export class StreetLivingTraffic {
 
     for (let i = 0; i < this._cars.length; i++) {
       const car = this._cars[i];
+      const rig = car.rig || car;
+      const halfL = rig.halfL;
       let targetSpeed = car.maxSpeed * (1 - rain * 0.18);
       let triggeredHorn = false;
 
       if (mustStopAtLight) {
         if (car.dir > 0) {
-          const distToLine = -0.6 - (car.x + car.halfL);
+          const distToLine = -0.6 - (car.x + halfL);
           if (distToLine > -0.35 && distToLine < 11.5) {
             if (distToLine < 0.8) targetSpeed = 0;
             else targetSpeed = Math.min(targetSpeed, distToLine * 0.85);
           }
         } else {
-          const distToLine = (car.x - car.halfL) - 4.6;
+          const distToLine = (car.x - halfL) - 4.6;
           if (distToLine > -0.35 && distToLine < 11.5) {
             if (distToLine < 0.8) targetSpeed = 0;
             else targetSpeed = Math.min(targetSpeed, distToLine * 0.85);
@@ -1022,9 +1239,10 @@ export class StreetLivingTraffic {
       for (let j = 0; j < this._cars.length; j++) {
         const other = this._cars[j];
         if (other === car || other.dir !== car.dir) continue;
+        const oHalfL = other.rig ? other.rig.halfL : other.halfL;
         const gap = car.dir > 0
-          ? (other.x - other.halfL) - (car.x + car.halfL)
-          : (car.x - car.halfL) - (other.x + other.halfL);
+          ? (other.x - oHalfL) - (car.x + halfL)
+          : (car.x - halfL) - (other.x + oHalfL);
         if (gap > -1.0 && gap < 10.0) {
           if (gap < 2.2) targetSpeed = 0;
           else targetSpeed = Math.min(targetSpeed, (gap - 1.8) * 1.15);
@@ -1033,7 +1251,7 @@ export class StreetLivingTraffic {
 
       if (car.dir > 0 && busVisible) {
         const busRear = busX - 5.1;
-        const gapToBus = busRear - (car.x + car.halfL);
+        const gapToBus = busRear - (car.x + halfL);
         if (gapToBus > -1.5 && gapToBus < 12.5) {
           if (gapToBus < 2.4) targetSpeed = 0;
           else targetSpeed = Math.min(targetSpeed, (gapToBus - 2.0) * 1.0);
@@ -1042,8 +1260,8 @@ export class StreetLivingTraffic {
 
       if (playerPos && Math.abs(playerPos.z - car.z) < 1.35) {
         const distToPlayer = car.dir > 0
-          ? playerPos.x - (car.x + car.halfL)
-          : (car.x - car.halfL) - playerPos.x;
+          ? playerPos.x - (car.x + halfL)
+          : (car.x - halfL) - playerPos.x;
         if (distToPlayer > -0.4 && distToPlayer < 7.5) {
           targetSpeed = 0;
           if (car.speed > 1.8 && distToPlayer < 6.0 && this._hornCooldown <= 0) {
@@ -1070,26 +1288,29 @@ export class StreetLivingTraffic {
 
       car.group.position.x = car.x;
 
-      const rot = Math.abs(dx) / 0.315;
-      const rig = car.rig || car;
-      if (rig.wheelAxis === 'x') {
-        for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.x += rot;
-      } else {
-        for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.z -= rot;
+      if (rig.wheels && rig.wheels.length > 0) {
+        const rot = Math.abs(dx) / 0.315;
+        if (rig.wheelAxis === 'x') {
+          for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.x += rot;
+        } else {
+          for (let w = 0; w < rig.wheels.length; w++) rig.wheels[w].rotation.z -= rot;
+        }
       }
 
-      car.headMat.emissiveIntensity = 0.35 + night * 1.7 + rain * 0.5;
-      car.brakeMat.emissiveIntensity = car.braking ? 2.4 : 0.35 + night * 0.9;
+      car.headMat.emissiveIntensity = 0.35 + night * 1.9 + rain * 0.5;
+      car.brakeMat.emissiveIntensity = car.braking ? 2.5 : 0.35 + night * 1.0;
 
       if (car.policeLamps) {
         const flash = Math.floor(this._policeTimer * 5) % 2 === 0;
-        car.policeLamps[0].emissiveIntensity = flash ? 2.2 : 0.35;
-        car.policeLamps[1].emissiveIntensity = flash ? 0.35 : 2.2;
+        car.policeLamps[0].emissiveIntensity = flash ? 2.6 : 0.3;
+        car.policeLamps[1].emissiveIntensity = flash ? 0.3 : 2.6;
       }
     }
 
+    const bikeLampGlow = 0.55 + night * 1.8 + rain * 0.4;
     for (let i = 0; i < this._cyclists.length; i++) {
       const cyc = this._cyclists[i];
+      const rig = cyc.rig || cyc;
       let targetSpd = cyc.maxSpeed * (1 - rain * 0.2);
 
       if (playerPos && Math.abs(playerPos.z - 2.58) < 0.88) {
@@ -1108,14 +1329,24 @@ export class StreetLivingTraffic {
       cyc.x += dx;
       if (cyc.x > 58) cyc.x = -58;
       cyc.group.position.x = cyc.x;
+      if (rig.lampMat) rig.lampMat.emissiveIntensity = bikeLampGlow;
 
       if (cyc.speed > 0.1) {
-        const wRot = dx / 0.32;
-        cyc.frontW.rotation.z -= wRot;
-        cyc.rearW.rotation.z -= wRot;
         cyc.phase += dx * 2.8;
-        cyc.legL.rotation.z = Math.sin(cyc.phase) * 0.45;
-        cyc.legR.rotation.z = -Math.sin(cyc.phase) * 0.45;
+        if (rig.glbWrap) {
+          // Natural subtle pedaling lean & cadence sway
+          rig.glbWrap.rotation.x = Math.sin(cyc.phase) * 0.022;
+          rig.glbWrap.position.y = Math.abs(Math.sin(cyc.phase)) * 0.012;
+        } else {
+          const wRot = dx / 0.32;
+          cyc.frontW.rotation.z -= wRot;
+          cyc.rearW.rotation.z -= wRot;
+          cyc.legL.rotation.z = Math.sin(cyc.phase) * 0.45;
+          cyc.legR.rotation.z = -Math.sin(cyc.phase) * 0.45;
+        }
+      } else if (rig.glbWrap) {
+        rig.glbWrap.rotation.x *= 0.85;
+        rig.glbWrap.position.y *= 0.85;
       }
     }
   }
@@ -1123,6 +1354,9 @@ export class StreetLivingTraffic {
   dispose() {
     for (let i = 0; i < this._cars.length; i++) {
       if (this._cars[i]?.group?.userData) this._cars[i].group.userData._disposed = true;
+    }
+    for (let i = 0; i < this._cyclists.length; i++) {
+      if (this._cyclists[i]?.group?.userData) this._cyclists[i].group.userData._disposed = true;
     }
     this._root.traverse((o) => {
       safeDisposeGeo(o.geometry);
@@ -1135,492 +1369,5 @@ export class StreetLivingTraffic {
     this._cars = [];
     this._cyclists = [];
   }
-}
-
-==========================================
-=== FILE: src/world/StreetPedestrians.js ===
-==========================================
-import * as THREE from 'three';
-import { buildStylizedNPC } from './StylizedNPCBuilder.js';
-import { safeDisposeGeo, safeDisposeMat } from '../core/GraphicsCache.js';
-
-const NPC_NAMES = [
-  'Frau Müller',
-  'Herr Becker',
-  'Lukas (Azubi)',
-  'Anna',
-  'Herr Weber',
-  'Jonas',
-  'Frau Klein',
-  'Markus',
-  'Sofia',
-  'Herr Hoffmann'
-];
-
-export class StreetPedestrians {
-  constructor(parentGroup) {
-    this._parent = parentGroup;
-    this._root = new THREE.Group();
-    this._root.name = 'german-pedestrians';
-    this._root.userData._newTree = true;
-    parentGroup.add(this._root);
-
-    this._npcs = [];
-    this._umbrellaScale = 0;
-
-    this._spawnAll();
-  }
-
-  _createNpcMesh(idx, opts = {}) {
-    return buildStylizedNPC({
-      idx,
-      hasBackpack: opts.hasBackpack,
-      hasLaptopBag: opts.hasLaptopBag,
-      hasBag: opts.hasBag,
-      hasPhone: opts.hasPhone,
-      glasses: idx % 3 === 0,
-      hairStyle: idx,
-      withUmbrella: true,
-      includeShadow: true
-    });
-  }
-
-  _spawnAll() {
-    const configs = [
-      // Near sidewalk walkers (clear of Radweg z=2.58, signs z=3.2, clutter z=5.5)
-      { role: 'walk', x: -21, z: 3.95, dir: 1,  speed: 1.35, hasBackpack: true },
-      { role: 'walk', x: -2,  z: 4.45, dir: -1, speed: 1.22, hasBag: true },
-      { role: 'walk', x: 16,  z: 3.95, dir: -1, speed: 1.42, hasLaptopBag: true },
-      // Far sidewalk walkers (outside Sparkasse, Café, EDEKA)
-      { role: 'walk', x: -16, z: -8.1, dir: 1,  speed: 1.28, hasBag: true },
-      { role: 'walk', x: 8,   z: -8.75, dir: -1, speed: 1.38, hasBackpack: true },
-      { role: 'walk', x: 24,  z: -8.1, dir: -1, speed: 1.2 },
-      // Crosswalk NPCs (obey German Ampel strictly!)
-      { role: 'crosswalk', x: 1.6, z: 3.45, targetSide: -1, speed: 1.32, hasBackpack: true },
-      { role: 'crosswalk', x: 2.4, z: -7.1, targetSide: 1,  speed: 1.26, hasBag: true },
-      // Bus Stop (Haltestelle 42) commuters
-      { role: 'busWait', x: 10.2, z: 4.55, yaw: Math.PI, hasPhone: true },
-      { role: 'busWait', x: 12.1, z: 4.45, yaw: Math.PI - 0.22, hasBackpack: true, boardsBus: true }
-    ];
-
-    configs.forEach((cfg, idx) => {
-      const rig = this._createNpcMesh(idx, cfg);
-      const y = 0.14;
-      rig.group.position.set(cfg.x, y, cfg.z);
-      if (cfg.role === 'walk') {
-        rig.group.rotation.y = cfg.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-      } else if (cfg.role === 'busWait') {
-        rig.group.rotation.y = cfg.yaw;
-      } else if (cfg.role === 'crosswalk') {
-        rig.group.rotation.y = cfg.targetSide < 0 ? Math.PI : 0;
-      }
-      this._root.add(rig.group);
-
-      this._npcs.push({
-        ...rig,
-        ...cfg,
-        name: NPC_NAMES[idx % NPC_NAMES.length],
-        y,
-        phase: Math.random() * Math.PI * 2,
-        idleTimer: Math.random() * 5,
-        greeted: false,
-        boarded: false,
-        crossing: false
-      });
-    });
-  }
-
-  getNearbyNpc(playerPos, maxDist = 2.45) {
-    if (!playerPos) return null;
-    let closest = null;
-    let bestD = maxDist;
-    for (const npc of this._npcs) {
-      if (npc.boarded) continue;
-      const d = Math.hypot(playerPos.x - npc.x, playerPos.z - npc.z);
-      if (d < bestD) {
-        bestD = d;
-        closest = npc;
-      }
-    }
-    return closest;
-  }
-
-  getGreetingLine(npc, { hour = 9, rain = 0, lang = 'ar' } = {}) {
-    const isMorning = hour >= 5 && hour < 11.5;
-    const isEvening = hour >= 18 || hour < 5;
-
-    if (npc.role === 'busWait') {
-      if (lang === 'de') return `${npc.name}: "Linie 42 hat heute wieder 2 Minuten Verspätung, typisch!"`;
-      if (lang === 'en') return `${npc.name}: "Bus 42 is 2 minutes late again, classic!"`;
-      return `${npc.name}: "الباص 42 متأخر دقيقتين كالعادة — Morgen!"`;
-    }
-    if (rain > 0.3) {
-      if (lang === 'de') return `${npc.name}: "Typisches deutsches Wetter heute! Bleib trocken!"`;
-      if (lang === 'en') return `${npc.name}: "Classic German rain today! Stay dry!"`;
-      return `${npc.name}: "طقس ألماني بامتياز اليوم! دير بالك من المطر"`;
-    }
-    if (isMorning) {
-      if (lang === 'de') return `${npc.name}: "Guten Morgen! Viel Erfolg bei der Ausbildung!"`;
-      if (lang === 'en') return `${npc.name}: "Guten Morgen! Good luck with your Ausbildung!"`;
-      return `${npc.name}: "Guten Morgen! بالتوفيق بالأوسبيلدونغ اليوم!"`;
-    }
-    if (isEvening) {
-      if (lang === 'de') return `${npc.name}: "Guten Abend! Schönen Feierabend noch!"`;
-      if (lang === 'en') return `${npc.name}: "Good evening! Enjoy your Feierabend!"`;
-      return `${npc.name}: "Guten Abend! مساء الخير وFeierabend سعيد!"`;
-    }
-    if (lang === 'de') return `${npc.name}: "Hallo! Alles gut? Die Brötchen bei Müller sind super!"`;
-    if (lang === 'en') return `${npc.name}: "Hallo! The Brötchen at Bäckerei Müller are fresh today!"`;
-    return `${npc.name}: "Hallo! الصمون بمخبز Müller اليوم طازة وممتاز!"`;
-  }
-
-  update(dt, { pedGreen = true, rain = 0, busState = 'hidden', playerPos = null } = {}) {
-    for (const npc of this._npcs) {
-      if (npc.boarded) continue;
-
-      let moving = false;
-
-      if (npc.role === 'walk') {
-        // Pause politely if right in front of the player
-        let blockedByPlayer = false;
-        if (playerPos && Math.abs(playerPos.z - npc.z) < 0.75) {
-          const ahead = npc.dir > 0 ? playerPos.x - npc.x : npc.x - playerPos.x;
-          if (ahead > 0 && ahead < 1.35) blockedByPlayer = true;
-        }
-        if (!blockedByPlayer) {
-          npc.x += npc.dir * npc.speed * dt;
-          if (npc.x > 34) {
-            npc.dir = -1;
-            npc.group.rotation.y = -Math.PI / 2;
-          } else if (npc.x < -34) {
-            npc.dir = 1;
-            npc.group.rotation.y = Math.PI / 2;
-          }
-          moving = true;
-        }
-      } else if (npc.role === 'crosswalk') {
-        const nearZ = 3.45;
-        const farZ = -7.1;
-        const destZ = npc.targetSide < 0 ? farZ : nearZ;
-
-        // Start crossing only on pedestrian GREEN; once on the asphalt, finish safely
-        if (!npc.crossing && pedGreen) {
-          npc.crossing = true;
-        }
-        if (npc.crossing) {
-          const step = Math.sign(destZ - npc.z) * npc.speed * dt;
-          if (Math.abs(destZ - npc.z) <= Math.abs(step) + 0.04) {
-            npc.z = destZ;
-            npc.crossing = false;
-            npc.targetSide *= -1;
-            npc.group.rotation.y = npc.targetSide < 0 ? Math.PI : 0;
-          } else {
-            npc.z += step;
-            moving = true;
-          }
-        } else {
-          // Subtle head look left/right while waiting for green Ampelmännchen
-          npc.idleTimer += dt;
-          npc.head.rotation.y = Math.sin(npc.idleTimer * 1.1) * 0.35;
-        }
-        const onSidewalk = npc.z > 2.02 || npc.z < -6.22;
-        const targetY = onSidewalk ? 0.14 : 0.0;
-        npc.y += (targetY - npc.y) * Math.min(1, dt * 12);
-      } else if (npc.role === 'busWait') {
-        npc.idleTimer += dt;
-        if (npc.boardsBus && busState === 'boarding') {
-          // Walk toward Bus 42 front door (x ≈ 14.5, z ≈ 1.4) and board!
-          const tx = 14.6;
-          const tz = 1.65;
-          const dx = tx - npc.x;
-          const dz = tz - npc.z;
-          const dist = Math.hypot(dx, dz);
-          if (dist < 0.45) {
-            npc.boarded = true;
-            npc.group.visible = false;
-            continue;
-          }
-          npc.x += (dx / dist) * 1.4 * dt;
-          npc.z += (dz / dist) * 1.4 * dt;
-          npc.group.rotation.y = Math.atan2(dx, dz);
-          moving = true;
-        } else {
-          npc.head.rotation.y = Math.sin(npc.idleTimer * 0.8) * 0.22;
-        }
-      }
-
-      // Walking limb animation + head bob (shadow stays flat on pavement)
-      if (moving) {
-        npc.phase += dt * 7.8;
-        const sw = Math.sin(npc.phase) * 0.52;
-        const bob = Math.abs(Math.sin(npc.phase)) * 0.03;
-        npc.legL.rotation.x = sw;
-        npc.legR.rotation.x = -sw;
-        npc.armL.rotation.x = -sw * 0.62;
-        if (!npc.hasPhone) {
-          npc.armR.rotation.x = sw * 0.62;
-        }
-        npc.group.position.set(npc.x, npc.y + bob, npc.z);
-        if (npc.shadow) npc.shadow.position.y = 0.012 - bob;
-      } else {
-        npc.legL.rotation.x *= 0.85;
-        npc.legR.rotation.x *= 0.85;
-        npc.armL.rotation.x *= 0.85;
-        if (!npc.hasPhone) npc.armR.rotation.x *= 0.85;
-        npc.group.position.set(npc.x, npc.y, npc.z);
-        if (npc.shadow) npc.shadow.position.y = 0.012;
-      }
-
-      // Umbrella animation disabled so pedestrians remain grounded in rain
-      if (npc.umbrella) npc.umbrella.visible = false;
-    }
-  }
-
-  dispose() {
-    this._root.traverse((o) => {
-      safeDisposeGeo(o.geometry);
-      if (o.material) {
-        if (Array.isArray(o.material)) o.material.forEach((m) => safeDisposeMat(m));
-        else safeDisposeMat(o.material);
-      }
-    });
-    this._parent?.remove(this._root);
-    this._npcs = [];
-  }
-}
-
-==========================================
-=== FILE: src/world/StreetProps.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { createCanvasTexture } from './GermanWorldTextures.js';
-
-const PI = Math.PI;
-
-export function createStreetLamp() {
-  const g = new THREE.Group();
-  const matMetal = new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.4, metalness: 0.7 });
-  const matLamp = new THREE.MeshStandardMaterial({
-    color: '#fef9c3',
-    emissive: '#fde047',
-    emissiveIntensity: 0.35
-  });
-
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 5.4, 10), matMetal);
-  pole.position.y = 2.7;
-  pole.castShadow = true;
-  g.add(pole);
-
-  const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), matMetal);
-  arm.position.set(0, 5.35, 0.4);
-  g.add(arm);
-
-  const head = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.14, 0.55, 2, 0.04), matMetal);
-  head.position.set(0, 5.3, 0.78);
-  g.add(head);
-
-  const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.04, 0.44), matLamp);
-  bulb.position.set(0, 5.22, 0.78);
-  g.add(bulb);
-
-  return { group: g, lampMat: matLamp };
-}
-
-export function createTrafficLight() {
-  const g = new THREE.Group();
-  const matMetal = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45, metalness: 0.5 });
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 3.8, 10), matMetal);
-  pole.position.y = 1.9;
-  g.add(pole);
-
-  const box = new THREE.Mesh(new RoundedBoxGeometry(0.32, 0.92, 0.26, 2, 0.03), matMetal);
-  box.position.set(0, 3.55, 0);
-  g.add(box);
-
-  const mk = (color, emissive, y, active) => {
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      emissive,
-      emissiveIntensity: active ? 1.6 : 0.08,
-      roughness: 0.25
-    });
-    const m = new THREE.Mesh(new THREE.CircleGeometry(0.095, 16), mat);
-    m.position.set(0, y, 0.135);
-    g.add(m);
-    return mat;
-  };
-  const red = mk('#ef4444', '#ef4444', 3.82, true);
-  const yellow = mk('#eab308', '#eab308', 3.55, false);
-  const green = mk('#22c55e', '#22c55e', 3.28, false);
-
-  return { group: g, red, yellow, green };
-}
-
-export function createGermanBus42(texturesSink = []) {
-  const g = new THREE.Group();
-  const matYellow = new THREE.MeshStandardMaterial({ color: '#eab308', roughness: 0.38, metalness: 0.15 });
-  const matBlack = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.45 });
-  const matGlass = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.12, metalness: 0.35 });
-  const matInterior = new THREE.MeshStandardMaterial({
-    color: '#fef3c7',
-    emissive: '#fbbf24',
-    emissiveIntensity: 0.45,
-    roughness: 0.5
-  });
-  const matTire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
-  const matHead = new THREE.MeshStandardMaterial({ color: '#fff', emissive: '#fef08a', emissiveIntensity: 1.5 });
-  const matTail = new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 1.4 });
-
-  // Dimensions: length 10.5m (along Z), width 2.5m (X), height 3.0m (Y)
-  const body = new THREE.Mesh(new RoundedBoxGeometry(2.5, 2.65, 10.4, 3, 0.16), matYellow);
-  body.position.y = 1.75;
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
-
-  // Black window band
-  const band = new THREE.Mesh(new THREE.BoxGeometry(2.54, 1.15, 9.6), matBlack);
-  band.position.y = 2.05;
-  g.add(band);
-
-  // Lit interior windows on sides
-  [-1.275, 1.275].forEach((sx) => {
-    const win = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.95, 8.8), matInterior);
-    win.position.set(sx, 2.05, 0);
-    g.add(win);
-  });
-  // Windshield + rear window
-  const frontWin = new THREE.Mesh(new THREE.BoxGeometry(2.15, 1.15, 0.08), matGlass);
-  frontWin.position.set(0, 2.02, -5.19);
-  g.add(frontWin);
-  const rearWin = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.95, 0.08), matGlass);
-  rearWin.position.set(0, 2.08, 5.19);
-  g.add(rearWin);
-
-  // Destination LED sign "42 Berufsschule"
-  const destTex = createCanvasTexture(512, 96, (ctx, w, h) => {
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#fbbf24';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = 'bold 44px monospace';
-    ctx.fillText('42  BERUFSSCHULE', w / 2, h / 2);
-  }, 1, 1, texturesSink);
-  const destSign = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.7, 0.34),
-    new THREE.MeshBasicMaterial({ map: destTex })
-  );
-  destSign.position.set(0, 2.68, -5.215);
-  destSign.rotation.y = PI;
-  g.add(destSign);
-
-  // Side route sign
-  const sideTex = createCanvasTexture(256, 64, (ctx, w, h) => {
-    ctx.fillStyle = '#0f172a';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#facc15';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.fillText('LINIE 42', w / 2, h / 2);
-  }, 1, 1, texturesSink);
-  [-1.28, 1.28].forEach((sx, i) => {
-    const p = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.26), new THREE.MeshBasicMaterial({ map: sideTex }));
-    p.position.set(sx, 2.65, i === 0 ? -3.2 : 3.2);
-    p.rotation.y = i === 0 ? -PI / 2 : PI / 2;
-    g.add(p);
-  });
-
-  // Headlights & taillights
-  [-0.82, 0.82].forEach((hx) => {
-    const hl = new THREE.Mesh(new THREE.CircleGeometry(0.14, 14), matHead);
-    hl.position.set(hx, 0.95, -5.21);
-    hl.rotation.y = PI;
-    g.add(hl);
-
-    const tl = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.06), matTail);
-    tl.position.set(hx, 1.15, 5.21);
-    g.add(tl);
-  });
-
-  // Wheels
-  [[-1.22, -3.3], [1.22, -3.3], [-1.22, 3.2], [1.22, 3.2]].forEach(([wx, wz]) => {
-    const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.52, 0.32, 16), matTire);
-    wheel.rotation.z = PI / 2;
-    wheel.position.set(wx, 0.52, wz);
-    wheel.castShadow = true;
-    g.add(wheel);
-  });
-
-  return g;
-}
-
-export function createParkedCar(color = '#334155') {
-  const g = new THREE.Group();
-  const matBody = new THREE.MeshStandardMaterial({ color, roughness: 0.32, metalness: 0.55 });
-  const matGlass = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.1, metalness: 0.4 });
-  const matTire = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.9 });
-
-  const lower = new THREE.Mesh(new RoundedBoxGeometry(1.85, 0.68, 4.3, 3, 0.14), matBody);
-  lower.position.y = 0.68;
-  lower.castShadow = true;
-  lower.receiveShadow = true;
-  g.add(lower);
-
-  const cabin = new THREE.Mesh(new RoundedBoxGeometry(1.62, 0.58, 2.25, 2, 0.12), matGlass);
-  cabin.position.set(0, 1.24, -0.1);
-  g.add(cabin);
-
-  [[-0.88, -1.35], [0.88, -1.35], [-0.88, 1.35], [0.88, 1.35]].forEach(([x, z]) => {
-    const w = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.22, 14), matTire);
-    w.rotation.z = PI / 2;
-    w.position.set(x, 0.34, z);
-    g.add(w);
-  });
-  return g;
-}
-
-export function createTree(seed = 1) {
-  const g = new THREE.Group();
-  const matTrunk = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.92 });
-  const matLeaf = new THREE.MeshStandardMaterial({ color: seed % 2 ? '#15803d' : '#166534', roughness: 0.85 });
-
-  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 2.4, 10), matTrunk);
-  trunk.position.y = 1.2;
-  trunk.castShadow = true;
-  g.add(trunk);
-
-  const c1 = new THREE.Mesh(new THREE.IcosahedronGeometry(1.25, 1), matLeaf);
-  c1.position.set(0, 3.1, 0);
-  c1.scale.set(1.1, 0.95, 1.1);
-  c1.castShadow = true;
-  g.add(c1);
-
-  const c2 = new THREE.Mesh(new THREE.IcosahedronGeometry(0.9, 1), matLeaf);
-  c2.position.set(0.45, 3.75, 0.25);
-  c2.castShadow = true;
-  g.add(c2);
-  return g;
-}
-
-export function createGermanWasteBins() {
-  const g = new THREE.Group();
-  const mk = (x, color, label) => {
-    const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55 });
-    const matDark = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.6 });
-    const bin = new THREE.Mesh(new RoundedBoxGeometry(0.58, 0.95, 0.62, 2, 0.04), mat);
-    bin.position.set(x, 0.48, 0);
-    bin.castShadow = true;
-    g.add(bin);
-    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.08, 0.66), matDark);
-    lid.position.set(x, 0.98, 0);
-    g.add(lid);
-  };
-  mk(-0.68, '#eab308', 'Gelber Sack');
-  mk(0, '#16a34a', 'Altglas');
-  mk(0.68, '#334155', 'Restmüll');
-  return g;
 }
 

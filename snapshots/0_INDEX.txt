@@ -113,7 +113,7 @@ src/world/WeatherModule.js
 [part_4.txt] (65.1 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (98.7 KB):
+[part_5.txt] (98.8 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (54.8 KB):
@@ -132,7 +132,7 @@ src/world/WeatherModule.js
   - src/core/EventBus.js
   - src/core/GameState.js
 
-[part_10.txt] (62.1 KB):
+[part_10.txt] (62.6 KB):
   - src/core/GraphicsCache.js
   - src/core/ModelAssetManager.js
   - src/core/PBRTextureLoader.js
@@ -251,11 +251,11 @@ src/world/WeatherModule.js
   - src/world/StairwellModule.js
   - src/world/StreetClutterModule.js
 
-[part_33.txt] (57.0 KB):
+[part_33.txt] (47.9 KB):
   - src/world/StreetLivingTraffic.js
+
+[part_34.txt] (55.5 KB):
   - src/world/StreetPedestrians.js
   - src/world/StreetProps.js
-
-[part_34.txt] (29.6 KB):
   - src/world/StylizedNPCBuilder.js
   - src/world/WeatherModule.js
