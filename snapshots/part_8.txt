@@ -20,6 +20,11 @@ import {
   disposeRendererPMREM
 } from '../core/GraphicsCache.js';
 import { PhysicalITWorkSystem } from '../systems/PhysicalITWorkSystem.js';
+import {
+  getRendererThermalConfig,
+  isFullScreenUIOverlayOpen,
+  shouldRenderFrame
+} from '../systems/SmartThermalOptimizer.js';
 
 const EYE_H = 1.62;
 const ROOM_HALF_W = 6.5;
@@ -490,13 +495,17 @@ export class WorkdayInteriorScene {
     this._camera.rotation.order = 'YXZ';
     this._scene.add(this._camera);
 
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    const thermalCfg = getRendererThermalConfig();
+    this._renderer = new THREE.WebGLRenderer({
+      antialias: thermalCfg.antialias,
+      powerPreference: thermalCfg.powerPreference
+    });
+    this._renderer.setPixelRatio(thermalCfg.pixelRatio);
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this._renderer.toneMappingExposure = 1.06;
-    this._renderer.shadowMap.enabled = true;
+    this._renderer.shadowMap.enabled = thermalCfg.shadowsEnabled;
     this._renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     wrap.appendChild(this._renderer.domElement);
 
@@ -1872,9 +1881,16 @@ export class WorkdayInteriorScene {
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
-    if (document.hidden) return;
+    const now = performance.now();
+    if (document.hidden || isFullScreenUIOverlayOpen(this.root)) {
+      this._clock.getDelta();
+      this._lastRenderTime = 0;
+      return;
+    }
+    if (!shouldRenderFrame(this._lastRenderTime || 0, now)) return;
+    this._lastRenderTime = now;
     const dt = Math.min(this._clock.getDelta(), 0.05);
-    const t = performance.now() * 0.001;
+    const t = now * 0.001;
 
     this._updateWalk(dt);
     this._updateExitDoors(dt);

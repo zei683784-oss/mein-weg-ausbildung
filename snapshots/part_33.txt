@@ -313,36 +313,198 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
 ==========================================
 import * as THREE from 'three';
 import { eventBus } from '../core/EventBus.js';
+import { settingsSystem } from './SettingsSystem.js';
+import { gameState } from '../core/GameState.js';
 
 /* ============================================================================
  * SmartThermalOptimizer.js
- * Zero-risk mobile thermal reducer (keeps full FPS, resolution & PostFX intact):
- *  1. Disables expensive WebView GPU backdrop-filter blur readbacks over WebGL
- *  2. Throttles redundant 120Hz shadow-map passes safely via Three.js native
- *     shadowMap.autoUpdate/needsUpdate (ZERO monkey-patching of renderer.render!)
- *  3. Freezes background shadow redraws automatically while full-screen benches,
- *     modals, or the 3D driving overlay are open (and when app is backgrounded)
- *  4. Trims invisible shadow casters (tiny <22cm props, transparent glass/beams)
- *     and caps excessive texture anisotropy for Mali/Dimensity mobile GPUs
- *  5. Restores every modified flag cleanly on dispose()
+ * Shared mobile thermal & battery guardrails across the app and all 3D scenes:
+ *  1. Shared renderer quality/DPR/antialias/powerPreference/fpsLimit config
+ *  2. Shared frame pacing helper respecting user's fpsLimit (30/45/60/90/120)
+ *  3. Battle-tested isFullScreenUIOverlayOpen() visibility check (never freezes
+ *     3D when phone/modals are closed or hidden)
+ *  4. Disables expensive WebView GPU backdrop-filter blur readbacks over WebGL
+ *  5. Idle-aware shadow-map throttling (skips redraws when hidden, covered, or
+ *     camera hasn't moved meaningfully, with slower cadence on low/medium)
+ *  6. Trims invisible shadow casters & caps excessive texture anisotropy
  * ============================================================================ */
 
 const _box = new THREE.Box3();
 const _size = new THREE.Vector3();
+const _lastCamPos = new THREE.Vector3();
+const _curCamPos = new THREE.Vector3();
+const _lastCamQuat = new THREE.Quaternion();
+const _curCamQuat = new THREE.Quaternion();
 
-const FULLSCREEN_MODAL_SELECTORS = [
+export const FULLSCREEN_MODAL_SELECTORS = [
+  '#pause-overlay',
+  '#azubi-os-overlay',
+  '.gtap-shell',
+  '.wd-backdrop',
+  '.ihk-backdrop',
+  '.lh-backdrop',
+  '.mb-modal-backdrop',
+  '.mb-backdrop',
+  '.mw-backdrop',
   '.pcb-backdrop',
   '.spb-backdrop',
-  '.mw-backdrop',
-  '.mb-backdrop',
   '.kc-backdrop',
   '.rd-backdrop',
-  '.vd-drive-root',
+  '.le-backdrop',
+  '.sfx-sum-bg',
+  '.mt-overlay',
+  '.pfand-overlay',
   '.vd-modal-bg',
-  '.sfx-sum-bg'
+  '.vd-drive-root'
 ];
 
+const FULLSCREEN_MODAL_QUERY = FULLSCREEN_MODAL_SELECTORS.join(', ');
+
+export function getActiveGraphicsQuality(override = null) {
+  const raw =
+    override ||
+    settingsSystem?.settings?.graphicsQuality ||
+    gameState?.state?.settings?.graphicsQuality ||
+    'medium';
+  const q = String(raw).toLowerCase();
+  if (q === 'low' || q === 'high' || q === 'medium') return q;
+  return 'medium';
+}
+
+export function getActiveFpsLimit(override = null) {
+  const raw =
+    override != null
+      ? override
+      : settingsSystem?.settings?.fpsLimit ?? gameState?.state?.settings?.fpsLimit ?? 60;
+  const n = Number(raw);
+  if (Number.isFinite(n) && n >= 15 && n <= 240) return Math.round(n);
+  return 60;
+}
+
+export function getRendererThermalConfig(qualityOverride = null, fpsLimitOverride = null) {
+  const quality = getActiveGraphicsQuality(qualityOverride);
+  const dpr =
+    typeof window !== 'undefined' && Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+      ? window.devicePixelRatio
+      : 1;
+
+  const pixelRatio =
+    quality === 'low'
+      ? 1.0
+      : quality === 'high'
+        ? Math.min(dpr, 1.5)
+        : Math.min(dpr, 1.25);
+
+  const antialias = quality === 'high';
+  const powerPreference = quality === 'high' ? 'high-performance' : 'default';
+  const shadowsEnabled = quality !== 'low';
+  const fpsLimit = getActiveFpsLimit(fpsLimitOverride);
+  const frameIntervalMs = fpsLimit > 0 ? 1000 / fpsLimit : 0;
+
+  return {
+    quality,
+    pixelRatio,
+    antialias,
+    powerPreference,
+    shadowsEnabled,
+    fpsLimit,
+    frameIntervalMs
+  };
+}
+
+export function shouldRenderFrame(lastTime, now, fpsLimitOverride = null) {
+  const fpsLimit = getActiveFpsLimit(fpsLimitOverride);
+  if (fpsLimit <= 0) return true;
+  if (!Number.isFinite(lastTime) || lastTime <= 0) return true;
+  const intervalMs = 1000 / fpsLimit;
+  return now - lastTime >= intervalMs - 1.5;
+}
+
+export function applyThermalRendererSettings(renderer, qualityOverride = null) {
+  if (!renderer) return null;
+  const cfg = getRendererThermalConfig(qualityOverride);
+  if (typeof renderer.setPixelRatio === 'function') {
+    renderer.setPixelRatio(cfg.pixelRatio);
+  }
+  if (renderer.shadowMap && typeof renderer.shadowMap.enabled === 'boolean') {
+    renderer.shadowMap.enabled = cfg.shadowsEnabled;
+  }
+  return cfg;
+}
+
+function isElementGenuinelyVisible(el) {
+  if (!el) return false;
+  if (el.hidden) return false;
+  if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') {
+    return false;
+  }
+
+  // Phone floating shell starts without `.open` (opacity 0) and removes `.open` immediately on close
+  if (el.classList?.contains?.('gtap-shell') && !el.classList.contains('open')) {
+    return false;
+  }
+
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(el);
+    if (cs) {
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      const op = cs.opacity !== '' && cs.opacity != null ? parseFloat(cs.opacity) : 1;
+      if (Number.isFinite(op) && op <= 0.05) return false;
+    }
+  } else if (el.style) {
+    if (el.style.display === 'none' || el.style.visibility === 'hidden') return false;
+    if (
+      el.style.opacity !== '' &&
+      el.style.opacity != null &&
+      parseFloat(el.style.opacity) <= 0.05
+    ) {
+      return false;
+    }
+  }
+
+  if (typeof el.getBoundingClientRect === 'function') {
+    const rect = el.getBoundingClientRect();
+    if (rect && Number(rect.width) <= 0 && Number(rect.height) <= 0) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Returns true when the tab is hidden OR a genuinely open/visible UI overlay
+ * (phone shell `.gtap-shell.open`, pause menu, mailbox, workday/exam, laptop/shop
+ * overlays, sleep reflection card, or another 3D overlay scene) is covering the view.
+ * Pass `excludeElement = this.root` from stacked 3D mini-scenes so they never pause themselves.
+ */
+export function isFullScreenUIOverlayOpen(excludeElement = null) {
+  if (typeof document === 'undefined') return false;
+  if (document.hidden) return true;
+
+  if (typeof document.querySelectorAll === 'function') {
+    const nodes = document.querySelectorAll(FULLSCREEN_MODAL_QUERY);
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (!el || el === excludeElement) continue;
+      if (isElementGenuinelyVisible(el)) return true;
+    }
+    return false;
+  }
+
+  if (typeof document.querySelector === 'function') {
+    for (let i = 0; i < FULLSCREEN_MODAL_SELECTORS.length; i++) {
+      const el = document.querySelector(FULLSCREEN_MODAL_SELECTORS[i]);
+      if (!el || el === excludeElement) continue;
+      if (isElementGenuinelyVisible(el)) return true;
+    }
+  }
+
+  return false;
+}
+
 function injectNoBlurStyle() {
+  if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById('azubi-thermal-noblur')) return;
   const s = document.createElement('style');
   s.id = 'azubi-thermal-noblur';
@@ -357,11 +519,20 @@ function injectNoBlurStyle() {
   document.head.appendChild(s);
 }
 
-function isKnownModalCoveringScene() {
-  for (let i = 0; i < FULLSCREEN_MODAL_SELECTORS.length; i++) {
-    if (document.querySelector(FULLSCREEN_MODAL_SELECTORS[i])) return true;
+function getShadowIntervalMs(preset, quality) {
+  if (quality === 'low') return 0;
+  if (quality === 'high') {
+    return preset === 'interior' ? 200 : preset === 'street' ? 120 : 150;
   }
-  return false;
+  // medium (default mobile tier)
+  return preset === 'interior' ? 360 : preset === 'street' ? 220 : 260;
+}
+
+function getShadowIdleMaxMs(preset, quality) {
+  if (quality === 'high') {
+    return preset === 'street' ? 900 : 1500;
+  }
+  return preset === 'street' ? 1400 : 2400;
 }
 
 export function attachSmartThermalOptimizer(scene, renderer = null, { preset = 'interior' } = {}) {
@@ -438,39 +609,102 @@ export function attachSmartThermalOptimizer(scene, renderer = null, { preset = '
   optimizeSceneOnce();
   const settleTimer = setTimeout(optimizeSceneOnce, 450);
 
-  /* ---- 2. Safe Native Shadow Map Refresh Throttling (No Render Hook!) ---- */
+  /* ---- 2. Idle-Aware Native Shadow Map Refresh Throttling (No Render Hook!) ---- */
 
-  const hasShadows = Boolean(renderer && renderer.shadowMap && renderer.shadowMap.enabled);
-  const origAutoUpdate = hasShadows ? renderer.shadowMap.autoUpdate : true;
+  const rendererHasShadowMap = Boolean(renderer && renderer.shadowMap);
+  const origShadowEnabled = rendererHasShadowMap ? renderer.shadowMap.enabled : false;
+  const origAutoUpdate = rendererHasShadowMap ? renderer.shadowMap.autoUpdate : true;
+
+  let cachedCamera = null;
+  let hasCamSample = false;
+  let lastShadowUpdateAt = 0;
   let shadowTimer = null;
 
-  const requestShadowRefresh = () => {
-    if (disposed || !hasShadows || document.hidden) return;
-    if (isKnownModalCoveringScene()) return;
+  const findSceneCamera = () => {
+    if (cachedCamera && cachedCamera.isCamera) return cachedCamera;
+    scene.traverse((obj) => {
+      if (!cachedCamera && obj && obj.isCamera && obj.isPerspectiveCamera) {
+        cachedCamera = obj;
+      }
+    });
+    return cachedCamera;
+  };
+
+  const hasCameraMovedMeaningfully = () => {
+    const cam = findSceneCamera();
+    if (!cam) return true;
+    cam.getWorldPosition(_curCamPos);
+    cam.getWorldQuaternion(_curCamQuat);
+    if (!hasCamSample) {
+      _lastCamPos.copy(_curCamPos);
+      _lastCamQuat.copy(_curCamQuat);
+      hasCamSample = true;
+      return true;
+    }
+    const distSq = _curCamPos.distanceToSquared(_lastCamPos);
+    const quatDot = Math.abs(_curCamQuat.dot(_lastCamQuat));
+    if (distSq > 0.0025 || quatDot < 0.9992) {
+      _lastCamPos.copy(_curCamPos);
+      _lastCamQuat.copy(_curCamQuat);
+      return true;
+    }
+    return false;
+  };
+
+  const triggerShadowUpdate = (force = false) => {
+    if (disposed || !rendererHasShadowMap || !renderer.shadowMap.enabled) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (isFullScreenUIOverlayOpen()) return;
+
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const quality = getActiveGraphicsQuality();
+    const idleMaxMs = getShadowIdleMaxMs(preset, quality);
+
+    if (!force && !hasCameraMovedMeaningfully() && now - lastShadowUpdateAt < idleMaxMs) {
+      return;
+    }
+
+    lastShadowUpdateAt = now;
     renderer.shadowMap.needsUpdate = true;
   };
 
-  if (hasShadows) {
+  const requestShadowRefresh = () => triggerShadowUpdate(true);
+
+  const configureShadowTimer = () => {
+    if (shadowTimer) {
+      clearInterval(shadowTimer);
+      shadowTimer = null;
+    }
+    if (disposed || !rendererHasShadowMap || !origShadowEnabled) return;
+
+    const cfg = getRendererThermalConfig();
+    renderer.shadowMap.enabled = cfg.shadowsEnabled;
+    if (!cfg.shadowsEnabled) return;
+
     renderer.shadowMap.autoUpdate = false;
-    renderer.shadowMap.needsUpdate = true;
+    const intervalMs = getShadowIntervalMs(preset, cfg.quality);
+    if (intervalMs > 0) {
+      triggerShadowUpdate(true);
+      shadowTimer = setInterval(() => triggerShadowUpdate(false), intervalMs);
+    }
+  };
 
-    // Refresh shadow map smoothly without recalculating it 120 times/sec:
-    // Apartment ~6.5Hz, EDEKA/Office ~12Hz, Street ~15Hz (87-94% fewer shadow passes!)
-    const intervalMs =
-      preset === 'interior' ? 150 :
-      preset === 'street' ? 65 :
-      85;
+  configureShadowTimer();
 
-    shadowTimer = setInterval(requestShadowRefresh, intervalMs);
-  }
-
-  // Trigger instant shadow refresh whenever player interacts, equips decor, or returns to app
+  // Trigger instant shadow refresh whenever player interacts, equips decor, changes settings, or returns to app
   const unsubHud = eventBus.on('hud:refresh', requestShadowRefresh);
   const unsubReticle = eventBus.on('reticle:mode', requestShadowRefresh);
+  const unsubSettings = eventBus.on('settings:changed', () => {
+    if (disposed) return;
+    if (renderer) applyThermalRendererSettings(renderer);
+    configureShadowTimer();
+  });
   const onVisChange = () => {
-    if (!document.hidden) requestShadowRefresh();
+    if (typeof document !== 'undefined' && !document.hidden) requestShadowRefresh();
   };
-  document.addEventListener('visibilitychange', onVisChange);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisChange);
+  }
 
   return {
     requestShadowRefresh,
@@ -484,9 +718,13 @@ export function attachSmartThermalOptimizer(scene, renderer = null, { preset = '
       }
       unsubHud?.();
       unsubReticle?.();
-      document.removeEventListener('visibilitychange', onVisChange);
+      unsubSettings?.();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisChange);
+      }
 
-      if (hasShadows && renderer && renderer.shadowMap) {
+      if (rendererHasShadowMap && renderer && renderer.shadowMap) {
+        renderer.shadowMap.enabled = origShadowEnabled;
         renderer.shadowMap.autoUpdate = origAutoUpdate;
         renderer.shadowMap.needsUpdate = true;
       }

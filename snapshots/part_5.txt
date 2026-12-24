@@ -14,6 +14,11 @@ import { StreetLivingTraffic, createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } fro
 import { StreetPedestrians } from '../world/StreetPedestrians.js';
 import { WalkableGermanBus } from './WalkableGermanBus.js';
 import {
+  getRendererThermalConfig,
+  isFullScreenUIOverlayOpen,
+  shouldRenderFrame
+} from '../systems/SmartThermalOptimizer.js';
+import {
   safeDisposeGeo,
   safeDisposeMat,
   safeDisposeTex,
@@ -781,8 +786,12 @@ export class GermanStreetScene {
     this._camera.rotation.order = 'YXZ';
     this._scene.add(this._camera);
 
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    const thermalCfg = getRendererThermalConfig();
+    this._renderer = new THREE.WebGLRenderer({
+      antialias: thermalCfg.antialias,
+      powerPreference: thermalCfg.powerPreference
+    });
+    this._renderer.setPixelRatio(thermalCfg.pixelRatio);
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2702,9 +2711,16 @@ export class GermanStreetScene {
   _loop() {
     if (!this._active) return;
     this._rafId = requestAnimationFrame(() => this._loop());
-    const dt = Math.min(this._clock.getDelta(), 0.05);
+    const now = performance.now();
 
-    if (document.hidden || document.querySelector('.ed-root')) return;
+    if (document.hidden || isFullScreenUIOverlayOpen(this.root) || document.querySelector('.ed-root')) {
+      this._clock.getDelta();
+      this._lastRenderTime = 0;
+      return;
+    }
+    if (!shouldRenderFrame(this._lastRenderTime || 0, now)) return;
+    this._lastRenderTime = now;
+    const dt = Math.min(this._clock.getDelta(), 0.05);
 
     this._updateTransitCars(dt);
 
