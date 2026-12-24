@@ -407,14 +407,31 @@ export class DeliveryGigSystem {
       }
     }
 
-    const total = base + tip + streakBonus;
+    const curDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    if (Number(meta.deliveriesTodayDay) !== curDay) {
+      meta.deliveriesTodayDay = curDay;
+      meta.deliveriesTodayCount = 0;
+    }
+    const todayCount = (Number(meta.deliveriesTodayCount) || 0) + 1;
+    meta.deliveriesTodayCount = todayCount;
+    const isDimReturn = todayCount > 3;
+
+    const rawTotal = base + tip + streakBonus;
+    const total = isDimReturn ? Math.max(2, Math.round(rawTotal * 0.75)) : rawTotal;
     gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + total) * 100) / 100;
     meta.deliveriesCompleted = (Number(meta.deliveriesCompleted) || 0) + 1;
     meta.deliveryStreak = streak;
 
+    if (isDimReturn) {
+      if (germanEconomySystem.isSunday?.(curDay)) {
+        meta.sundayHeavyHustleDay = curDay;
+      }
+      eventBus.emit('delivery:extraGrindDebt', { count: todayCount, debt: 4, day: curDay });
+    }
+
     const label = isLate
       ? `🛵 توصيل متأخر Liefer-Blitz (${this._currentOrder.shop.nameDe})`
-      : `🛵 Liefer-Blitz +${tip}€ Trinkgeld${streakBonus ? ` (Streak ×${streak})` : ''}`;
+      : `🛵 Liefer-Blitz +${tip}€ Trinkgeld${streakBonus ? ` (Streak ×${streak})` : ''}${isDimReturn ? ' · إرهاق 75%' : ''}`;
     germanEconomySystem.addTransaction(label, total);
 
     this._onBagChange(false);
@@ -422,12 +439,13 @@ export class DeliveryGigSystem {
     this._onSfx('buy');
     this._onHudRefresh();
 
+    const dimNoteAr = isDimReturn ? ` · إرهاق يومي (75% - توصيلة #${todayCount})` : '';
     const msg = isLate
-      ? this._tr(`✅ تم التسليم (+${total} € — تأخرت عن الوقت، بدون إكرامية)`, `✅ Geliefert (+${total} € — verspätet)`, `✅ Delivered (+${total} € — late)`)
+      ? this._tr(`✅ تم التسليم (+${total} € — تأخرت عن الوقت، بدون إكرامية${dimNoteAr})`, `✅ Geliefert (+${total} € — verspätet)`, `✅ Delivered (+${total} € — late)`)
       : this._tr(
-          `💶 تسليم ممتاز! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak 🔥×${streak}` : ''})`,
-          `💶 Super! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak` : ''})`,
-          `💶 Delivered! +${total} € (${base}€ + ${tip}€ tip${streakBonus ? ` + ${streakBonus}€ streak` : ''})`
+          `💶 تسليم ممتاز! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak 🔥×${streak}` : ''}${dimNoteAr})`,
+          `💶 Super! +${total} € (${base}€ + ${tip}€ Trinkgeld${streakBonus ? ` + ${streakBonus}€ Streak` : ''}${isDimReturn ? ' · 75%' : ''})`,
+          `💶 Delivered! +${total} € (${base}€ + ${tip}€ tip${streakBonus ? ` + ${streakBonus}€ streak` : ''}${isDimReturn ? ' · 75%' : ''})`
         );
     this._toast(msg);
 

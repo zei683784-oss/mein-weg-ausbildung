@@ -3,7 +3,7 @@ import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 
-const DECOR_DAILY_RELIEF_CAP = 8;
+const DECOR_DAILY_RELIEF_CAP = 4;
 const DECOR_DEBT_RELIEF_MAP = {
   rgb_desk: 2,
   studio_audio: 3,
@@ -151,7 +151,7 @@ class InnerLifeSystem {
       const { destination, score } = payload || {};
       this._bumpHabit('punctuality', (score || 0) >= 2 ? 1 : 0);
       this._bumpHabit('overwork', destination === 'work' ? 1 : 0);
-      this.addCognitiveDebt(destination === 'work' ? 9 : 6, 'shift');
+      this.addCognitiveDebt(destination === 'work' ? 11 : 8, 'shift');
     });
 
     eventBus.on('career:shiftSkipped', () => {
@@ -162,7 +162,18 @@ class InnerLifeSystem {
     eventBus.on('career:freelanceCompleted', () => {
       this._bumpHabit('hustle', 2);
       this._bumpHabit('overwork', 1);
-      this.addCognitiveDebt(10, 'freelance');
+      const curDay = Number(gameState.state.time?.day) || 1;
+      const meta = gameState.state.meta || {};
+      const stackedBonus = meta.workedDay === curDay ? 4 : 0;
+      const extraDeliveryBonus = (Number(meta.deliveriesTodayDay) === curDay && (Number(meta.deliveriesTodayCount) || 0) >= 3) ? 3 : 0;
+      this.addCognitiveDebt(13 + stackedBonus + extraDeliveryBonus, 'freelance');
+      this.checkLateNightHustle('freelance');
+    });
+
+    eventBus.on('delivery:extraGrindDebt', (payload) => {
+      const { debt = 4 } = payload || {};
+      this.addCognitiveDebt(Math.max(1, Number(debt) || 4), 'delivery_grind');
+      this.checkLateNightHustle('delivery_grind');
     });
 
     eventBus.on('economy:billPaid', (payload) => {
@@ -495,7 +506,69 @@ class InnerLifeSystem {
     const delta = cur - il.lastObservedDeliveries;
     il.lastObservedDeliveries = cur;
     this._bumpHabit('hustle', delta);
-    this.addCognitiveDebt(Math.min(18, delta * 6), 'delivery');
+    this.addCognitiveDebt(Math.min(21, delta * 7), 'delivery');
+  }
+
+  checkLateNightHustle(reason = 'hustle', hourOverride = null) {
+    const t = gameState.state?.time || {};
+    const curDay = Math.max(1, Math.floor(Number(t.day) || 1));
+    const derivedHour = Number.isFinite(Number(t.hour))
+      ? Number(t.hour) + (Number(t.minute) || 0) / 60
+      : timeSystem.getNormalizedDayTime() * 24;
+    const hour = Number.isFinite(Number(hourOverride)) ? Number(hourOverride) : derivedHour;
+    const isLate = hour >= 23.5 || hour < 5;
+    if (!isLate) return { isLate: false, addedDebt: 0, warned: false };
+
+    const addedDebt = 5;
+    this.addCognitiveDebt(addedDebt, `late_night_${reason}`);
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    let warned = false;
+    if (Number(meta.lastLateNightWarnDay) !== curDay) {
+      meta.lastLateNightWarnDay = curDay;
+      warned = true;
+      eventBus.emit(
+        'ui:toast',
+        '🔇 Ruhezeit (بعد 23:30): السهر بالشغل يراكم الإرهاق الذهني — تذكّر هدوء البناية!'
+      );
+    }
+    return { isLate: true, addedDebt, warned };
+  }
+
+  applyEarlyRestBonus(sleepHourOverride = null) {
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    const needs = gameState.state.player?.needs;
+    const t = gameState.state?.time || {};
+    const derivedHour = Number.isFinite(Number(t.hour))
+      ? Number(t.hour) + (Number(t.minute) || 0) / 60
+      : timeSystem.getNormalizedDayTime() * 24;
+    const sleepHour = Number.isFinite(Number(sleepHourOverride)) ? Number(sleepHourOverride) : derivedHour;
+
+    const prevBonus = meta.lastSleepBonus && typeof meta.lastSleepBonus === 'object' ? meta.lastSleepBonus : {};
+    const isEarlyRest = sleepHour >= 18 && sleepHour < 23.5;
+    const isLateSleep = sleepHour >= 23.5 || sleepHour < 5;
+
+    if (isEarlyRest) {
+      this.relieveCognitiveDebt(3, 'early_rest');
+      if (needs) {
+        needs.focus = Math.min(100, (Number(needs.focus) || 70) + 8);
+        needs.mood = Math.min(100, (Number(needs.mood) || 75) + 5);
+        needs.energy = 100;
+      }
+    } else if (isLateSleep) {
+      this.addCognitiveDebt(4, 'late_sleep');
+      if (needs) {
+        needs.focus = Math.max(10, (Number(needs.focus) || 70) - 5);
+      }
+    }
+
+    meta.lastSleepBonus = {
+      ...prevBonus,
+      sleepHour: Math.round(sleepHour * 100) / 100,
+      earlySleepGranted: isEarlyRest,
+      earlySleepRelief: isEarlyRest ? 3 : 0,
+      lateSleepPenalty: isLateSleep ? 4 : 0
+    };
+    return meta.lastSleepBonus;
   }
 
   _onNewDay(dayOverride = null) {
@@ -503,17 +576,45 @@ class InnerLifeSystem {
     const curDay = Number.isFinite(Number(dayOverride))
       ? Number(dayOverride)
       : (Number(gameState.state.time?.day) || 1);
+    const meta = (gameState.state.meta = gameState.state.meta || {});
 
-    const dow = timeSystem.getDayOfWeek(curDay);
-    // Sunday genuine rest lowers cognitive debt noticeably
-    if (dow === 0) {
-      this.relieveCognitiveDebt(16, 'sunday_rest');
+    const finishedDay = Math.max(1, curDay - 1);
+    const finishedDow = timeSystem.getDayOfWeek(finishedDay);
+    const curDow = timeSystem.getDayOfWeek(curDay);
+    const avoidedSundayHustle = Number(meta.sundayHeavyHustleDay) !== finishedDay;
+
+    let ruhetagGranted = false;
+    let baseSleepRelief = 4;
+
+    if (finishedDow === 0 && avoidedSundayHustle) {
+      // Positive Sunday Ruhetag reward: 2x recovery + mood/homesickness relief
+      ruhetagGranted = true;
+      baseSleepRelief = 16; // 2x standard calm Sunday recovery (8 -> 16)
+      this.relieveCognitiveDebt(baseSleepRelief, 'sunday_ruhetag_bonus');
+      const needs = gameState.state.player?.needs;
+      if (needs) {
+        needs.mood = Math.min(100, (Number(needs.mood) || 75) + 10);
+        needs.stress = Math.max(0, (Number(needs.stress) || 15) - 10);
+      }
+      eventBus.emit('ui:toast', '🌿 مكافأة راحة الأحد (Ruhetag): استعادة ذهن 2× ومزاج أهدأ!');
+    } else if (curDow === 0) {
+      // Gentle calm Sunday morning reset
+      baseSleepRelief = 8;
+      this.relieveCognitiveDebt(baseSleepRelief, 'sunday_rest');
     } else {
       // Natural gentle daily decay if balanced
-      this.relieveCognitiveDebt(4, 'sleep_recovery');
+      this.relieveCognitiveDebt(baseSleepRelief, 'sleep_recovery');
     }
 
-    // Owned studio decor items genuinely help daily mental recovery (capped cleanly)
+    meta.lastSleepBonus = {
+      ...(meta.lastSleepBonus && typeof meta.lastSleepBonus === 'object' ? meta.lastSleepBonus : {}),
+      day: finishedDay,
+      ruhetagGranted,
+      ruhetagRelief: ruhetagGranted ? baseSleepRelief : 0,
+      sleepRecovery: baseSleepRelief
+    };
+
+    // Owned studio decor items genuinely help daily mental recovery (tightly capped at DECOR_DAILY_RELIEF_CAP = 4)
     const decorBonus = computeRoomDecorRelief(gameState.state?.meta?.roomDecor);
     if (decorBonus > 0) {
       this.relieveCognitiveDebt(decorBonus, 'room_decor');

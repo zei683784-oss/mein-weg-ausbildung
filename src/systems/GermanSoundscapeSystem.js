@@ -166,6 +166,38 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
     masterGain.connect(ctx.destination);
     noiseBuf = getSharedPinkNoiseBuffer(ctx, 3);
 
+    const playDistantChurchBell = () => {
+      if (disposed || !ctx || !masterGain || ctx.state !== 'running') return;
+      // Soft distant Berlin church bell: two gentle tolls (fundamental + soft harmonic overtones)
+      const baseHz = 392.0; // G4
+      [0, 1.85].forEach((offset) => {
+        const t0 = ctx.currentTime + offset;
+        [
+          { mult: 1.0, vol: 0.045, dur: 2.8 },
+          { mult: 2.0, vol: 0.022, dur: 1.9 },
+          { mult: 2.98, vol: 0.011, dur: 1.2 }
+        ].forEach(({ mult, vol, dur }) => {
+          try {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(baseHz * mult, t0);
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.linearRampToValueAtTime(vol, t0 + 0.035);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+            osc.connect(g);
+            g.connect(masterGain);
+            osc.onended = () => {
+              try { osc.disconnect?.(); } catch { /* ignore */ }
+              try { g.disconnect?.(); } catch { /* ignore */ }
+            };
+            osc.start(t0);
+            osc.stop(t0 + dur + 0.05);
+          } catch { /* ignore */ }
+        });
+      });
+    };
+
     if (preset === 'shop') {
       // EDEKA: Supermarket chiller hum + distant checkout beeps + 3-note German PA chime
       addContinuousBed({ noiseFreq: 380, noiseGain: 0.36, humFreq: 98, humGain: 0.05 });
@@ -199,17 +231,22 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
         }
       });
     } else if (preset === 'street') {
-      // German Neighborhood Street: Soft breeze + occasional distant car whoosh + daytime birds
-      addContinuousBed({ noiseFreq: 620, noiseGain: 0.28 });
+      // German Neighborhood Street: calmer bed on Sunday (Ruhetag) + distant morning church bell
+      const isSundayNow = timeSystem.getDayOfWeek() === 0;
+      addContinuousBed({
+        noiseFreq: isSundayNow ? 430 : 620,
+        noiseGain: isSundayNow ? 0.16 : 0.28
+      });
 
-      scheduleLoop(9000, 17000, () => {
-        // Distant passing car soft whoosh
+      scheduleLoop(isSundayNow ? 18000 : 9000, isSundayNow ? 30000 : 17000, () => {
+        // Distant passing car soft whoosh (quieter & rarer on Sunday Ruhetag)
+        const sun = timeSystem.getDayOfWeek() === 0;
         playNoiseBurst({
           dur: 1.8,
-          freq: 220,
-          freqEnd: 520,
+          freq: sun ? 180 : 220,
+          freqEnd: sun ? 360 : 520,
           q: 0.9,
-          vol: 0.16,
+          vol: sun ? 0.07 : 0.16,
           type: 'bandpass'
         });
       });
@@ -220,6 +257,23 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
         const f0 = 2600 + Math.random() * 900;
         playTone(f0, 0.09, 0.045, 'sine', 0, f0 * 1.24);
         playTone(f0 * 1.15, 0.11, 0.04, 'sine', 0.13, f0 * 0.92);
+      });
+
+      // Sunday morning distant church bell chime (07:00 - 12:30)
+      if (isSundayNow) {
+        const bellInitId = setTimeout(() => {
+          const hour = timeSystem.getNormalizedDayTime() * 24;
+          if (timeSystem.getDayOfWeek() === 0 && hour >= 7 && hour < 12.5) {
+            playDistantChurchBell();
+          }
+        }, 1800);
+        timers.push(bellInitId);
+      }
+      scheduleLoop(28000, 48000, () => {
+        const hour = timeSystem.getNormalizedDayTime() * 24;
+        if (timeSystem.getDayOfWeek() === 0 && hour >= 7 && hour < 12.5) {
+          playDistantChurchBell();
+        }
       });
     } else {
       // Apartment: Cozy room tone + ultra-soft warm lo-fi study chord progression
@@ -261,6 +315,37 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
 
   return {
     syncVolume,
+    triggerSundayBell() {
+      startSoundscape();
+      const hour = timeSystem.getNormalizedDayTime() * 24;
+      if (timeSystem.getDayOfWeek() === 0 && hour >= 7 && hour < 12.5) {
+        if (ctx && masterGain && ctx.state === 'running') {
+          const baseHz = 392.0;
+          const t0 = ctx.currentTime;
+          try {
+            const osc = ctx.createOscillator();
+            const g = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(baseHz, t0);
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.linearRampToValueAtTime(0.04, t0 + 0.03);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.2);
+            osc.connect(g);
+            g.connect(masterGain);
+            osc.onended = () => {
+              try { osc.disconnect?.(); } catch { /* ignore */ }
+              try { g.disconnect?.(); } catch { /* ignore */ }
+            };
+            osc.start(t0);
+            osc.stop(t0 + 2.25);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+      }
+      return false;
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

@@ -20,15 +20,11 @@ export const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 
 export const WEEKDAYS_DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
 export const WEEKDAYS_DE_FULL = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 
-let ecoAudioCtx = null;
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 function getEcoAudioCtx() {
   try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return null;
-    if (!ecoAudioCtx) ecoAudioCtx = new Ctx();
-    if (ecoAudioCtx.state === 'suspended') ecoAudioCtx.resume();
-    return ecoAudioCtx;
+    return resumeSharedAudioContext?.() || getSharedAudioContext?.() || null;
   } catch {
     return null;
   }
@@ -333,6 +329,13 @@ class GermanEconomySystem {
     return h >= 22.0 || h < 7.0;
   }
 
+  isLateRuhezeit(hourOverride = null) {
+    const h = Number.isFinite(hourOverride)
+      ? hourOverride
+      : (timeSystem.getNormalizedDayTime() * 24);
+    return h >= 23.5 || h < 5.0;
+  }
+
   triggerRuhezeitNoise(source = 'general') {
     if (!this.isRuhezeit()) return { isRuhezeit: false };
 
@@ -368,6 +371,21 @@ class GermanEconomySystem {
 
   isSunday(dayOverride = null) {
     return this.getWeekday(dayOverride) === 0;
+  }
+
+  getSundayInfo(dayOverride = null) {
+    const isSun = this.isSunday(dayOverride);
+    const curDay = Number.isFinite(Number(dayOverride)) ? Math.max(1, Number(dayOverride)) : Math.max(1, Number(gameState.state.time?.day) || 1);
+    const avoidedHeavy = Number(gameState.state.meta?.sundayHeavyHustleDay) !== curDay;
+    return {
+      isSunday: isSun,
+      isRuhetag: isSun,
+      avoidedHeavy,
+      titleAr: '🌿 أحد هادئ (Ruhetag)',
+      descAr: avoidedHeavy
+        ? 'EDEKA مغلق، المخبز صباحاً فقط — استرح اليوم لتكسب 2× استعادة ذهن ومزاج!'
+        : 'تم تسجيل شغل ثقيل اليوم — راحة الأحد تقلّ عند الإرهاق.'
+    };
   }
 
   isEdekaOpen(dayOverride = null, hourOverride = null) {

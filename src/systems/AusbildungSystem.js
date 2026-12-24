@@ -1,8 +1,11 @@
-import { gameState } from '../core/GameState.js';
+import { gameState, ALL_PHONE_TABS, computeUnlockedPhoneTabsForDay } from '../core/GameState.js';
 import { timeSystem } from './TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { dailyEventsSystem } from './DailyEventsSystem.js';
 import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+import { innerLifeSystem } from './InnerLifeSystem.js';
+import { socialGraphSystem } from './SocialGraphSystem.js';
+import { playSuccess, playAlert, spawnFloatingPop } from './JuiceFeedbackSystem.js';
 
 export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
 
@@ -61,6 +64,67 @@ export const UPGRADES_CATALOG = [
 const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 const WEEKDAYS_DE = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
 
+export function getDay1StaggeredMessage(key) {
+  if (key === 'mama') {
+    return {
+      id: 'init_mama',
+      from: '❤️ Mama',
+      text: 'الله يوفّقك بأول يوم بألمانيا يا ابني! كل منيح وخذ استراحة لو تعبت.',
+      day: 1,
+      answered: false,
+      choices: [
+        {
+          label: 'لا تقلقي يا أمي، كله تمام (+8 مزاج · -4 إرهاق)',
+          trust: 0,
+          mood: 8,
+          debtDelta: -4,
+          money: 0,
+          resultText: '❤️ الله يرضى عليك يا ابني ويفتحها بوشك!'
+        },
+        {
+          label: 'بعتلك هدية بسيطة (-15 € · +14 مزاج)',
+          trust: 0,
+          mood: 14,
+          debtDelta: -6,
+          money: -15,
+          resultText: '❤️ وصلت الهدية وفرحت أمك كتير!'
+        }
+      ]
+    };
+  }
+  if (key === 'lukas') {
+    return {
+      id: 'init_lukas',
+      from: '💻 Lukas (Azubi-Kollege)',
+      text: 'أهلاً بأول يوم! عندي مساعدة سريعة بـ C++ لو فاضي بعد الدوام.',
+      day: 1,
+      answered: false,
+      choices: [
+        {
+          label: 'يلا! مساعدة سريعة (+25 € · +15 XP)',
+          trust: 2,
+          mood: 4,
+          money: 25,
+          xp: 15,
+          socialActorId: 'lukas',
+          socialTrustDelta: 6,
+          socialClosenessDelta: 6,
+          resultText: '💻 خلّصتوا التمرين سوا (+25 € · +15 XP)!'
+        },
+        {
+          label: 'اليوم برتاح، بكرا إن شاء الله',
+          trust: 0,
+          mood: 2,
+          debtDelta: -3,
+          money: 0,
+          resultText: '👍 Lukas: "Kein Problem، المرة الجاية!"'
+        }
+      ]
+    };
+  }
+  return null;
+}
+
 export function createDefaultCareer() {
   return {
     monthCount: 1,
@@ -80,70 +144,23 @@ export function createDefaultCareer() {
       {
         id: 'init_chef',
         from: '🏢 Herr Schneider (TechNova IT)',
-        text: 'أهلاً بك في فترة التجربة (Probezeit)! دوام الشركة: ثلاثاء، خميس، جمعة — والمدرسة: إثنين وأربعاء. لا تنسَ تسليم Berichtsheft كل جمعة.',
+        text: 'أهلاً بك باليوم الأول في TechNova IT! اشرب قهوتك، تفقّد البريد، وانطلق لأول دوام.',
         day: 1,
         answered: false,
         choices: [
           {
-            label: 'حاضر Herr Schneider، رح ألتزم بالكامل (+5 ثقة)',
+            label: 'حاضر Herr Schneider، جاهز تماماً (+5 ثقة)',
             trust: 5,
             mood: 4,
             money: 0,
-            resultText: '👍 Herr Schneider: "Sehr gut! بالتوفيق بأول أسبوع."'
+            resultText: '👍 Herr Schneider: "Sehr gut! بالتوفيق بأول يوم."'
           },
           {
-            label: 'تمام، رح حاول ألحّق (+2 ثقة)',
+            label: 'تمام، رح ألحّق عالوقت (+2 ثقة)',
             trust: 2,
             mood: 0,
             money: 0,
-            resultText: '📩 تم تأكيد استلام جدول الدوام.'
-          }
-        ]
-      },
-      {
-        id: 'init_mama',
-        from: '❤️ Mama',
-        text: 'الله يوفّقك بأول أسبوع أوسبيلدونغ يا ابني! انتبه لأكلك وصحّتك ووفّر شوية من الراتب.',
-        day: 1,
-        answered: false,
-        choices: [
-          {
-            label: 'لا تقلقي يا أمي، عم أطبخ وأوفّر (+8 مزاج)',
-            trust: 0,
-            mood: 8,
-            money: 0,
-            resultText: '❤️ الله يرضى عليك يا ابني ويفتحها بوشك!'
-          },
-          {
-            label: 'بعتلك هدية بسيطة (-15 €، +14 مزاج)',
-            trust: 0,
-            mood: 14,
-            money: -15,
-            resultText: '❤️ وصلت الهدية وفرحت أمك كتير!'
-          }
-        ]
-      },
-      {
-        id: 'init_lukas',
-        from: '💻 Lukas (Azubi-Kollege)',
-        text: 'عندي مشروع صغير بـ C++، إذا بتساعدني شوي فيه بشاركك المكافأة!',
-        day: 1,
-        answered: false,
-        choices: [
-          {
-            label: 'يلا! مساعدة سريعة (+25 €، +15 XP)',
-            trust: 2,
-            mood: 4,
-            money: 25,
-            xp: 15,
-            resultText: '💻 خلّصتوا التمرين سوا ونزلتلك حصّتك (+25 € · +15 XP)!'
-          },
-          {
-            label: 'مشغول هلق، المرة الجاية',
-            trust: 0,
-            mood: 0,
-            money: 0,
-            resultText: '👍 Lukas: "Kein Problem، المرة الجاية!"'
+            resultText: '📩 تم تأكيد استلام رسالة البداية.'
           }
         ]
       }
@@ -166,13 +183,19 @@ class AusbildungSystem {
       this._handleDayRollover(prevDay, day, dayRoll);
     });
 
+    eventBus.on('time:tick', (payload) => {
+      this.checkMidDayAndDailyBeats(payload || {});
+    });
+
     eventBus.on('state:loaded', () => {
       this.ensure();
+      this.syncPhoneTabUnlocks(null, { silent: true });
       eventBus.emit('phone:badge');
     });
 
     eventBus.on('state:reset', () => {
       this.ensure();
+      this.syncPhoneTabUnlocks(1, { silent: true });
       eventBus.emit('phone:badge');
     });
   }
@@ -414,28 +437,34 @@ class AusbildungSystem {
       return { ok: false, msg: '😴 تحتاج طاقة وتركيز أعلى لإنجاز مشروع برمجي.' };
     }
 
-    const basePay = this.hasUpgrade('thinkpad') ? 75 : 48;
-    const pay = Math.round(basePay * dynamicEconomyPulseSystem.getFreelanceRateMultiplier());
+    const basePay = this.hasUpgrade('thinkpad') ? 54 : 38;
+    const cappedMult = Math.min(1.25, Math.max(0.8, Number(dynamicEconomyPulseSystem.getFreelanceRateMultiplier()) || 1.0));
+    const pay = Math.round(basePay * cappedMult);
     const xp = this.hasUpgrade('thinkpad') ? 28 : 16;
+
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    if (sched.weekday === 0) {
+      meta.sundayHeavyHustleDay = day;
+    }
 
     c.lastFreelanceDay = day;
     c.xp += xp;
-    if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
+    if (meta) meta.ausbildungXp = c.xp;
     gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + pay) * 100) / 100;
     this.addTransaction('💻 مشروع برمجي جانبي (Freelance)', pay);
 
     if (needs) {
-      needs.energy = Math.max(5, (needs.energy ?? 80) - 22);
-      needs.focus = Math.max(10, (needs.focus ?? 70) - 16);
-      needs.stress = Math.min(100, (needs.stress ?? 15) + 8);
-      needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
+      needs.energy = Math.max(5, (needs.energy ?? 80) - 24);
+      needs.focus = Math.max(10, (needs.focus ?? 70) - 18);
+      needs.stress = Math.min(100, (needs.stress ?? 15) + 10);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 4);
     }
     timeSystem.advanceMinutes(90);
 
-    eventBus.emit('career:freelanceCompleted', { pay, xp });
+    eventBus.emit('career:freelanceCompleted', { pay, xp, mult: cappedMult });
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
-    return { ok: true, msg: `💻 أنجزت المهمة الجانبية! (+${pay} € · +${xp} XP)` };
+    return { ok: true, pay, xp, mult: cappedMult, msg: `💻 أنجزت المهمة الجانبية! (+${pay} € · +${xp} XP)` };
   }
 
   buyUpgrade(id) {
@@ -543,6 +572,21 @@ class AusbildungSystem {
       const meta = (gameState.state.meta = gameState.state.meta || {});
       meta.workedDay = today;
       meta.excusedDay = today;
+    }
+
+    if (ch.debtDelta) {
+      if (ch.debtDelta > 0) innerLifeSystem.addCognitiveDebt(ch.debtDelta, `msg_${msg.id}`);
+      else innerLifeSystem.relieveCognitiveDebt(Math.abs(ch.debtDelta), `msg_${msg.id}`);
+    }
+    if (ch.socialActorId && (ch.socialTrustDelta || ch.socialClosenessDelta)) {
+      socialGraphSystem.adjustAxes?.(
+        ch.socialActorId,
+        {
+          trust: ch.socialTrustDelta || 0,
+          closeness: ch.socialClosenessDelta || 0
+        },
+        ch.socialMood || null
+      );
     }
 
     if (p.needs) {
@@ -768,10 +812,257 @@ class AusbildungSystem {
       sleep: false
     };
 
+    // Sync progressive phone tab unlocks cleanly on Day 2 (Sparkasse) & Day 3+ (Career + Compass)
+    this.syncPhoneTabUnlocks(newDay, { silent: false });
+
     const evHint = freshEvents.length ? ' · 📩 رسالة جديدة!' : '';
     eventBus.emit('ui:toast', `📅 ${today.dayNameAr} (اليوم ${newDay}) — ${today.labelAr}${evHint}`);
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
+  }
+
+  getDay1Objective() {
+    const meta = gameState.state?.meta || {};
+    const day = Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+    if (day !== 1) return null;
+    if (meta.workedDay === 1) {
+      return 'أحسنت بأول دوام! تفقّد هاتفك أو ارتح باكراً قبل 23:30.';
+    }
+    return 'هدف اليوم 1: خذ قهوة أو تفقّد البريد، وانطلق لأول دوام في TechNova IT!';
+  }
+
+  syncPhoneTabUnlocks(dayOverride = null, { silent = false } = {}) {
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    const day = Number.isFinite(Number(dayOverride))
+      ? Math.max(1, Math.floor(Number(dayOverride)))
+      : Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+
+    const prev = new Set(
+      Array.isArray(meta.unlockedPhoneTabs)
+        ? meta.unlockedPhoneTabs.filter((t) => ALL_PHONE_TABS.includes(t))
+        : []
+    );
+    const minForDay = computeUnlockedPhoneTabsForDay(day);
+    const newlyUnlocked = [];
+    for (let i = 0; i < minForDay.length; i++) {
+      const id = minForDay[i];
+      if (!prev.has(id)) {
+        prev.add(id);
+        newlyUnlocked.push(id);
+      }
+    }
+    meta.unlockedPhoneTabs = Array.from(prev);
+
+    if (!silent && newlyUnlocked.length > 0) {
+      playSuccess();
+      if (newlyUnlocked.includes('budget') && day === 2) {
+        spawnFloatingPop('🏦 تم فتح Sparkasse!', { tone: 'gold', y: 98 });
+        eventBus.emit('ui:toast', '🏦 اليوم 2: تم فتح تطبيق Sparkasse لمتابعة الفواتير وSCHUFA!');
+      } else if (newlyUnlocked.includes('career') || newlyUnlocked.includes('compass')) {
+        spawnFloatingPop('🧭 انفتحت كل تطبيقات الهاتف!', { tone: 'ok', y: 98 });
+        eventBus.emit('ui:toast', '🎉 اليوم 3: تم فتح المسار المهني وبوصلة الحياة بالكامل!');
+      }
+      eventBus.emit('phone:tabUnlocked', { day, newlyUnlocked, all: meta.unlockedPhoneTabs });
+    }
+    return meta.unlockedPhoneTabs;
+  }
+
+  doSundayTeaRitual() {
+    const day = Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+    if (timeSystem.getDayOfWeek(day) !== 0) {
+      return { ok: false, msg: '🌿 طقس الشاي الهادئ مخصص ليوم الأحد (Ruhetag).' };
+    }
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    if (Number(meta.sundayTeaDay) === day) {
+      return { ok: false, msg: '☕ استمتعت بطقس شاي الأحد اليوم بالفعل!' };
+    }
+    meta.sundayTeaDay = day;
+    const p = gameState.state.player;
+    if (p?.needs) {
+      p.needs.mood = Math.min(100, (Number(p.needs.mood) || 75) + 12);
+      p.needs.stress = Math.max(0, (Number(p.needs.stress) || 15) - 14);
+      p.needs.energy = Math.min(100, (Number(p.needs.energy) || 80) + 10);
+    }
+    innerLifeSystem.relieveCognitiveDebt(10, 'sunday_tea');
+    timeSystem.advanceMinutes(35);
+    playSuccess();
+    spawnFloatingPop('☕ راحة أحد · -10 إرهاق', { tone: 'ok', y: 98 });
+    eventBus.emit('hud:refresh');
+    eventBus.emit('ui:toast', '☕ لحظة شاي هادئة بيوم الأحد (Ruhetag): +12 مزاج · -10 إرهاق ذهني!');
+    return { ok: true, msg: '☕ لحظة شاي هادئة بيوم الأحد (+12 مزاج · -10 إرهاق)' };
+  }
+
+  _buildMidDayMicroEvent(day, hour) {
+    const weather = String(gameState.state?.meta?.currentWeather || 'clear').toLowerCase();
+    const isRainy = weather === 'rainy' || weather === 'storm' || weather === 'snow';
+    const slot = day % 4;
+    if (slot === 0) {
+      return {
+        id: `mid_mama_${day}`,
+        from: '❤️ Mama (مراسلة سريعة)',
+        text: 'مرحباً حبيبي، كيف ماشي نهارك؟ لا تنسَ تشرب مي وتاكل لقمة دافئة.',
+        choices: [
+          { label: 'الحمد لله تمام يا أمي (+6 مزاج · -4 إرهاق)', mood: 6, debtDelta: -4, stress: -4, resultText: '❤️ صوت/رسالة أمك خفّفت ضغط النهار!' },
+          { label: 'شوي مشغول، بحكيكِ المسا (+2 مزاج)', mood: 2, resultText: '❤️ الله يوفقك ويحميك يا رب.' }
+        ]
+      };
+    }
+    if (slot === 1) {
+      return {
+        id: `mid_doener_tip_${day}`,
+        from: '🥙 Usta Mehmet (Döner)',
+        text: 'زبون عندي بدو تظبيط سريع لطابعة/راوتر آخر الشارع — لو فاضي بتطلعلك لقمة وحصة حلوة.',
+        choices: [
+          { label: 'مساعدة سريعة (+18 € · +6 XP)', money: 18, xp: 6, debtDelta: 3, mood: 4, resultText: '🛠️ زبّطت الراوتر وUsta Mehmet حيّاك (+18 €)!' },
+          { label: 'مشكور، نهارك سعيد', mood: 1, resultText: '🥙 "Kein Problem يا بطل، موفق!"' }
+        ]
+      };
+    }
+    if (slot === 2) {
+      return {
+        id: `mid_lukas_weather_${day}`,
+        from: '💻 Lukas (استراحة ظهر)',
+        text: isRainy
+          ? 'شو هالمطر/البرد ببرلين اليوم! نصيحة خذ قهوة ساخنة وكمّل بهدوء.'
+          : 'الجو اليوم حلو كتير بعد الظهر — مشي 10 دقايق بيفرفش الراس بعد الدوام.',
+        choices: [
+          { label: 'فكرة ممتازة! استراحة خفيفة (+6 مزاج · -5 إرهاق)', mood: 6, debtDelta: -5, stress: -5, socialActorId: 'lukas', socialClosenessDelta: 4, resultText: '☕ استراحة سريعة رجّعتلك تركيزك!' },
+          { label: 'بدي كمّل شغلي هلق', mood: 0, resultText: '👍 Lukas: "بالتوفيق!"' }
+        ]
+      };
+    }
+    return {
+      id: `mid_neighbor_${day}`,
+      from: '🏡 Frau Müller (مدخل Nr. 14)',
+      text: 'نهارك سعيد! لو شفت طرد صغير عند الباب خلي بالك عليه لالمسا، ومشكور سلفاً.',
+      choices: [
+        { label: 'أكيد من عيوني (+5 مزاج · -3 توتر)', mood: 5, stress: -3, resultText: '🏡 الابتسامة مع الجيران بتخلّي الحي أدفأ.' },
+        { label: 'رح انتبه لو مرّيت من هناك', mood: 1, resultText: '👍 Frau Müller: "Vielen Dank!"' }
+      ]
+    };
+  }
+
+  checkMidDayAndDailyBeats(payload = {}) {
+    const t = gameState.state?.time || {};
+    const day = Number.isFinite(Number(payload.day)) ? Math.max(1, Math.floor(Number(payload.day))) : Math.max(1, Math.floor(Number(t.day) || 1));
+    const hour = Number.isFinite(Number(payload.hour))
+      ? Number(payload.hour) + (Number(payload.minute) || 0) / 60
+      : (Number.isFinite(Number(t.hour)) ? Number(t.hour) + (Number(t.minute) || 0) / 60 : timeSystem.getNormalizedDayTime() * 24);
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    const dow = timeSystem.getDayOfWeek(day);
+    const triggered = [];
+
+    // 1. Day 1 staggered morning/afternoon texts (never dump all 3 at 07:00!)
+    if (day === 1) {
+      if (!meta.day1StaggerSent || typeof meta.day1StaggerSent !== 'object') {
+        meta.day1StaggerSent = { mama: false, lukas: false };
+      }
+      if (!meta.day1StaggerSent.mama && hour >= 10) {
+        meta.day1StaggerSent.mama = true;
+        const msg = getDay1StaggeredMessage('mama');
+        if (msg) {
+          this.pushMessage(msg);
+          playSuccess();
+          spawnFloatingPop('💌 رسالة من Mama', { tone: 'info', y: 100 });
+          eventBus.emit('ui:toast', '💌 وصلت رسالة دافئة من Mama!');
+          triggered.push('day1_mama');
+        }
+      }
+      if (!meta.day1StaggerSent.lukas && hour >= 14) {
+        meta.day1StaggerSent.lukas = true;
+        const msg = getDay1StaggeredMessage('lukas');
+        if (msg) {
+          this.pushMessage(msg);
+          playAlert();
+          spawnFloatingPop('💻 رسالة من Lukas', { tone: 'info', y: 100 });
+          eventBus.emit('ui:toast', '💻 Lukas بعتلك رسالة بعد الظهر!');
+          triggered.push('day1_lukas');
+        }
+      }
+      return triggered;
+    }
+
+    // 2. Sunday Ruhetag: Warm Mama long call (09:00+)
+    if (dow === 0 && hour >= 9 && Number(meta.sundayCallDay) !== day) {
+      meta.sundayCallDay = day;
+      this.pushMessage({
+        id: `sun_mama_call_${day}`,
+        from: '🌿❤️ Mama (اتصال الأحد)',
+        text: 'أحد هادئ يا ابني! شو رأيك باتصال طويل عالراحة اليوم بدل ضغط الشغل؟',
+        choices: [
+          {
+            label: '☕ اتصال طويل مع Mama (+18 مزاج · -14 إرهاق ذهن)',
+            mood: 18,
+            stress: -12,
+            debtDelta: -14,
+            advanceMins: 40,
+            resultText: '❤️ مكالمة الأحد الدافئة خفّفت الغربة تماماً!'
+          },
+          {
+            label: '🍵 رسالة صوتية + كوب شاي هادئ (+10 مزاج · -10 إرهاق)',
+            mood: 10,
+            stress: -10,
+            debtDelta: -10,
+            advanceMins: 20,
+            resultText: '🌿 صباح أحد لطيف ومريح للأعصاب.'
+          }
+        ]
+      });
+      playSuccess();
+      spawnFloatingPop('🌿 اتصال أحد من Mama', { tone: 'ok', y: 100 });
+      eventBus.emit('ui:toast', '🌿 الأحد الهادئ (Ruhetag): اتصال خاص من Mama في هاتفك!');
+      triggered.push('sunday_mama_call');
+      return triggered;
+    }
+
+    // 3. Friday TGIF Emotional Shift: Lukas Friday evening invite (17:00+)
+    if (dow === 5 && hour >= 17 && Number(meta.fridayInviteDay) !== day) {
+      meta.fridayInviteDay = day;
+      this.pushMessage({
+        id: `fri_lukas_${day}`,
+        from: '🎉 Lukas (ليلة الجمعة!)',
+        text: 'Feierabend يا بطل! الشباب طالعين نغيّر جو بعد تعب الأسبوع — تجي معنا؟',
+        choices: [
+          {
+            label: '🍻 طلعة الجمعة مع الأصدقاء (-16 € · +18 مزاج · -18 إرهاق · +ثقة Lukas)',
+            money: -16,
+            mood: 18,
+            stress: -16,
+            debtDelta: -18,
+            socialActorId: 'lukas',
+            socialTrustDelta: 6,
+            socialClosenessDelta: 8,
+            advanceMins: 60,
+            resultText: '🎉 سهرة جمعة رهيبة فرّغت تعب الأسبوع كله!'
+          },
+          {
+            label: '💻 رح كمّل شغل/توفير بالبيت (+10 توتر · +6 إرهاق · FOMO)',
+            mood: -6,
+            stress: 10,
+            debtDelta: 6,
+            resultText: '😔 بقيت لحالك توفر — بس حاسس بضغط الوحدة شوي.'
+          }
+        ]
+      });
+      playSuccess();
+      spawnFloatingPop('🎉 دعوة جمعة من Lukas!', { tone: 'gold', y: 100 });
+      eventBus.emit('ui:toast', '🎉 TGIF! Lukas عزمك على سهرة الجمعة — افتح الهاتف!');
+      triggered.push('friday_lukas_invite');
+      return triggered;
+    }
+
+    // 4. Mid-Day / Afternoon micro-interruption (once per day, 13:00-19:00, day >= 2)
+    if (day >= 2 && hour >= 13 && hour < 19 && Number(meta.midDayEventDay) !== day) {
+      meta.midDayEventDay = day;
+      const micro = this._buildMidDayMicroEvent(day, hour);
+      this.pushMessage(micro);
+      playAlert();
+      spawnFloatingPop('💬 نبض منتصف اليوم', { tone: 'info', y: 100 });
+      eventBus.emit('ui:toast', `💬 ${micro.from}: رسالة سريعة!`);
+      triggered.push(micro.id);
+    }
+
+    return triggered;
   }
 }
 

@@ -189,7 +189,7 @@ export const CAREER_PATHS = {
         icon: '🌐',
         titleAr: 'إعداد بنية موقع لعميل',
         descAr: 'مشروع سريع لشركة صغيرة في برلين يتأثر بطلب السوق.',
-        basePay: 175,
+        basePay: 125,
         xp: 34,
         debt: 11,
         energy: 20,
@@ -202,7 +202,7 @@ export const CAREER_PATHS = {
         icon: '⚡',
         titleAr: 'إنقاذ نظام عميل (Bugfix)',
         descAr: 'مهمة عاجلة بمكافأة قوية وضغط ذهني أعلى.',
-        basePay: 220,
+        basePay: 155,
         xp: 38,
         debt: 14,
         energy: 22,
@@ -628,10 +628,20 @@ class CareerPathSystem {
       il.languageProgressBonus = Math.min(0.6, (Number(il.languageProgressBonus) || 0) + act.languageBonus);
     }
 
+    const meta = (gameState.state.meta = gameState.state.meta || {});
+    if (act.computedPay > 0 && timeSystem.getDayOfWeek(curDay) === 0) {
+      meta.sundayHeavyHustleDay = curDay;
+    }
+
     if (act.debt > 0) {
-      innerLifeSystem.addCognitiveDebt(act.debt, `career_${act.id}`);
+      const stackExtra = (act.computedPay > 0 && meta.workedDay === curDay) ? 4 : 0;
+      innerLifeSystem.addCognitiveDebt(act.debt + stackExtra, `career_${act.id}`);
     } else if (act.debt < 0) {
       innerLifeSystem.relieveCognitiveDebt(Math.abs(act.debt), `career_${act.id}`);
+    }
+
+    if (act.computedPay > 0) {
+      innerLifeSystem.checkLateNightHustle?.(`career_${act.id}`);
     }
 
     if (needs) {

@@ -269,6 +269,10 @@ export function buildSleepReflectionData({
     };
   }
 
+  const sleepBonus = gameState.state?.meta?.lastSleepBonus && typeof gameState.state.meta.lastSleepBonus === 'object'
+    ? gameState.state.meta.lastSleepBonus
+    : null;
+
   return {
     prevDay: safePrevDay,
     nextDay: safeNextDay,
@@ -282,6 +286,9 @@ export function buildSleepReflectionData({
     mentalColor: String(mentalDesc.color || '#4ade80'),
     highlightAr,
     seasonLabelAr: `${calInfo.icon || '🌱'} ${calInfo.nameAr || ''} · السنة ${calInfo.year || 1}`,
+    ruhetagBonus: Boolean(sleepBonus?.ruhetagGranted),
+    earlySleepBonus: Boolean(sleepBonus?.earlySleepGranted),
+    lateSleepPenalty: Math.max(0, Number(sleepBonus?.lateSleepPenalty) || 0),
     hook
   };
 }
@@ -1124,6 +1131,19 @@ export class BedroomScene {
          </div>`
       : '';
 
+    const bonusChips = [];
+    if (data.ruhetagBonus) {
+      bonusChips.push('<span style="display:inline-block; padding:3px 8px; border-radius:999px; background:rgba(34,197,94,0.18); border:1px solid rgba(74,222,128,0.48); color:#86efac; font-size:0.65rem; font-weight:800;">🌿 مكافأة راحة الأحد (Ruhetag · 2× استعادة)</span>');
+    }
+    if (data.earlySleepBonus) {
+      bonusChips.push('<span style="display:inline-block; padding:3px 8px; border-radius:999px; background:rgba(56,189,248,0.18); border:1px solid rgba(56,189,248,0.48); color:#7dd3fc; font-size:0.65rem; font-weight:800;">🌙 نوم مبكر (−3 إرهاق + تركيز)</span>');
+    } else if (data.lateSleepPenalty > 0) {
+      bonusChips.push(`<span style="display:inline-block; padding:3px 8px; border-radius:999px; background:rgba(248,113,113,0.18); border:1px solid rgba(248,113,113,0.45); color:#fecaca; font-size:0.65rem; font-weight:800;">🌃 سهر بعد 23:30 (+${data.lateSleepPenalty} إرهاق)</span>`);
+    }
+    const bonusChipsHtml = bonusChips.length
+      ? `<div style="display:flex; flex-wrap:wrap; gap:5px; margin-top:7px;">${bonusChips.join('')}</div>`
+      : '';
+
     const h = data.hook || {};
     const accent = h.accent || '#38bdf8';
 
@@ -1165,6 +1185,7 @@ export class BedroomScene {
               <div style="font-size:0.74rem; font-weight:900; color:#38bdf8;">${_safeEscapeHtml(debtBadge)}</div>
             </div>
           </div>
+          ${bonusChipsHtml}
           ${highlightHtml}
         </div>
 
@@ -1272,6 +1293,8 @@ export class BedroomScene {
       needs.hunger = Math.max(0, (needs.hunger ?? 80) - 15);
       needs.bladder = Math.max(0, (needs.bladder ?? 85) - 20);
       needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+
+      innerLifeSystem.applyEarlyRestBonus?.(hour);
 
       this._dailyTasks.sleep = true;
       this._lowEnergyWarned = false;

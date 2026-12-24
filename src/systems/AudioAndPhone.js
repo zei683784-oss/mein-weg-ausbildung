@@ -1,4 +1,4 @@
-import { gameState } from '../core/GameState.js';
+import { gameState, ALL_PHONE_TABS, computeUnlockedPhoneTabsForDay } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { settingsSystem } from './SettingsSystem.js';
 import { timeSystem } from './TimeSystem.js';
@@ -27,6 +27,27 @@ import { opportunityWindowSystem } from './OpportunityWindowSystem.js';
 import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 import { careerPathSystem } from './CareerPathSystem.js';
 import { playCash, spawnFloatingPop } from './JuiceFeedbackSystem.js';
+
+export function getUnlockedPhoneTabs(dayOverride = null) {
+  const day = Number.isFinite(Number(dayOverride))
+    ? Math.max(1, Math.floor(Number(dayOverride)))
+    : Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+  const minForDay = computeUnlockedPhoneTabsForDay(day);
+  const stored = Array.isArray(gameState.state?.meta?.unlockedPhoneTabs)
+    ? gameState.state.meta.unlockedPhoneTabs.filter((t) => ALL_PHONE_TABS.includes(t))
+    : [];
+  return Array.from(new Set([...minForDay, ...stored]));
+}
+
+export function isPhoneTabUnlocked(tabId, dayOverride = null) {
+  return getUnlockedPhoneTabs(dayOverride).includes(tabId);
+}
+
+const TAB_UNLOCK_HINTS = {
+  budget: '🔒 يُفتح تطبيق Sparkasse في اليوم 2.',
+  career: '🔒 يُفتح المسار المهني في اليوم 3.',
+  compass: '🔒 تُفتح بوصلة الحياة في اليوم 3.'
+};
 
 function injectGtaPhoneStyles() {
   document.getElementById('azubi-gtaphone-styles')?.remove();
@@ -222,7 +243,7 @@ class AudioAndPhoneSystem {
     this._phoneBtn = null;
     this._badgeEl = null;
     this._phoneShell = null;
-    this._activeTab = 'career';
+    this._activeTab = 'messages';
   }
 
   /* ---------------- volumes ---------------- */
@@ -447,6 +468,10 @@ class AudioAndPhoneSystem {
       }),
       eventBus.on('settings:changed', () => this.syncVolumes()),
       eventBus.on('phone:badge', () => this._updateBadge()),
+      eventBus.on('phone:tabUnlocked', () => {
+        this._updateBadge();
+        if (this._phoneShell) this._renderPhone();
+      }),
       eventBus.on('hud:refresh', () => {
         this._updateBadge();
         if (this._phoneShell) this._renderPhone();
@@ -516,7 +541,17 @@ class AudioAndPhoneSystem {
   /* ---------------- GTA V Corner Floating Smartphone ---------------- */
 
   openModal(tab = null) {
-    if (tab) this._activeTab = tab;
+    if (tab) {
+      if (isPhoneTabUnlocked(tab)) {
+        this._activeTab = tab;
+      } else {
+        eventBus.emit('ui:toast', TAB_UNLOCK_HINTS[tab] || '🔒 هذا التبويب يُفتح مع تقدّم الأيام.');
+        this._activeTab = 'messages';
+      }
+    }
+    if (!isPhoneTabUnlocked(this._activeTab)) {
+      this._activeTab = 'messages';
+    }
     if (this._phoneShell) {
       this._renderPhone();
       return;
@@ -562,12 +597,19 @@ class AudioAndPhoneSystem {
     const suretySnap = socialGraphSystem.getSuretyState?.() || { active: null, history: [] };
     const hasSuretyAlert = Boolean(suretySnap.active && (suretySnap.active.status === 'offered' || suretySnap.active.status === 'active'));
 
+    const unlockedSet = new Set(getUnlockedPhoneTabs(sched.day));
+    if (!unlockedSet.has(this._activeTab)) {
+      this._activeTab = 'messages';
+    }
+    const rhythm = seasonAndCalendarSystem.getWeeklyRhythmInfo?.(sched.day) || { isSunday: false, isFriday: false, badgeAr: '', hintAr: '' };
+    const day1Obj = ausbildungSystem.getDay1Objective?.() || null;
+
     const tabs = [
-      { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
-      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || hasSuretyAlert || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
-      { id: 'shop', icon: '🛒', label: 'المتجر', dot: false },
-      { id: 'compass', icon: '🧭', label: 'بوصلة', dot: false },
-      { id: 'messages', icon: '💬', label: totalUnreadMsgs ? `رسائل ${totalUnreadMsgs}` : 'الرسائل', dot: totalUnreadMsgs > 0 }
+      { id: 'career', icon: '🎓', label: 'المسار', dot: unlockedSet.has('career') && (!reportDone || inCrisis || ihkUnlocked), locked: !unlockedSet.has('career') },
+      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: unlockedSet.has('budget') && (overdueBillsList.length > 0 || hasSuretyAlert || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2)), locked: !unlockedSet.has('budget') },
+      { id: 'shop', icon: '🛒', label: 'المتجر', dot: false, locked: !unlockedSet.has('shop') },
+      { id: 'compass', icon: '🧭', label: 'بوصلة', dot: false, locked: !unlockedSet.has('compass') },
+      { id: 'messages', icon: '💬', label: totalUnreadMsgs ? `رسائل ${totalUnreadMsgs}` : 'الرسائل', dot: totalUnreadMsgs > 0, locked: false }
     ];
 
     let bodyHtml = '';
@@ -634,7 +676,7 @@ class AudioAndPhoneSystem {
       const marketFeel = careerPathSystem.getMarketFeelSnapshot?.() || { isFreelance: false, isUniversity: false, multiplierLabel: '×1.00', multiplier: 1.0 };
       const isStudio = activePathMeta.id === 'studio';
       const studioSnap = isStudio ? careerPathSystem.getStudioFinanceSnapshot() : null;
-      const sideFreelancePay = Math.round((ausbildungSystem.hasUpgrade('thinkpad') ? 75 : 48) * ecoHead.freelanceMultiplier);
+      const sideFreelancePay = Math.round((ausbildungSystem.hasUpgrade('thinkpad') ? 54 : 38) * Math.min(1.25, ecoHead.freelanceMultiplier || 1));
 
       const pulsePillHtml = `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
@@ -1205,7 +1247,19 @@ class AudioAndPhoneSystem {
       `;
     } else {
       // Unified Messages & Contacts (Kontakte & Chat)
-      const subBar = `
+      const day1CardHtml = day1Obj
+        ? `<div style="background:rgba(2,132,199,0.18); border:1px solid rgba(56,189,248,0.45); border-radius:9px; padding:6px 8px; margin-bottom:6px; font-size:0.65rem; font-weight:800; color:#e0f2fe; line-height:1.35;">🎯 ${day1Obj}</div>`
+        : '';
+      const sundayTeaDone = Number(gameState.state?.meta?.sundayTeaDay) === sched.day;
+      const rhythmCardHtml = rhythm.isSunday
+        ? `<div style="background:rgba(20,83,45,0.28); border:1px solid rgba(74,222,128,0.48); border-radius:9px; padding:6px 8px; margin-bottom:6px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
+             <div style="font-size:0.61rem; color:#dcfce7; line-height:1.3;"><strong>${rhythm.badgeAr}</strong><br><span style="color:#bbf7d0;">${rhythm.hintAr}</span></div>
+             <button type="button" data-act="sundayTea" ${sundayTeaDone ? 'disabled' : ''} style="border:none; border-radius:7px; padding:5px 8px; font-size:0.62rem; font-weight:800; white-space:nowrap; cursor:${sundayTeaDone ? 'default' : 'pointer'}; background:${sundayTeaDone ? '#1e293b' : '#16a34a'}; color:${sundayTeaDone ? '#64748b' : '#fff'};">${sundayTeaDone ? '✓ تم' : '☕ شاي'}</button>
+           </div>`
+        : rhythm.badgeAr
+          ? `<div style="background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.3); border-radius:8px; padding:5px 8px; margin-bottom:6px; font-size:0.6rem; color:#e2e8f0;"><strong>${rhythm.badgeAr}</strong> · <span style="color:#94a3b8;">${rhythm.hintAr}</span></div>`
+          : '';
+      const subBar = day1CardHtml + rhythmCardHtml + `
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:7px;">
           <button type="button" data-msgmode="contacts" style="
             padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'contacts' ? '#38bdf8' : '#334155'};
@@ -1360,8 +1414,8 @@ class AudioAndPhoneSystem {
         ${tabs
           .map(
             (t) => `
-          <button data-tab="${t.id}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}">
-            <span style="font-size:0.92rem;">${t.icon}</span>
+          <button data-tab="${t.id}" data-locked="${t.locked ? '1' : '0'}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}" style="${t.locked ? 'opacity:0.46;' : ''}">
+            <span style="font-size:0.92rem;">${t.locked ? '🔒' : t.icon}</span>
             <span>${t.label}</span>
             ${t.dot ? '<span style="position:absolute; top:2px; left:5px; width:6px; height:6px; border-radius:50%; background:#ef4444;"></span>' : ''}
           </button>
@@ -1374,9 +1428,24 @@ class AudioAndPhoneSystem {
 
     this._phoneShell.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
 
+    this._phoneShell.querySelector('[data-act="sundayTea"]')?.addEventListener('click', () => {
+      const res = ausbildungSystem.doSundayTeaRitual();
+      if (!res.ok) {
+        this.playTone('click');
+        eventBus.emit('ui:toast', res.msg);
+      }
+      this._renderPhone();
+    });
+
     this._phoneShell.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this._activeTab = btn.dataset.tab;
+        const id = btn.dataset.tab;
+        if (!isPhoneTabUnlocked(id)) {
+          this.playTone('click');
+          eventBus.emit('ui:toast', TAB_UNLOCK_HINTS[id] || '🔒 هذا التبويب يُفتح مع تقدّم الأيام.');
+          return;
+        }
+        this._activeTab = id;
         this.playTone('click');
         this._renderPhone();
       });

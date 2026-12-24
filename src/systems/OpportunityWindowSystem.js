@@ -195,7 +195,7 @@ class OpportunityWindowSystem {
     if (isEvening) tags.push('🌙 ليل/مساء');
 
     const factorCount = (isRainy ? 1 : 0) + (isWinter ? 1 : 0) + (isEvening ? 1 : 0);
-    const payMultiplier = isHarsh ? (factorCount >= 2 ? 1.65 : 1.45) : 1.0;
+    const payMultiplier = isHarsh ? (factorCount >= 2 ? 1.45 : 1.35) : 1.0;
     const debtMultiplier = isHarsh ? 2.0 : 1.0;
 
     return {
@@ -249,8 +249,8 @@ class OpportunityWindowSystem {
 
     const ecoCycle = gameState.state.dynamicEconomy?.cycleId || 'stable';
     const isFreelance = gameState.state.careerPath?.activePath === 'freelance';
-    const marketMult = isFreelance ? (ecoCycle === 'boom' ? 1.15 : ecoCycle === 'tight_market' ? 0.92 : ecoCycle === 'inflation' ? 1.03 : 1.0) : 1.0;
-    const pay = Math.round(185 * marketMult);
+    const marketMult = isFreelance ? Math.min(1.25, ecoCycle === 'boom' ? 1.15 : ecoCycle === 'tight_market' ? 0.92 : ecoCycle === 'inflation' ? 1.03 : 1.0) : 1.0;
+    const pay = Math.round(140 * marketMult);
     const actorName = actorId === 'lukas' ? 'Lukas' : actorId;
 
     const item = {

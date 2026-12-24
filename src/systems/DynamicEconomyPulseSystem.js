@@ -109,7 +109,7 @@ export const HOUSING_TIERS = {
     baseRent: 640,
     deposit: 650,
     minSchufa: 78,
-    dailyDebtRelief: 5,
+    dailyDebtRelief: 3,
     dailyMoodBoost: 3
   }
 };
@@ -221,7 +221,7 @@ class DynamicEconomyPulseSystem {
       else if (bestRep < 45) mult -= 0.06;
     }
 
-    return Math.round(clamp(mult, 0.8, 1.35) * 100) / 100;
+    return Math.round(clamp(mult, 0.8, 1.25) * 100) / 100;
   }
 
   getHousingTier() {

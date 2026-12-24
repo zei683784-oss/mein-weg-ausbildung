@@ -343,6 +343,56 @@ class SeasonAndCalendarSystem {
     };
   }
 
+  getWeeklyRhythmInfo(dayOverride = null, hourOverride = null) {
+    const t = gameState.state?.time || {};
+    const safeDay = Math.max(1, Math.floor(Number(dayOverride ?? t.day) || 1));
+    const y = Number(t.year) || 2026;
+    const mo = Number(t.month) || 9;
+    const dow = new Date(Date.UTC(y, mo - 1, safeDay)).getUTCDay(); // 0 Sun .. 6 Sat
+    const rawMins = Number(t.minutes);
+    const derivedHour = Number.isFinite(Number(t.hour))
+      ? Number(t.hour) + (Number(t.minute) || 0) / 60
+      : (Number.isFinite(rawMins) ? (((rawMins % 1440) + 1440) % 1440) / 60 : 8);
+    const hour = Number.isFinite(Number(hourOverride)) ? Number(hourOverride) : derivedHour;
+
+    const isSunday = dow === 0;
+    const isFriday = dow === 5;
+    const isSaturday = dow === 6;
+    const isRuhezeit = hour >= 21 || hour < 7;
+    const isLateNight = hour >= 23.5 || hour < 5;
+
+    let badgeAr = '';
+    let hintAr = '';
+    if (isSunday) {
+      badgeAr = '🌿 أحد هادئ (Ruhetag)';
+      hintAr = 'تجنّب الشغل الثقيل اليوم لمكافأة 2× استعادة ذهن ومزاج إضافي.';
+    } else if (isFriday && hour >= 16) {
+      badgeAr = '🎉 مساء الجمعة (Feierabend)';
+      hintAr = 'نهاية الأسبوع بدأت — وقت مثالي للراحة مع الأصدقاء.';
+    } else if (isLateNight) {
+      badgeAr = '🌙 سهر متأخر (Ruhezeit)';
+      hintAr = 'السهر بعد 23:30 يراكم الإرهاق الذهني ويزعج هدوء البناية.';
+    } else if (isRuhezeit) {
+      badgeAr = '🕯️ ساعات الهدوء (Ruhezeit)';
+      hintAr = 'النوم قبل 23:30 يمنحك مكافأة استعادة إضافية وصباحاً صافياً.';
+    }
+
+    return {
+      day: safeDay,
+      weekday: dow,
+      hour,
+      isSunday,
+      isFriday,
+      isSaturday,
+      isWeekend: isSunday || isSaturday,
+      isRuhetag: isSunday,
+      isRuhezeit,
+      isLateNight,
+      badgeAr,
+      hintAr
+    };
+  }
+
   _handleNewDay(prevDay, newDay) {
     const prevCal = computeCalendarFromDay(prevDay);
     const nextCal = computeCalendarFromDay(newDay);

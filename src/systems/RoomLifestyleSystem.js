@@ -14,7 +14,7 @@ import { ausbildungSystem } from './AusbildungSystem.js';
  *  4. Modern Geometric Floor Rug + Warm Ambient Scandinavian Corner Floor Lamp
  * ============================================================================ */
 
-export const DECOR_DAILY_RELIEF_CAP = 8;
+export const DECOR_DAILY_RELIEF_CAP = 4;
 
 export const STUDIO_DECOR_CATALOG = [
   {
