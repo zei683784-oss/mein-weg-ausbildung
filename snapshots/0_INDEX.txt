@@ -126,7 +126,7 @@ src/world/WeatherModule.js
 [part_4.txt] (65.1 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (110.7 KB):
+[part_5.txt] (111.0 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (54.8 KB):
@@ -144,7 +144,7 @@ src/world/WeatherModule.js
   - src/core/Engine.js
   - src/core/EventBus.js
 
-[part_10.txt] (59.4 KB):
+[part_10.txt] (59.6 KB):
   - src/core/GameState.js
   - src/core/GraphicsCache.js
   - src/core/ModelAssetManager.js
@@ -163,7 +163,7 @@ src/world/WeatherModule.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
 
-[part_13.txt] (75.6 KB):
+[part_13.txt] (75.8 KB):
   - src/systems/AudioAndPhone.js
 
 [part_14.txt] (60.7 KB):
@@ -201,7 +201,7 @@ src/world/WeatherModule.js
   - src/systems/IHKExamModule.js
   - src/systems/ImmersionRealismSystem.js
 
-[part_21.txt] (53.2 KB):
+[part_21.txt] (53.4 KB):
   - src/systems/InnerLifeSystem.js
   - src/systems/KitchenCook3DMode.js
 
@@ -210,7 +210,7 @@ src/world/WeatherModule.js
   - src/systems/LaptopHubModule.js
   - src/systems/LifeCompassSystem.js
 
-[part_23.txt] (59.1 KB):
+[part_23.txt] (59.2 KB):
   - src/systems/LifeEconomyModule.js
   - src/systems/LivingWorldEnhancer.js
   - src/systems/MailboxSystem.js

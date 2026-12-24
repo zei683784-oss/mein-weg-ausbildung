@@ -234,6 +234,14 @@ class GameState {
     const rawCareer = data.career && typeof data.career === 'object' ? data.career : {};
     const rawEconomy = data.economy && typeof data.economy === 'object' ? data.economy : {};
     const baseEconomy = createDefaultEconomyState();
+    const stripNullish = (obj) => {
+      if (!obj || typeof obj !== 'object') return {};
+      const out = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (v !== null && v !== undefined) out[k] = v;
+      }
+      return out;
+    };
 
     this.state = {
       meta: {
@@ -244,22 +252,22 @@ class GameState {
         deliveryStreak: Math.max(0, Number(data.meta?.deliveryStreak ?? data.career?.deliveryStreak) || 0)
       },
       settings: { ...base.settings, ...currentSettings },
-      time: { ...base.time, ...(data.time || {}) },
+      time: { ...base.time, ...stripNullish(data.time) },
       player: {
         ...base.player,
-        ...(data.player || {}),
+        ...stripNullish(data.player),
         appearance: {
           ...base.player.appearance,
-          ...(data.player?.appearance || {})
+          ...stripNullish(data.player?.appearance)
         },
         needs: {
           ...base.player.needs,
-          ...(data.player?.needs || {})
+          ...stripNullish(data.player?.needs)
         }
       },
       career: {
         ...base.career,
-        ...rawCareer,
+        ...stripNullish(rawCareer),
         upgrades: Array.isArray(rawCareer.upgrades) ? rawCareer.upgrades : [],
         transactions: Array.isArray(rawCareer.transactions) ? rawCareer.transactions : base.career.transactions,
         messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : [],
