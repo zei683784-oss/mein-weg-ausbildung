@@ -1364,9 +1364,10 @@ export class GermanStreetScene {
       dynamicLights: false,
       includeBeam: false
     });
-    parkedRig.group.position.set(-12, 0, -5.25);
+    parkedRig.group.position.set(-12, 0, -5.12);
+    parkedRig.group.rotation.y = Math.PI;
     this._streetGroup.add(parkedRig.group);
-    this._addBoxCollider(-14.0, -10.0, -6.12, -4.38);
+    this._addBoxCollider(-14.28, -9.72, -6.12, -4.12);
   }
 
   _buildWalkableBus() {
