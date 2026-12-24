@@ -1,978 +1,1639 @@
 ==========================================
-=== FILE: src/world/GermanBuildingsV2.js ===
+=== FILE: src/ui/HUD.js ===
+==========================================
+import { i18n } from '../systems/I18nSystem.js';
+import { gameState } from '../core/GameState.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
+import { LaptopUI } from './LaptopUI.js';
+
+export class HUD {
+  constructor(container) {
+    this.container = container;
+    this._toastTimer = null;
+    this._keys = { w: false, a: false, s: false, d: false };
+    this._joyActive = false;
+    this._joyPointerId = null;
+    this._currentTarget = null;
+    this._laptop = new LaptopUI();
+
+    this._unsubTime = eventBus.on('time:tick', () => this._updateClock());
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+    this._unsubInteract = eventBus.on('interaction:available', (target) => {
+      this._updateInteractButton(target);
+    });
+    this._unsubToast = eventBus.on('ui:toast', (msg) => this._showToast(msg));
+    this._unsubLaptopOpen = eventBus.on('laptop:open', () => this._laptop.open());
+    this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
+
+    this._onKeyDown = (e) => this._handleKey(e, true);
+    this._onKeyUp = (e) => this._handleKey(e, false);
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+  }
+
+  render() {
+    const p = gameState.state.player;
+    const needs = p.needs || {
+      hunger: 80,
+      energy: 90,
+      hygiene: 85,
+      stress: 15,
+      focus: 75
+    };
+
+    const needKeys = ['hunger', 'energy', 'hygiene', 'stress', 'focus'];
+    const needsHtml = needKeys
+      .map((k) => {
+        const val = Math.max(0, Math.min(100, Math.round(needs[k] ?? 50)));
+        return `
+          <div class="need-item">
+            <span dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
+            <div class="need-bar">
+              <div class="need-fill" data-need="${k}" style="width: ${val}%;"></div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const playerName = String(p.name || 'Azubi');
+    const roomLabel = String(i18n.t('hud.locationBedroom'));
+    const formattedDate = String(timeSystem.getFormattedDate());
+    const formattedTime = String(timeSystem.getFormattedTime());
+    const weekdayInfo = timeSystem.getWeekdayInfo();
+    const isDe = (i18n.currentLanguage || 'ar') === 'de';
+    const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
+
+    this.container.innerHTML = `
+      <div class="hud-top">
+        <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
+          <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
+          <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
+            <span style="color: #38bdf8; font-weight: 700;">${weekdayLabel}</span>
+            <span> • </span>
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
+            <span> • </span>
+            <span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>
+          </div>
+        </div>
+
+        <div class="row" style="pointer-events: auto;">
+          <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
+            ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
+          </div>
+          <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
+          <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
+        </div>
+      </div>
+
+      <div id="fp-crosshair" style="
+        position: fixed;
+        top: 50%;
+        left: 50%;
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.75);
+        box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
+        transform: translate(-50%, -50%);
+        pointer-events: none;
+        z-index: 30;
+        transition: transform 0.15s ease, background 0.15s ease;
+      "></div>
+
+      <div id="joy-base" style="
+        position: fixed;
+        bottom: 84px;
+        left: 26px;
+        width: 112px;
+        height: 112px;
+        border-radius: 50%;
+        background: rgba(15, 23, 42, 0.35);
+        border: 2px solid rgba(255, 255, 255, 0.25);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        touch-action: none;
+        pointer-events: auto;
+        z-index: 40;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+      ">
+        <div id="joy-knob" style="
+          width: 46px;
+          height: 46px;
+          border-radius: 50%;
+          background: rgba(255, 255, 255, 0.88);
+          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+          transform: translate3d(0px, 0px, 0px);
+          transition: transform 0.08s ease-out;
+          pointer-events: none;
+        "></div>
+      </div>
+
+      <button id="hud-interact-btn" dir="rtl" style="
+        position: fixed;
+        bottom: 96px;
+        right: 28px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 13px 20px;
+        border-radius: 999px;
+        border: 1.5px solid rgba(56, 189, 248, 0.65);
+        background: linear-gradient(135deg, rgba(15, 23, 42, 0.88), rgba(30, 41, 59, 0.92));
+        color: #f8fafc;
+        font-weight: 700;
+        font-size: 0.95rem;
+        letter-spacing: 0.2px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px rgba(56, 189, 248, 0.25);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        pointer-events: none;
+        opacity: 0;
+        transform: translateY(14px) scale(0.92);
+        transition: opacity 0.2s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+        z-index: 45;
+        cursor: pointer;
+        unicode-bidi: plaintext;
+      ">
+        <span id="hud-interact-icon" style="font-size: 1.2rem; line-height: 1;">✨</span>
+        <span id="hud-interact-label" style="unicode-bidi: plaintext;">${String(i18n.t('hud.interact'))}</span>
+      </button>
+
+      <div class="hud-bottom">
+        <div class="needs-grid">${needsHtml}</div>
+      </div>
+    `;
+
+    this.container.querySelector('#hud-save').addEventListener('click', async () => {
+      const slot = gameState.state.meta?.saveSlot || 1;
+      await saveSystem.save(slot);
+      this._showToast(i18n.t('hud.saved'));
+    });
+
+    this.container.querySelector('#hud-menu').addEventListener('click', () => {
+      eventBus.emit('input:move', { x: 0, y: 0 });
+      eventBus.emit('ui:pause');
+    });
+
+    this.container.querySelector('#hud-interact-btn').addEventListener('click', () => {
+      if (this._currentTarget) {
+        eventBus.emit('interaction:trigger', this._currentTarget);
+      }
+    });
+
+    this._initJoystick();
+    this._updateInteractButton(this._currentTarget);
+  }
+
+  _updateInteractButton(target) {
+    this._currentTarget = target || null;
+    const btn = this.container.querySelector('#hud-interact-btn');
+    const iconEl = this.container.querySelector('#hud-interact-icon');
+    const labelEl = this.container.querySelector('#hud-interact-label');
+    const dot = this.container.querySelector('#fp-crosshair');
+    if (!btn) return;
+
+    if (target) {
+      iconEl.textContent = target.icon || '✨';
+      labelEl.textContent = String(target.label || i18n.t('hud.interact'));
+      btn.style.opacity = '1';
+      btn.style.transform = 'translateY(0) scale(1)';
+      btn.style.pointerEvents = 'auto';
+      if (dot) {
+        dot.style.transform = 'translate(-50%, -50%) scale(1.7)';
+        dot.style.background = '#38bdf8';
+      }
+    } else {
+      btn.style.opacity = '0';
+      btn.style.transform = 'translateY(14px) scale(0.92)';
+      btn.style.pointerEvents = 'none';
+      if (dot) {
+        dot.style.transform = 'translate(-50%, -50%) scale(1)';
+        dot.style.background = 'rgba(255, 255, 255, 0.75)';
+      }
+    }
+  }
+
+  _initJoystick() {
+    const base = this.container.querySelector('#joy-base');
+    const knob = this.container.querySelector('#joy-knob');
+    if (!base || !knob) return;
+
+    const maxRadius = 36;
+    const deadzone = 0.08;
+
+    const updateStick = (clientX, clientY) => {
+      const rect = base.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+
+      let dx = clientX - cx;
+      let dy = clientY - cy;
+      const dist = Math.hypot(dx, dy);
+
+      if (dist > maxRadius) {
+        dx = (dx / dist) * maxRadius;
+        dy = (dy / dist) * maxRadius;
+      }
+
+      knob.style.transition = 'none';
+      knob.style.transform = `translate3d(${dx}px, ${dy}px, 0px)`;
+
+      let nx = dx / maxRadius;
+      let ny = dy / maxRadius;
+      if (Math.hypot(nx, ny) < deadzone) {
+        nx = 0;
+        ny = 0;
+      }
+
+      eventBus.emit('input:move', { x: nx, y: ny });
+    };
+
+    const resetStick = () => {
+      this._joyActive = false;
+      this._joyPointerId = null;
+      knob.style.transition = 'transform 0.14s ease-out';
+      knob.style.transform = 'translate3d(0px, 0px, 0px)';
+      eventBus.emit('input:move', { x: 0, y: 0 });
+    };
+
+    base.addEventListener('pointerdown', (e) => {
+      if (this._joyActive) return;
+      this._joyActive = true;
+      this._joyPointerId = e.pointerId;
+      base.setPointerCapture(e.pointerId);
+      updateStick(e.clientX, e.clientY);
+    });
+
+    base.addEventListener('pointermove', (e) => {
+      if (!this._joyActive || e.pointerId !== this._joyPointerId) return;
+      updateStick(e.clientX, e.clientY);
+    });
+
+    base.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this._joyPointerId) return;
+      resetStick();
+    });
+
+    base.addEventListener('pointercancel', (e) => {
+      if (e.pointerId !== this._joyPointerId) return;
+      resetStick();
+    });
+  }
+
+  _handleKey(e, isDown) {
+    if (document.getElementById('pause-overlay')) return;
+    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
+    const k = e.key.toLowerCase();
+    if (k === 'e' && isDown && this._currentTarget) {
+      eventBus.emit('interaction:trigger', this._currentTarget);
+      return;
+    }
+    if (k === 'w' || k === 'arrowup') this._keys.w = isDown;
+    else if (k === 's' || k === 'arrowdown') this._keys.s = isDown;
+    else if (k === 'a' || k === 'arrowleft') this._keys.a = isDown;
+    else if (k === 'd' || k === 'arrowright') this._keys.d = isDown;
+    else return;
+
+    if (this._joyActive) return;
+
+    let x = (this._keys.d ? 1 : 0) - (this._keys.a ? 1 : 0);
+    let y = (this._keys.s ? 1 : 0) - (this._keys.w ? 1 : 0);
+    const len = Math.hypot(x, y);
+    if (len > 1) {
+      x /= len;
+      y /= len;
+    }
+    eventBus.emit('input:move', { x, y });
+  }
+
+  _updateNeeds() {
+    const needs = gameState.state.player.needs;
+    if (!needs) return;
+    this.container.querySelectorAll('.need-fill').forEach((el) => {
+      const v = Math.max(0, Math.min(100, Math.round(needs[el.dataset.need] ?? 50)));
+      el.style.width = v + '%';
+    });
+  }
+
+  _updateClock() {
+    this._updateNeeds();
+    const el = this.container.querySelector('#hud-clock');
+    if (el) {
+      const formattedDate = String(timeSystem.getFormattedDate());
+      const formattedTime = String(timeSystem.getFormattedTime());
+      const weekdayInfo = timeSystem.getWeekdayInfo();
+      const isDe = (i18n.currentLanguage || 'ar') === 'de';
+      const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
+      el.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${weekdayLabel}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
+    }
+  }
+
+  _showToast(message) {
+    const existing = document.querySelector('.toast');
+    if (existing) existing.remove();
+
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.setAttribute('dir', 'rtl');
+    toast.style.unicodeBidi = 'plaintext';
+    toast.textContent = String(message);
+    document.body.appendChild(toast);
+
+    clearTimeout(this._toastTimer);
+    this._toastTimer = setTimeout(() => toast.remove(), 2200);
+  }
+
+  destroy() {
+    if (this._unsubTime) this._unsubTime();
+    if (this._unsubLang) this._unsubLang();
+    if (this._unsubInteract) this._unsubInteract();
+    if (this._unsubToast) this._unsubToast();
+    if (this._unsubLaptopOpen) this._unsubLaptopOpen();
+    if (this._unsubRefresh) this._unsubRefresh();
+    this._laptop.close();
+    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keyup', this._onKeyUp);
+    eventBus.emit('input:move', { x: 0, y: 0 });
+    clearTimeout(this._toastTimer);
+    this.container.innerHTML = '';
+  }
+}
+
+==========================================
+=== FILE: src/ui/LaptopUI.js ===
+==========================================
+import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+
+export class LaptopUI {
+  constructor() {
+    this._el = null;
+    this._activeTab = 'mail';
+    this._heaterLevel = 3;
+    this._emails = [
+      {
+        id: 1,
+        from: 'Herr Weber (Ausbilder)',
+        subject: 'Willkommen im Team! – الأسبوع الأول',
+        body: 'أهلاً بك في التدريب المهني (Fachinformatiker). لا تنسَ كتابة تقريرك الأسبوعي في تطبيق Berichtsheft وإنجاز مهمة البرمجة اليومية.',
+        read: false
+      },
+      {
+        id: 2,
+        from: 'Berufsschule IT',
+        subject: 'جدول الدوام المدرسي',
+        body: 'الدوام المدرسي يبدأ قريباً. راجع أساسيات الشبكات (IP/Subnetting) و C++ لتكون جاهزاً.',
+        read: false
+      },
+      {
+        id: 3,
+        from: 'Hausverwaltung',
+        subject: 'تأكيد استلام إيجار الغرفة',
+        body: 'تم استلام إيجار الشهر الأول بنجاح (420 €). التدفئة والإنترنت مشمولان بالعقد.',
+        read: true
+      }
+    ];
+    this._tasks = [
+      {
+        id: 't1',
+        title: 'إصلاح خطأ حلقة C++',
+        question: 'ما ناتج: for(int i=0; i<3; i++) sum += i; (إذا sum=0)؟',
+        options: ['3', '6', '2'],
+        answer: 0,
+        reward: 25,
+        done: false
+      },
+      {
+        id: 't2',
+        title: 'أساسيات الشبكات (IP)',
+        question: 'أي بورت يُستخدم افتراضياً لبروتوكول HTTPS؟',
+        options: ['80', '443', '22'],
+        answer: 1,
+        reward: 30,
+        done: false
+      },
+      {
+        id: 't3',
+        title: 'أوامر Linux',
+        question: 'أي أمر يُظهر المسار الحالي في الطرفية (Terminal)؟',
+        options: ['ls', 'cd', 'pwd'],
+        answer: 2,
+        reward: 20,
+        done: false
+      }
+    ];
+    this._reportSubmittedToday = false;
+
+    // Listen directly for radiator & bed without touching other files
+    if (window.__azubiRoomUnsub) window.__azubiRoomUnsub();
+    window.__azubiRoomUnsub = eventBus.on('interaction:trigger', (target) => {
+      if (!target || this._el) return;
+      if (target.id === 'radiator') {
+        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
+        this.openRadiator();
+      } else if (target.id === 'bed') {
+        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
+        this.openSleep();
+      }
+    });
+  }
+
+  _createOverlay() {
+    this._el = document.createElement('div');
+    this._el.id = 'azubi-os-overlay';
+    this._el.style.cssText = `
+      position: fixed; inset: 0; z-index: 90;
+      background: rgba(2, 6, 23, 0.82);
+      backdrop-filter: blur(10px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 14px; font-family: system-ui, sans-serif; color: #f8fafc;
+    `;
+    // Prevent 3D camera from rotating while modal is open
+    this._el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this._el.addEventListener('pointermove', (e) => e.stopPropagation());
+    document.body.appendChild(this._el);
+  }
+
+  open() {
+    if (this._el) return;
+    this._createOverlay();
+    this._render();
+  }
+
+  openRadiator() {
+    if (this._el) return;
+    this._createOverlay();
+    const temps = ['14°C (مطفأة)', '16°C (باردة)', '18°C (معتدلة)', '20°C (مثالية)', '22°C (دافئة)', '25°C (حارة)'];
+
+    const renderHeater = () => {
+      this._el.innerHTML = `
+        <div style="
+          width: 100%; max-width: 420px; background: #0f172a;
+          border: 1.5px solid #334155; border-radius: 16px; padding: 18px;
+          box-shadow: 0 20px 50px rgba(0,0,0,0.65); text-align: center;
+        ">
+          <div style="font-size: 1.3rem; font-weight: 800; margin-bottom: 6px;">🔥 التحكم بالتدفئة (Heizung)</div>
+          <div style="font-size: 0.9rem; color: #94a3b8; margin-bottom: 14px;">
+            الحرارة الحالية: <strong style="color:#fb923c;">${temps[this._heaterLevel]}</strong>
+          </div>
+          <div style="display:flex; justify-content:center; gap:8px; margin-bottom: 18px;">
+            ${[0, 1, 2, 3, 4, 5].map((lvl) => `
+              <button data-lvl="${lvl}" style="
+                width: 46px; height: 46px; border-radius: 12px; border: none; cursor: pointer;
+                font-weight: 800; font-size: 1rem;
+                background: ${this._heaterLevel === lvl ? '#ea580c' : '#1e293b'};
+                color: #fff; box-shadow: ${this._heaterLevel === lvl ? '0 0 12px #ea580c88' : 'none'};
+              ">${lvl}</button>
+            `).join('')}
+          </div>
+          <button id="modal-close" style="
+            width: 100%; padding: 10px; border-radius: 10px; border: none;
+            background: #334155; color: #fff; font-weight: 700; cursor: pointer;
+          ">حفظ وإغلاق</button>
+        </div>
+      `;
+
+      this._el.querySelectorAll('[data-lvl]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this._heaterLevel = Number(btn.dataset.lvl);
+          const needs = gameState.state.player.needs;
+          if (needs && this._heaterLevel === 3) {
+            needs.stress = Math.max(0, (needs.stress ?? 15) - 3);
+            eventBus.emit('hud:refresh');
+          }
+          renderHeater();
+        });
+      });
+
+      this._el.querySelector('#modal-close').addEventListener('click', () => {
+        this.close();
+        eventBus.emit('ui:toast', `🔥 تم ضبط التدفئة على الدرجة ${this._heaterLevel}`);
+      });
+    };
+
+    renderHeater();
+  }
+
+  openSleep() {
+    if (this._el) return;
+    this._createOverlay();
+    const energy = Math.round(gameState.state.player.needs?.energy ?? 90);
+
+    this._el.innerHTML = `
+      <div style="
+        width: 100%; max-width: 420px; background: #0f172a;
+        border: 1.5px solid #334155; border-radius: 16px; padding: 20px;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.65); text-align: center;
+      ">
+        <div style="font-size: 2rem; margin-bottom: 6px;">🛏️</div>
+        <div style="font-size: 1.25rem; font-weight: 800; margin-bottom: 6px;">النوم حتى صباح الغد؟</div>
+        <div style="font-size: 0.88rem; color: #94a3b8; margin-bottom: 16px; line-height: 1.5;">
+          طاقتك الحالية: <strong style="color:#38bdf8;">${energy}%</strong><br>
+          سيتم شحن الطاقة لـ 100% وتقليل التوتر والانتقال لليوم التالي (07:00).
+        </div>
+        <div style="display:flex; gap:10px;">
+          <button id="sleep-confirm" style="
+            flex: 1; padding: 11px; border-radius: 10px; border: none;
+            background: #0284c7; color: #fff; font-weight: 700; cursor: pointer;
+          ">نعم، نم الآن 🌙</button>
+          <button id="sleep-cancel" style="
+            flex: 1; padding: 11px; border-radius: 10px; border: none;
+            background: #334155; color: #fff; font-weight: 700; cursor: pointer;
+          ">إلغاء</button>
+        </div>
+      </div>
+    `;
+    this._el.querySelector('#sleep-cancel').addEventListener('click', () => this.close());
+    this._el.querySelector('#sleep-confirm').addEventListener('click', () => {
+      const needs = gameState.state.player.needs;
+      if (needs) {
+        needs.energy = 100;
+        needs.stress = Math.max(0, (needs.stress ?? 15) - 20);
+        needs.hunger = Math.max(15, (needs.hunger ?? 80) - 15);
+      }
+      if (gameState.state.time) {
+        gameState.state.time.day = (gameState.state.time.day ?? 1) + 1;
+        gameState.state.time.hour = 7;
+        gameState.state.time.minute = 0;
+      }
+      this._reportSubmittedToday = false;
+      this.close();
+      eventBus.emit('time:tick');
+      eventBus.emit('hud:refresh');
+      eventBus.emit('ui:toast', '☀️ صباح الخير! يوم جديد وطاقة 100%');
+    });
+  }
+
+  close() {
+    if (this._el) {
+      this._el.remove();
+      this._el = null;
+    }
+    eventBus.emit('laptop:close');
+  }
+
+  _render() {
+    if (!this._el) return;
+    const p = gameState.state.player;
+    const unread = this._emails.filter((e) => !e.read).length;
+
+    const tabs = [
+      { id: 'mail', icon: '📧', label: `البريد${unread ? ` (${unread})` : ''}` },
+      { id: 'report', icon: '📝', label: 'Berichtsheft' },
+      { id: 'code', icon: '💻', label: 'مهمات IT' },
+      { id: 'bank', icon: '🏦', label: 'البنك' }
+    ];
+
+    this._el.innerHTML = `
+      <div style="
+        width: 100%; max-width: 780px; height: 100%; max-height: 420px;
+        background: #0f172a; border: 1.5px solid #334155; border-radius: 16px;
+        display: flex; flex-direction: column; overflow: hidden;
+        box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+      ">
+        <div style="
+          display: flex; align-items: center; justify-content: space-between;
+          padding: 10px 16px; background: #1e293b; border-bottom: 1px solid #334155;
+        ">
+          <div style="display:flex; align-items:center; gap:8px; font-weight:700;">
+            <span>🖥️</span>
+            <span>Azubi OS v1.0</span>
+            <span style="font-size:0.78rem; color:#94a3b8; font-weight:400;">
+              • ${timeSystem.getFormattedTime()} • ${p.money ?? 850} €
+            </span>
+          </div>
+          <button id="os-close" style="
+            background: #ef4444; color: #fff; border: none; border-radius: 8px;
+            padding: 5px 12px; font-weight: 700; cursor: pointer;
+          ">إغلاق ✕</button>
+        </div>
+
+        <div style="display: flex; flex: 1; overflow: hidden;">
+          <div style="
+            width: 155px; background: #162032; border-left: 1px solid #334155;
+            padding: 10px; display: flex; flex-direction: column; gap: 8px;
+          ">
+            ${tabs.map((t) => `
+              <button data-tab="${t.id}" style="
+                display:flex; align-items:center; gap:8px; width:100%;
+                padding: 10px 10px; border-radius: 10px; border: none; cursor: pointer;
+                text-align: right; font-weight: 600; font-size: 0.88rem;
+                background: ${this._activeTab === t.id ? '#0284c7' : 'transparent'};
+                color: ${this._activeTab === t.id ? '#fff' : '#cbd5e1'};
+              ">
+                <span>${t.icon}</span><span>${t.label}</span>
+              </button>
+            `).join('')}
+          </div>
+
+          <div id="os-content" style="flex: 1; padding: 14px; overflow-y: auto;">
+            ${this._renderTabContent()}
+          </div>
+        </div>
+      </div>
+    `;
+
+    this._el.querySelector('#os-close').addEventListener('click', () => this.close());
+    this._el.querySelectorAll('[data-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this._activeTab = btn.dataset.tab;
+        this._render();
+      });
+    });
+
+    this._bindTabActions();
+  }
+
+  _renderTabContent() {
+    if (this._activeTab === 'mail') {
+      return this._emails.map((m) => `
+        <div data-mail="${m.id}" style="
+          padding: 12px; margin-bottom: 10px; border-radius: 10px; cursor: pointer;
+          background: ${m.read ? '#1e293b' : '#172554'};
+          border: 1px solid ${m.read ? '#334155' : '#38bdf8'};
+        ">
+          <div style="display:flex; justify-content:space-between; font-size:0.8rem; color:#94a3b8;">
+            <span>${m.from}</span>
+            <span>${m.read ? 'مقروء' : '🔵 جديد'}</span>
+          </div>
+          <div style="font-weight:700; margin: 4px 0;">${m.subject}</div>
+          <div style="font-size:0.86rem; color:#cbd5e1; line-height:1.45;">${m.body}</div>
+        </div>
+      `).join('');
+    }
+
+    if (this._activeTab === 'report') {
+      if (this._reportSubmittedToday) {
+        return `
+          <div style="padding:20px; text-align:center; background:#14532d55; border:1px solid #22c55e; border-radius:12px;">
+            <div style="font-size:1.8rem;">✅</div>
+            <div style="font-weight:700; margin-top:6px;">تم تسليم تقرير اليوم (Berichtsheft)!</div>
+            <div style="font-size:0.85rem; color:#cbd5e1; margin-top:4px;">تمت زيادة التركيز وتقليل التوتر.</div>
+          </div>
+        `;
+      }
+      return `
+        <div style="font-weight:700; margin-bottom:8px;">📝 دفتر التقارير (Berichtsheft)</div>
+        <p style="font-size:0.85rem; color:#94a3b8; margin-bottom:10px;">
+          اكتب ملخص ما تعلمته اليوم لتسليمه للمشرف (Ausbilder):
+        </p>
+        <textarea id="report-text" rows="4" placeholder="مثال: قمت بمراجعة أساسيات C++ وإعداد بيئة العمل..." style="
+          width:100%; padding:10px; border-radius:10px; border:1px solid #475569;
+          background:#1e293b; color:#f8fafc; resize:none; font-family:inherit;
+        "></textarea>
+        <button id="report-submit" style="
+          margin-top:10px; padding:10px 18px; border-radius:10px; border:none;
+          background:#10b981; color:#fff; font-weight:700; cursor:pointer;
+        ">تسليم التقرير (+10 تركيز)</button>
+      `;
+    }
+
+    if (this._activeTab === 'code') {
+      return this._tasks.map((t) => `
+        <div style="
+          padding: 12px; margin-bottom: 10px; border-radius: 10px;
+          background: #1e293b; border: 1px solid ${t.done ? '#22c55e' : '#334155'};
+        ">
+          <div style="display:flex; justify-content:space-between; font-weight:700;">
+            <span>${t.title}</span>
+            <span style="color:#34d399;">+${t.reward} €</span>
+          </div>
+          <div style="font-size:0.85rem; color:#cbd5e1; margin:6px 0 10px;">${t.question}</div>
+          ${t.done
+            ? `<div style="color:#4ade80; font-size:0.85rem; font-weight:700;">✅ تم الإنجاز</div>`
+            : `<div style="display:flex; gap:8px; flex-wrap:wrap;">
+                ${t.options.map((opt, idx) => `
+                  <button data-task="${t.id}" data-opt="${idx}" style="
+                    padding:6px 14px; border-radius:8px; border:1px solid #475569;
+                    background:#0f172a; color:#f8fafc; cursor:pointer; font-weight:600;
+                  ">${opt}</button>
+                `).join('')}
+              </div>`
+          }
+        </div>
+      `).join('');
+    }
+
+    const money = gameState.state.player.money ?? 850;
+    return `
+      <div style="padding:16px; border-radius:12px; background:linear-gradient(135deg,#0f766e,#0284c7); margin-bottom:12px;">
+        <div style="font-size:0.85rem; opacity:0.9;">الرصيد الحالي (Sparkasse Azubi)</div>
+        <div style="font-size:2rem; font-weight:800; margin-top:4px;">${money} €</div>
+      </div>
+      <div style="background:#1e293b; border-radius:10px; padding:12px; font-size:0.88rem; display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between;">
+          <span>راتب الأوسبيلدونغ الشهري</span><span style="color:#4ade80;">+850 €</span>
+        </div>
+        <div style="display:flex; justify-content:space-between;">
+          <span>إيجار الغرفة (WG-Zimmer)</span><span style="color:#f87171;">-420 €</span>
+        </div>
+        <div style="display:flex; justify-content:space-between;">
+          <span>Deutschlandticket</span><span style="color:#f87171;">-49 €</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _bindTabActions() {
+    this._el.querySelectorAll('[data-mail]').forEach((card) => {
+      card.addEventListener('click', () => {
+        const m = this._emails.find((x) => x.id === Number(card.dataset.mail));
+        if (m && !m.read) {
+          m.read = true;
+          this._render();
+        }
+      });
+    });
+
+    const submitBtn = this._el.querySelector('#report-submit');
+    if (submitBtn) {
+      submitBtn.addEventListener('click', () => {
+        const txt = (this._el.querySelector('#report-text')?.value || '').trim();
+        if (txt.length < 4) {
+          eventBus.emit('ui:toast', 'اكتب بضع كلمات في التقرير أولاً');
+          return;
+        }
+        this._reportSubmittedToday = true;
+        const needs = gameState.state.player.needs;
+        if (needs) {
+          needs.focus = Math.min(100, (needs.focus ?? 75) + 10);
+          needs.stress = Math.max(0, (needs.stress ?? 15) - 5);
+        }
+        eventBus.emit('hud:refresh');
+        eventBus.emit('ui:toast', '✅ تم تسليم Berichtsheft بنجاح!');
+        this._render();
+      });
+    }
+
+    this._el.querySelectorAll('[data-task]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const task = this._tasks.find((t) => t.id === btn.dataset.task);
+        const opt = Number(btn.dataset.opt);
+        if (!task || task.done) return;
+
+        if (opt === task.answer) {
+          task.done = true;
+          gameState.state.player.money = (gameState.state.player.money ?? 850) + task.reward;
+          const needs = gameState.state.player.needs;
+          if (needs) {
+            needs.energy = Math.max(0, (needs.energy ?? 90) - 8);
+            needs.focus = Math.min(100, (needs.focus ?? 75) + 5);
+          }
+          eventBus.emit('hud:refresh');
+          eventBus.emit('ui:toast', `🎉 إجابة صحيحة! ربحت +${task.reward} €`);
+          this._render();
+        } else {
+          eventBus.emit('ui:toast', '❌ إجابة خاطئة، حاول مرة أخرى!');
+        }
+      });
+    });
+  }
+}
+
+==========================================
+=== FILE: src/ui/MainMenu.js ===
+==========================================
+import { i18n } from '../systems/I18nSystem.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export class MainMenu {
+  constructor(container) {
+    this.container = container;
+    this._mode = 'main'; // 'main' | 'load'
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+  }
+
+  async render() {
+    if (this._mode === 'load') {
+      await this._renderLoadMenu();
+      return;
+    }
+
+    const hasSave = await saveSystem.hasAnySave();
+    const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h1 class="title">${i18n.t('app.title')}</h1>
+          <p class="subtitle">${i18n.t('app.subtitle')}</p>
+          <div class="btn-stack">
+            ${
+              hasSave
+                ? `<button class="btn btn-primary" id="btn-continue">${i18n.t('menu.continue')}</button>`
+                : ''
+            }
+            <button class="btn ${hasSave ? '' : 'btn-primary'}" id="btn-new">${i18n.t('menu.newGame')}</button>
+            <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
+            <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
+          </div>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    const continueBtn = this.container.querySelector('#btn-continue');
+    if (continueBtn) {
+      continueBtn.addEventListener('click', async () => {
+        let slotNum =
+          typeof latestSlot === 'object' && latestSlot !== null
+            ? latestSlot.slot
+            : latestSlot;
+
+        if (slotNum === null || slotNum === undefined) {
+          const slots = await saveSystem.listSlots();
+          const firstValid = slots.find((s) => !s.empty);
+          slotNum = firstValid ? firstValid.slot : 1;
+        }
+
+        await this._loadAndStart(slotNum);
+      });
+    }
+
+    this.container.querySelector('#btn-new').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'creation' });
+    });
+
+    this.container.querySelector('#btn-load').addEventListener('click', () => {
+      this._mode = 'load';
+      this.render();
+    });
+
+    this.container.querySelector('#btn-settings').addEventListener('click', () => {
+      eventBus.emit('ui:navigate', { screen: 'settings', returnTo: 'menu' });
+    });
+  }
+
+  _showError(message) {
+    const el = this.container.querySelector('#menu-error');
+    if (!el) return;
+    el.style.display = 'block';
+    el.textContent = String(message);
+  }
+
+  async _loadAndStart(slot) {
+    try {
+      const ok = await saveSystem.load(slot);
+      if (ok === false) {
+        this._showError(
+          `Load failed (slot ${slot}). Save is empty or incompatible. Start a new game and save again.`
+        );
+        return;
+      }
+      eventBus.emit('ui:navigate', { screen: 'gameplay' });
+    } catch (err) {
+      console.error('[MainMenu] load/navigate error:', err);
+      this._showError(`Error: ${err && err.message ? err.message : err}`);
+    }
+  }
+
+  async _renderLoadMenu() {
+    const slots = await saveSystem.listSlots();
+
+    const slotsHtml = slots
+      .map((s) => {
+        if (s.empty) {
+          return `
+            <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+              <div>
+                <strong>${i18n.t('menu.slot', { slot: s.slot })}</strong>
+                <div style="font-size: 0.82rem; color: var(--text-muted);">${i18n.t('menu.emptySlot')}</div>
+              </div>
+            </div>
+          `;
+        }
+        return `
+          <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
+            <div>
+              <strong>${s.playerName}</strong>
+              <div style="font-size: 0.8rem; color: var(--text-muted);">
+                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" data-load="${s.slot}">${i18n.t('menu.continue')}</button>
+              <button class="btn btn-danger btn-sm" data-del="${s.slot}">${i18n.t('menu.delete')}</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('menu.loadGame')}</h2>
+          <div style="margin: 14px 0 18px;">${slotsHtml}</div>
+          <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
+          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+        </div>
+      </div>
+    `;
+
+    this.container.querySelectorAll('[data-load]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-load'));
+        await this._loadAndStart(slot);
+      });
+    });
+
+    this.container.querySelectorAll('[data-del]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const slot = Number(btn.getAttribute('data-del'));
+        await saveSystem.delete(slot);
+        this.render();
+      });
+    });
+
+    this.container.querySelector('#btn-back').addEventListener('click', () => {
+      this._mode = 'main';
+      this.render();
+    });
+  }
+
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
+  }
+}
+
+==========================================
+=== FILE: src/ui/Polish.js ===
 ==========================================
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { AtmosphereModule } from './AtmosphereModule.js';
-import { loadPBRSet, loadCachedTexture } from '../core/PBRTextureLoader.js';
-import { markShared, createCachedCanvasTex } from '../core/GraphicsCache.js';
-import {
-  createShopSignTexture,
-  createStorefrontWindowTexture
-} from './GermanWorldTextures.js';
+import { timeSystem } from '../systems/TimeSystem.js';
+import { eventBus } from '../core/EventBus.js';
 
-/* ============================================================================
- * GermanBuildingsV2.js
- * Authentic medium-sized German city street architecture (Altbau / Gründerzeit
- * + Fachwerk accent houses):
- *  - Real CC0 1K Poly Haven PBR textures (`public/textures/arch/`):
- *      * Neutral bright stucco (`arch/plaster`) tinted into muted Altbau colors
- *      * Sandstone ashlar blocks (`arch/plinth`) for Sockel & corner quoins
- *      * Clay terracotta roof tiles (`arch/roof`) + dark slate variant sharing
- *        the same normal/roughness maps (`arch/roof_slate_diff.jpg`)
- *  - Varied 3–4 story skylines, pitched gable (`Satteldach`) & Mansard roofs
- *    (`Mansarddach`), dormers (`Gauben`), eaves, gutters, downspouts, chimneys
- *  - Recessed 3D `Sprossenfenster` with stone sills, pediments, balconies, and
- *    flower boxes (`Blumenkästen`)
- *  - 2 classic half-timbered (`Fachwerk`) accent buildings with oak beams and
- *    diagonal braces
- *  - Building Nr. 14 entrance canopy/pilasters/brass Klingelschild & projecting
- *    red German `Apotheken-A` pharmacy blade sign
- *  - Batched via `mergeGeometries` (~1 draw call per shared material across all
- *    buildings) for locked 60 FPS on mobile. All dark trims stay >= #2a2624.
- * ============================================================================ */
+// مكان المعيّن فوق كل غرض (x, y, z) حسب مجسمات الشقة
+const MARKERS = {
+  laptop: [2.67, 1.15, -1.6],
+  bed: [-2.15, 0.95, -2.0],
+  window: [0, 2.15, -3.3],
+  wardrobe: [2.7, 2.3, -2.55],
+  fridge: [3.03, 2.1, 1.6],
+  trash: [1.31, 0.75, 3.3],
+  shower: [-2.9, 2.2, 1.2],
+  toilet: [-3.0, 0.8, 2.35],
+  sink: [-1.65, 1.1, 3.37],
+  door: [-0.15, 2.35, 3.5]
+};
 
-// Authentic muted German Altbau facade palette (multiplied over bright neutral plaster_diff.jpg)
-const FACADE_COLORS = [
-  '#ebe1cc', // Warm cream
-  '#dfc795', // Soft ochre
-  '#d9b098', // Pale terracotta
-  '#bac4b2', // Muted sage
-  '#cdc8bf', // Warm grey
-  '#d6c4a8', // Gründerzeit sand
-  '#e4d8c3', // Ivory lime
-  '#c7beb4'  // Taupe stone
-];
-
-function makeRandom(seed) {
-  let s = seed;
-  return () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
-  };
-}
-
-function normalizeGeo(rawGeo) {
-  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
-  if (!g.attributes.normal) g.computeVertexNormals();
-  if (!g.attributes.uv) {
-    const count = g.attributes.position.count;
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
-  }
-  for (const key of Object.keys(g.attributes)) {
-    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
-      g.deleteAttribute(key);
-    }
-  }
-  return g;
-}
-
-class GeometryBatcher {
+class Polish {
   constructor() {
-    this._buckets = new Map();
-    this._pos = new THREE.Vector3();
-    this._quat = new THREE.Quaternion();
-    this._euler = new THREE.Euler();
-    this._scale = new THREE.Vector3(1, 1, 1);
+    this._started = false;
+    this._scene = null;
+    this._group = null;
+    this._target = null;
+    this._t = 0;
+    this._placed = false;
+    this._wakeTimer = null;
   }
 
-  add(material, rawGeo, matrix) {
-    const g = normalizeGeo(rawGeo);
-    rawGeo.dispose();
-    if (matrix) g.applyMatrix4(matrix);
-    let list = this._buckets.get(material);
-    if (!list) {
-      list = [];
-      this._buckets.set(material, list);
+  start() {
+    if (this._started) return;
+    this._started = true;
+    this._injectStyle();
+
+    eventBus.on('interaction:available', (t) => {
+      this._target = t && MARKERS[t.id] ? t.id : null;
+    });
+    eventBus.on('ui:navigate', () => {
+      this._target = null;
+    });
+    // بعد النوم بتطلع رسالة "نمت جيداً"، منستغلها لعرض بطاقة الصباح
+    eventBus.on('ui:toast', (msg) => {
+      if (typeof msg === 'string' && msg.includes('نمت جيداً')) this._showWake();
+    });
+  }
+
+  /* ---------------- 3D marker ---------------- */
+
+  _build(scene) {
+    this._disposeGroup();
+    const g = new THREE.Group();
+    g.visible = false;
+
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.08, 0),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.95, depthTest: true })
+    );
+    const halo = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.13, 0),
+      new THREE.MeshBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.28, wireframe: true, depthTest: true })
+    );
+    core.renderOrder = 999;
+    halo.renderOrder = 998;
+    g.add(core, halo);
+    this._core = core;
+    this._halo = halo;
+
+    scene.scene.add(g);
+    this._group = g;
+    this._scene = scene;
+    this._placed = false;
+  }
+
+  _disposeGroup() {
+    if (!this._group) return;
+    this._group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+    if (this._group.parent) this._group.parent.remove(this._group);
+    this._group = null;
+  }
+
+  update(scene, dt = 0.016) {
+    if (!scene || !scene.scene || !scene.camera) return;
+    if (scene !== this._scene) this._build(scene);
+    if (!this._group) return;
+
+    if (!this._target) {
+      this._group.visible = false;
+      this._placed = false;
+      return;
     }
-    list.push(g);
+
+    this._t += dt;
+    const [x, y, z] = MARKERS[this._target];
+    const by = y + Math.sin(this._t * 3) * 0.04;
+
+    if (!this._placed) {
+      this._group.position.set(x, by, z);
+      this._placed = true;
+    } else {
+      const k = 1 - Math.exp(-12 * dt);
+      this._group.position.x += (x - this._group.position.x) * k;
+      this._group.position.y += (by - this._group.position.y) * k;
+      this._group.position.z += (z - this._group.position.z) * k;
+    }
+
+    // كبّر المعيّن شوي كل ما بعدت الكاميرا عشان يضل واضح
+    const d = scene.camera.position.distanceTo(this._group.position);
+    const s = Math.max(0.9, Math.min(2.2, d * 0.28));
+    this._group.scale.setScalar(s);
+    this._core.rotation.y += dt * 2.2;
+    this._halo.rotation.y -= dt * 1.4;
+    this._halo.rotation.x += dt * 0.8;
+    this._group.visible = true;
   }
 
-  addBox(material, w, h, d, x, y, z, rx = 0, ry = 0, rz = 0) {
-    const geo = new THREE.BoxGeometry(w, h, d);
-    this._pos.set(x, y, z);
-    this._euler.set(rx, ry, rz);
-    this._quat.setFromEuler(this._euler);
-    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
-    this.add(material, geo, m);
-  }
+  /* ---------------- wake-up card ---------------- */
 
-  addCyl(material, rt, rb, h, segs, x, y, z, rx = 0, ry = 0, rz = 0) {
-    const geo = new THREE.CylinderGeometry(rt, rb, h, segs);
-    this._pos.set(x, y, z);
-    this._euler.set(rx, ry, rz);
-    this._quat.setFromEuler(this._euler);
-    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
-    this.add(material, geo, m);
-  }
-
-  addGable(material, halfW, h, thickness, x, y, z, ry = 0) {
-    const shape = new THREE.Shape();
-    shape.moveTo(-halfW, 0);
-    shape.lineTo(halfW, 0);
-    shape.lineTo(0, h);
-    shape.closePath();
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
-    geo.translate(0, 0, -thickness / 2);
-    const uv = geo.attributes.uv;
-    if (uv) {
-      const spanX = Math.max(0.001, halfW * 2);
-      const spanY = Math.max(0.001, h);
-      for (let i = 0; i < uv.count; i++) {
-        uv.setXY(i, (uv.getX(i) + halfW) / spanX, uv.getY(i) / spanY);
+  _injectStyle() {
+    if (document.getElementById('polish-style')) return;
+    const st = document.createElement('style');
+    st.id = 'polish-style';
+    st.textContent = `
+      @keyframes pl-wake {
+        0% { opacity: 0; transform: translate(-50%, -46%) scale(0.96); }
+        18% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+        78% { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+        100% { opacity: 0; transform: translate(-50%, -54%) scale(1); }
       }
-      uv.needsUpdate = true;
-    }
-    this._pos.set(x, y, z);
-    this._euler.set(0, ry, 0);
-    this._quat.setFromEuler(this._euler);
-    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
-    this.add(material, geo, m);
-  }
-
-  addMansardSide(material, halfBot, halfTop, h, thickness, x, y, z, ry = 0) {
-    const shape = new THREE.Shape();
-    shape.moveTo(-halfBot, 0);
-    shape.lineTo(halfBot, 0);
-    shape.lineTo(halfTop, h);
-    shape.lineTo(-halfTop, h);
-    shape.closePath();
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
-    geo.translate(0, 0, -thickness / 2);
-    const uv = geo.attributes.uv;
-    if (uv) {
-      const spanX = Math.max(0.001, halfBot * 2);
-      const spanY = Math.max(0.001, h);
-      for (let i = 0; i < uv.count; i++) {
-        uv.setXY(i, (uv.getX(i) + halfBot) / spanX, uv.getY(i) / spanY);
+      .pl-wake {
+        position: fixed; top: 38%; left: 50%;
+        min-width: 220px; padding: 16px 26px; text-align: center;
+        border-radius: 18px; z-index: 120; pointer-events: none;
+        color: #f8fafc;
+        background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94));
+        border: 1px solid rgba(251, 191, 36, 0.55);
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5), 0 0 24px rgba(251, 191, 36, 0.18);
+        animation: pl-wake 2.8s ease-out forwards;
       }
-      uv.needsUpdate = true;
-    }
-    this._pos.set(x, y, z);
-    this._euler.set(0, ry, 0);
-    this._quat.setFromEuler(this._euler);
-    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
-    this.add(material, geo, m);
+      .pl-wake .t1 { font-size: 1.35rem; font-weight: 800; }
+      .pl-wake .t2 { margin-top: 6px; font-size: 0.95rem; color: #fcd34d; }
+    `;
+    document.head.appendChild(st);
   }
 
-  flushInto(parent) {
-    for (const [mat, geos] of this._buckets.entries()) {
-      if (!geos.length) continue;
-      let merged = null;
+  _showWake() {
+    document.querySelectorAll('.pl-wake').forEach((n) => n.remove());
+    clearTimeout(this._wakeTimer);
+
+    const dateStr = String(timeSystem.getFormattedDate());
+    let line = dateStr;
+    const m = dateStr.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+    if (m) {
       try {
-        merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+        const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+        const wd = d.toLocaleDateString('ar', { weekday: 'long' });
+        line = `${wd} • ${dateStr}`;
       } catch {
-        merged = null;
+        line = dateStr;
       }
-      if (merged) {
-        if (merged !== geos[0]) geos.forEach((g) => g.dispose());
-        const mesh = new THREE.Mesh(merged, mat);
-        mesh.frustumCulled = true;
-        mesh.receiveShadow = true;
-        mesh.castShadow = false;
-        parent.add(mesh);
-      } else {
-        geos.forEach((g) => {
-          const mesh = new THREE.Mesh(g, mat);
-          mesh.frustumCulled = true;
-          mesh.receiveShadow = true;
-          parent.add(mesh);
+    }
+
+    const el = document.createElement('div');
+    el.className = 'pl-wake';
+    el.setAttribute('dir', 'rtl');
+    el.innerHTML = `<div class="t1">☀️ صباح الخير</div><div class="t2" dir="rtl">${line}</div>`;
+    document.body.appendChild(el);
+    this._wakeTimer = setTimeout(() => el.remove(), 2900);
+  }
+}
+
+export const polish = new Polish();
+
+==========================================
+=== FILE: src/ui/SettingsScreen.js ===
+==========================================
+import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from '../systems/SettingsSystem.js';
+import { i18n } from '../systems/I18nSystem.js';
+import { eventBus } from '../core/EventBus.js';
+
+export class SettingsScreen {
+  constructor(container, returnTo = 'menu', options = {}) {
+    this.container = container;
+    this.returnTo = returnTo;
+    this._onClose = typeof options.onClose === 'function' ? options.onClose : null;
+    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
+    this.render();
+  }
+
+  render() {
+    const s = settingsSystem.settings || settingsSystem.all || {
+      language: 'de',
+      graphicsQuality: 'medium',
+      fpsLimit: 60,
+      showFps: false,
+      masterVolume: 0.8,
+      musicVolume: 0.6,
+      sfxVolume: 0.8,
+      vibration: true
+    };
+    const activeFps = normalizeFpsLimit(s.fpsLimit);
+    const fpsButtonsHtml = FPS_OPTIONS.map(
+      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
+    ).join('');
+
+    this.container.innerHTML = `
+      <div class="screen overlay-bg">
+        <div class="card">
+          <h2 class="title">${i18n.t('settings.title')}</h2>
+
+          <div class="field">
+            <label>${i18n.t('settings.language')}</label>
+            <select class="select" id="set-lang">
+              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
+              <option value="ar" ${s.language === 'ar' ? 'selected' : ''}>العربية</option>
+              <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.graphics')}</label>
+            <select class="select" id="set-graphics">
+              <option value="low" ${s.graphicsQuality === 'low' ? 'selected' : ''}>${i18n.t('settings.graphicsLow')}</option>
+              <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>${i18n.t('settings.graphicsMedium')}</option>
+              <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>${i18n.t('settings.graphicsHigh')}</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.fpsLimit')}</label>
+            <div class="fps-selector" id="set-fps-limit">${fpsButtonsHtml}</div>
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.masterVolume')}: <span id="val-master">${Math.round((s.masterVolume ?? 0.8) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.masterVolume ?? 0.8) * 100)}" id="set-master" style="width:100%;" />
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.musicVolume')}: <span id="val-music">${Math.round((s.musicVolume ?? 0.6) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.musicVolume ?? 0.6) * 100)}" id="set-music" style="width:100%;" />
+          </div>
+
+          <div class="field">
+            <label>${i18n.t('settings.sfxVolume')}: <span id="val-sfx">${Math.round((s.sfxVolume ?? 0.8) * 100)}%</span></label>
+            <input type="range" min="0" max="100" value="${Math.round((s.sfxVolume ?? 0.8) * 100)}" id="set-sfx" style="width:100%;" />
+          </div>
+
+          <div class="field row">
+            <label style="margin:0;">${i18n.t('settings.showFps')}</label>
+            <input type="checkbox" id="set-fps" ${s.showFps ? 'checked' : ''} />
+          </div>
+
+          <div class="field row">
+            <label style="margin:0;">${i18n.t('settings.vibration')}</label>
+            <input type="checkbox" id="set-vib" ${s.vibration !== false ? 'checked' : ''} />
+          </div>
+
+          <div class="btn-stack" style="margin-top: 18px;">
+            <button class="btn btn-primary" id="btn-save">${i18n.t('settings.save')}</button>
+            <button class="btn btn-danger" id="btn-reset">${i18n.t('settings.reset')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this._bindEvents();
+  }
+
+  _bindEvents() {
+    const langEl = this.container.querySelector('#set-lang');
+    const gfxEl = this.container.querySelector('#set-graphics');
+    const masterEl = this.container.querySelector('#set-master');
+    const musicEl = this.container.querySelector('#set-music');
+    const sfxEl = this.container.querySelector('#set-sfx');
+    const fpsEl = this.container.querySelector('#set-fps');
+    const vibEl = this.container.querySelector('#set-vib');
+
+    langEl.addEventListener('change', async () => {
+      const lang = langEl.value;
+      await settingsSystem.update({ language: lang });
+      i18n.setLanguage(lang);
+    });
+
+    gfxEl.addEventListener('change', async () => {
+      await settingsSystem.update({ graphicsQuality: gfxEl.value });
+    });
+
+    this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fps = Number(btn.getAttribute('data-fps'));
+        this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((b) => {
+          b.classList.toggle('active', b === btn);
         });
-      }
-    }
-    this._buckets.clear();
-  }
-}
-
-let _sharedArchMats = null;
-
-function getSharedArchMaterials() {
-  if (_sharedArchMats) return _sharedArchMats;
-
-  // Real CC0 1K Poly Haven PBR sets via cached PBRTextureLoader (SRGB diff, linear nor/rough, _sharedCache = true)
-  const plasterSet = loadPBRSet('arch/plaster', { repeatX: 2.2, repeatY: 2.2, anisotropy: 4 });
-  const plinthSet = loadPBRSet('arch/plinth', { repeatX: 3.5, repeatY: 0.9, anisotropy: 4 });
-  const roofClaySet = loadPBRSet('arch/roof', { repeatX: 4.0, repeatY: 2.2, anisotropy: 4 });
-  const slateDiff = loadCachedTexture('arch/roof_slate_diff.jpg', { srgb: true, repeatX: 4.0, repeatY: 2.2, anisotropy: 4 });
-
-  const mkMat = (opts) => markShared(new THREE.MeshStandardMaterial(opts));
-
-  const putzMats = FACADE_COLORS.map((hex) => mkMat({
-    color: hex,
-    map: plasterSet.map,
-    normalMap: plasterSet.normalMap,
-    normalScale: new THREE.Vector2(0.32, 0.32),
-    roughnessMap: plasterSet.roughnessMap,
-    roughness: 0.96,
-    metalness: 0.02,
-    envMapIntensity: 0.38
-  }));
-
-  // Striped awning CanvasTexture helper (cached shared)
-  const mkAwning = (key, c1, c2) => {
-    const tex = createCachedCanvasTex(key, 128, 64, (ctx, w, h) => {
-      for (let i = 0; i < 8; i++) {
-        ctx.fillStyle = i % 2 === 0 ? c1 : c2;
-        ctx.fillRect(i * (w / 8), 0, w / 8, h);
-      }
-      ctx.fillStyle = 'rgba(0,0,0,0.08)';
-      ctx.fillRect(0, h - 8, w, 8);
-    }, { isColor: true, anisotropy: 2 });
-    return mkMat({ map: tex, roughness: 0.86, metalness: 0.02, envMapIntensity: 0.25 });
-  };
-
-  // Classic German Apotheken-A blade sign texture
-  const apothekeATex = createCachedCanvasTex('apotheke-red-a', 128, 128, (ctx, w, h) => {
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#dc2626';
-    ctx.lineWidth = 8;
-    ctx.strokeRect(6, 6, w - 12, h - 12);
-    ctx.fillStyle = '#dc2626';
-    ctx.font = 'bold 92px Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('A', w / 2, h / 2 + 6);
-    // Subtle white cross inside the A arch
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(w / 2 - 4, 62, 8, 22);
-    ctx.fillRect(w / 2 - 11, 69, 22, 8);
-  }, { isColor: true, anisotropy: 2 });
-
-  // Brass Klingelschild / Intercom panel for Building Nr. 14
-  const klingelTex = createCachedCanvasTex('klingelschild-nr14', 96, 192, (ctx, w, h) => {
-    const grad = ctx.createLinearGradient(0, 0, w, h);
-    grad.addColorStop(0, '#c8a85e');
-    grad.addColorStop(0.5, '#e2c97e');
-    grad.addColorStop(1, '#a88743');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#6b5324';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(4, 4, w - 8, h - 8);
-    // Speaker grille dots
-    ctx.fillStyle = '#4a3a18';
-    for (let r = 0; r < 5; r++) {
-      for (let c = 0; c < 6; c++) {
-        ctx.fillRect(18 + c * 10, 18 + r * 8, 4, 4);
-      }
-    }
-    // 6 apartment bell buttons + white nameplates
-    for (let i = 0; i < 6; i++) {
-      const y = 70 + i * 19;
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(12, y, 52, 13);
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(16, y + 5, 34, 3);
-      ctx.fillStyle = '#3b3324';
-      ctx.beginPath();
-      ctx.arc(74, y + 6.5, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }, { isColor: true, anisotropy: 2 });
-
-  _sharedArchMats = {
-    putzMats,
-    base: mkMat({
-      color: '#e5ddd0',
-      map: plinthSet.map,
-      normalMap: plinthSet.normalMap,
-      normalScale: new THREE.Vector2(0.75, 0.75),
-      roughnessMap: plinthSet.roughnessMap,
-      roughness: 0.96,
-      metalness: 0.02,
-      envMapIntensity: 0.32
-    }),
-    roofClay: mkMat({
-      map: roofClaySet.map,
-      normalMap: roofClaySet.normalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      roughnessMap: roofClaySet.roughnessMap,
-      roughness: 0.92,
-      metalness: 0.03,
-      envMapIntensity: 0.40
-    }),
-    roofSlate: mkMat({
-      map: slateDiff,
-      normalMap: roofClaySet.normalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      roughnessMap: roofClaySet.roughnessMap,
-      roughness: 0.86,
-      metalness: 0.08,
-      envMapIntensity: 0.52
-    }),
-    // Dark trims kept strictly >= #2a2624 so nothing crushes pure black
-    timber: mkMat({ color: '#4c382a', roughness: 0.86, metalness: 0.03 }),
-    trim: mkMat({ color: '#f1ece2', roughness: 0.68, metalness: 0.02 }),
-    frame: mkMat({ color: '#f8f6f2', roughness: 0.46, metalness: 0.02 }),
-    sill: mkMat({ color: '#dfd8ca', roughness: 0.72, metalness: 0.02 }),
-    recess: mkMat({ color: '#33302d', roughness: 0.95, metalness: 0.0 }),
-    gutter: mkMat({ color: '#4c525c', roughness: 0.48, metalness: 0.42, envMapIntensity: 0.60 }),
-    railing: mkMat({ color: '#343840', roughness: 0.46, metalness: 0.40, envMapIntensity: 0.55 }),
-    chimney: mkMat({ color: '#8f523a', roughness: 0.92, metalness: 0.02 }),
-    cap: mkMat({ color: '#555b66', roughness: 0.56, metalness: 0.30 }),
-    balcFloor: mkMat({ color: '#cfc7b9', roughness: 0.80 }),
-    flowerBox: mkMat({ color: '#5b4232', roughness: 0.86 }),
-    foliage: mkMat({ color: '#3c6e37', roughness: 0.88 }),
-    geraniumRed: mkMat({ color: '#c8323c', roughness: 0.78 }),
-    geraniumPink: mkMat({ color: '#d96b82', roughness: 0.78 }),
-    darkGlass: mkMat({
-      color: '#283c52',
-      roughness: 0.14,
-      metalness: 0.35,
-      envMapIntensity: 0.85
-    }),
-    litGlass: mkMat({
-      color: '#fff1cc',
-      emissive: '#f59e0b',
-      emissiveIntensity: 0.85,
-      roughness: 0.16,
-      metalness: 0.18,
-      envMapIntensity: 0.65
-    }),
-    canopyGlass: mkMat({
-      color: '#b8d8e8',
-      roughness: 0.12,
-      metalness: 0.25,
-      transparent: true,
-      opacity: 0.62,
-      envMapIntensity: 0.82
-    }),
-    shopFrame: mkMat({ color: '#30343c', roughness: 0.48, metalness: 0.28 }),
-    apothekeA: mkMat({
-      map: apothekeATex,
-      emissive: '#fff5f5',
-      emissiveMap: apothekeATex,
-      emissiveIntensity: 0.42,
-      roughness: 0.3
-    }),
-    klingel: mkMat({ map: klingelTex, roughness: 0.35, metalness: 0.55, envMapIntensity: 0.70 }),
-    awnRed: mkAwning('awn-red-stripe', '#a32020', '#f7efe1'),
-    awnGreen: mkAwning('awn-green-stripe', '#1d6f3d', '#f5f2e9'),
-    awnBlue: mkAwning('awn-blue-stripe', '#1f4488', '#f2f5fa'),
-    awnAmber: mkAwning('awn-amber-stripe', '#9a4d12', '#f9eed9')
-  };
-  return _sharedArchMats;
-}
-
-function addSprossenWindow(batcher, mats, { wx, wy, winZ, winW, winH, facingSign, isLit, hasFlowerBox, hasPediment }) {
-  const gMat = isLit ? mats.litGlass : mats.darkGlass;
-
-  // Recessed shadow reveal opening
-  batcher.addBox(mats.recess, winW + 0.12, winH + 0.12, 0.10, wx, wy, winZ + facingSign * 0.005);
-  // Reflective glass pane set back inside the reveal
-  batcher.addBox(gMat, winW - 0.04, winH - 0.04, 0.06, wx, wy, winZ + facingSign * 0.025);
-
-  // Crisp white exterior outer frame (`Sprossenfenster` surround)
-  const ft = 0.07;
-  batcher.addBox(mats.frame, winW + 0.18, ft, 0.14, wx, wy + winH / 2 + ft / 2 - 0.02, winZ + facingSign * 0.045);
-  batcher.addBox(mats.frame, winW + 0.18, ft, 0.14, wx, wy - winH / 2 - ft / 2 + 0.02, winZ + facingSign * 0.045);
-  batcher.addBox(mats.frame, ft, winH + 0.04, 0.14, wx - winW / 2 - ft / 2 + 0.02, wy, winZ + facingSign * 0.045);
-  batcher.addBox(mats.frame, ft, winH + 0.04, 0.14, wx + winW / 2 + ft / 2 - 0.02, wy, winZ + facingSign * 0.045);
-
-  // Divided German window mullions (central post + upper transom Kämpfer + delicate crossbars)
-  batcher.addBox(mats.frame, 0.055, winH, 0.05, wx, wy, winZ + facingSign * 0.055);
-  batcher.addBox(mats.frame, winW, 0.055, 0.05, wx, wy + winH * 0.16, winZ + facingSign * 0.055);
-  batcher.addBox(mats.frame, winW, 0.028, 0.04, wx, wy - winH * 0.18, winZ + facingSign * 0.052);
-
-  // Exterior sandstone window sill (`Fensterbank`)
-  batcher.addBox(mats.sill, winW + 0.34, 0.11, 0.22, wx, wy - winH / 2 - 0.06, winZ + facingSign * 0.075);
-
-  // Subtle Gründerzeit upper lintel/pediment (`Verdachung`)
-  if (hasPediment) {
-    batcher.addBox(mats.trim, winW + 0.30, 0.12, 0.14, wx, wy + winH / 2 + 0.11, winZ + facingSign * 0.065);
-    batcher.addBox(mats.sill, winW + 0.38, 0.07, 0.18, wx, wy + winH / 2 + 0.18, winZ + facingSign * 0.08);
-  }
-
-  // Optional window flower box (`Blumenkasten`) with lush geranium accents
-  if (hasFlowerBox) {
-    const by = wy - winH / 2 + 0.06;
-    const bz = winZ + facingSign * 0.16;
-    batcher.addBox(mats.flowerBox, winW * 0.88, 0.14, 0.16, wx, by, bz);
-    batcher.addBox(mats.foliage, winW * 0.82, 0.11, 0.14, wx, by + 0.10, bz);
-    const flMat = ((Math.round(wx * 3 + wy)) % 2 === 0) ? mats.geraniumRed : mats.geraniumPink;
-    batcher.addBox(flMat, 0.12, 0.09, 0.12, wx - 0.22, by + 0.16, bz + facingSign * 0.02);
-    batcher.addBox(flMat, 0.13, 0.08, 0.12, wx + 0.02, by + 0.17, bz + facingSign * 0.01);
-    batcher.addBox(flMat, 0.11, 0.09, 0.11, wx + 0.24, by + 0.15, bz + facingSign * 0.02);
-  }
-}
-
-function addFachwerkTimber(batcher, mats, { cx, cz, width, depth, facingSign, startY, endY, cols, baseH, floorH, floorCount, winW, winH }) {
-  const faceZ = cz + facingSign * (depth / 2 + 0.085);
-  const beamT = 0.13;
-  const beamD = 0.085;
-  const h = endY - startY;
-  const bayW = width / (cols + 1);
-  const firstUpperFloor = 1;
-
-  // Horizontal oak wall-plate & floor-level sill beams (`Rähm` / `Schwelle`)
-  for (let r = firstUpperFloor; r < floorCount; r++) {
-    const floorBeamY = baseH + r * floorH;
-    if (floorBeamY >= startY - 0.12 && floorBeamY <= endY + 0.05) {
-      batcher.addBox(mats.timber, width + 0.16, beamT, beamD, cx, floorBeamY, faceZ);
-    }
-    // Lower breast beam (`Brüstungsriegel`) placed cleanly BELOW the window sill
-    const winBottom = baseH + 0.56 + r * floorH;
-    const riegelY = winBottom - 0.14;
-    if (riegelY > startY + 0.10 && riegelY < endY - 0.10) {
-      batcher.addBox(mats.timber, width + 0.10, beamT * 0.72, beamD * 0.92, cx, riegelY, faceZ);
-    }
-    // Upper lintel beam (`Sturzriegel`) cleanly ABOVE window top
-    const winTop = winBottom + winH;
-    const topRiegelY = winTop + 0.12;
-    if (topRiegelY > startY + 0.2 && topRiegelY < endY - 0.12) {
-      batcher.addBox(mats.timber, width + 0.10, beamT * 0.68, beamD * 0.9, cx, topRiegelY, faceZ);
-    }
-  }
-  // Top eaves beam (`Traufbalken`)
-  batcher.addBox(mats.timber, width + 0.16, beamT, beamD, cx, endY, faceZ);
-
-  // Outer corner posts
-  [-1, 1].forEach((side) => {
-    const px = cx + side * (width / 2 - 0.02);
-    batcher.addBox(mats.timber, beamT * 1.15, h + 0.12, beamD, px, startY + h / 2, faceZ);
-  });
-
-  // Inner vertical posts placed at exact midpoints BETWEEN windows (never intersecting glazing!)
-  for (let c = 0; c < cols - 1; c++) {
-    const wLeft = cx - width / 2 + bayW * (c + 1);
-    const wRight = cx - width / 2 + bayW * (c + 2);
-    const midX = (wLeft + wRight) / 2;
-    batcher.addBox(mats.timber, beamT * 0.92, h + 0.08, beamD * 0.96, midX, startY + h / 2, faceZ);
-  }
-
-  // Flanking window framing posts (`Fensterständer`) on outer sides of outer windows
-  const leftOuterEdge = cx - width / 2 + bayW - winW / 2 - 0.16;
-  const rightOuterEdge = cx - width / 2 + bayW * cols + winW / 2 + 0.16;
-  if (leftOuterEdge > cx - width / 2 + 0.25) {
-    batcher.addBox(mats.timber, beamT * 0.72, h + 0.06, beamD * 0.9, leftOuterEdge, startY + h / 2, faceZ);
-  }
-  if (rightOuterEdge < cx + width / 2 - 0.25) {
-    batcher.addBox(mats.timber, beamT * 0.72, h + 0.06, beamD * 0.9, rightOuterEdge, startY + h / 2, faceZ);
-  }
-
-  // Classic German diagonal braces (`Streben`) in outer corner piers + `Andreaskreuz` under window sills
-  for (let r = firstUpperFloor; r < floorCount; r++) {
-    const floorBeamY = Math.max(startY, baseH + r * floorH);
-    const winBottom = baseH + 0.56 + r * floorH;
-    const winTop = winBottom + winH;
-    const topY = Math.min(endY, baseH + (r + 1) * floorH);
-    const bandH = topY - floorBeamY;
-    if (bandH < 0.8) continue;
-
-    // Outer pier diagonal corner braces (clear of outer windows!)
-    const pierLeftW = leftOuterEdge - (cx - width / 2 + 0.04);
-    if (pierLeftW > 0.32) {
-      const lx = (cx - width / 2 + 0.04 + leftOuterEdge) / 2;
-      batcher.addBox(mats.timber, beamT * 0.65, Math.hypot(pierLeftW, bandH * 0.82), beamD * 0.82, lx, floorBeamY + bandH * 0.5, faceZ, 0, 0, -Math.atan2(pierLeftW, bandH * 0.82));
-      const rx = (cx + width / 2 - 0.04 + rightOuterEdge) / 2;
-      batcher.addBox(mats.timber, beamT * 0.65, Math.hypot(pierLeftW, bandH * 0.82), beamD * 0.82, rx, floorBeamY + bandH * 0.5, faceZ, 0, 0, Math.atan2(pierLeftW, bandH * 0.82));
-    }
-
-    // Parapet `Andreaskreuz` (X-braces) beneath each upper window
-    const riegelY = winBottom - 0.14;
-    const paraH = riegelY - floorBeamY;
-    if (paraH > 0.24 && winTop < endY) {
-      const paraCenterY = floorBeamY + paraH / 2;
-      const diagLen = Math.hypot(winW * 0.88, paraH * 0.92);
-      const diagAng = Math.atan2(winW * 0.88, paraH * 0.92);
-      for (let c = 0; c < cols; c++) {
-        const wx = cx - width / 2 + bayW * (c + 1);
-        batcher.addBox(mats.timber, beamT * 0.52, diagLen, beamD * 0.78, wx, paraCenterY, faceZ, 0, 0, diagAng);
-        batcher.addBox(mats.timber, beamT * 0.52, diagLen, beamD * 0.78, wx, paraCenterY, faceZ, 0, 0, -diagAng);
-      }
-    }
-  }
-}
-
-function addAltbauToBatcher(batcher, mats, {
-  cx, cz,
-  width, height, depth,
-  facingSign,
-  litWindows,
-  seed,
-  colorIndex,
-  roofStyle = 'gable', // 'gable' | 'mansard'
-  roofType = 'clay',   // 'clay' | 'slate'
-  isFachwerk = false,
-  hasBalcony = false,
-  hasDormer = true,
-  hasQuoins = false,
-  shop = null,
-  skipGroundRange = null
-}) {
-  const rng = makeRandom(seed);
-  const facadeMat = mats.putzMats[colorIndex % mats.putzMats.length];
-  const roofMat = roofType === 'slate' ? mats.roofSlate : mats.roofClay;
-  const baseH = 1.45;
-  const bodyH = height - baseH;
-  const floorH = 2.85;
-  const floorCount = Math.max(2, Math.floor((bodyH - 0.35) / floorH));
-
-  // Ground-floor sandstone plinth (`Sockel`)
-  batcher.addBox(mats.base, width + 0.08, baseH, depth + 0.08, cx, baseH / 2, cz);
-
-  if (isFachwerk) {
-    // Classic German Fachwerk: solid sandstone/stucco ground floor + slightly overhanging timbered upper stories!
-    const gfH = Math.min(floorH, bodyH * 0.42);
-    const upperH = bodyH - gfH;
-    batcher.addBox(facadeMat, width, gfH, depth, cx, baseH + gfH / 2, cz);
-    batcher.addBox(facadeMat, width + 0.10, upperH, depth + 0.16, cx, baseH + gfH + upperH / 2, cz + facingSign * 0.08);
-    // Carved timber corbel moulding strip at overhang (`Vorkragung`)
-    batcher.addBox(mats.timber, width + 0.24, 0.20, depth + 0.28, cx, baseH + gfH, cz + facingSign * 0.08);
-  } else {
-    batcher.addBox(facadeMat, width, bodyH, depth, cx, baseH + bodyH / 2, cz);
-  }
-
-  // Moulded plaster floor belt courses (`Gesimse`) & cornice (`Traufgesims`)
-  for (let i = 1; i < floorCount; i++) {
-    if (!isFachwerk) {
-      batcher.addBox(mats.trim, width + 0.16, 0.11, depth + 0.16, cx, baseH + i * floorH - 0.02, cz);
-    }
-  }
-  batcher.addBox(mats.trim, width + 0.28, 0.18, depth + 0.28, cx, height, cz);
-
-  // Subtle Gründerzeit corner sandstone quoins (`Eckquaderung`)
-  if (hasQuoins && !isFachwerk) {
-    const quoinCount = Math.floor(bodyH / 0.62);
-    const qz = cz + facingSign * (depth / 2 + 0.03);
-    [-1, 1].forEach((side) => {
-      const qx = cx + side * (width / 2 - 0.18);
-      for (let q = 0; q < quoinCount; q++) {
-        const qw = q % 2 === 0 ? 0.38 : 0.26;
-        batcher.addBox(mats.base, qw, 0.42, 0.10, qx + (side * (0.18 - qw / 2)), baseH + 0.30 + q * 0.62, qz);
-      }
-    });
-  }
-
-  // Recessed 3D German `Sprossenfenster`
-  const winW = 1.02;
-  const winH = 1.56;
-  const cols = Math.max(2, Math.floor(width / 2.35));
-  const fwDepthOffset = isFachwerk ? 0.16 : 0;
-  const winZ = cz + facingSign * (depth / 2 + fwDepthOffset + 0.015);
-
-  if (isFachwerk) {
-    addFachwerkTimber(batcher, mats, {
-      cx, cz: cz + facingSign * 0.08,
-      width, depth: depth + 0.08, facingSign,
-      startY: baseH + Math.min(floorH, bodyH * 0.42) + 0.08,
-      endY: height - 0.08,
-      cols, baseH, floorH, floorCount, winW, winH
-    });
-  }
-
-  for (let r = 0; r < floorCount; r++) {
-    for (let c = 0; c < cols; c++) {
-      const localX = -width / 2 + (width / (cols + 1)) * (c + 1);
-      const wx = cx + localX;
-      const wy = baseH + 0.56 + r * floorH + winH / 2;
-      if (wy + winH / 2 > height - 0.26) continue;
-
-      if (r === 0) {
-        if (shop) {
-          const shopCenterX = shop.x ?? cx;
-          if (Math.abs(wx - shopCenterX) < shop.w / 2 + 0.85) continue;
-        }
-        if (skipGroundRange && wx >= skipGroundRange[0] && wx <= skipGroundRange[1]) {
-          continue;
-        }
-      }
-
-      const isLit = litWindows && rng() > 0.40;
-      const hasFlowerBox = (r === 1 || r === 2) && (rng() > 0.58);
-      addSprossenWindow(batcher, mats, {
-        wx, wy,
-        winZ: r === 0 ? cz + facingSign * (depth / 2 + 0.015) : winZ,
-        winW, winH, facingSign, isLit,
-        hasFlowerBox,
-        hasPediment: !isFachwerk && r > 0
+        await settingsSystem.update({ fpsLimit: fps });
       });
-    }
-  }
-
-  // Authentic German pitched roofs (`Satteldach` / `Mansarddach`) with eaves overhang
-  const roofBaseY = height + 0.08;
-  const wallHalfD = depth / 2 + (isFachwerk ? 0.08 : 0.01);
-  const halfDepth = depth / 2 + 0.44;
-  const roofW = width + 0.62;
-  let roofPeakH = 3.0;
-
-  if (roofStyle === 'mansard') {
-    roofPeakH = 3.2;
-    const lowerH = 2.05;
-    const upperHalfD = halfDepth * 0.56;
-    const lowerSlopeLen = Math.hypot(lowerH, halfDepth - upperHalfD);
-    const lowerAng = Math.atan2(halfDepth - upperHalfD, lowerH);
-    const midZ = (halfDepth + upperHalfD) / 2;
-
-    [-1, 1].forEach((side) => {
-      // Steep lower Mansard tile/slate face
-      batcher.addBox(
-        roofMat,
-        roofW, 0.16, lowerSlopeLen,
-        cx, roofBaseY + lowerH / 2, cz + side * midZ,
-        side * (Math.PI / 2 - lowerAng), 0, 0
-      );
-      // Gable end fill flush with building masonry
-      batcher.addMansardSide(
-        facadeMat,
-        wallHalfD, upperHalfD, lowerH, 0.12,
-        cx + side * (width / 2 - 0.04), roofBaseY, cz,
-        Math.PI / 2
-      );
     });
-    // Shallow upper cap
-    batcher.addBox(roofMat, roofW - 0.06, 0.22, upperHalfD * 2 + 0.12, cx, roofBaseY + lowerH + 0.10, cz);
-    batcher.addBox(mats.cap, roofW + 0.04, 0.10, upperHalfD * 2 + 0.16, cx, roofBaseY + lowerH + 0.22, cz);
-  } else {
-    roofPeakH = 2.85 + (rng() * 0.45);
-    const slopeAngle = Math.atan2(roofPeakH, halfDepth);
-    const slopeLen = Math.hypot(roofPeakH, halfDepth);
 
-    [-1, 1].forEach((side) => {
-      batcher.addBox(
-        roofMat,
-        roofW, 0.15, slopeLen,
-        cx, roofBaseY + roofPeakH / 2, cz + side * (halfDepth / 2),
-        side * slopeAngle, 0, 0
-      );
-      batcher.addGable(
-        facadeMat,
-        wallHalfD, roofPeakH, 0.12,
-        cx + side * (width / 2 - 0.04), roofBaseY, cz,
-        Math.PI / 2
-      );
+    masterEl.addEventListener('input', () => {
+      this.container.querySelector('#val-master').textContent = `${masterEl.value}%`;
     });
-    // Ridge cap tile (`Firstziegel`)
-    batcher.addBox(mats.cap, roofW + 0.12, 0.18, 0.28, cx, roofBaseY + roofPeakH + 0.04, cz);
-  }
-
-  // Horizontal eave gutter (`Dachrinne`), collector box (`Wasserfangkasten`) & downspout (`Fallrohr`)
-  const eaveZ = cz + facingSign * halfDepth;
-  const pipeX = cx + width / 2 - 0.16;
-  const pipeZ = cz + facingSign * (depth / 2 + fwDepthOffset + 0.11);
-  batcher.addCyl(mats.gutter, 0.065, 0.065, roofW, 6, cx, roofBaseY - 0.02, eaveZ, 0, 0, Math.PI / 2);
-  batcher.addBox(mats.gutter, 0.16, 0.18, 0.18, pipeX, roofBaseY - 0.12, eaveZ - facingSign * 0.04);
-  batcher.addCyl(mats.gutter, 0.055, 0.055, height + 0.04, 8, pipeX, height / 2, pipeZ);
-  // Subtle zinc wall collar clamps (`Rohrschellen`) along the vertical downspout
-  for (let cy = 2.0; cy < height - 0.5; cy += 2.6) {
-    batcher.addBox(mats.gutter, 0.14, 0.05, 0.14, pipeX, cy, pipeZ);
-  }
-
-  // Pitched-roof dormers (`Satteldach-Gauben`)
-  if (hasDormer) {
-    const dormerCount = width > 9.4 ? 2 : 1;
-    for (let d = 0; d < dormerCount; d++) {
-      const dx = cx + (dormerCount === 1 ? 0 : d === 0 ? -width * 0.23 : width * 0.23);
-      const dW = 1.16;
-      const dH = 1.12;
-      const dD = 0.96;
-      const dormerY = roofBaseY + (roofStyle === 'mansard' ? 1.05 : roofPeakH * 0.36);
-      const dormerZ = cz + facingSign * (roofStyle === 'mansard' ? halfDepth * 0.72 : halfDepth * 0.50);
-      const dLit = litWindows && rng() > 0.45;
-
-      batcher.addBox(facadeMat, dW, dH, dD, dx, dormerY, dormerZ);
-      batcher.addBox(mats.frame, 0.88, 0.88, 0.08, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.01));
-      batcher.addBox(dLit ? mats.litGlass : mats.darkGlass, 0.72, 0.72, 0.09, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.02));
-      batcher.addBox(mats.frame, 0.04, 0.72, 0.06, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.05));
-      batcher.addBox(mats.sill, 1.00, 0.07, 0.16, dx, dormerY - 0.46, dormerZ + facingSign * (dD / 2 + 0.05));
-
-      // Plaster gable triangle + two thin overhanging pitched roof slopes
-      const dRoofH = 0.52;
-      const dSlopeW = Math.hypot(dW / 2 + 0.18, dRoofH);
-      const dSlopeAng = Math.atan2(dRoofH, dW / 2 + 0.18);
-      batcher.addGable(facadeMat, dW / 2, dRoofH, dD, dx, dormerY + dH / 2, dormerZ, 0);
-      [-1, 1].forEach((side) => {
-        batcher.addBox(
-          roofMat,
-          dSlopeW, 0.08, dD + 0.24,
-          dx + side * (dW / 4 + 0.09), dormerY + dH / 2 + dRoofH / 2 + 0.02, dormerZ,
-          0, 0, -side * dSlopeAng
-        );
-      });
-      batcher.addBox(mats.cap, 0.14, 0.08, dD + 0.26, dx, dormerY + dH / 2 + dRoofH + 0.05, dormerZ);
-    }
-  }
-
-  // Brick chimney (`Schornstein`) with stone cap
-  const chimX = cx + (colorIndex % 2 === 0 ? 1 : -1) * width * 0.26;
-  const chimY = height + (roofStyle === 'mansard' ? 2.45 : roofPeakH * 0.82);
-  batcher.addBox(mats.chimney, 0.58, 1.55, 0.58, chimX, chimY, cz - facingSign * 0.35);
-  batcher.addBox(mats.cap, 0.70, 0.12, 0.70, chimX, chimY + 0.80, cz - facingSign * 0.35);
-
-  // Subtle wrought-iron balcony + geranium flower box on selected Altbau floors
-  if (hasBalcony) {
-    const balcY = baseH + floorH + 0.28;
-    const balcW = 2.35;
-    const balcD = 0.96;
-    const balcX = cx - width / 2 + 2.75;
-    const balcZ = cz + facingSign * (depth / 2 + balcD / 2 + (isFachwerk ? 0.12 : 0));
-    const balcRailZ = cz + facingSign * (depth / 2 + balcD - 0.04 + (isFachwerk ? 0.12 : 0));
-
-    batcher.addBox(mats.balcFloor, balcW, 0.12, balcD, balcX, balcY, balcZ);
-    batcher.addBox(mats.railing, balcW, 0.055, 0.055, balcX, balcY + 0.94, balcRailZ);
-    for (let i = 0; i <= 8; i++) {
-      batcher.addBox(mats.railing, 0.032, 0.94, 0.032, balcX - balcW / 2 + i * (balcW / 8), balcY + 0.47, balcRailZ);
-    }
-    [-1, 1].forEach((side) => {
-      batcher.addBox(mats.railing, 0.055, 0.055, balcD, balcX + side * balcW / 2, balcY + 0.94, balcZ);
+    masterEl.addEventListener('change', async () => {
+      await settingsSystem.update({ masterVolume: Number(masterEl.value) / 100 });
     });
-    // Geranium planter hanging along balcony rail
-    batcher.addBox(mats.flowerBox, 1.15, 0.15, 0.18, balcX, balcY + 0.86, balcRailZ + facingSign * 0.08);
-    batcher.addBox(mats.foliage, 1.08, 0.12, 0.16, balcX, balcY + 0.98, balcRailZ + facingSign * 0.08);
-    batcher.addBox(mats.geraniumRed, 0.22, 0.10, 0.14, balcX - 0.30, balcY + 1.05, balcRailZ + facingSign * 0.09);
-    batcher.addBox(mats.geraniumPink, 0.20, 0.10, 0.14, balcX + 0.18, balcY + 1.06, balcRailZ + facingSign * 0.09);
+
+    musicEl.addEventListener('input', () => {
+      this.container.querySelector('#val-music').textContent = `${musicEl.value}%`;
+    });
+    musicEl.addEventListener('change', async () => {
+      await settingsSystem.update({ musicVolume: Number(musicEl.value) / 100 });
+    });
+
+    sfxEl.addEventListener('input', () => {
+      this.container.querySelector('#val-sfx').textContent = `${sfxEl.value}%`;
+    });
+    sfxEl.addEventListener('change', async () => {
+      await settingsSystem.update({ sfxVolume: Number(sfxEl.value) / 100 });
+    });
+
+    fpsEl.addEventListener('change', async () => {
+      await settingsSystem.update({ showFps: fpsEl.checked });
+    });
+
+    vibEl.addEventListener('change', async () => {
+      await settingsSystem.update({ vibration: vibEl.checked });
+    });
+
+    this.container.querySelector('#btn-reset').addEventListener('click', async () => {
+      await settingsSystem.reset();
+      i18n.setLanguage((settingsSystem.settings || settingsSystem.all).language);
+      this.render();
+    });
+
+    this.container.querySelector('#btn-save').addEventListener('click', () => {
+      if (this._onClose) {
+        this._onClose();
+        return;
+      }
+      eventBus.emit('ui:navigate', { screen: this.returnTo });
+    });
+  }
+
+  destroy() {
+    if (this._unsubLang) this._unsubLang();
+    this.container.innerHTML = '';
   }
 }
 
-function addBuilding14EntranceDetails(parent, batcher, mats) {
-  // Architectural surround strictly framing Building Nr. 14 (-15.5, 0.14, 6.35) with ZERO overlap on door, mailbox, or Nr. 14 plaque!
-  const ex = -15.5;
-  const frontZ = 6.36;
-
-  // Right sandstone pilaster (`-14.73..-14.55`, clear of door frame `-14.74` and Nr.14 plaque `-14.54`)
-  batcher.addBox(mats.base, 0.18, 2.82, 0.22, ex + 0.86, 1.55, frontZ);
-  // Left slender sandstone reveal (`-16.32..-16.26`, clear of mailbox `-16.325`) + framing blocks above/below mailbox
-  batcher.addBox(mats.base, 0.06, 2.82, 0.20, ex - 0.79, 1.55, frontZ);
-  batcher.addBox(mats.base, 0.22, 0.90, 0.22, ex - 0.90, 2.49, frontZ);
-  batcher.addBox(mats.base, 0.22, 0.82, 0.22, ex - 0.90, 0.55, frontZ);
-  // Sandstone & stucco lintel (`Türgewände`)
-  batcher.addBox(mats.trim, 2.22, 0.22, 0.28, ex, 2.98, frontZ - 0.02);
-
-  // Small steel & glass German entrance canopy (`Vordach`) sloping outward DOWNWARD to shed rain
-  batcher.addBox(mats.gutter, 2.34, 0.07, 1.04, ex, 3.04, frontZ - 0.52, -0.10, 0, 0);
-  batcher.addBox(mats.canopyGlass, 2.22, 0.04, 0.96, ex, 3.08, frontZ - 0.52, -0.10, 0, 0);
-  // Angled steel tension struts running from pilasters up to outer canopy corners
-  batcher.addBox(mats.gutter, 0.055, 0.055, 1.02, ex - 0.88, 2.84, frontZ - 0.50, 0.36, 0, 0);
-  batcher.addBox(mats.gutter, 0.055, 0.055, 1.02, ex + 0.88, 2.84, frontZ - 0.50, 0.36, 0, 0);
-
-  // Brass intercom / bell panel (`Klingelschild`) mounted neatly below the blue/white `14` plaque
-  const kMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.48), mats.klingel);
-  kMesh.rotation.y = Math.PI;
-  kMesh.position.set(ex + 1.15, 1.52, frontZ - 0.13);
-  kMesh.frustumCulled = true;
-  parent.add(kMesh);
-
-  // Classic small Haustürleuchte wall sconce centered beneath canopy
-  batcher.addBox(mats.gutter, 0.18, 0.10, 0.12, ex, 2.82, frontZ - 0.14);
-  batcher.addBox(mats.litGlass, 0.14, 0.06, 0.10, ex, 2.75, frontZ - 0.16);
+==========================================
+=== FILE: src/ui/styles.css ===
+==========================================
+:root {
+  --bg-dark: #0b1220;
+  --panel-bg: rgba(15, 23, 42, 0.86);
+  --panel-border: rgba(148, 163, 184, 0.22);
+  --primary: #38bdf8;
+  --primary-hover: #0ea5e9;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --radius: 14px;
 }
 
-function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
-  const { x, z, w, facingSign, title, subtitle, bg, fg, accent, awning, type } = shop;
-  const frontZ = z + facingSign * 0.08;
-
-  // Recessed shop surround framed cleanly by sandstone/dark trim
-  batcher.addBox(mats.shopFrame, w + 0.30, 2.42, 0.26, x, 1.35, frontZ);
-
-  const winTex = createStorefrontWindowTexture(type || 'bakery');
-  if (Array.isArray(texturesSink)) texturesSink.push(winTex);
-  const winMat = new THREE.MeshStandardMaterial({
-    map: winTex,
-    emissive: '#ffedd5',
-    emissiveMap: winTex,
-    emissiveIntensity: 0.36,
-    roughness: 0.18,
-    metalness: 0.10,
-    envMapIntensity: 0.65
-  });
-  const winMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, 2.12), winMat);
-  winMesh.position.set(x, 1.33, frontZ + facingSign * 0.14);
-  winMesh.rotation.y = facingSign < 0 ? Math.PI : 0;
-  winMesh.frustumCulled = true;
-  parent.add(winMesh);
-
-  // Striped angled fabric German awning (`Markise`) sloping realistically DOWN toward the street
-  const awnMat =
-    awning === 'red' ? mats.awnRed
-      : awning === 'green' ? mats.awnGreen
-        : awning === 'blue' ? mats.awnBlue
-          : mats.awnAmber;
-  batcher.addBox(
-    awnMat,
-    w + 0.28, 0.11, 1.02,
-    x, 2.58, frontZ + facingSign * 0.48,
-    facingSign < 0 ? -0.26 : 0.26, 0, 0
-  );
-
-  // Overhead German shop fascia sign
-  const signTex = createShopSignTexture(title, subtitle, bg, fg, accent);
-  if (Array.isArray(texturesSink)) texturesSink.push(signTex);
-  const signMesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(w + 0.22, 0.66),
-    new THREE.MeshBasicMaterial({ map: signTex })
-  );
-  signMesh.position.set(x, 3.08, frontZ + facingSign * 0.16);
-  signMesh.rotation.y = facingSign < 0 ? Math.PI : 0;
-  signMesh.frustumCulled = true;
-  parent.add(signMesh);
-
-  // Projecting German red `Apotheken-A` blade sign high on the facade
-  if (type === 'apotheke') {
-    const bracketX = x - w / 2 - 0.18;
-    const bracketY = 3.85;
-    batcher.addBox(mats.railing, 0.06, 0.06, 0.85, bracketX, bracketY + 0.22, frontZ + facingSign * 0.42);
-    batcher.addBox(mats.railing, 0.06, 0.06, 0.85, bracketX, bracketY - 0.22, frontZ + facingSign * 0.42);
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.56, 0.56), mats.apothekeA);
-    blade.position.set(bracketX, bracketY, frontZ + facingSign * 0.58);
-    blade.frustumCulled = true;
-    parent.add(blade);
-  }
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
-export function createAltbauBuilding(opts) {
-  const g = new THREE.Group();
-  const mats = getSharedArchMaterials();
-  const batcher = new GeometryBatcher();
-  addAltbauToBatcher(batcher, mats, { ...opts, cx: 0, cz: 0 });
-  batcher.flushInto(g);
-  return g;
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-dark);
+  color: var(--text-main);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
-export function buildGermanBoulevardBuildingsV2(parentGroup, litWindows = true) {
-  if (!parentGroup) return;
-  const mats = getSharedArchMaterials();
-  const batcher = new GeometryBatcher();
-  const heights = [10.4, 12.0, 9.8, 11.4, 12.2, 10.0, 11.6, 10.6];
-
-  for (let i = 0; i < 8; i++) {
-    const bx = 60 + i * 10.6;
-    const hNear = heights[i % heights.length];
-    const hFar = heights[(i + 3) % heights.length];
-
-    addAltbauToBatcher(batcher, mats, {
-      cx: bx, cz: 9.5,
-      width: 10.65, height: hNear, depth: 6.2,
-      facingSign: -1, litWindows,
-      seed: 400 + i * 41, colorIndex: (i + 2) % FACADE_COLORS.length,
-      roofStyle: i % 3 === 0 ? 'mansard' : 'gable',
-      roofType: i % 2 === 0 ? 'clay' : 'slate',
-      isFachwerk: i === 2,
-      hasBalcony: i % 2 === 1,
-      hasDormer: i % 2 === 0,
-      hasQuoins: i % 3 === 0
-    });
-
-    addAltbauToBatcher(batcher, mats, {
-      cx: bx, cz: -13.8,
-      width: 10.65, height: hFar, depth: 6.2,
-      facingSign: 1, litWindows,
-      seed: 520 + i * 47, colorIndex: (i + 5) % FACADE_COLORS.length,
-      roofStyle: i % 3 === 1 ? 'mansard' : 'gable',
-      roofType: i % 2 === 1 ? 'clay' : 'slate',
-      isFachwerk: false,
-      hasBalcony: i % 2 === 0,
-      hasDormer: i % 2 === 1,
-      hasQuoins: i % 3 === 1
-    });
-  }
-
-  batcher.flushInto(parentGroup);
+#game-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
 }
 
-export function buildGermanStreetBuildingsV2(
-  streetGroup,
-  litWindows = true,
-  texturesSink = null,
-  { autoAttachAtmosphere = true } = {}
-) {
-  if (!streetGroup) return;
+#ui-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
 
-  // Guard: prevent any legacy auto-injector from spawning a second copy of the street!
-  let rootScene = streetGroup;
-  while (rootScene && !rootScene.isScene && rootScene.parent) {
-    rootScene = rootScene.parent;
-  }
-  if (rootScene && rootScene.isScene) {
-    if (rootScene.userData._buildingsV2Built) return;
-    rootScene.userData._buildingsV2Built = true;
-  }
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: auto;
+}
 
-  const mats = getSharedArchMaterials();
-  const batcher = new GeometryBatcher();
-  const buildingsGroup = new THREE.Group();
-  buildingsGroup.name = 'german-buildings-v2';
-  streetGroup.add(buildingsGroup);
+.overlay-bg {
+  background: radial-gradient(circle at top, rgba(30, 58, 138, 0.45), rgba(11, 18, 32, 0.92));
+  backdrop-filter: blur(6px);
+}
 
-  // Seamless varied 3 to 4 story Altbau skyline, pitched gable & Mansard roofs, clay & slate tiles, Fachwerk accent houses!
-  const nearSpecs = [
-    { x: -56.8, z: 9.5, w: 10.7, h: 12.2, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
-    { x: -46.4, z: 9.5, w: 10.5, h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay' },
-    { x: -35.8, z: 9.5, w: 10.9, h: 10.6, balcony: false, roofStyle: 'gable',   roofType: 'clay',  isFachwerk: true },
-    { x: -26.0, z: 9.5, w: 10.1, h: 11.8, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: -25.5, w: 4.6, type: 'spaeti',   title: 'SPÄTI & KIOSK', subtitle: 'Getränke • Snacks • 24h', bg: '#1e3a8a', fg: '#ffffff', accent: '#facc15', awning: 'blue' } },
-    { x: -15.5, z: 9.5, w: 11.0, h: 12.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  hasQuoins: true, skipGroundRange: [-17.8, -13.6] },
-    { x: -5.2,  z: 9.5, w: 10.4, h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay',  skipGroundRange: [-8.0, -2.2] },
-    { x: 6.5,   z: 9.5, w: 11.2, h: 11.6, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: 7.5,   w: 3.4, type: 'apotheke', title: 'APOTHEKE',      subtitle: 'Gesundheit & Pflege',    bg: '#f8fafc', fg: '#dc2626', accent: '#16a34a', awning: 'green' } },
-    { x: 17.5,  z: 9.5, w: 10.9, h: 10.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  shop: { x: 19.2,  w: 4.0, type: 'doener',   title: 'DÖNER & IMBISS', subtitle: 'Frisch & Halal',        bg: '#7f1d1d', fg: '#fef08a', accent: '#f97316', awning: 'red' } },
-    { x: 28.5,  z: 9.5, w: 11.2, h: 10.8, balcony: false, roofStyle: 'gable',   roofType: 'clay',  isFachwerk: true },
-    { x: 39.0,  z: 9.5, w: 10.5, h: 12.2, balcony: true,  roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
-    { x: 49.6,  z: 9.5, w: 11.0, h: 11.4, balcony: false, roofStyle: 'gable',   roofType: 'clay',  hasQuoins: true }
-  ];
+.card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  padding: 22px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
 
-  nearSpecs.forEach((spec, i) => {
-    const shopCfg = spec.shop ? { ...spec.shop, z: spec.z - 3.1, facingSign: -1 } : null;
-    addAltbauToBatcher(batcher, mats, {
-      cx: spec.x, cz: spec.z,
-      width: spec.w, height: spec.h, depth: 6.2,
-      facingSign: -1, litWindows,
-      seed: 100 + i * 37, colorIndex: i,
-      roofStyle: spec.roofStyle || 'gable',
-      roofType: spec.roofType || 'clay',
-      isFachwerk: Boolean(spec.isFachwerk),
-      hasBalcony: spec.balcony, hasDormer: true,
-      hasQuoins: Boolean(spec.hasQuoins),
-      shop: shopCfg,
-      skipGroundRange: spec.skipGroundRange || null
-    });
-    if (shopCfg) {
-      buildStorefrontSignage(buildingsGroup, batcher, mats, texturesSink, shopCfg);
-    }
-  });
+.title {
+  margin: 0 0 6px;
+  font-size: 1.55rem;
+  font-weight: 800;
+  text-align: center;
+  color: var(--text-main);
+}
 
-  // Architectural entrance surround & brass Klingelschild for Building Nr. 14
-  addBuilding14EntranceDetails(buildingsGroup, batcher, mats);
+.subtitle {
+  margin: 0 0 22px;
+  font-size: 0.92rem;
+  text-align: center;
+  color: var(--text-muted);
+}
 
-  const farShopsByX = {
-    '-19.8': { w: 5.2, type: 'sparkasse', title: 'SPARKASSE',     subtitle: 'Geldautomat • Finanzgruppe', bg: '#dc2626', fg: '#ffffff', accent: '#f8fafc', awning: 'red' },
-    '0.6':   { w: 4.8, type: 'cafe',      title: 'CAFÉ AM MARKT', subtitle: 'Espresso • Kuchen',          bg: '#451a03', fg: '#fef3c7', accent: '#f59e0b', awning: 'amber' },
-    '10.8':  { w: 5.4, type: 'edeka',     title: 'EDEKA MARKT',   subtitle: 'Wir lieben Lebensmittel',    bg: '#1e3a8a', fg: '#facc15', accent: '#fde047', awning: 'blue' }
-  };
+.btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
 
-  for (let i = -2; i <= 8; i++) {
-    const x = Math.round((-30 + i * 10.2) * 10) / 10;
-    const key = String(x);
-    const shopDef = farShopsByX[key] || null;
-    const shopCfg = shopDef ? { ...shopDef, x, z: -13.8 + 3.1, facingSign: 1 } : null;
-    const isFachwerkFar = (key === '-9.6');
-    const hVar = [12.0, 9.8, 10.8, 12.2, 10.0][Math.abs(i + 2) % 5];
+.btn {
+  width: 100%;
+  padding: 13px 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.9);
+  color: var(--text-main);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
 
-    addAltbauToBatcher(batcher, mats, {
-      cx: x, cz: -13.8,
-      width: 10.25, height: isFachwerkFar ? 10.4 : hVar, depth: 6.2,
-      facingSign: 1, litWindows,
-      seed: 200 + (i + 3) * 53, colorIndex: Math.abs(i + 4),
-      roofStyle: (!isFachwerkFar && Math.abs(i) % 3 === 0) ? 'mansard' : 'gable',
-      roofType: (Math.abs(i) % 2 === 0) ? 'clay' : 'slate',
-      isFachwerk: isFachwerkFar,
-      hasBalcony: Math.abs(i) % 2 === 0,
-      hasDormer: true,
-      hasQuoins: !isFachwerkFar && Math.abs(i) % 2 === 1,
-      shop: shopCfg
-    });
-    if (shopCfg) {
-      buildStorefrontSignage(buildingsGroup, batcher, mats, texturesSink, shopCfg);
-    }
-  }
+.btn:active {
+  transform: scale(0.98);
+}
 
-  batcher.flushInto(buildingsGroup);
+.btn-primary {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
 
-  if (autoAttachAtmosphere && rootScene && rootScene.isScene) {
-    try {
-      AtmosphereModule.tryAttach(rootScene);
-    } catch {
-      // ignore
-    }
-  }
+.btn-danger {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.btn-sm {
+  width: auto;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+}
+
+.field {
+  margin-bottom: 14px;
+}
+
+.field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.input,
+.select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.95);
+  color: var(--text-main);
+  font-size: 0.95rem;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--primary);
+}
+
+/* Character Creation split layout */
+.creation-screen {
+  justify-content: flex-end;
+  background: linear-gradient(to top, rgba(11, 18, 32, 0.96) 35%, transparent 65%);
+}
+
+.creation-card {
+  max-height: 56vh;
+}
+
+/* HUD */
+.hud-top {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.hud-pill {
+  pointer-events: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  backdrop-filter: blur(6px);
+}
+
+.hud-bottom {
+  position: absolute;
+  bottom: 14px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.needs-grid {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px;
+}
+
+.need-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.need-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.need-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.toast {
+  position: fixed;
+  top: 70px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--success);
+  color: #052e16;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  z-index: 50;
+}
+
+.fps-badge {
+  position: fixed;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.72rem;
+  color: #38bdf8;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 2px 8px;
+  border-radius: 6px;
+  z-index: 60;
+}
+
+.fps-selector {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  direction: ltr;
+}
+
+.fps-opt {
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.9);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.fps-opt.active {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
 }
 

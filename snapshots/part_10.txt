@@ -1,4 +1,266 @@
 ==========================================
+=== FILE: src/core/GameState.js ===
+==========================================
+import { eventBus } from './EventBus.js';
+
+function createDefaultCareerState() {
+  return {
+    monthCount: 1,
+    trust: 65,
+    warnings: 0,
+    xp: 0,
+    totalShifts: 0,
+    overdueBills: 0,
+    berichtsheftWeek: 0,
+    lastFreelanceDay: 0,
+    upgrades: [],
+    transactions: [
+      { day: 1, title: 'رصيد البداية (Startkapital)', amount: 850 }
+    ],
+    messages: [],
+    workReputation: 55,
+    probezeitWarnings: 0,
+    shiftsCompleted: 0,
+    salaryRaiseUnlocked: false
+  };
+}
+
+function createDefaultEconomyState() {
+  return {
+    schufa: 72,
+    neighborReputation: 65,
+    bills: [],
+    mailbox: [],
+    lastMailDay: 0,
+    sundayReminderDay: 0,
+    lastRuhezeitComplaintDay: 0
+  };
+}
+
+function createDefaultWorldMemoryState() {
+  return {
+    memories: [],
+    circles: {
+      work: 52,
+      neighborhood: 56,
+      market: 46,
+      social: 48
+    },
+    lastObservedDeliveries: 0,
+    seq: 1
+  };
+}
+
+function createDefaultSocialGraphState() {
+  return {
+    contacts: {},
+    threads: {},
+    seq: 10,
+    lastLukasCheckDay: 1,
+    lastAnnaCheckDay: 0
+  };
+}
+
+function createDefaultLifeCompassState() {
+  return {
+    activeAspirations: ['stable_finances', 'ausbildung_mastery']
+  };
+}
+
+function createDefaultState() {
+  return {
+    meta: {
+      version: 3,
+      saveSlot: 1,
+      lastSaved: null,
+      updatedAt: null,
+      ownsScooter: false,
+      deliveriesCompleted: 0,
+      deliveryStreak: 0
+    },
+    settings: {
+      language: 'de',
+      graphics: 'medium',
+      shadows: true,
+      showFps: false,
+      musicVolume: 0.5,
+      sfxVolume: 0.7,
+      sensitivity: 1.0
+    },
+    time: {
+      day: 1,
+      month: 9,
+      year: 2026,
+      minutes: 8 * 60 // 08:00
+    },
+    player: {
+      name: 'Azubi',
+      age: 19,
+      gender: 'male',
+      livingSituation: 'wg',
+      money: 850,
+      appearance: {
+        skinTone: '#d9a78b',
+        hairStyle: 'short',
+        hairColor: '#18181b',
+        shirtColor: '#111827',
+        pantsColor: '#111827'
+      },
+      needs: {
+        hunger: 80,
+        energy: 90,
+        hygiene: 85,
+        stress: 15,
+        focus: 75,
+        mood: 80,
+        bladder: 85
+      }
+    },
+    career: createDefaultCareerState(),
+    economy: createDefaultEconomyState(),
+    worldMemory: createDefaultWorldMemoryState(),
+    socialGraph: createDefaultSocialGraphState(),
+    lifeCompass: createDefaultLifeCompassState()
+  };
+}
+
+class GameState {
+  constructor() {
+    this.state = createDefaultState();
+  }
+
+  reset() {
+    const savedSettings = { ...this.state.settings };
+    this.state = createDefaultState();
+    this.state.settings = savedSettings;
+    eventBus.emit('state:reset', this.state);
+  }
+
+  serialize() {
+    const data = JSON.parse(JSON.stringify(this.state));
+    data.meta = data.meta || {};
+    const now = new Date().toISOString();
+    data.meta.lastSaved = now;
+    data.meta.updatedAt = now;
+    return data;
+  }
+
+  deserialize(data) {
+    if (!data || typeof data !== 'object') return false;
+    const base = createDefaultState();
+    const currentSettings = this.state?.settings || base.settings;
+    const rawCareer = data.career && typeof data.career === 'object' ? data.career : {};
+    const rawEconomy = data.economy && typeof data.economy === 'object' ? data.economy : {};
+    const baseEconomy = createDefaultEconomyState();
+
+    this.state = {
+      meta: {
+        ...base.meta,
+        ...(data.meta || {}),
+        ownsScooter: Boolean(data.meta?.ownsScooter ?? data.player?.ownsScooter ?? false),
+        deliveriesCompleted: Math.max(0, Number(data.meta?.deliveriesCompleted ?? data.career?.deliveriesCompleted) || 0),
+        deliveryStreak: Math.max(0, Number(data.meta?.deliveryStreak ?? data.career?.deliveryStreak) || 0)
+      },
+      settings: { ...base.settings, ...currentSettings },
+      time: { ...base.time, ...(data.time || {}) },
+      player: {
+        ...base.player,
+        ...(data.player || {}),
+        appearance: {
+          ...base.player.appearance,
+          ...(data.player?.appearance || {})
+        },
+        needs: {
+          ...base.player.needs,
+          ...(data.player?.needs || {})
+        }
+      },
+      career: {
+        ...base.career,
+        ...rawCareer,
+        upgrades: Array.isArray(rawCareer.upgrades) ? rawCareer.upgrades : [],
+        transactions: Array.isArray(rawCareer.transactions) ? rawCareer.transactions : base.career.transactions,
+        messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : [],
+        workReputation: Number.isFinite(Number(rawCareer.workReputation))
+          ? Math.max(0, Math.min(100, Number(rawCareer.workReputation)))
+          : base.career.workReputation,
+        probezeitWarnings: Math.max(0, Math.min(3, Number(rawCareer.probezeitWarnings) || 0)),
+        shiftsCompleted: Math.max(0, Number(rawCareer.shiftsCompleted) || 0),
+        salaryRaiseUnlocked: Boolean(rawCareer.salaryRaiseUnlocked)
+      },
+      economy: {
+        schufa: Number.isFinite(Number(rawEconomy.schufa ?? data.career?.schufa))
+          ? Number(rawEconomy.schufa ?? data.career?.schufa)
+          : baseEconomy.schufa,
+        neighborReputation: Number.isFinite(Number(rawEconomy.neighborReputation ?? data.career?.neighborReputation))
+          ? Number(rawEconomy.neighborReputation ?? data.career?.neighborReputation)
+          : baseEconomy.neighborReputation,
+        bills: Array.isArray(rawEconomy.bills)
+          ? rawEconomy.bills
+          : (Array.isArray(data.career?.bills) ? data.career.bills : []),
+        mailbox: Array.isArray(rawEconomy.mailbox)
+          ? rawEconomy.mailbox
+          : (Array.isArray(data.meta?.mailbox) ? data.meta.mailbox : []),
+        lastMailDay: Number(rawEconomy.lastMailDay ?? data.meta?.lastMailDay) || 0,
+        sundayReminderDay: Number(rawEconomy.sundayReminderDay ?? data.meta?.sundayReminderDay) || 0,
+        lastRuhezeitComplaintDay: Number(rawEconomy.lastRuhezeitComplaintDay) || 0
+      },
+      worldMemory: (() => {
+        const raw = data.worldMemory && typeof data.worldMemory === 'object' ? data.worldMemory : {};
+        const rawCircles = raw.circles && typeof raw.circles === 'object' ? raw.circles : {};
+        return {
+          memories: Array.isArray(raw.memories) ? raw.memories : [],
+          circles: {
+            work: Number.isFinite(Number(rawCircles.work))
+              ? Math.max(0, Math.min(100, Number(rawCircles.work)))
+              : base.worldMemory.circles.work,
+            neighborhood: Number.isFinite(Number(rawCircles.neighborhood))
+              ? Math.max(0, Math.min(100, Number(rawCircles.neighborhood)))
+              : base.worldMemory.circles.neighborhood,
+            market: Number.isFinite(Number(rawCircles.market))
+              ? Math.max(0, Math.min(100, Number(rawCircles.market)))
+              : base.worldMemory.circles.market,
+            social: Number.isFinite(Number(rawCircles.social))
+              ? Math.max(0, Math.min(100, Number(rawCircles.social)))
+              : base.worldMemory.circles.social
+          },
+          lastObservedDeliveries: Number.isFinite(Number(raw.lastObservedDeliveries))
+            ? Math.max(0, Number(raw.lastObservedDeliveries))
+            : Math.max(0, Number(data.meta?.deliveriesCompleted ?? data.career?.deliveriesCompleted) || 0),
+          seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Number(raw.seq) : 1
+        };
+      })(),
+      socialGraph: (() => {
+        const raw = data.socialGraph && typeof data.socialGraph === 'object' ? data.socialGraph : {};
+        return {
+          contacts: raw.contacts && typeof raw.contacts === 'object' ? raw.contacts : {},
+          threads: raw.threads && typeof raw.threads === 'object' ? raw.threads : {},
+          seq: Number.isFinite(Number(raw.seq)) && Number(raw.seq) >= 1 ? Number(raw.seq) : 10,
+          lastLukasCheckDay: Number.isFinite(Number(raw.lastLukasCheckDay)) ? Number(raw.lastLukasCheckDay) : 1,
+          lastAnnaCheckDay: Number.isFinite(Number(raw.lastAnnaCheckDay)) ? Number(raw.lastAnnaCheckDay) : 0
+        };
+      })(),
+      lifeCompass: (() => {
+        const raw = data.lifeCompass && typeof data.lifeCompass === 'object' ? data.lifeCompass : {};
+        return {
+          activeAspirations: Array.isArray(raw.activeAspirations)
+            ? raw.activeAspirations.slice(0, 3)
+            : [...base.lifeCompass.activeAspirations]
+        };
+      })()
+    };
+    eventBus.emit('state:loaded', this.state);
+    return true;
+  }
+
+  loadFromObject(data) {
+    return this.deserialize(data);
+  }
+}
+
+export const gameState = new GameState();
+
+==========================================
 === FILE: src/core/GraphicsCache.js ===
 ==========================================
 import * as THREE from 'three';
@@ -956,6 +1218,9 @@ import { pfandModule } from './systems/PfandModule.js';
 import { germanLifeModule } from './systems/GermanLifeModule.js';
 import { germanEconomySystem } from './systems/GermanEconomySystem.js';
 import { mailboxSystem } from './systems/MailboxSystem.js';
+import { worldMemorySystem } from './systems/WorldMemorySystem.js';
+import { socialGraphSystem } from './systems/SocialGraphSystem.js';
+import { lifeCompassSystem } from './systems/LifeCompassSystem.js';
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -1048,6 +1313,9 @@ class App {
     germanLifeModule.init();
     germanEconomySystem.ensure();
     mailboxSystem.ensure();
+    worldMemorySystem.ensure();
+    socialGraphSystem.ensure();
+    lifeCompassSystem.ensure();
 
     this.navigate('menu');
     this._startLoop();
@@ -1626,411 +1894,4 @@ export class FPSHandsModule {
     this.cuffMat?.dispose();
   }
 }
-
-==========================================
-=== FILE: src/player/HeldItems.js ===
-==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-
-function stdMat(color, opts = {}) {
-  return new THREE.MeshStandardMaterial({
-    color,
-    roughness: opts.roughness ?? 0.6,
-    metalness: opts.metalness ?? 0.05,
-  });
-}
-
-export function createCup() {
-  const g = new THREE.Group();
-  const cup = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.032, 0.026, 0.085, 16),
-    stdMat('#f8fafc', { roughness: 0.35 })
-  );
-  cup.position.y = 0.042;
-  const lid = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.034, 0.034, 0.012, 16),
-    stdMat('#1f2937', { roughness: 0.4 })
-  );
-  lid.position.y = 0.09;
-  const sleeve = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.03, 0.03, 0.032, 16),
-    stdMat('#92400e', { roughness: 0.85 })
-  );
-  sleeve.position.y = 0.042;
-  g.add(cup, lid, sleeve);
-  return g;
-}
-
-export function createPhone() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new RoundedBoxGeometry(0.068, 0.14, 0.008, 2, 0.004),
-    stdMat('#0f172a', { roughness: 0.3, metalness: 0.5 })
-  );
-  body.rotation.x = -0.55;
-  const screen = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.06, 0.13),
-    new THREE.MeshBasicMaterial({ color: '#38bdf8' })
-  );
-  screen.position.set(0, 0, 0.005);
-  body.add(screen);
-  g.add(body);
-  return g;
-}
-
-export function createKeys() {
-  const g = new THREE.Group();
-  const mat = stdMat('#cbd5e1', { metalness: 0.85, roughness: 0.35 });
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.017, 0.0028, 8, 14), mat);
-  ring.position.y = 0.008;
-  g.add(ring);
-  for (let i = 0; i < 3; i++) {
-    const key = new THREE.Mesh(new RoundedBoxGeometry(0.007, 0.055, 0.002, 2, 0.0005), mat);
-    key.position.set(-0.006 + i * 0.006, -0.02, 0);
-    key.rotation.z = 0.25 - i * 0.25;
-    g.add(key);
-  }
-  return g;
-}
-
-export function createWallet() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new RoundedBoxGeometry(0.09, 0.06, 0.02, 2, 0.006),
-    stdMat('#78350f', { roughness: 0.85 })
-  );
-  g.add(body);
-  return g;
-}
-
-export function createTicket() {
-  const g = new THREE.Group();
-  const c = document.createElement('canvas');
-  c.width = 256; c.height = 160;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#0f172a';
-  ctx.fillRect(0, 0, 256, 160);
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 22px sans-serif';
-  ctx.fillText('DEUTSCHLAND', 18, 42);
-  ctx.fillText('TICKET', 18, 68);
-  ctx.fillStyle = '#fde047';
-  ctx.font = 'bold 14px monospace';
-  ctx.fillText('AZUBI · 2026', 18, 100);
-  ctx.fillStyle = '#dc2626';
-  ctx.fillRect(0, 130, 256, 30);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const card = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.085, 0.053),
-    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
-  );
-  card.rotation.x = -0.55;
-  g.add(card);
-  return g;
-}
-
-export function createBottle() {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.026, 0.026, 0.15, 16),
-    stdMat('#38bdf8', { roughness: 0.25, metalness: 0.2 })
-  );
-  body.position.y = 0.075;
-  const cap = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.013, 0.013, 0.018, 12),
-    stdMat('#0f172a', { roughness: 0.4 })
-  );
-  cap.position.y = 0.16;
-  g.add(body, cap);
-  return g;
-}
-
-export function createBag() {
-  const g = new THREE.Group();
-  const bag = new THREE.Mesh(
-    new RoundedBoxGeometry(0.13, 0.17, 0.06, 2, 0.014),
-    stdMat('#e5e7eb', { roughness: 0.88 })
-  );
-  bag.position.y = 0.085;
-  g.add(bag);
-  [-0.045, 0.045].forEach((x) => {
-    const h = new THREE.Mesh(
-      new THREE.TorusGeometry(0.032, 0.003, 6, 12, Math.PI),
-      stdMat('#e5e7eb', { roughness: 0.9 })
-    );
-    h.position.set(x, 0.175, 0);
-    g.add(h);
-  });
-  return g;
-}
-
-export function createBerichtsheft() {
-  const g = new THREE.Group();
-  const book = new THREE.Mesh(
-    new RoundedBoxGeometry(0.09, 0.13, 0.018, 2, 0.004),
-    stdMat('#b91c1c', { roughness: 0.7 })
-  );
-  book.rotation.x = -0.55;
-  const label = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.06, 0.02),
-    new THREE.MeshBasicMaterial({ color: '#f8fafc' })
-  );
-  label.position.set(0, 0.03, 0.01);
-  book.add(label);
-  g.add(book);
-  return g;
-}
-
-export const HELD_ITEMS = {
-  cup: createCup,
-  phone: createPhone,
-  keys: createKeys,
-  wallet: createWallet,
-  ticket: createTicket,
-  bottle: createBottle,
-  bag: createBag,
-  bericht: createBerichtsheft,
-};
-
-export function createHeldItem(id) {
-  const factory = HELD_ITEMS[id];
-  if (!factory) return null;
-  const mesh = factory();
-  mesh.userData.heldId = id;
-  return mesh;
-}
-
-==========================================
-=== FILE: src/player/InventoryModule.js ===
-==========================================
-import { eventBus } from '../core/EventBus.js';
-import { gameState } from '../core/GameState.js';
-import { TUNING } from '../Tuning.js';
-
-export const INVENTORY_ITEMS = {
-  phone:   { id: 'phone',   name: 'هاتف',              nameDe: 'Handy',             icon: '📱' },
-  wallet:  { id: 'wallet',  name: 'محفظة',             nameDe: 'Geldbörse',         icon: '👛' },
-  keys:    { id: 'keys',    name: 'مفاتيح',             nameDe: 'Schlüssel',         icon: '🔑' },
-  ticket:  { id: 'ticket',  name: 'تذكرة Deutschland', nameDe: 'Deutschlandticket', icon: '🎫' },
-  bericht: { id: 'bericht', name: 'دفتر Berichtsheft', nameDe: 'Berichtsheft',      icon: '📓' },
-  cup:     { id: 'cup',     name: 'كاسة قهوة',         nameDe: 'Kaffeebecher',      icon: '☕' },
-  bottle:  { id: 'bottle',  name: 'قنينة ماء',         nameDe: 'Wasserflasche',     icon: '💧' },
-  bag:     { id: 'bag',     name: 'كيس تسوق',          nameDe: 'Einkaufstüte',      icon: '🛍️' },
-};
-
-class InventoryModule {
-  constructor() {
-    this._mounted = false;
-    this._panelOpen = false;
-  }
-
-  _getList() {
-    if (!gameState.state.player.inventory) {
-      gameState.state.player.inventory = [];
-    }
-    return gameState.state.player.inventory;
-  }
-
-  add(id, qty = 1) {
-    const meta = INVENTORY_ITEMS[id] || { id, name: id, nameDe: id, icon: '📦' };
-    const list = this._getList();
-    const existing = list.find((it) => it.id === id);
-    if (existing) existing.qty += qty;
-    else list.push({ ...meta, qty });
-    this._refreshUI();
-    return true;
-  }
-
-  remove(id, qty = 1) {
-    const list = this._getList();
-    const idx = list.findIndex((it) => it.id === id);
-    if (idx === -1) return false;
-    list[idx].qty -= qty;
-    if (list[idx].qty <= 0) list.splice(idx, 1);
-    this._refreshUI();
-    return true;
-  }
-
-  has(id) { return this._getList().some((it) => it.id === id); }
-  get(id) { return this._getList().find((it) => it.id === id) || null; }
-  list()  { return [...this._getList()]; }
-
-  clear() {
-    gameState.state.player.inventory = [];
-    this._refreshUI();
-  }
-
-  ensureMounted() {
-    if (this._mounted) return;
-    this._mounted = true;
-    this._injectStyles();
-    this._createDOM();
-
-    // Seed starting items if inventory is empty
-    if (this._getList().length === 0) {
-      (TUNING.inventory.startingItems || []).forEach((id) => this.add(id));
-    }
-    this._refreshUI();
-  }
-
-  _injectStyles() {
-    if (document.getElementById('fps-inventory-styles')) return;
-    const s = document.createElement('style');
-    s.id = 'fps-inventory-styles';
-    s.textContent = `
-      #fps-inv-btn {
-        position: fixed;
-        bottom: 24px; right: 20px;
-        width: 46px; height: 46px;
-        border-radius: 50%;
-        background: rgba(15, 23, 42, 0.88);
-        border: 1.5px solid rgba(148, 163, 184, 0.45);
-        color: #f8fafc;
-        font-size: 1.2rem;
-        display: flex; align-items: center; justify-content: center;
-        cursor: pointer;
-        z-index: 9000;
-        pointer-events: auto;
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
-        transition: transform 0.15s ease;
-        user-select: none;
-        font-family: system-ui, sans-serif;
-      }
-      #fps-inv-btn:active { transform: scale(0.92); }
-      #fps-inv-btn .count {
-        position: absolute; top: -4px; right: -4px;
-        min-width: 18px; height: 18px;
-        padding: 0 4px;
-        border-radius: 999px;
-        background: #38bdf8; color: #020617;
-        font-size: 0.68rem; font-weight: 900;
-        display: flex; align-items: center; justify-content: center;
-        border: 1.5px solid #0f172a;
-      }
-      #fps-inv-panel {
-        position: fixed;
-        bottom: 82px; right: 20px;
-        width: ${TUNING.inventory.panelWidth || '270px'};
-        max-height: 55vh; overflow-y: auto;
-        background: linear-gradient(155deg, rgba(15, 23, 42, 0.96), rgba(2, 6, 23, 0.96));
-        border: 1px solid rgba(56, 189, 248, 0.35);
-        border-radius: 16px;
-        padding: 12px;
-        color: #f8fafc;
-        z-index: 9000;
-        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
-        backdrop-filter: blur(10px);
-        display: none;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-        direction: rtl;
-      }
-      #fps-inv-panel.open { display: block; }
-      #fps-inv-panel .inv-title {
-        font-size: 0.84rem; font-weight: 800;
-        margin-bottom: 10px; color: #7dd3fc;
-        display: flex; align-items: center; justify-content: space-between;
-      }
-      #fps-inv-panel .inv-close {
-        background: none; border: none; color: #94a3b8;
-        font-size: 1rem; cursor: pointer; padding: 0 4px;
-      }
-      #fps-inv-panel .inv-grid {
-        display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px;
-      }
-      #fps-inv-panel .inv-item {
-        background: rgba(30, 41, 59, 0.7);
-        border: 1px solid rgba(148, 163, 184, 0.24);
-        border-radius: 10px;
-        padding: 8px 10px;
-        display: flex; align-items: center; gap: 8px;
-        font-size: 0.8rem; cursor: pointer;
-        transition: background 0.15s ease;
-      }
-      #fps-inv-panel .inv-item:hover {
-        background: rgba(56, 189, 248, 0.18);
-        border-color: rgba(56, 189, 248, 0.45);
-      }
-      #fps-inv-panel .inv-item.selected {
-        background: rgba(56, 189, 248, 0.28);
-        border-color: #38bdf8;
-      }
-      #fps-inv-panel .inv-item .icon { font-size: 1.15rem; }
-      #fps-inv-panel .inv-item .lbl { flex: 1; font-weight: 700; }
-      #fps-inv-panel .inv-item .qty { color: #7dd3fc; font-weight: 800; font-size: 0.72rem; }
-      #fps-inv-panel .inv-empty {
-        font-size: 0.78rem; color: #94a3b8; text-align: center; padding: 10px 0;
-      }
-    `;
-    document.head.appendChild(s);
-  }
-
-  _createDOM() {
-    if (document.getElementById('fps-inv-btn')) return;
-
-    const btn = document.createElement('button');
-    btn.id = 'fps-inv-btn';
-    btn.type = 'button';
-    btn.title = 'الحقيبة';
-    btn.innerHTML = `<span>🎒</span><span class="count" id="fps-inv-count">0</span>`;
-    document.body.appendChild(btn);
-
-    const panel = document.createElement('div');
-    panel.id = 'fps-inv-panel';
-    panel.innerHTML = `
-      <div class="inv-title">
-        <span>🎒 الحقيبة</span>
-        <button class="inv-close" id="fps-inv-close">✕</button>
-      </div>
-      <div class="inv-grid" id="fps-inv-grid"></div>
-    `;
-    document.body.appendChild(panel);
-
-    btn.addEventListener('click', () => {
-      this._panelOpen = !this._panelOpen;
-      panel.classList.toggle('open', this._panelOpen);
-      if (this._panelOpen) this._refreshUI();
-    });
-    panel.querySelector('#fps-inv-close').addEventListener('click', () => {
-      this._panelOpen = false;
-      panel.classList.remove('open');
-    });
-  }
-
-  _refreshUI() {
-    const btnCount = document.getElementById('fps-inv-count');
-    const grid = document.getElementById('fps-inv-grid');
-    const list = this._getList();
-    const total = list.reduce((s, it) => s + (it.qty || 0), 0);
-
-    if (btnCount) {
-      btnCount.textContent = String(total);
-      btnCount.style.display = total > 0 ? 'flex' : 'none';
-    }
-    if (!grid) return;
-    if (list.length === 0) {
-      grid.innerHTML = `<div class="inv-empty">الحقيبة فارغة</div>`;
-      return;
-    }
-    grid.innerHTML = list.map((it) => `
-      <div class="inv-item" data-id="${it.id}">
-        <span class="icon">${it.icon || '📦'}</span>
-        <span class="lbl">${it.name || it.id}</span>
-        <span class="qty">×${it.qty}</span>
-      </div>
-    `).join('');
-
-    grid.querySelectorAll('.inv-item').forEach((el) => {
-      el.addEventListener('click', () => {
-        const id = el.dataset.id;
-        eventBus.emit('inventory:itemClicked', { id });
-        grid.querySelectorAll('.inv-item').forEach((e) => e.classList.remove('selected'));
-        el.classList.add('selected');
-      });
-    });
-  }
-}
-
-export const inventory = new InventoryModule();
 

@@ -1,4 +1,413 @@
 ==========================================
+=== FILE: src/scenes/CharacterBuilder.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+
+export function buildCharacter(appearance = {}) {
+  const {
+    skinTone = '#d9a78b',
+    hairStyle = 'short',
+    hairColor = '#241c18',
+    shirtColor = '#1e3a5f',
+    pantsColor = '#1f2937'
+  } = appearance;
+
+  const root = new THREE.Group();
+  root.name = 'Character';
+
+  // Materials
+  const skinMat = new THREE.MeshStandardMaterial({ color: skinTone, roughness: 0.62 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: hairColor, roughness: 0.78 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.75 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.85 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55 });
+  const soleMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.2 });
+  const pupilMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.15 });
+  const mouthMat = new THREE.MeshStandardMaterial({ color: '#8c4a4a', roughness: 0.7 });
+
+  const shadow = (mesh) => {
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  };
+
+  // --- Pelvis / Hips ---
+  const hips = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.16, 0.2, 3, 0.05), pantsMat));
+  hips.position.set(0, 0.82, 0);
+  root.add(hips);
+
+  // --- Legs (with Hip Pivots for Walk/Sit Animation) ---
+  const createLeg = (side) => {
+    const legPivot = new THREE.Group();
+    legPivot.position.set(side * 0.1, 0.8, 0);
+
+    const upperLeg = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.072, 0.3, 6, 12), pantsMat));
+    upperLeg.position.y = -0.2;
+    legPivot.add(upperLeg);
+
+    const lowerLeg = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.3, 6, 12), pantsMat));
+    lowerLeg.position.y = -0.52;
+    legPivot.add(lowerLeg);
+
+    // Sneaker (body + white sole)
+    const shoe = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.12, 0.085, 0.23, 3, 0.03), shoeMat));
+    shoe.position.set(0, -0.73, 0.045);
+    legPivot.add(shoe);
+
+    const sole = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.126, 0.025, 0.24, 2, 0.01), soleMat));
+    sole.position.set(0, -0.775, 0.045);
+    legPivot.add(sole);
+
+    return legPivot;
+  };
+
+  const leftLeg = createLeg(-1);
+  const rightLeg = createLeg(1);
+  root.add(leftLeg, rightLeg);
+
+  // --- Upper Body Group (Torso + Arms + Head) ---
+  const upperBody = new THREE.Group();
+  upperBody.position.set(0, 0.88, 0);
+  root.add(upperBody);
+
+  // T-Shirt Torso
+  const torso = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.38, 0.5, 0.21, 4, 0.065), shirtMat));
+  torso.position.set(0, 0.26, 0);
+  upperBody.add(torso);
+
+  // Collar
+  const collar = shadow(new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.018, 8, 18), shirtMat));
+  collar.rotation.x = Math.PI / 2;
+  collar.position.set(0, 0.5, 0.005);
+  upperBody.add(collar);
+
+  // --- Arms (with Shoulder Pivots) ---
+  const createArm = (side) => {
+    const armPivot = new THREE.Group();
+    armPivot.position.set(side * 0.24, 0.46, 0);
+
+    // T-shirt sleeve
+    const sleeve = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.14, 6, 12), shirtMat));
+    sleeve.position.y = -0.08;
+    armPivot.add(sleeve);
+
+    // Forearm (skin)
+    const forearm = shadow(new THREE.Mesh(new THREE.CapsuleGeometry(0.046, 0.28, 6, 12), skinMat));
+    forearm.position.y = -0.3;
+    armPivot.add(forearm);
+
+    // Stylized Hand
+    const hand = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.065, 0.09, 0.045, 3, 0.02), skinMat));
+    hand.position.set(0, -0.49, 0.01);
+    armPivot.add(hand);
+
+    armPivot.rotation.z = side * -0.07;
+    return armPivot;
+  };
+
+  const leftArm = createArm(-1);
+  const rightArm = createArm(1);
+  upperBody.add(leftArm, rightArm);
+
+  // --- Neck & Head ---
+  const neck = shadow(new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.062, 0.11, 12), skinMat));
+  neck.position.set(0, 0.54, 0);
+  upperBody.add(neck);
+
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.72, 0);
+  upperBody.add(headGroup);
+
+  // Stylized slightly oval head
+  const head = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.155, 22, 22), skinMat));
+  head.scale.set(0.95, 1.06, 0.98);
+  headGroup.add(head);
+
+  // Ears
+  const earGeo = new THREE.SphereGeometry(0.032, 10, 10);
+  [-1, 1].forEach((side) => {
+    const ear = shadow(new THREE.Mesh(earGeo, skinMat));
+    ear.scale.set(0.55, 1.1, 0.8);
+    ear.position.set(side * 0.145, -0.01, -0.01);
+    headGroup.add(ear);
+  });
+
+  // Eyes (white + pupil) & Eyebrows
+  [-1, 1].forEach((side) => {
+    const eyeWhite = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 10), eyeWhiteMat);
+    eyeWhite.scale.set(1, 1.1, 0.6);
+    eyeWhite.position.set(side * 0.052, 0.015, 0.138);
+    headGroup.add(eyeWhite);
+
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), pupilMat);
+    pupil.position.set(side * 0.052, 0.015, 0.151);
+    headGroup.add(pupil);
+
+    const brow = new THREE.Mesh(new RoundedBoxGeometry(0.046, 0.012, 0.015, 2, 0.004), hairMat);
+    brow.position.set(side * 0.052, 0.052, 0.142);
+    brow.rotation.z = side * -0.08;
+    headGroup.add(brow);
+  });
+
+  // Nose & Mouth
+  const nose = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.018, 10, 10), skinMat));
+  nose.scale.set(0.85, 1.15, 1.1);
+  nose.position.set(0, -0.018, 0.152);
+  headGroup.add(nose);
+
+  const mouth = new THREE.Mesh(new RoundedBoxGeometry(0.052, 0.01, 0.01, 2, 0.004), mouthMat);
+  mouth.position.set(0, -0.065, 0.142);
+  headGroup.add(mouth);
+
+  // --- Hair Styles (properly fitted to the head) ---
+  const hairGroup = new THREE.Group();
+  headGroup.add(hairGroup);
+
+  if (hairStyle === 'buzz') {
+    const cap = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.16, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.54), hairMat));
+    cap.scale.set(0.96, 1.07, 0.99);
+    cap.position.y = 0.006;
+    hairGroup.add(cap);
+  } else if (hairStyle === 'medium') {
+    const top = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.168, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.62), hairMat));
+    top.scale.set(0.98, 1.08, 1.02);
+    top.position.set(0, 0.015, -0.005);
+    hairGroup.add(top);
+
+    const back = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.29, 0.22, 0.15, 3, 0.05), hairMat));
+    back.position.set(0, -0.03, -0.085);
+    hairGroup.add(back);
+  } else if (hairStyle === 'curly') {
+    const baseCap = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.162, 18, 18, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat));
+    baseCap.scale.set(0.96, 1.06, 0.99);
+    hairGroup.add(baseCap);
+
+    const puffGeo = new THREE.SphereGeometry(0.068, 10, 10);
+    const offsets = [
+      [0, 0.16, 0.02], [-0.08, 0.15, 0.06], [0.08, 0.15, 0.06],
+      [-0.12, 0.11, -0.02], [0.12, 0.11, -0.02], [0, 0.14, -0.09],
+      [-0.07, 0.13, -0.09], [0.07, 0.13, -0.09], [0, 0.14, 0.09]
+    ];
+    for (const [x, y, z] of offsets) {
+      const puff = shadow(new THREE.Mesh(puffGeo, hairMat));
+      puff.position.set(x, y, z);
+      hairGroup.add(puff);
+    }
+  } else {
+    // 'short' default (clean stylized fade + volume on top)
+    const cap = shadow(new THREE.Mesh(new THREE.SphereGeometry(0.164, 20, 20, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat));
+    cap.scale.set(0.97, 1.07, 1.0);
+    cap.position.y = 0.01;
+    hairGroup.add(cap);
+
+    const topVolume = shadow(new THREE.Mesh(new RoundedBoxGeometry(0.21, 0.065, 0.22, 3, 0.03), hairMat));
+    topVolume.position.set(0, 0.155, 0.025);
+    topVolume.rotation.x = -0.12;
+    hairGroup.add(topVolume);
+  }
+
+  // Expose rig pivots for animations (idle, walk, sit)
+  root.userData.rig = {
+    upperBody,
+    headGroup,
+    leftArm,
+    rightArm,
+    leftLeg,
+    rightLeg
+  };
+
+  return root;
+}
+
+==========================================
+=== FILE: src/scenes/CharacterPreviewScene.js ===
+==========================================
+import * as THREE from 'three';
+import { buildCharacter } from './CharacterBuilder.js';
+
+export class CharacterPreviewScene {
+  constructor(initialAppearance = {}) {
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#0f172a');
+
+    this.camera = new THREE.PerspectiveCamera(
+      40,
+      window.innerWidth / window.innerHeight,
+      0.1,
+      50
+    );
+    this.camera.position.set(0, 1.35, 3.2);
+    this.camera.lookAt(0, 1.0, 0);
+
+    // Studio lighting
+    const ambient = new THREE.AmbientLight(0xffffff, 0.55);
+    this.scene.add(ambient);
+
+    const keyLight = new THREE.DirectionalLight(0xfff5e6, 1.35);
+    keyLight.position.set(2.5, 4, 3);
+    keyLight.castShadow = true;
+    this.scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.7);
+    rimLight.position.set(-2.5, 2.5, -2.5);
+    this.scene.add(rimLight);
+
+    // Pedestal
+    const pedestal = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.65, 0.75, 0.12, 32),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.4, metalness: 0.3 })
+    );
+    pedestal.position.y = -0.06;
+    pedestal.receiveShadow = true;
+    this.scene.add(pedestal);
+
+    this._character = null;
+    this._rotationY = 0;
+    this._autoRotate = true;
+
+    this.updateAppearance(initialAppearance);
+  }
+
+  updateAppearance(appearance) {
+    if (this._character) {
+      this._rotationY = this._character.rotation.y;
+      this.scene.remove(this._character);
+    }
+    this._character = buildCharacter(appearance);
+    this._character.rotation.y = this._rotationY;
+    this.scene.add(this._character);
+  }
+
+  onResize(width, height) {
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  update(dt) {
+    if (this._character && this._autoRotate) {
+      this._character.rotation.y += dt * 0.45;
+    }
+  }
+
+  dispose() {
+    if (this._character) {
+      this.scene.remove(this._character);
+      this._character = null;
+    }
+  }
+}
+
+==========================================
+=== FILE: src/scenes/LightingRig.js ===
+==========================================
+import * as THREE from 'three';
+
+export class LightingRig {
+  constructor(scene) {
+    this.scene = scene;
+
+    // Crisp neutral daylight hemisphere + clean floor bounce so walls/tiles stay true white
+    this.hemiLight = new THREE.HemisphereLight('#f8faff', '#dde2e8', 1.06);
+    this.hemiLight.position.set(0, 8, -3);
+    this.scene.add(this.hemiLight);
+
+    // Balanced ambient fill so indoor shadows never crush to pure #000000
+    this.ambientLight = new THREE.AmbientLight('#f8faff', 0.4);
+    this.scene.add(this.ambientLight);
+
+    // Main directional sunlight coming from the North window (single shadow caster)
+    this.sunLight = new THREE.DirectionalLight('#ffffff', 1.0);
+    this.sunLight.position.set(1.4, 4.2, -5.0);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.width = 1024;
+    this.sunLight.shadow.mapSize.height = 1024;
+    this.sunLight.shadow.camera.near = 0.5;
+    this.sunLight.shadow.camera.far = 16;
+    this.sunLight.shadow.camera.left = -4.5;
+    this.sunLight.shadow.camera.right = 4.5;
+    this.sunLight.shadow.camera.top = 4.5;
+    this.sunLight.shadow.camera.bottom = -4.5;
+    this.sunLight.shadow.bias = -0.0009;
+    this.sunLight.shadow.normalBias = 0.02;
+    this.scene.add(this.sunLight);
+
+    // Neutral-soft indoor ceiling fill (no shadow map)
+    this.lampLight = new THREE.PointLight('#f5f7fb', 0.4, 9.5, 1.5);
+    this.lampLight.position.set(0.15, 2.45, 0.35);
+    this.scene.add(this.lampLight);
+
+    this._daySky = new THREE.Color('#dce8f5');
+    this._morningSky = new THREE.Color('#ebeef2');
+    this._sunsetSky = new THREE.Color('#e5b99d');
+    this._nightSky = new THREE.Color('#1a2438');
+    this._currentSky = new THREE.Color();
+    this._sunColorTmp = new THREE.Color();
+  }
+
+  updateByTime(normalizedTime = 0.35) {
+    const hour = normalizedTime * 24;
+    const angle = (normalizedTime - 0.25) * Math.PI * 2;
+    const sunHeight = Math.sin(angle);
+    const sunFactor = Math.max(0, sunHeight);
+
+    this.sunLight.position.set(
+      Math.cos(angle) * 3.8,
+      Math.max(2.2, 2.0 + sunFactor * 3.4),
+      -4.6
+    );
+
+    if (hour >= 6 && hour < 10) {
+      this._sunColorTmp.set('#fbfaf7');
+      this.sunLight.intensity = 0.96;
+      this.hemiLight.color.set('#f8faff');
+      this.hemiLight.groundColor.set('#dde2e8');
+      this.hemiLight.intensity = 1.06;
+      this.ambientLight.intensity = 0.4;
+      this.lampLight.color.set('#f6f8fc');
+      this._currentSky.copy(this._morningSky);
+    } else if (hour >= 10 && hour < 17) {
+      this._sunColorTmp.set('#ffffff');
+      this.sunLight.intensity = 1.04;
+      this.hemiLight.color.set('#ffffff');
+      this.hemiLight.groundColor.set('#dde2e8');
+      this.hemiLight.intensity = 1.1;
+      this.ambientLight.intensity = 0.42;
+      this.lampLight.color.set('#f8faff');
+      this._currentSky.copy(this._daySky);
+    } else if (hour >= 17 && hour < 20.5) {
+      this._sunColorTmp.set('#ffd2a6');
+      this.sunLight.intensity = 0.82;
+      this.hemiLight.color.set('#fff3e4');
+      this.hemiLight.groundColor.set('#cfc5ba');
+      this.hemiLight.intensity = 0.98;
+      this.ambientLight.intensity = 0.38;
+      this.lampLight.color.set('#ffdfb8');
+      this._currentSky.copy(this._sunsetSky);
+    } else {
+      this._sunColorTmp.set('#93b4e0');
+      this.sunLight.intensity = 0.34;
+      this.hemiLight.color.set('#dce6f5');
+      this.hemiLight.groundColor.set('#b8bec7');
+      this.hemiLight.intensity = 0.92;
+      this.ambientLight.intensity = 0.38;
+      this.lampLight.color.set('#ffe0b8');
+      this._currentSky.copy(this._nightSky);
+    }
+    this.sunLight.color.copy(this._sunColorTmp);
+
+    // Subtle fill balances furniture & floors without bleaching walls
+    this.lampLight.intensity = 0.32 + (1 - sunFactor) * 0.46;
+    this.scene.background = this._currentSky;
+  }
+
+  dispose() {
+    this.scene.remove(this.hemiLight, this.ambientLight, this.sunLight, this.lampLight);
+  }
+}
+
+==========================================
 === FILE: src/src/core/SceneRegistry.js ===
 ==========================================
 import { eventBus } from './EventBus.js';
@@ -198,1054 +607,4 @@ export function showSceneToast(msg, durationMs = 2900) {
 
   eventBus.emit('ui:toast', text);
 }
-
-==========================================
-=== FILE: src/systems/AudioAndPhone.js ===
-==========================================
-import { gameState } from '../core/GameState.js';
-import { eventBus } from '../core/EventBus.js';
-import { settingsSystem } from './SettingsSystem.js';
-import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem, UPGRADES_CATALOG } from './AusbildungSystem.js';
-import { getFridgeMeals, getPfandCount, addPfandBottles } from './LifeEconomyModule.js';
-import {
-  IHK_REQ_MONTH,
-  IHK_REQ_XP,
-  isOfficialIHKUnlocked,
-  openIHKExamModal,
-  openCrisisRescueModal,
-  openIHKCertificateModal,
-  closeIHKModals
-} from './IHKExamModule.js';
-import { germanEconomySystem } from './GermanEconomySystem.js';
-import { mailboxSystem } from './MailboxSystem.js';
-import { ownsPersonalScooter, buyPersonalScooter, SCOOTER_BUY_PRICE } from './ScooterRideSystem.js';
-import { getDeliveryStats } from './DeliveryGigSystem.js';
-
-function injectGtaPhoneStyles() {
-  document.getElementById('azubi-gtaphone-styles')?.remove();
-  const s = document.createElement('style');
-  s.id = 'azubi-gtaphone-styles';
-  s.textContent = `
-    .gtap-shell {
-      position: fixed;
-      left: 12px;
-      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-      z-index: 82;
-      width: min(312px, 42vw);
-      height: min(510px, calc(100dvh - 112px));
-      display: flex;
-      flex-direction: column;
-      background: linear-gradient(175deg, rgba(11, 18, 32, 0.96) 0%, rgba(17, 28, 51, 0.96) 100%);
-      border: 2.5px solid #334155;
-      border-radius: 26px;
-      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(56, 189, 248, 0.35);
-      overflow: hidden;
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      pointer-events: auto !important;
-      transform: translateY(20px) scale(0.96);
-      opacity: 0;
-      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
-    }
-    .gtap-shell.open {
-      transform: translateY(0) scale(1);
-      opacity: 1;
-    }
-    .gtap-shell * { box-sizing: border-box; }
-    .gtap-status {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 6px 12px 4px;
-      background: #060b16;
-      font-size: 0.66rem;
-      font-weight: 800;
-      color: #cbd5e1;
-      direction: ltr;
-    }
-    .gtap-notch {
-      width: 48px;
-      height: 9px;
-      border-radius: 999px;
-      background: #020617;
-      border: 1px solid #1e293b;
-    }
-    .gtap-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 10px;
-      background: rgba(15, 23, 42, 0.92);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.18);
-    }
-    .gtap-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 8px 9px 5px;
-    }
-    .gtap-dock {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 3px;
-      padding: 5px 6px 6px;
-      background: #060b16;
-      border-top: 1px solid rgba(148, 163, 184, 0.18);
-    }
-    .gtap-tab {
-      position: relative;
-      border: none;
-      border-radius: 9px;
-      padding: 5px 2px;
-      font-size: 0.64rem;
-      font-weight: 800;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 1px;
-      background: transparent;
-      color: #94a3b8;
-      touch-action: manipulation;
-    }
-    .gtap-tab.active {
-      background: rgba(2, 132, 199, 0.28);
-      color: #38bdf8;
-    }
-    .gtap-homebar {
-      width: 82px;
-      height: 3px;
-      border-radius: 999px;
-      background: rgba(148, 163, 184, 0.42);
-      margin: 0 auto 5px;
-    }
-
-    /* Compact mobile landscape mode: sits cleanly on far-left without colliding with center alerts */
-    @media (max-height: 520px) {
-      .gtap-shell {
-        left: 8px;
-        bottom: calc(6px + env(safe-area-inset-bottom, 0px));
-        width: min(266px, 34vw);
-        height: calc(100dvh - 118px);
-        border-radius: 20px;
-      }
-      .gtap-status { padding: 4px 10px 3px; font-size: 0.62rem; }
-      .gtap-head { padding: 5px 9px; }
-      .gtap-body { padding: 7px 8px 4px; }
-      .gtap-dock { padding: 4px 5px; }
-      .gtap-tab { padding: 3px 1px; font-size: 0.6rem; }
-      .gtap-homebar { margin: 0 auto 3px; }
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-class AudioAndPhoneSystem {
-  constructor() {
-    this._ctx = null;
-    this._sfxBus = null;
-    this._ambientGain = null;
-    this._noiseBuffer = null;
-    this._initialized = false;
-    this._unsubs = [];
-    this._unlockHandler = null;
-    this._phoneBtn = null;
-    this._badgeEl = null;
-    this._phoneShell = null;
-    this._activeTab = 'career';
-  }
-
-  /* ---------------- volumes ---------------- */
-
-  _norm(v) {
-    if (typeof v !== 'number' || Number.isNaN(v)) return undefined;
-    return Math.max(0, Math.min(1, v > 1 ? v / 100 : v));
-  }
-
-  _getVolumes() {
-    const a = gameState.state?.settings || {};
-    const b = settingsSystem?.settings || {};
-    const s = { ...a, ...b };
-
-    const master = this._norm(s.masterVolume ?? s.master ?? s.volumeMaster ?? s.volume) ?? 0.8;
-    const sfx = this._norm(s.sfxVolume ?? s.sfx ?? s.volumeSfx) ?? 0.8;
-    const music = this._norm(s.musicVolume ?? s.music ?? s.volumeMusic) ?? 0.5;
-    const muted = Boolean(s.muted);
-
-    return {
-      sfx: muted ? 0 : master * sfx,
-      music: muted ? 0 : master * music
-    };
-  }
-
-  /* ---------------- audio context ---------------- */
-
-  _ensureContext() {
-    if (this._initialized) return this._ctx;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-
-    try {
-      this._ctx = new AudioCtx();
-    } catch {
-      return null;
-    }
-    const ctx = this._ctx;
-
-    this._sfxBus = ctx.createGain();
-    this._sfxBus.gain.value = 1;
-    this._sfxBus.connect(ctx.destination);
-
-    this._ambientGain = ctx.createGain();
-    this._ambientGain.gain.value = 0;
-    this._ambientGain.connect(ctx.destination);
-
-    const len = Math.floor(ctx.sampleRate * 2);
-    this._noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = this._noiseBuffer.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-
-    this._initialized = true;
-    this._startAmbient();
-    return ctx;
-  }
-
-  _resume() {
-    const ctx = this._ensureContext();
-    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-    return ctx;
-  }
-
-  _startAmbient() {
-    const ctx = this._ctx;
-    if (!ctx) return;
-
-    const street = ctx.createBufferSource();
-    street.buffer = this._noiseBuffer;
-    street.loop = true;
-    const streetFilter = ctx.createBiquadFilter();
-    streetFilter.type = 'lowpass';
-    streetFilter.frequency.value = 520;
-    const streetGain = ctx.createGain();
-    streetGain.gain.value = 0.5;
-    street.connect(streetFilter);
-    streetFilter.connect(streetGain);
-    streetGain.connect(this._ambientGain);
-    street.start();
-
-    const hum = ctx.createOscillator();
-    hum.type = 'sawtooth';
-    hum.frequency.value = 120;
-    const humFilter = ctx.createBiquadFilter();
-    humFilter.type = 'lowpass';
-    humFilter.frequency.value = 260;
-    const humGain = ctx.createGain();
-    humGain.gain.value = 0.12;
-    hum.connect(humFilter);
-    humFilter.connect(humGain);
-    humGain.connect(this._ambientGain);
-    hum.start();
-
-    this.syncVolumes();
-  }
-
-  syncVolumes() {
-    if (!this._ctx || !this._ambientGain) return;
-    const { music } = this._getVolumes();
-    this._ambientGain.gain.setTargetAtTime(music * 0.16, this._ctx.currentTime, 0.15);
-  }
-
-  /* ---------------- sound helpers ---------------- */
-
-  _noise(ctx, { when = 0, dur = 0.1, type = 'bandpass', freq = 800, q = 1, gain = 0.3, attack = 0.005, freqEnd = null }) {
-    const t0 = ctx.currentTime + when;
-    const src = ctx.createBufferSource();
-    src.buffer = this._noiseBuffer;
-    const filter = ctx.createBiquadFilter();
-    filter.type = type;
-    filter.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) filter.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    filter.Q.value = q;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, t0);
-    g.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this._sfxBus);
-    src.start(t0, Math.random() * 1.5);
-    src.stop(t0 + dur + 0.05);
-  }
-
-  _tone(ctx, { when = 0, dur = 0.1, freq = 880, freqEnd = null, type = 'sine', gain = 0.2 }) {
-    const t0 = ctx.currentTime + when;
-    const osc = ctx.createOscillator();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t0);
-    if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, t0 + dur);
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(Math.max(0.0002, gain), t0);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(g);
-    g.connect(this._sfxBus);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.02);
-  }
-
-  playTone(type = 'click') {
-    const { sfx } = this._getVolumes();
-    if (sfx <= 0) return;
-    const ctx = this._resume();
-    if (!ctx || !this._noiseBuffer) return;
-
-    const v = Math.min(1, sfx);
-
-    switch (type) {
-      case 'step':
-        this._noise(ctx, { dur: 0.09, freq: 320 + Math.random() * 120, q: 0.9, gain: 0.55 * v, attack: 0.004 });
-        this._noise(ctx, { dur: 0.05, freq: 1400, q: 1.2, gain: 0.12 * v, attack: 0.002 });
-        break;
-      case 'typing':
-        for (let i = 0; i < 14; i++) {
-          this._noise(ctx, {
-            when: i * 0.07 + Math.random() * 0.04,
-            dur: 0.03,
-            freq: 2200 + Math.random() * 900,
-            q: 2,
-            gain: 0.22 * v,
-            attack: 0.002
-          });
-        }
-        break;
-      case 'shower':
-        this._noise(ctx, { dur: 1.4, type: 'bandpass', freq: 2200, q: 0.5, gain: 0.35 * v, attack: 0.15 });
-        break;
-      case 'flush':
-        this._noise(ctx, { dur: 1.8, type: 'lowpass', freq: 1800, freqEnd: 300, q: 0.7, gain: 0.5 * v, attack: 0.2 });
-        break;
-      case 'fridge':
-        this._noise(ctx, { dur: 0.12, type: 'lowpass', freq: 500, q: 0.8, gain: 0.6 * v, attack: 0.003 });
-        this._noise(ctx, { when: 0.1, dur: 0.05, type: 'highpass', freq: 3000, q: 1, gain: 0.15 * v, attack: 0.002 });
-        break;
-      case 'fridgeOpen':
-        // Soft rubber gasket suction release + gentle air sigh
-        this._noise(ctx, { dur: 0.11, type: 'bandpass', freq: 620, freqEnd: 1180, q: 1.4, gain: 0.34 * v, attack: 0.008 });
-        this._tone(ctx, { when: 0.015, dur: 0.09, freq: 165, freqEnd: 240, type: 'sine', gain: 0.09 * v });
-        break;
-      case 'fridgeClose':
-        // Soft muffled pneumatic thud as the rubber seal compresses
-        this._tone(ctx, { when: 0, dur: 0.14, freq: 135, freqEnd: 52, type: 'sine', gain: 0.24 * v });
-        this._noise(ctx, { dur: 0.09, type: 'lowpass', freq: 420, q: 0.9, gain: 0.42 * v, attack: 0.004 });
-        break;
-      case 'door':
-        this._noise(ctx, { dur: 0.18, type: 'lowpass', freq: 700, q: 0.8, gain: 0.7 * v, attack: 0.004 });
-        this._tone(ctx, { when: 0.02, dur: 0.12, freq: 180, freqEnd: 120, type: 'triangle', gain: 0.18 * v });
-        break;
-      case 'cash':
-        this._tone(ctx, { when: 0, dur: 0.09, freq: 784, type: 'triangle', gain: 0.22 * v });
-        this._tone(ctx, { when: 0.08, dur: 0.14, freq: 1046, type: 'triangle', gain: 0.22 * v });
-        break;
-      default:
-        this._tone(ctx, { dur: 0.09, freq: 880, freqEnd: 760, type: 'sine', gain: 0.22 * v });
-        break;
-    }
-  }
-
-  /* ---------------- mount / unmount ---------------- */
-
-  mount() {
-    this.unmount();
-    ausbildungSystem.ensure();
-    this._mountButton();
-
-    this._unlockHandler = () => this._resume();
-    ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
-      window.addEventListener(ev, this._unlockHandler, { passive: true })
-    );
-
-    let lastStepAt = 0;
-    this._unsubs.push(
-      eventBus.on('input:move', ({ x, y }) => {
-        if (Math.hypot(x || 0, y || 0) > 0.25) {
-          const now = performance.now();
-          if (now - lastStepAt > 420) {
-            lastStepAt = now;
-            this.playTone('step');
-          }
-        }
-      }),
-      eventBus.on('laptop:open', () => this.playTone('typing')),
-      eventBus.on('interaction:trigger', (t) => {
-        if (!t) return;
-        if (t.id === 'laptop' || t.id === 'fridge') return;
-        const map = { shower: 'shower', sink: 'shower', toilet: 'flush', door: 'door' };
-        this.playTone(map[t.id] || 'click');
-      }),
-      eventBus.on('settings:changed', () => this.syncVolumes()),
-      eventBus.on('phone:badge', () => this._updateBadge()),
-      eventBus.on('hud:refresh', () => {
-        this._updateBadge();
-        if (this._phoneShell) this._renderPhone();
-      })
-    );
-
-    this._updateBadge();
-    this._resume();
-  }
-
-  _mountButton() {
-    const btn = document.createElement('button');
-    btn.id = 'azubi-phone-btn';
-    btn.style.cssText = `
-      position: fixed;
-      top: 72px;
-      left: 14px;
-      z-index: 42;
-      padding: 8px 12px;
-      border-radius: 999px;
-      border: 1px solid rgba(56, 189, 248, 0.55);
-      background: rgba(15, 23, 42, 0.88);
-      color: #f8fafc;
-      font-weight: 700;
-      font-size: 0.78rem;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      backdrop-filter: blur(8px);
-    `;
-    btn.innerHTML = `
-      <span>📱 الهاتف</span>
-      <span id="azubi-phone-badge" style="
-        display: none; min-width: 18px; height: 18px; padding: 0 5px;
-        border-radius: 999px; background: #ef4444; color: #fff;
-        font-size: 0.68rem; font-weight: 800; align-items: center; justify-content: center;
-      ">0</span>
-    `;
-    btn.addEventListener('click', () => {
-      this.playTone('click');
-      if (this._phoneShell) this.closeModal();
-      else this.openModal();
-    });
-    document.body.appendChild(btn);
-    this._phoneBtn = btn;
-    this._badgeEl = btn.querySelector('#azubi-phone-badge');
-  }
-
-  _updateBadge() {
-    if (!this._badgeEl) return;
-    const career = ausbildungSystem.ensure();
-    const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
-    const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
-    const count = ausbildungSystem.getUnreadCount() + crisisUrgent + ihkReady;
-    if (count > 0) {
-      this._badgeEl.textContent = crisisUrgent ? '!' : String(count);
-      this._badgeEl.style.display = 'inline-flex';
-    } else {
-      this._badgeEl.style.display = 'none';
-    }
-  }
-
-  /* ---------------- GTA V Corner Floating Smartphone ---------------- */
-
-  openModal(tab = null) {
-    if (tab) this._activeTab = tab;
-    if (this._phoneShell) {
-      this._renderPhone();
-      return;
-    }
-
-    injectGtaPhoneStyles();
-    const shell = document.createElement('div');
-    shell.className = 'gtap-shell';
-    shell.id = 'azubi-gta-phone';
-    shell.dir = 'rtl';
-    shell.addEventListener('pointerdown', (e) => e.stopPropagation());
-    shell.addEventListener('pointermove', (e) => e.stopPropagation());
-
-    document.body.appendChild(shell);
-    this._phoneShell = shell;
-    this._renderPhone();
-    requestAnimationFrame(() => shell.classList.add('open'));
-  }
-
-  _renderPhone() {
-    if (!this._phoneShell) return;
-
-    const career = ausbildungSystem.ensure();
-    const sched = ausbildungSystem.getTodaySchedule();
-    const rank = ausbildungSystem.getRankInfo();
-    const bills = ausbildungSystem.getMonthlyBillSummary();
-    const money = Number(gameState.state.player?.money ?? 850);
-    const moneyStr = money.toFixed(2).replace('.00', '');
-    const unreadMsgs = career.messages.filter((m) => !m.answered).length;
-    const reportDone = ausbildungSystem.isBerichtsheftDoneThisWeek();
-    const inCrisis = (career.warnings || 0) >= 3;
-    const ihkUnlocked = isOfficialIHKUnlocked();
-
-    const overdueBillsList = germanEconomySystem.getOverdueBills();
-    const activeBillsList = germanEconomySystem.getActiveBills();
-    const curSchufa = germanEconomySystem.getSchufa();
-    const schufaInfo = germanEconomySystem.getSchufaRating(curSchufa);
-    const neighborRep = germanEconomySystem.getNeighborReputation();
-    const neighborInfo = germanEconomySystem.getNeighborRating(neighborRep);
-
-    const tabs = [
-      { id: 'career', icon: '🎓', label: 'المسار', dot: !reportDone || inCrisis || ihkUnlocked },
-      { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: overdueBillsList.length > 0 || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2) },
-      { id: 'shop', icon: '🛒', label: 'التطويرات', dot: false },
-      { id: 'messages', icon: '📩', label: unreadMsgs ? `رسائل (${unreadMsgs})` : 'الرسائل', dot: unreadMsgs > 0 }
-    ];
-
-    let bodyHtml = '';
-
-    if (this._activeTab === 'career') {
-      const trustColor = rank.trust >= 65 ? '#4ade80' : rank.trust >= 40 ? '#fbbf24' : '#f87171';
-      const weekNum = ausbildungSystem.getCurrentWeek();
-      const canFreelanceNow = ausbildungSystem.hasUpgrade('thinkpad') || sched.isWeekend;
-      const doneFreelanceToday = career.lastFreelanceDay === sched.day;
-
-      const crisisHtml = inCrisis
-        ? `
-          <div style="background:rgba(127,29,29,0.5); border:1.5px solid #ef4444; border-radius:10px; padding:8px; margin-bottom:7px;">
-            <div style="font-weight:900; color:#fecaca; font-size:0.76rem; margin-bottom:4px;">🚨 Abmahnung 3/3 — عقدك بخطر!</div>
-            <button data-act="crisisRescue" style="width:100%; padding:7px; border-radius:8px; border:none; cursor:pointer; background:#dc2626; color:#fff; font-weight:800; font-size:0.74rem;">
-              ⚡ دخول جلسة الإنقاذ الآن
-            </button>
-          </div>
-        `
-        : '';
-
-      let ihkHtml = '';
-      if (career.ihkPassed) {
-        ihkHtml = `
-          <div style="background:rgba(20,83,45,0.3); border:1px solid rgba(250,204,21,0.55); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div style="font-size:0.71rem;">
-              <strong style="color:#fde68a;">🏆 خريج IHK (${career.ihkGrade || '1,7'})</strong><br>
-              <span style="color:#bbf7d0;">راتب: ${rank.monthlySalary} €/شهر</span>
-            </div>
-            <button data-act="viewCert" style="padding:5px 8px; border-radius:7px; border:none; cursor:pointer; background:#eab308; color:#1e293b; font-weight:800; font-size:0.7rem;">📜 الشهادة</button>
-          </div>
-        `;
-      } else if (ihkUnlocked) {
-        ihkHtml = `
-          <button data-act="ihkOfficial" style="width:100%; margin-bottom:7px; padding:8px; border-radius:9px; border:none; cursor:pointer; background:linear-gradient(135deg,#facc15,#eab308); color:#1e293b; font-weight:900; font-size:0.75rem;">
-            🏆 بدء امتحان IHK الرسمي (2400 €/شهر)
-          </button>
-        `;
-      } else {
-        const mPct = Math.min(100, Math.round((rank.monthCount / IHK_REQ_MONTH) * 100));
-        const xPct = Math.min(100, Math.round((rank.xp / IHK_REQ_XP) * 100));
-        ihkHtml = `
-          <div style="background:#162032; border:1px solid #334155; border-radius:9px; padding:7px; margin-bottom:7px;">
-            <div style="display:flex; justify-content:space-between; font-size:0.69rem; margin-bottom:4px;">
-              <strong style="color:#fde68a;">🎓 هدف IHK</strong>
-              <span style="color:#94a3b8;">شهر ${rank.monthCount}/${IHK_REQ_MONTH} · ${rank.xp}/${IHK_REQ_XP} XP</span>
-            </div>
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:6px;">
-              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${mPct}%; height:100%; background:#38bdf8;"></div></div>
-              <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden;"><div style="width:${xPct}%; height:100%; background:#4ade80;"></div></div>
-            </div>
-            <button data-act="ihkPractice" style="width:100%; padding:6px; border-radius:7px; border:1px solid rgba(250,204,21,0.4); background:rgba(250,204,21,0.12); color:#fde68a; font-weight:800; font-size:0.7rem; cursor:pointer;">
-              🧪 امتحان IHK التجريبي (+20 XP)
-            </button>
-          </div>
-        `;
-      }
-
-      bodyHtml = `
-        ${crisisHtml}
-        <div style="background:rgba(2,6,23,0.52); border:1px solid rgba(56,189,248,0.26); border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="font-size:0.66rem; color:#94a3b8;">📅 ${sched.dayNameAr} · ${timeSystem.getFormattedDate()} (أسبوع ${weekNum})</div>
-          <div style="font-weight:800; font-size:0.79rem; color:#38bdf8; margin-top:2px;">${sched.labelAr}</div>
-        </div>
-
-        <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px; font-size:0.75rem;">
-            <strong>${rank.titleAr}</strong>
-            <span style="color:#4ade80; font-weight:800;">${rank.monthlySalary} €</span>
-          </div>
-          <div style="display:flex; justify-content:space-between; font-size:0.68rem; color:#cbd5e1; margin-bottom:3px;">
-            <span>ثقة TechNova IT</span><strong style="color:${trustColor};">${rank.trust}%</strong>
-          </div>
-          <div style="height:5px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:7px;">
-            <div style="width:${rank.trust}%; height:100%; background:${trustColor};"></div>
-          </div>
-          <div style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px; text-align:center;">
-            <div style="background:#0f172a; border-radius:6px; padding:4px;">
-              <div style="color:#38bdf8; font-weight:800; font-size:0.76rem;">${rank.xp}</div>
-              <div style="color:#94a3b8; font-size:0.6rem;">XP</div>
-            </div>
-            <div style="background:#0f172a; border-radius:6px; padding:4px;">
-              <div style="color:${rank.warnings > 0 ? '#f87171' : '#4ade80'}; font-weight:800; font-size:0.76rem;">${rank.warnings}/3</div>
-              <div style="color:#94a3b8; font-size:0.6rem;">إنذارات</div>
-            </div>
-            <div style="background:#0f172a; border-radius:6px; padding:4px;">
-              <div style="color:#fbbf24; font-weight:800; font-size:0.76rem;">${career.totalShifts}</div>
-              <div style="color:#94a3b8; font-size:0.6rem;">أيام</div>
-            </div>
-          </div>
-        </div>
-
-        ${ihkHtml}
-
-        <div style="display:flex; flex-direction:column; gap:5px;">
-          <button data-act="berichtsheft" ${reportDone ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:none; cursor:${reportDone ? 'default' : 'pointer'}; background:${reportDone ? '#1e293b' : 'linear-gradient(135deg,#22c55e,#15803d)'}; color:${reportDone ? '#94a3b8' : '#022c22'}; font-weight:800; font-size:0.72rem;">
-            ${reportDone ? '✅ تم تسليم Berichtsheft للأسبوع' : '📝 تسليم Berichtsheft (+6 ثقة · +18 XP)'}
-          </button>
-          <button data-act="freelance" ${(!canFreelanceNow || doneFreelanceToday) ? 'disabled' : ''} style="width:100%; padding:7px; border-radius:8px; border:1px solid rgba(56,189,248,0.35); cursor:${(!canFreelanceNow || doneFreelanceToday) ? 'default' : 'pointer'}; background:${(!canFreelanceNow || doneFreelanceToday) ? '#1e293b' : 'rgba(2,132,199,0.28)'}; color:${(!canFreelanceNow || doneFreelanceToday) ? '#94a3b8' : '#e0f2fe'}; font-weight:800; font-size:0.71rem;">
-            ${doneFreelanceToday ? '✓ أنجزت Freelance اليوم' : canFreelanceNow ? `💻 Freelance سريع (+${ausbildungSystem.hasUpgrade('thinkpad') ? '75' : '48'} €)` : '🔒 Freelance بالعطلة أو عبر اللابتوب'}
-          </button>
-        </div>
-      `;
-    } else if (this._activeTab === 'budget') {
-      const meals = getFridgeMeals();
-      const pfandCount = getPfandCount();
-      const pfandVal = (pfandCount * 0.25).toFixed(2).replace('.', ',');
-      const activeBills = germanEconomySystem.getActiveBills();
-
-      const billsCardsHtml = activeBills.length > 0
-        ? activeBills
-            .map((b) => {
-              const totalDue = b.amount + (b.lateFee || 0);
-              const isOverdue = b.mahnstufe > 0;
-              const canAfford = money >= totalDue;
-              const statusColor = b.mahnstufe === 3 ? '#ef4444' : b.mahnstufe === 2 ? '#dc2626' : b.mahnstufe === 1 ? '#f59e0b' : '#38bdf8';
-              const statusText = b.mahnstufe === 3
-                ? '⛔ Abmahnung vom Vermieter'
-                : b.mahnstufe === 2
-                  ? `🚨 2. Mahnung (+${b.lateFee.toFixed(2)} €)`
-                  : b.mahnstufe === 1
-                    ? `⚠️ 1. Mahnung (+${b.lateFee.toFixed(2)} €)`
-                    : `استحقاق: يوم ${b.dueDay}`;
-
-              return `
-                <div style="background:#0f172a; border:1px solid ${statusColor}; border-radius:8px; padding:7px 8px; margin-bottom:5px;">
-                  <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
-                    <div>
-                      <div style="font-weight:800; font-size:0.73rem; color:#f8fafc;">${b.category === 'rent' ? '🏠' : b.category === 'gez' ? '📺' : '⚡'} ${b.titleAr}</div>
-                      <div style="font-size:0.63rem; color:#94a3b8;" dir="ltr">${b.titleDe}</div>
-                      <div style="font-size:0.64rem; font-weight:800; color:${statusColor}; margin-top:2px;">${statusText}</div>
-                    </div>
-                    <div style="text-align:left; white-space:nowrap;">
-                      <div style="font-weight:900; font-size:0.86rem; color:#f8fafc;">${totalDue.toFixed(2)} €</div>
-                      ${b.lateFee > 0 ? `<div style="font-size:0.59rem; color:#ef4444;">(غرامة +${b.lateFee.toFixed(2)}€)</div>` : ''}
-                    </div>
-                  </div>
-                  <button type="button" data-pay-bill="${b.id}" ${canAfford ? '' : 'disabled'} style="
-                    margin-top:5px; width:100%; border:none; border-radius:6px; padding:6px;
-                    font-size:0.71rem; font-weight:800; cursor:${canAfford ? 'pointer' : 'default'};
-                    background:${canAfford ? 'linear-gradient(135deg, #16a34a, #15803d)' : '#334155'};
-                    color:#ffffff;
-                  ">
-                    ${canAfford ? `💳 SEPA Überweisung (${totalDue.toFixed(2)} € دفع الآن)` : `💸 الرصيد لا يكفي (${totalDue.toFixed(2)} €)`}
-                  </button>
-                </div>
-              `;
-            })
-            .join('')
-        : `<div style="background:rgba(20,83,45,0.2); border:1px solid rgba(74,222,128,0.35); border-radius:8px; padding:8px; text-align:center; font-size:0.72rem; color:#86efac; font-weight:700;">
-            ✅ جميع الفواتير مسددة بالكامل! سجل ائتماني ممتاز لدى SCHUFA.
-          </div>`;
-
-      const txHtml = (career.transactions || [])
-        .map((tx) => {
-          const pos = tx.amount >= 0;
-          return `
-            <div style="display:flex; justify-content:space-between; align-items:center; padding:5px 6px; background:#0f172a; border-radius:6px; font-size:0.69rem; gap:6px;">
-              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><span style="color:#64748b;">[ي${tx.day}]</span> ${tx.title}</span>
-              <strong style="color:${pos ? '#4ade80' : '#f87171'}; direction:ltr; white-space:nowrap;">${pos ? '+' : ''}${tx.amount} €</strong>
-            </div>
-          `;
-        })
-        .join('');
-
-      bodyHtml = `
-        <!-- Sparkasse Girokonto Header -->
-        <div style="background:linear-gradient(135deg, rgba(220,38,38,0.18) 0%, rgba(15,23,42,0.95) 100%); border:1px solid rgba(239,68,68,0.45); border-radius:11px; padding:9px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid rgba(148,163,184,0.18); padding-bottom:5px; margin-bottom:6px;">
-            <div>
-              <span style="font-size:0.75rem; font-weight:900; color:#f87171;">🏦 Berliner Sparkasse</span>
-              <div style="font-size:0.6rem; color:#cbd5e1;" dir="ltr">IBAN: DE89 1005 0000 1234 5678 00</div>
-            </div>
-            <span style="font-size:0.64rem; background:rgba(2,6,23,0.7); padding:2px 7px; border-radius:6px; color:#94a3b8;">Girokonto</span>
-          </div>
-
-          <div style="display:flex; justify-content:space-between; align-items:flex-end;">
-            <div>
-              <div style="font-size:0.63rem; color:#94a3b8;">الرصيد المتاح</div>
-              <div style="font-size:1.22rem; font-weight:900; color:#4ade80; direction:ltr; text-align:right;">${moneyStr} €</div>
-            </div>
-            <div style="text-align:left;">
-              <div style="font-size:0.61rem; color:#94a3b8;">الراتب القادم</div>
-              <div style="font-size:0.78rem; font-weight:800; color:#fbbf24;">بعد ${bills.daysUntilPayday} يوم (+${bills.salary} €)</div>
-            </div>
-          </div>
-        </div>
-
-        <!-- SCHUFA Credit Score Widget -->
-        <div style="background:#162032; border:1px solid rgba(56,189,248,0.3); border-radius:10px; padding:8px; margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <strong style="font-size:0.72rem; color:#e2e8f0;">📊 تقييم SCHUFA الائتماني</strong>
-            <span style="background:${schufaInfo.bg}; color:${schufaInfo.color}; font-weight:900; font-size:0.66rem; padding:2px 7px; border-radius:6px;">
-              ${schufaInfo.badge} (${curSchufa}/100)
-            </span>
-          </div>
-          <div style="height:6px; background:#0f172a; border-radius:999px; overflow:hidden; margin-bottom:5px;">
-            <div style="width:${curSchufa}%; height:100%; background:linear-gradient(90deg, #ef4444 0%, #fbbf24 50%, #22c55e 100%);"></div>
-          </div>
-          <div style="display:flex; justify-content:space-between; font-size:0.62rem; color:#94a3b8;">
-            <span>${schufaInfo.descAr}</span>
-          </div>
-          <div style="margin-top:5px; padding-top:4px; border-top:1px solid rgba(148,163,184,0.15); display:flex; justify-content:space-between; font-size:0.63rem;">
-            <span style="color:#cbd5e1;">سمعة الجيران (Ruhezeit):</span>
-            <strong style="color:${neighborInfo.color};">${neighborInfo.badge} (${neighborRep}/100)</strong>
-          </div>
-        </div>
-
-        <!-- Bills & SEPA Überweisung -->
-        <div style="margin-bottom:7px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <span style="font-size:0.68rem; font-weight:800; color:#cbd5e1;">📋 الفواتير والالتزامات المستحقة (${activeBills.length})</span>
-            ${overdueBillsList.length > 0 ? `<span style="font-size:0.61rem; color:#f87171; font-weight:800;">⚠️ ${overdueBillsList.length} متأخرة</span>` : ''}
-          </div>
-          ${billsCardsHtml}
-        </div>
-
-        <!-- Fridge & Pfand quick stats -->
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:5px; margin-bottom:7px;">
-          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
-            <div style="color:#94a3b8; font-size:0.62rem;">🧊 وجبات الثلاجة</div>
-            <strong style="color:${meals > 0 ? '#4ade80' : '#f87171'};">${meals} وجبات</strong>
-          </div>
-          <div style="background:#162032; border:1px solid #334155; border-radius:8px; padding:6px; font-size:0.69rem;">
-            <div style="color:#94a3b8; font-size:0.62rem;">♻️ قناني Pfand</div>
-            <strong style="color:#fbbf24;">${pfandCount} 🍾 (${pfandVal}€)</strong>
-          </div>
-        </div>
-
-        <!-- Transaction Ledger -->
-        <div style="font-size:0.68rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 سجل العمليات (Umsätze)</div>
-        <div style="max-height:160px; overflow-y:auto; display:flex; flex-direction:column; gap:4px; border:1px solid #1e293b; border-radius:8px; padding:4px;">
-          ${txHtml || '<div style="color:#64748b; text-align:center; padding:10px; font-size:0.68rem;">لا توجد عمليات بعد</div>'}
-        </div>
-      `;
-    } else if (this._activeTab === 'shop') {
-      const needs = gameState.state.player?.needs || {};
-      const isFull = (needs.hunger ?? 80) > 88;
-      const canOrder = money >= 12 && !isFull;
-      const ownedScooter = ownsPersonalScooter();
-      const canBuyScooter = !ownedScooter && money >= SCOOTER_BUY_PRICE;
-      const dStats = getDeliveryStats();
-      const inStreetScene = Boolean(document.querySelector('.gs-root'));
-      const scooterHtml = `
-        <div style="background:rgba(13,148,136,0.16); border:1px solid ${ownedScooter ? '#22c55e' : 'rgba(45,212,191,0.5)'}; border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-          <div>
-            <div style="font-weight:800; font-size:0.74rem; color:#5eead4;">🛴 سكوتر خاص (E-Scooter)</div>
-            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">${ownedScooter ? 'مملوك — ركوب مجاني بالشارع دائماً!' : 'بدل إيجار €1.00 كل مشوار — امتلكه للأبد!'}</div>
-          </div>
-          <button data-act="buyScooter" ${ownedScooter ? 'disabled' : ''} style="
-            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-            cursor:${ownedScooter ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
-            background:${ownedScooter ? '#14532d' : canBuyScooter ? 'linear-gradient(135deg,#0d9488,#0284c7)' : '#475569'};
-            color:${ownedScooter ? '#86efac' : '#fff'};
-          ">
-            ${ownedScooter ? '✓ مملوك' : `${SCOOTER_BUY_PRICE} €`}
-          </button>
-        </div>
-        <div style="background:rgba(249,115,22,0.14); border:1px solid rgba(251,146,60,0.5); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-          <div>
-            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 عمل توصيل (Liefer-Blitz)</div>
-            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">التوصيلات: ${dStats.completed} · Streak: 🔥×${dStats.streak}</div>
-          </div>
-          <button data-act="toggleDelivery" ${inStreetScene ? '' : 'disabled'} style="
-            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-            cursor:${inStreetScene ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
-            background:${inStreetScene ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
-            color:#fff;
-          ">
-            ${inStreetScene ? 'تشغيل / إيقاف' : 'بالشارع'}
-          </button>
-        </div>
-      `;
-      const lieferandoHtml = `
-        <div style="background:rgba(234,88,12,0.14); border:1px solid rgba(251,146,60,0.48); border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-          <div>
-            <div style="font-weight:800; font-size:0.74rem; color:#fdba74;">🛵 Lieferando — توصيل طعام</div>
-            <div style="font-size:0.65rem; color:#cbd5e1; margin-top:2px; line-height:1.3;">وجبة ساخنة فورية (+42 شبع · +12 طاقة · +1 Pfand)</div>
-          </div>
-          <button data-act="lieferando" ${canOrder ? '' : 'disabled'} style="
-            padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-            cursor:${canOrder ? 'pointer' : 'default'}; font-weight:800; font-size:0.69rem;
-            background:${canOrder ? 'linear-gradient(135deg,#f97316,#ea580c)' : '#475569'};
-            color:#fff;
-          ">
-            ${isFull ? 'شبعان' : '12 €'}
-          </button>
-        </div>
-        <div style="font-size:0.66rem; font-weight:800; color:#94a3b8; margin:2px 0 5px;">🛒 متجر التطويرات</div>
-      `;
-      bodyHtml = scooterHtml + lieferandoHtml + UPGRADES_CATALOG.map((u) => {
-        const owned = ausbildungSystem.hasUpgrade(u.id);
-        const locked = Boolean(u.requires && !ausbildungSystem.hasUpgrade(u.requires));
-        const canAfford = money >= u.price;
-        return `
-          <div style="background:#162032; border:1px solid ${owned ? '#22c55e' : '#334155'}; border-radius:9px; padding:7px; margin-bottom:5px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
-            <div>
-              <div style="font-weight:800; font-size:0.74rem;">${u.icon} ${u.nameAr}</div>
-              <div style="font-size:0.65rem; color:#94a3b8; margin-top:2px; line-height:1.3;">${u.descAr}</div>
-            </div>
-            <button data-buy="${u.id}" ${(owned || locked) ? 'disabled' : ''} style="
-              padding:5px 8px; border-radius:7px; border:none; white-space:nowrap;
-              cursor:${(owned || locked) ? 'default' : 'pointer'}; font-weight:800; font-size:0.69rem;
-              background:${owned ? '#14532d' : locked ? '#334155' : canAfford ? '#0284c7' : '#475569'};
-              color:${owned ? '#86efac' : '#fff'};
-            ">
-              ${owned ? '✓ مملوك' : locked ? '🔒' : `${u.price}€`}
-            </button>
-          </div>
-        `;
-      }).join('');
-    } else {
-      bodyHtml = career.messages
-        .map(
-          (m) => `
-          <div style="background:#162032; border:1px solid ${m.answered ? '#334155' : 'rgba(56,189,248,0.45)'}; border-radius:9px; padding:7px; margin-bottom:6px;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <span style="font-weight:800; color:#38bdf8; font-size:0.72rem;">${m.from}</span>
-              <span style="font-size:0.61rem; color:#64748b;">يوم ${m.day || 1}</span>
-            </div>
-            <div style="font-size:0.72rem; margin:4px 0 6px; line-height:1.42; white-space:pre-line;">${m.text}</div>
-            ${
-              m.answered
-                ? `<div style="color:#4ade80; font-size:0.67rem; font-weight:700; background:rgba(20,83,45,0.25); padding:5px 6px; border-radius:6px;">${m.outcome || '✓ تم الرد'}</div>`
-                : `<div style="display:flex; flex-direction:column; gap:4px;">
-                    ${(m.choices || [])
-                      .map(
-                        (c, idx) => `
-                      <button data-mid="${m.id}" data-cidx="${idx}" style="
-                        width:100%; text-align:start; padding:5px 7px; border-radius:6px; border:none; cursor:pointer;
-                        background:#0284c7; color:#fff; font-size:0.68rem; font-weight:700; line-height:1.35;
-                      ">${c.label}</button>
-                    `
-                      )
-                      .join('')}
-                  </div>`
-            }
-          </div>
-        `
-        )
-        .join('') || '<div style="color:#64748b; text-align:center; padding:16px; font-size:0.74rem;">لا توجد رسائل</div>';
-    }
-
-    this._phoneShell.innerHTML = `
-      <div class="gtap-status">
-        <span>${timeSystem.getFormattedTime()}</span>
-        <span class="gtap-notch"></span>
-        <span>5G DE 🔋92%</span>
-      </div>
-      <div class="gtap-head">
-        <strong style="font-size:0.78rem; color:#38bdf8; white-space:nowrap;">MeinWeg · <span style="color:#4ade80; direction:ltr; display:inline-block;">${moneyStr} €</span></strong>
-        <button id="phone-close" style="background:rgba(239,68,68,0.22); color:#fecaca; border:1px solid rgba(239,68,68,0.45); border-radius:7px; padding:2px 8px; font-weight:800; font-size:0.72rem; cursor:pointer;">✕</button>
-      </div>
-      <div class="gtap-body">${bodyHtml}</div>
-      <div class="gtap-dock">
-        ${tabs
-          .map(
-            (t) => `
-          <button data-tab="${t.id}" class="gtap-tab ${this._activeTab === t.id ? 'active' : ''}">
-            <span style="font-size:0.92rem;">${t.icon}</span>
-            <span>${t.label}</span>
-            ${t.dot ? '<span style="position:absolute; top:2px; left:5px; width:6px; height:6px; border-radius:50%; background:#ef4444;"></span>' : ''}
-          </button>
-        `
-          )
-          .join('')}
-      </div>
-      <div class="gtap-homebar"></div>
-    `;
-
-    this._phoneShell.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
-
-    this._phoneShell.querySelectorAll('[data-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this._activeTab = btn.dataset.tab;
-        this.playTone('click');
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelector('[data-act="crisisRescue"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openCrisisRescueModal({
-        onClose: () => {
-          this._updateBadge();
-          eventBus.emit('hud:refresh');
-        }
-      });
-    });
-
-    this._phoneShell.querySelector('[data-act="ihkOfficial"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openIHKExamModal({
-        mode: 'official',
-        onClose: () => {
-          this._updateBadge();
-          eventBus.emit('hud:refresh');
-        }
-      });
-    });
-
-    this._phoneShell.querySelector('[data-act="ihkPractice"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openIHKExamModal({
-        mode: 'practice',
-        onClose: () => {
-          this._updateBadge();
-          eventBus.emit('hud:refresh');
-        }
-      });
-    });
-
-    this._phoneShell.querySelector('[data-act="viewCert"]')?.addEventListener('click', () => {
-      this.playTone('click');
-      this.closeModal();
-      openIHKCertificateModal({ onClose: () => this.openModal('career') });
-    });
-
-    this._phoneShell.querySelector('[data-act="berichtsheft"]')?.addEventListener('click', () => {
-      const res = ausbildungSystem.submitBerichtsheft();
-      this.playTone(res.ok ? 'cash' : 'click');
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelector('[data-act="freelance"]')?.addEventListener('click', () => {
-      const res = ausbildungSystem.doFreelanceGig();
-      this.playTone(res.ok ? 'cash' : 'click');
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelector('[data-act="buyScooter"]')?.addEventListener('click', () => {
-      const res = buyPersonalScooter();
-      this.playTone(res.ok ? 'cash' : 'click');
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelector('[data-act="toggleDelivery"]')?.addEventListener('click', () => {
-      eventBus.emit('delivery:toggleShift');
-      this.playTone('click');
-      this.closePhone?.();
-    });
-
-    this._phoneShell.querySelector('[data-act="lieferando"]')?.addEventListener('click', () => {
-      const p = gameState.state.player;
-      const needs = p?.needs || {};
-      if ((needs.hunger ?? 80) > 88) {
-        eventBus.emit('ui:toast', '😌 لست جائعاً الآن');
-        return;
-      }
-      if ((p.money || 0) < 12) {
-        this.playTone('click');
-        eventBus.emit('ui:toast', '💸 لا يوجد رصيد كافٍ للطلب (12 €)');
-        return;
-      }
-      p.money = Math.round(((p.money || 0) - 12) * 100) / 100;
-      ausbildungSystem.addTransaction('🛵 طلب طعام Lieferando', -12);
-      addPfandBottles(1);
-      if (p.needs) {
-        p.needs.hunger = Math.min(100, (p.needs.hunger ?? 70) + 42);
-        p.needs.energy = Math.min(100, (p.needs.energy ?? 80) + 12);
-        p.needs.mood = Math.min(100, (p.needs.mood ?? 75) + 10);
-      }
-      const meta = (gameState.state.meta = gameState.state.meta || {});
-      if (meta.dailyTasks) {
-        if (timeSystem.getNormalizedDayTime() * 24 < 12) meta.dailyTasks.breakfast = true;
-        else meta.dailyTasks.dinner = true;
-      }
-      this.playTone('cash');
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🛵 وصل طلب Lieferando (-12 € · +42 شبع · +1 قنينة Pfand)');
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelectorAll('[data-pay-bill]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const billId = btn.dataset.payBill;
-        const res = germanEconomySystem.payBill(billId);
-        this.playTone(res.ok ? 'cash' : 'warn');
-        eventBus.emit('ui:toast', res.msg);
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
-      const res = ausbildungSystem.payOverdueBills();
-      this.playTone(res.ok ? 'cash' : 'click');
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
-    });
-
-    this._phoneShell.querySelectorAll('[data-buy]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const res = ausbildungSystem.buyUpgrade(btn.dataset.buy);
-        this.playTone(res.ok ? 'cash' : 'click');
-        eventBus.emit('ui:toast', res.msg);
-        eventBus.emit('upgrades:changed');
-        this._renderPhone();
-      });
-    });
-
-    this._phoneShell.querySelectorAll('[data-mid]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const ch = ausbildungSystem.answerMessage(btn.dataset.mid, Number(btn.dataset.cidx));
-        if (!ch) return;
-        this.playTone(ch.money ? 'cash' : 'click');
-        if (!ch.resultText) eventBus.emit('ui:toast', '📩 تم إرسال الرد');
-        this._renderPhone();
-      });
-    });
-
-    this._updateBadge();
-  }
-
-  openSparkasseApp() {
-    this.openModal('budget');
-  }
-
-  closeModal() {
-    if (this._phoneShell) {
-      const el = this._phoneShell;
-      this._phoneShell = null;
-      el.classList.remove('open');
-      setTimeout(() => el.remove(), 180);
-    }
-  }
-
-  unmount() {
-    closeIHKModals();
-    this._unsubs.forEach((u) => u && u());
-    this._unsubs = [];
-    if (this._unlockHandler) {
-      ['pointerup', 'touchend', 'click', 'keydown'].forEach((ev) =>
-        window.removeEventListener(ev, this._unlockHandler)
-      );
-      this._unlockHandler = null;
-    }
-    this.closeModal();
-    this._phoneBtn?.remove();
-    this._phoneBtn = null;
-    this._badgeEl = null;
-    if (this._ambientGain && this._ctx) {
-      this._ambientGain.gain.setTargetAtTime(0, this._ctx.currentTime, 0.05);
-    }
-  }
-}
-
-export const audioAndPhone = new AudioAndPhoneSystem();
 

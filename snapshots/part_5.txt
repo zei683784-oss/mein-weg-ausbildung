@@ -2199,6 +2199,7 @@ export class GermanStreetScene {
       n.energy = Math.min(100, (n.energy || 50) + 15);
       n.mood = Math.min(100, (n.mood || 60) + 10);
       this._sfx('buy');
+      eventBus.emit('world:bakeryBought');
       this._updateHudStats();
       this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
     } else if (id === 'spaeti') {
@@ -2257,6 +2258,7 @@ export class GermanStreetScene {
       n.mood = Math.min(100, (n.mood || 60) + 14);
       n.stress = Math.max(0, (n.stress || 20) - 8);
       this._sfx('buy');
+      eventBus.emit('world:doenerBought');
       this._updateHudStats();
       this._toast(this._tr(`🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -${doenerPrice} €)`, `🥙 Lecker Döner! (+Satt +Laune · -${doenerPrice} €)`, `🥙 Best Döner in town! (+Hunger +Mood)`));
     } else if (id === 'cafe') {
