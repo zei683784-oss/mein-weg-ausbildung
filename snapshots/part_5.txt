@@ -8,7 +8,7 @@ import { timeSystem } from '../systems/TimeSystem.js';
 import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
+import { buildGermanStreetBuildingsV2, buildGermanBoulevardBuildingsV2 } from '../world/GermanBuildingsV2.js';
 import { AtmosphereModule } from '../world/AtmosphereModule.js';
 import { StreetLivingTraffic, createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } from '../world/StreetLivingTraffic.js';
 import { StreetPedestrians } from '../world/StreetPedestrians.js';
@@ -26,7 +26,6 @@ import {
   createBikeLaneTexture,
   createCurbTexture,
   createPutzTexture,
-  createRoofTileTexture,
   createShopSignTexture
 } from '../world/GermanWorldTextures.js';
 import { applyPBRToMaterial } from '../core/PBRTextureLoader.js';
@@ -1027,7 +1026,7 @@ export class GermanStreetScene {
 
     const surround = new THREE.Mesh(
       new THREE.BoxGeometry(4.5, 2.38, 0.24),
-      new THREE.MeshStandardMaterial({ color: '#291709', roughness: 0.6 })
+      new THREE.MeshStandardMaterial({ color: '#3a281c', roughness: 0.62 })
     );
     surround.position.set(0, 1.25, 0);
 
@@ -1056,7 +1055,7 @@ export class GermanStreetScene {
       new THREE.MeshStandardMaterial({ map: awningTex, roughness: 0.85 })
     );
     awning.position.set(0, 2.55, -0.52);
-    awning.rotation.x = 0.24;
+    awning.rotation.x = -0.24;
 
     const signTex = this._canvasTex(512, 96, (ctx, w, h) => {
       ctx.fillStyle = '#451a03';
@@ -1392,15 +1391,6 @@ export class GermanStreetScene {
       this._textures.push(t);
       return new THREE.MeshStandardMaterial({ map: t, roughness: 0.88 });
     });
-    const roofTex = createRoofTileTexture(4, 2);
-    this._textures.push(roofTex);
-    const roofMat = new THREE.MeshStandardMaterial({ map: roofTex, roughness: 0.85 });
-    const winDark = new THREE.MeshStandardMaterial({ color: '#1b2838', roughness: 0.16, metalness: 0.28 });
-    const winLit = new THREE.MeshStandardMaterial({
-      color: '#fef3c7',
-      emissive: '#f59e0b',
-      emissiveIntensity: isDark ? 0.85 : 0.12
-    });
     const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.45, metalness: 0.35 });
     const bulbMat = new THREE.MeshStandardMaterial({
       color: '#fef9c3',
@@ -1410,36 +1400,11 @@ export class GermanStreetScene {
     const trunkMat = new THREE.MeshStandardMaterial({ color: '#4a3520', roughness: 0.92 });
     const leafMat = new THREE.MeshStandardMaterial({ color: isDark ? '#1e4620' : '#3a7535', roughness: 0.86 });
 
+    // Batched authentic German Altbau/Fachwerk boulevard rows along the bus route (cuts ~128 flat-box draw calls!)
+    buildGermanBoulevardBuildingsV2(g, true);
+
     for (let i = 0; i < 8; i++) {
       const bx = 60 + i * 10.6;
-      const hNear = 10.0 + (i % 3) * 1.5;
-      const hFar = 9.8 + ((i + 1) % 3) * 1.6;
-
-      [
-        { z: 9.5, h: hNear, sign: -1, colIdx: i },
-        { z: -13.8, h: hFar, sign: 1, colIdx: i + 2 }
-      ].forEach(({ z, h, sign, colIdx }) => {
-        const body = new THREE.Mesh(new THREE.BoxGeometry(10.0, h, 6.2), putzMats[colIdx % putzMats.length]);
-        body.position.set(bx, h / 2, z);
-        g.add(body);
-
-        const roof = new THREE.Mesh(new THREE.BoxGeometry(10.3, 0.55, 6.5), roofMat);
-        roof.position.set(bx, h + 0.27, z);
-        g.add(roof);
-
-        for (let r = 0; r < 3; r++) {
-          for (let c = -1; c <= 1; c++) {
-            const wm = new THREE.Mesh(
-              new THREE.PlaneGeometry(1.15, 1.5),
-              (i + r + c) % 2 === 0 ? winLit : winDark
-            );
-            wm.position.set(bx + c * 2.7, 2.3 + r * 2.7, z + sign * 3.13);
-            wm.rotation.y = sign < 0 ? Math.PI : 0;
-            g.add(wm);
-          }
-        }
-      });
-
       const lp = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 8), poleMat);
       lp.position.set(bx, 2.44, 2.15);
       const lhead = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.5), bulbMat);

@@ -173,8 +173,12 @@ export class AtmosphereModule {
     });
 
     this._windowMats = [...winSet].map((m) => {
-      m.userData._nightColor = m.color.clone();
-      m.userData._baseEmissiveI = m.emissiveIntensity || 0.85;
+      if (!m.userData._nightColor) {
+        m.userData._nightColor = m.color.clone();
+      }
+      if (typeof m.userData._baseEmissiveI !== 'number') {
+        m.userData._baseEmissiveI = m.emissiveIntensity || 0.85;
+      }
       return m;
     });
     this._lampBulbMats = [...bulbSet];

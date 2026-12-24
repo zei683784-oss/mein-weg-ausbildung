@@ -114,6 +114,15 @@ class GeometryBatcher {
     shape.closePath();
     const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
     geo.translate(0, 0, -thickness / 2);
+    const uv = geo.attributes.uv;
+    if (uv) {
+      const spanX = Math.max(0.001, halfW * 2);
+      const spanY = Math.max(0.001, h);
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, (uv.getX(i) + halfW) / spanX, uv.getY(i) / spanY);
+      }
+      uv.needsUpdate = true;
+    }
     this._pos.set(x, y, z);
     this._euler.set(0, ry, 0);
     this._quat.setFromEuler(this._euler);
@@ -130,6 +139,15 @@ class GeometryBatcher {
     shape.closePath();
     const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
     geo.translate(0, 0, -thickness / 2);
+    const uv = geo.attributes.uv;
+    if (uv) {
+      const spanX = Math.max(0.001, halfBot * 2);
+      const spanY = Math.max(0.001, h);
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, (uv.getX(i) + halfBot) / spanX, uv.getY(i) / spanY);
+      }
+      uv.needsUpdate = true;
+    }
     this._pos.set(x, y, z);
     this._euler.set(0, ry, 0);
     this._quat.setFromEuler(this._euler);
@@ -306,8 +324,8 @@ function getSharedArchMaterials() {
     }),
     litGlass: mkMat({
       color: '#fff1cc',
-      emissive: '#f5b041',
-      emissiveIntensity: 0.82,
+      emissive: '#f59e0b',
+      emissiveIntensity: 0.85,
       roughness: 0.16,
       metalness: 0.18,
       envMapIntensity: 0.65
@@ -379,38 +397,89 @@ function addSprossenWindow(batcher, mats, { wx, wy, winZ, winW, winH, facingSign
   }
 }
 
-function addFachwerkTimber(batcher, mats, { cx, cz, width, depth, facingSign, startY, endY, cols }) {
-  const faceZ = cz + facingSign * (depth / 2 + 0.045);
+function addFachwerkTimber(batcher, mats, { cx, cz, width, depth, facingSign, startY, endY, cols, baseH, floorH, floorCount, winW, winH }) {
+  const faceZ = cz + facingSign * (depth / 2 + 0.085);
   const beamT = 0.13;
-  const beamD = 0.08;
+  const beamD = 0.085;
   const h = endY - startY;
+  const bayW = width / (cols + 1);
+  const firstUpperFloor = 1;
 
-  // Horizontal oak sill & wall-plate beams at each floor level
-  const floors = Math.max(1, Math.round(h / 2.85));
-  const fStep = h / floors;
-  for (let f = 0; f <= floors; f++) {
-    const by = startY + f * fStep;
-    batcher.addBox(mats.timber, width + 0.14, beamT, beamD, cx, by, faceZ);
-    // Mid-height breast beam (`Riegel`)
-    if (f < floors) {
-      batcher.addBox(mats.timber, width + 0.10, beamT * 0.72, beamD * 0.9, cx, by + fStep * 0.24, faceZ);
+  // Horizontal oak wall-plate & floor-level sill beams (`Rähm` / `Schwelle`)
+  for (let r = firstUpperFloor; r < floorCount; r++) {
+    const floorBeamY = baseH + r * floorH;
+    if (floorBeamY >= startY - 0.12 && floorBeamY <= endY + 0.05) {
+      batcher.addBox(mats.timber, width + 0.16, beamT, beamD, cx, floorBeamY, faceZ);
+    }
+    // Lower breast beam (`Brüstungsriegel`) placed cleanly BELOW the window sill
+    const winBottom = baseH + 0.56 + r * floorH;
+    const riegelY = winBottom - 0.14;
+    if (riegelY > startY + 0.10 && riegelY < endY - 0.10) {
+      batcher.addBox(mats.timber, width + 0.10, beamT * 0.72, beamD * 0.92, cx, riegelY, faceZ);
+    }
+    // Upper lintel beam (`Sturzriegel`) cleanly ABOVE window top
+    const winTop = winBottom + winH;
+    const topRiegelY = winTop + 0.12;
+    if (topRiegelY > startY + 0.2 && topRiegelY < endY - 0.12) {
+      batcher.addBox(mats.timber, width + 0.10, beamT * 0.68, beamD * 0.9, cx, topRiegelY, faceZ);
     }
   }
+  // Top eaves beam (`Traufbalken`)
+  batcher.addBox(mats.timber, width + 0.16, beamT, beamD, cx, endY, faceZ);
 
-  // Vertical posts between & flanking windows + diagonal corner braces (`Streben` / `Andreaskreuz`)
-  const postCount = cols + 1;
-  for (let p = 0; p < postCount; p++) {
-    const px = cx - width / 2 + (width / (postCount - 1)) * p;
-    batcher.addBox(mats.timber, beamT, h + 0.08, beamD, px, startY + h / 2, faceZ);
+  // Outer corner posts
+  [-1, 1].forEach((side) => {
+    const px = cx + side * (width / 2 - 0.02);
+    batcher.addBox(mats.timber, beamT * 1.15, h + 0.12, beamD, px, startY + h / 2, faceZ);
+  });
 
-    // Classic diagonal braces in outer bays for unmistakable German Fachwerk rhythm
-    if (p === 0 || p === postCount - 2) {
-      const nextX = cx - width / 2 + (width / (postCount - 1)) * (p + 1);
-      const midX = (px + nextX) / 2;
-      const braceAngle = p === 0 ? 0.56 : -0.56;
-      for (let f = 0; f < floors; f++) {
-        const by = startY + f * fStep;
-        batcher.addBox(mats.timber, beamT * 0.78, fStep * 0.96, beamD * 0.85, midX, by + fStep * 0.52, faceZ, 0, 0, braceAngle);
+  // Inner vertical posts placed at exact midpoints BETWEEN windows (never intersecting glazing!)
+  for (let c = 0; c < cols - 1; c++) {
+    const wLeft = cx - width / 2 + bayW * (c + 1);
+    const wRight = cx - width / 2 + bayW * (c + 2);
+    const midX = (wLeft + wRight) / 2;
+    batcher.addBox(mats.timber, beamT * 0.92, h + 0.08, beamD * 0.96, midX, startY + h / 2, faceZ);
+  }
+
+  // Flanking window framing posts (`Fensterständer`) on outer sides of outer windows
+  const leftOuterEdge = cx - width / 2 + bayW - winW / 2 - 0.16;
+  const rightOuterEdge = cx - width / 2 + bayW * cols + winW / 2 + 0.16;
+  if (leftOuterEdge > cx - width / 2 + 0.25) {
+    batcher.addBox(mats.timber, beamT * 0.72, h + 0.06, beamD * 0.9, leftOuterEdge, startY + h / 2, faceZ);
+  }
+  if (rightOuterEdge < cx + width / 2 - 0.25) {
+    batcher.addBox(mats.timber, beamT * 0.72, h + 0.06, beamD * 0.9, rightOuterEdge, startY + h / 2, faceZ);
+  }
+
+  // Classic German diagonal braces (`Streben`) in outer corner piers + `Andreaskreuz` under window sills
+  for (let r = firstUpperFloor; r < floorCount; r++) {
+    const floorBeamY = Math.max(startY, baseH + r * floorH);
+    const winBottom = baseH + 0.56 + r * floorH;
+    const winTop = winBottom + winH;
+    const topY = Math.min(endY, baseH + (r + 1) * floorH);
+    const bandH = topY - floorBeamY;
+    if (bandH < 0.8) continue;
+
+    // Outer pier diagonal corner braces (clear of outer windows!)
+    const pierLeftW = leftOuterEdge - (cx - width / 2 + 0.04);
+    if (pierLeftW > 0.32) {
+      const lx = (cx - width / 2 + 0.04 + leftOuterEdge) / 2;
+      batcher.addBox(mats.timber, beamT * 0.65, Math.hypot(pierLeftW, bandH * 0.82), beamD * 0.82, lx, floorBeamY + bandH * 0.5, faceZ, 0, 0, -Math.atan2(pierLeftW, bandH * 0.82));
+      const rx = (cx + width / 2 - 0.04 + rightOuterEdge) / 2;
+      batcher.addBox(mats.timber, beamT * 0.65, Math.hypot(pierLeftW, bandH * 0.82), beamD * 0.82, rx, floorBeamY + bandH * 0.5, faceZ, 0, 0, Math.atan2(pierLeftW, bandH * 0.82));
+    }
+
+    // Parapet `Andreaskreuz` (X-braces) beneath each upper window
+    const riegelY = winBottom - 0.14;
+    const paraH = riegelY - floorBeamY;
+    if (paraH > 0.24 && winTop < endY) {
+      const paraCenterY = floorBeamY + paraH / 2;
+      const diagLen = Math.hypot(winW * 0.88, paraH * 0.92);
+      const diagAng = Math.atan2(winW * 0.88, paraH * 0.92);
+      for (let c = 0; c < cols; c++) {
+        const wx = cx - width / 2 + bayW * (c + 1);
+        batcher.addBox(mats.timber, beamT * 0.52, diagLen, beamD * 0.78, wx, paraCenterY, faceZ, 0, 0, diagAng);
+        batcher.addBox(mats.timber, beamT * 0.52, diagLen, beamD * 0.78, wx, paraCenterY, faceZ, 0, 0, -diagAng);
       }
     }
   }
@@ -489,7 +558,7 @@ function addAltbauToBatcher(batcher, mats, {
       width, depth: depth + 0.08, facingSign,
       startY: baseH + Math.min(floorH, bodyH * 0.42) + 0.08,
       endY: height - 0.08,
-      cols
+      cols, baseH, floorH, floorCount, winW, winH
     });
   }
 
@@ -524,6 +593,7 @@ function addAltbauToBatcher(batcher, mats, {
 
   // Authentic German pitched roofs (`Satteldach` / `Mansarddach`) with eaves overhang
   const roofBaseY = height + 0.08;
+  const wallHalfD = depth / 2 + (isFachwerk ? 0.08 : 0.01);
   const halfDepth = depth / 2 + 0.44;
   const roofW = width + 0.62;
   let roofPeakH = 3.0;
@@ -544,11 +614,11 @@ function addAltbauToBatcher(batcher, mats, {
         cx, roofBaseY + lowerH / 2, cz + side * midZ,
         side * (Math.PI / 2 - lowerAng), 0, 0
       );
-      // Gable end fill
+      // Gable end fill flush with building masonry
       batcher.addMansardSide(
         facadeMat,
-        halfDepth - 0.1, upperHalfD, lowerH, 0.12,
-        cx + side * (width / 2 - 0.02), roofBaseY, cz,
+        wallHalfD, upperHalfD, lowerH, 0.12,
+        cx + side * (width / 2 - 0.04), roofBaseY, cz,
         Math.PI / 2
       );
     });
@@ -569,8 +639,8 @@ function addAltbauToBatcher(batcher, mats, {
       );
       batcher.addGable(
         facadeMat,
-        halfDepth - 0.08, roofPeakH, 0.12,
-        cx + side * (width / 2 - 0.02), roofBaseY, cz,
+        wallHalfD, roofPeakH, 0.12,
+        cx + side * (width / 2 - 0.04), roofBaseY, cz,
         Math.PI / 2
       );
     });
@@ -578,28 +648,50 @@ function addAltbauToBatcher(batcher, mats, {
     batcher.addBox(mats.cap, roofW + 0.12, 0.18, 0.28, cx, roofBaseY + roofPeakH + 0.04, cz);
   }
 
-  // Horizontal eave gutter (`Dachrinne`) + vertical rain downspout (`Fallrohr`)
+  // Horizontal eave gutter (`Dachrinne`), collector box (`Wasserfangkasten`) & downspout (`Fallrohr`)
   const eaveZ = cz + facingSign * halfDepth;
+  const pipeX = cx + width / 2 - 0.16;
+  const pipeZ = cz + facingSign * (depth / 2 + fwDepthOffset + 0.11);
   batcher.addCyl(mats.gutter, 0.065, 0.065, roofW, 6, cx, roofBaseY - 0.02, eaveZ, 0, 0, Math.PI / 2);
-  batcher.addCyl(mats.gutter, 0.055, 0.055, height + 0.08, 8, cx + width / 2 - 0.16, height / 2, cz + facingSign * (depth / 2 + 0.10));
+  batcher.addBox(mats.gutter, 0.16, 0.18, 0.18, pipeX, roofBaseY - 0.12, eaveZ - facingSign * 0.04);
+  batcher.addCyl(mats.gutter, 0.055, 0.055, height + 0.04, 8, pipeX, height / 2, pipeZ);
+  // Subtle zinc wall collar clamps (`Rohrschellen`) along the vertical downspout
+  for (let cy = 2.0; cy < height - 0.5; cy += 2.6) {
+    batcher.addBox(mats.gutter, 0.14, 0.05, 0.14, pipeX, cy, pipeZ);
+  }
 
-  // Roof dormers (`Gauben`)
+  // Pitched-roof dormers (`Satteldach-Gauben`)
   if (hasDormer) {
     const dormerCount = width > 9.4 ? 2 : 1;
     for (let d = 0; d < dormerCount; d++) {
       const dx = cx + (dormerCount === 1 ? 0 : d === 0 ? -width * 0.23 : width * 0.23);
-      const dW = 1.12;
+      const dW = 1.16;
       const dH = 1.12;
-      const dD = 0.88;
+      const dD = 0.96;
       const dormerY = roofBaseY + (roofStyle === 'mansard' ? 1.05 : roofPeakH * 0.36);
       const dormerZ = cz + facingSign * (roofStyle === 'mansard' ? halfDepth * 0.72 : halfDepth * 0.50);
       const dLit = litWindows && rng() > 0.45;
 
       batcher.addBox(facadeMat, dW, dH, dD, dx, dormerY, dormerZ);
-      batcher.addBox(mats.frame, 0.88, 0.90, 0.08, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.01));
-      batcher.addBox(dLit ? mats.litGlass : mats.darkGlass, 0.72, 0.74, 0.09, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.02));
-      batcher.addBox(mats.frame, 0.04, 0.74, 0.06, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.05));
-      batcher.addGable(roofMat, dW / 2 + 0.16, 0.56, dD + 0.20, dx, dormerY + dH / 2, dormerZ, 0);
+      batcher.addBox(mats.frame, 0.88, 0.88, 0.08, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.01));
+      batcher.addBox(dLit ? mats.litGlass : mats.darkGlass, 0.72, 0.72, 0.09, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.02));
+      batcher.addBox(mats.frame, 0.04, 0.72, 0.06, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.05));
+      batcher.addBox(mats.sill, 1.00, 0.07, 0.16, dx, dormerY - 0.46, dormerZ + facingSign * (dD / 2 + 0.05));
+
+      // Plaster gable triangle + two thin overhanging pitched roof slopes
+      const dRoofH = 0.52;
+      const dSlopeW = Math.hypot(dW / 2 + 0.18, dRoofH);
+      const dSlopeAng = Math.atan2(dRoofH, dW / 2 + 0.18);
+      batcher.addGable(facadeMat, dW / 2, dRoofH, dD, dx, dormerY + dH / 2, dormerZ, 0);
+      [-1, 1].forEach((side) => {
+        batcher.addBox(
+          roofMat,
+          dSlopeW, 0.08, dD + 0.24,
+          dx + side * (dW / 4 + 0.09), dormerY + dH / 2 + dRoofH / 2 + 0.02, dormerZ,
+          0, 0, -side * dSlopeAng
+        );
+      });
+      batcher.addBox(mats.cap, 0.14, 0.08, dD + 0.26, dx, dormerY + dH / 2 + dRoofH + 0.05, dormerZ);
     }
   }
 
@@ -635,27 +727,36 @@ function addAltbauToBatcher(batcher, mats, {
 }
 
 function addBuilding14EntranceDetails(parent, batcher, mats) {
-  // Architectural surround strictly framing Building Nr. 14 (-15.5, 0.14, 6.35) without obstructing door pivot or mailbox!
+  // Architectural surround strictly framing Building Nr. 14 (-15.5, 0.14, 6.35) with ZERO overlap on door, mailbox, or Nr. 14 plaque!
   const ex = -15.5;
   const frontZ = 6.36;
 
-  // Sandstone side pilasters & lintel (`Türgewände`)
-  batcher.addBox(mats.base, 0.26, 2.86, 0.24, ex - 0.88, 1.56, frontZ);
-  batcher.addBox(mats.base, 0.26, 2.86, 0.24, ex + 0.88, 1.56, frontZ);
-  batcher.addBox(mats.trim, 2.12, 0.22, 0.28, ex, 2.98, frontZ - 0.02);
+  // Right sandstone pilaster (`-14.73..-14.55`, clear of door frame `-14.74` and Nr.14 plaque `-14.54`)
+  batcher.addBox(mats.base, 0.18, 2.82, 0.22, ex + 0.86, 1.55, frontZ);
+  // Left slender sandstone reveal (`-16.32..-16.26`, clear of mailbox `-16.325`) + framing blocks above/below mailbox
+  batcher.addBox(mats.base, 0.06, 2.82, 0.20, ex - 0.79, 1.55, frontZ);
+  batcher.addBox(mats.base, 0.22, 0.90, 0.22, ex - 0.90, 2.49, frontZ);
+  batcher.addBox(mats.base, 0.22, 0.82, 0.22, ex - 0.90, 0.55, frontZ);
+  // Sandstone & stucco lintel (`Türgewände`)
+  batcher.addBox(mats.trim, 2.22, 0.22, 0.28, ex, 2.98, frontZ - 0.02);
 
-  // Small steel & glass German entrance canopy (`Vordach`)
-  batcher.addBox(mats.gutter, 2.30, 0.07, 1.02, ex, 3.04, frontZ - 0.50, 0.10, 0, 0);
-  batcher.addBox(mats.canopyGlass, 2.18, 0.04, 0.94, ex, 3.08, frontZ - 0.50, 0.10, 0, 0);
-  batcher.addBox(mats.gutter, 0.06, 0.06, 1.04, ex - 1.02, 2.90, frontZ - 0.48, -0.45, 0, 0);
-  batcher.addBox(mats.gutter, 0.06, 0.06, 1.04, ex + 1.02, 2.90, frontZ - 0.48, -0.45, 0, 0);
+  // Small steel & glass German entrance canopy (`Vordach`) sloping outward DOWNWARD to shed rain
+  batcher.addBox(mats.gutter, 2.34, 0.07, 1.04, ex, 3.04, frontZ - 0.52, -0.10, 0, 0);
+  batcher.addBox(mats.canopyGlass, 2.22, 0.04, 0.96, ex, 3.08, frontZ - 0.52, -0.10, 0, 0);
+  // Angled steel tension struts running from pilasters up to outer canopy corners
+  batcher.addBox(mats.gutter, 0.055, 0.055, 1.02, ex - 0.88, 2.84, frontZ - 0.50, 0.36, 0, 0);
+  batcher.addBox(mats.gutter, 0.055, 0.055, 1.02, ex + 0.88, 2.84, frontZ - 0.50, 0.36, 0, 0);
 
-  // Brass intercom / bell panel (`Klingelschild`) mounted neatly beside door right pilaster
+  // Brass intercom / bell panel (`Klingelschild`) mounted neatly below the blue/white `14` plaque
   const kMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.48), mats.klingel);
   kMesh.rotation.y = Math.PI;
   kMesh.position.set(ex + 1.15, 1.52, frontZ - 0.13);
   kMesh.frustumCulled = true;
   parent.add(kMesh);
+
+  // Classic small Haustürleuchte wall sconce centered beneath canopy
+  batcher.addBox(mats.gutter, 0.18, 0.10, 0.12, ex, 2.82, frontZ - 0.14);
+  batcher.addBox(mats.litGlass, 0.14, 0.06, 0.10, ex, 2.75, frontZ - 0.16);
 }
 
 function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
@@ -682,7 +783,7 @@ function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
   winMesh.frustumCulled = true;
   parent.add(winMesh);
 
-  // Striped angled fabric German awning (`Markise`)
+  // Striped angled fabric German awning (`Markise`) sloping realistically DOWN toward the street
   const awnMat =
     awning === 'red' ? mats.awnRed
       : awning === 'green' ? mats.awnGreen
@@ -692,7 +793,7 @@ function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
     awnMat,
     w + 0.28, 0.11, 1.02,
     x, 2.58, frontZ + facingSign * 0.48,
-    facingSign < 0 ? 0.26 : -0.26, 0, 0
+    facingSign < 0 ? -0.26 : 0.26, 0, 0
   );
 
   // Overhead German shop fascia sign
@@ -729,6 +830,47 @@ export function createAltbauBuilding(opts) {
   return g;
 }
 
+export function buildGermanBoulevardBuildingsV2(parentGroup, litWindows = true) {
+  if (!parentGroup) return;
+  const mats = getSharedArchMaterials();
+  const batcher = new GeometryBatcher();
+  const heights = [10.4, 12.0, 9.8, 11.4, 12.2, 10.0, 11.6, 10.6];
+
+  for (let i = 0; i < 8; i++) {
+    const bx = 60 + i * 10.6;
+    const hNear = heights[i % heights.length];
+    const hFar = heights[(i + 3) % heights.length];
+
+    addAltbauToBatcher(batcher, mats, {
+      cx: bx, cz: 9.5,
+      width: 10.65, height: hNear, depth: 6.2,
+      facingSign: -1, litWindows,
+      seed: 400 + i * 41, colorIndex: (i + 2) % FACADE_COLORS.length,
+      roofStyle: i % 3 === 0 ? 'mansard' : 'gable',
+      roofType: i % 2 === 0 ? 'clay' : 'slate',
+      isFachwerk: i === 2,
+      hasBalcony: i % 2 === 1,
+      hasDormer: i % 2 === 0,
+      hasQuoins: i % 3 === 0
+    });
+
+    addAltbauToBatcher(batcher, mats, {
+      cx: bx, cz: -13.8,
+      width: 10.65, height: hFar, depth: 6.2,
+      facingSign: 1, litWindows,
+      seed: 520 + i * 47, colorIndex: (i + 5) % FACADE_COLORS.length,
+      roofStyle: i % 3 === 1 ? 'mansard' : 'gable',
+      roofType: i % 2 === 1 ? 'clay' : 'slate',
+      isFachwerk: false,
+      hasBalcony: i % 2 === 0,
+      hasDormer: i % 2 === 1,
+      hasQuoins: i % 3 === 1
+    });
+  }
+
+  batcher.flushInto(parentGroup);
+}
+
 export function buildGermanStreetBuildingsV2(
   streetGroup,
   litWindows = true,
@@ -753,19 +895,19 @@ export function buildGermanStreetBuildingsV2(
   buildingsGroup.name = 'german-buildings-v2';
   streetGroup.add(buildingsGroup);
 
-  // Varied 3 to 4 story skyline, pitched gable & Mansard roofs, clay & slate tiles, 2 Fachwerk accent houses!
+  // Seamless varied 3 to 4 story Altbau skyline, pitched gable & Mansard roofs, clay & slate tiles, Fachwerk accent houses!
   const nearSpecs = [
-    { x: -56.8, z: 9.5, w: 10.6, h: 12.2, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
-    { x: -46.4, z: 9.5, w: 10.4, h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay' },
-    { x: -35.8, z: 9.5, w: 10.6, h: 10.6, balcony: false, roofStyle: 'gable',   roofType: 'clay',  isFachwerk: true },
-    { x: -26.0, z: 9.5, w: 9.2,  h: 11.8, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: -25.5, w: 4.6, type: 'spaeti',   title: 'SPÄTI & KIOSK', subtitle: 'Getränke • Snacks • 24h', bg: '#1e3a8a', fg: '#ffffff', accent: '#facc15', awning: 'blue' } },
-    { x: -15.5, z: 9.5, w: 10.6, h: 12.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  hasQuoins: true, skipGroundRange: [-17.8, -13.6] },
-    { x: -5.2,  z: 9.5, w: 9.8,  h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay',  skipGroundRange: [-8.0, -2.2] },
-    { x: 6.5,   z: 9.5, w: 10.8, h: 11.6, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: 7.5,   w: 3.4, type: 'apotheke', title: 'APOTHEKE',      subtitle: 'Gesundheit & Pflege',    bg: '#f8fafc', fg: '#dc2626', accent: '#16a34a', awning: 'green' } },
-    { x: 17.5,  z: 9.5, w: 10.2, h: 10.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  shop: { x: 19.2,  w: 4.0, type: 'doener',   title: 'DÖNER & IMBISS', subtitle: 'Frisch & Halal',        bg: '#7f1d1d', fg: '#fef08a', accent: '#f97316', awning: 'red' } },
-    { x: 28.5,  z: 9.5, w: 10.8, h: 12.4, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
-    { x: 39.0,  z: 9.5, w: 10.4, h: 10.4, balcony: true,  roofStyle: 'gable',   roofType: 'clay' },
-    { x: 49.6,  z: 9.5, w: 10.8, h: 11.4, balcony: false, roofStyle: 'gable',   roofType: 'slate', hasQuoins: true }
+    { x: -56.8, z: 9.5, w: 10.7, h: 12.2, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
+    { x: -46.4, z: 9.5, w: 10.5, h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay' },
+    { x: -35.8, z: 9.5, w: 10.9, h: 10.6, balcony: false, roofStyle: 'gable',   roofType: 'clay',  isFachwerk: true },
+    { x: -26.0, z: 9.5, w: 10.1, h: 11.8, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: -25.5, w: 4.6, type: 'spaeti',   title: 'SPÄTI & KIOSK', subtitle: 'Getränke • Snacks • 24h', bg: '#1e3a8a', fg: '#ffffff', accent: '#facc15', awning: 'blue' } },
+    { x: -15.5, z: 9.5, w: 11.0, h: 12.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  hasQuoins: true, skipGroundRange: [-17.8, -13.6] },
+    { x: -5.2,  z: 9.5, w: 10.4, h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay',  skipGroundRange: [-8.0, -2.2] },
+    { x: 6.5,   z: 9.5, w: 11.2, h: 11.6, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: 7.5,   w: 3.4, type: 'apotheke', title: 'APOTHEKE',      subtitle: 'Gesundheit & Pflege',    bg: '#f8fafc', fg: '#dc2626', accent: '#16a34a', awning: 'green' } },
+    { x: 17.5,  z: 9.5, w: 10.9, h: 10.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  shop: { x: 19.2,  w: 4.0, type: 'doener',   title: 'DÖNER & IMBISS', subtitle: 'Frisch & Halal',        bg: '#7f1d1d', fg: '#fef08a', accent: '#f97316', awning: 'red' } },
+    { x: 28.5,  z: 9.5, w: 11.2, h: 10.8, balcony: false, roofStyle: 'gable',   roofType: 'clay',  isFachwerk: true },
+    { x: 39.0,  z: 9.5, w: 10.5, h: 12.2, balcony: true,  roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
+    { x: 49.6,  z: 9.5, w: 11.0, h: 11.4, balcony: false, roofStyle: 'gable',   roofType: 'clay',  hasQuoins: true }
   ];
 
   nearSpecs.forEach((spec, i) => {
@@ -807,7 +949,7 @@ export function buildGermanStreetBuildingsV2(
 
     addAltbauToBatcher(batcher, mats, {
       cx: x, cz: -13.8,
-      width: 9.9, height: isFachwerkFar ? 10.4 : hVar, depth: 6.2,
+      width: 10.25, height: isFachwerkFar ? 10.4 : hVar, depth: 6.2,
       facingSign: 1, litWindows,
       seed: 200 + (i + 3) * 53, colorIndex: Math.abs(i + 4),
       roofStyle: (!isFachwerkFar && Math.abs(i) % 3 === 0) ? 'mansard' : 'gable',
