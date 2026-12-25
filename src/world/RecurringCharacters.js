@@ -1,3 +1,4 @@
+import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
 
@@ -208,10 +209,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
           sceneId,
           slotKey: 'nr14_weekday',
           role: 'recurringWait',
-          x: -13.7,
+          x: -12.8,
           y: 0.14,
-          z: 4.75,
-          yaw: Math.PI + 0.32,
+          z: 4.55,
+          yaw: Math.PI + 0.35,
           hasBag: true,
           hasPhone: false,
           hasBackpack: false,
@@ -224,10 +225,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
           sceneId,
           slotKey: 'nr14_sunday',
           role: 'recurringWait',
-          x: -13.7,
+          x: -12.8,
           y: 0.14,
-          z: 4.75,
-          yaw: Math.PI + 0.25,
+          z: 4.55,
+          yaw: Math.PI + 0.28,
           hasBag: false,
           hasPhone: false,
           hasBackpack: false,
@@ -337,10 +338,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
         sceneId,
         slotKey: 'cafe_weekend',
         role: 'recurringWait',
-        x: 2.05,
+        x: 3.55,
         y: 0.14,
-        z: -8.85,
-        yaw: 0.25,
+        z: -8.65,
+        yaw: 0.35,
         hasBag: false,
         hasPhone: false,
         hasBackpack: false,
@@ -375,10 +376,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
           sceneId,
           slotKey: 'cafe_afternoon',
           role: 'recurringWait',
-          x: -0.95,
+          x: -2.35,
           y: 0.14,
-          z: -8.85,
-          yaw: 0.18,
+          z: -8.65,
+          yaw: 0.25,
           hasBag: false,
           hasPhone: true,
           hasBackpack: false,
@@ -391,10 +392,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
         sceneId,
         slotKey: 'cafe_sunday',
         role: 'recurringWait',
-        x: -0.95,
+        x: -2.35,
         y: 0.14,
-        z: -8.85,
-        yaw: 0.15,
+        z: -8.65,
+        yaw: 0.22,
         hasBag: false,
         hasPhone: true,
         hasBackpack: false,
@@ -419,10 +420,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
       sceneId,
       slotKey: isSunday ? 'bakery_sunday' : 'bakery_shift',
       role: 'recurringWait',
-      x: -3.55,
+      x: -2.2,
       y: 0.14,
-      z: 4.85,
-      yaw: Math.PI + 0.35,
+      z: 4.75,
+      yaw: Math.PI + 0.42,
       hasBag: true,
       hasPhone: false,
       hasBackpack: false,
@@ -531,3 +532,68 @@ export function getRecurringGreeting(charId, { dow = 1, hour = 9, rain = 0, lang
 
   return pick('Hallo!', 'Hallo!', 'Hello!');
 }
+
+/* ============================================================================
+ * Phase 2B — Persistent Encounter Memory Helpers (outside frozen FEATURE_FLAGS)
+ * ============================================================================ */
+
+function _ensureEncounterBucket() {
+  const root = gameState.state || (gameState.state = {});
+  if (!root.encounterMemory || typeof root.encounterMemory !== 'object') {
+    root.encounterMemory = {};
+  }
+  return root.encounterMemory;
+}
+
+export function getEncounterRecord(charId) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) {
+    return { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+  }
+  const bucket = _ensureEncounterBucket();
+  const raw = bucket[charId];
+  if (!raw || typeof raw !== 'object') {
+    const clean = { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+    bucket[charId] = clean;
+    return { ...clean };
+  }
+  const count = Number.isFinite(Number(raw.encounterCount)) ? Math.max(0, Math.floor(Number(raw.encounterCount))) : 0;
+  return {
+    met: Boolean(raw.met || count > 0),
+    encounterCount: count,
+    lastMetDay: Number.isFinite(Number(raw.lastMetDay)) ? Math.max(0, Math.floor(Number(raw.lastMetDay))) : 0,
+    lastTopic: typeof raw.lastTopic === 'string' ? raw.lastTopic : '',
+    lastOpeningId: typeof raw.lastOpeningId === 'string' ? raw.lastOpeningId : ''
+  };
+}
+
+export function recordEncounterOpen(charId, { day = null, openingId = '' } = {}) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const resolvedDay = Number.isFinite(Number(day)) && Number(day) >= 1
+    ? Math.floor(Number(day))
+    : Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+  const next = {
+    met: true,
+    encounterCount: prev.encounterCount + 1,
+    lastMetDay: resolvedDay,
+    lastTopic: prev.lastTopic,
+    lastOpeningId: typeof openingId === 'string' ? openingId.slice(0, 64) : prev.lastOpeningId
+  };
+  bucket[charId] = next;
+  return { ...next };
+}
+
+export function recordEncounterTopic(charId, topicKey) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const next = {
+    ...prev,
+    met: true,
+    lastTopic: typeof topicKey === 'string' ? topicKey.slice(0, 64) : prev.lastTopic
+  };
+  bucket[charId] = next;
+  return { ...next };
+}
+

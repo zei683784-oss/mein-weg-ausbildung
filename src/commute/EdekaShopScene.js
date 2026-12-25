@@ -25,6 +25,7 @@ import {
   shouldRenderFrame
 } from '../systems/SmartThermalOptimizer.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
+import { i18n } from '../systems/I18nSystem.js';
 import {
   preloadModels,
   getCachedNormalizedClone,
@@ -34,9 +35,13 @@ import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
 import {
   RECURRING_CHARACTERS,
   getRecurringCharacterSlot,
-  getRecurringGreeting,
-  getScheduleClockSnapshot
+  getScheduleClockSnapshot,
+  getEncounterRecord,
+  recordEncounterOpen,
+  recordEncounterTopic
 } from '../world/RecurringCharacters.js';
+import { buildCharacterDialogue } from '../world/RecurringDialogues.js';
+import { RecurringDialogueUI } from '../world/RecurringDialogueUI.js';
 
 const EDEKA_BELT_GLBS = {
   week_basket: { file: 'food_bag.glb', targetHeight: 0.28 },
@@ -164,6 +169,10 @@ export class EdekaShopScene {
     this._exiting = false;
     this._checkingOut = false;
     this._pfandBusy = false;
+    this._dialogueOpen = false;
+    this._tobiasLocked = false;
+    this._tobiasTalkAvailable = false;
+    this._dialogueUI = null;
 
     this._textures = [];
     this._materials = new Set();
@@ -587,10 +596,12 @@ export class EdekaShopScene {
       </div>
 
       <div class="ed-action-wrap">
+        <button type="button" class="rc-talk-btn" id="ed-talk-btn"></button>
         <button type="button" class="ed-interact-btn" id="ed-interact-btn"></button>
       </div>
     `;
     document.body.appendChild(this.root);
+    this._dialogueUI = new RecurringDialogueUI(this.root);
 
     this._crosshairHud = createCrosshairHUD({ parent: this.root, zIndex: 12 });
 
@@ -1418,7 +1429,7 @@ export class EdekaShopScene {
     const canvasWrap = this.root.querySelector('#ed-canvas-wrap');
 
     const onJoyDown = (e) => {
-      if (this._exiting || this._checkingOut) return;
+      if (this._exiting || this._checkingOut || this._dialogueOpen) return;
       e.stopPropagation();
       this._joyPointerId = e.pointerId;
       const r = joyZone.getBoundingClientRect();
@@ -1426,7 +1437,7 @@ export class EdekaShopScene {
       this._updateJoy(e.clientX, e.clientY, joyKnob);
     };
     const onMove = (e) => {
-      if (this._exiting) return;
+      if (this._exiting || this._dialogueOpen) return;
       if (e.pointerId === this._joyPointerId) {
         this._updateJoy(e.clientX, e.clientY, joyKnob);
       } else if (e.pointerId === this._lookPointerId) {
@@ -1446,7 +1457,7 @@ export class EdekaShopScene {
       if (e.pointerId === this._lookPointerId) this._lookPointerId = null;
     };
     const onLookDown = (e) => {
-      if (this._exiting) return;
+      if (this._exiting || this._dialogueOpen) return;
       if (e.target.closest('button') || e.target.closest('#ed-joy-zone')) return;
       this._lookPointerId = e.pointerId;
       this._lastLook = { x: e.clientX, y: e.clientY };
@@ -1460,7 +1471,11 @@ export class EdekaShopScene {
 
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract) this._triggerInteract(this._currentInteract);
+      if (this._dialogueOpen) return;
+      if (e.code === 'KeyE') {
+        if (this._currentInteract) this._triggerInteract(this._currentInteract);
+        else if (this._tobiasTalkAvailable) this._openTobiasDialogue();
+      }
     };
     const onKeyUp = (e) => { this._keys[e.code] = false; };
     window.addEventListener('keydown', onKeyDown);
@@ -1477,9 +1492,12 @@ export class EdekaShopScene {
     this.root.querySelector('#ed-interact-btn').addEventListener('click', () => {
       if (this._currentInteract) this._triggerInteract(this._currentInteract);
     });
+    this.root.querySelector('#ed-talk-btn')?.addEventListener('click', () => {
+      if (this._tobiasTalkAvailable) this._openTobiasDialogue();
+    });
 
     this.root.querySelector('#ed-clear-cart').addEventListener('click', () => {
-      if (this._checkingOut) return;
+      if (this._checkingOut || this._dialogueOpen) return;
       this._cart = [];
       if (!this._paidAnything) this._heldItem?.clear();
       this._sfx('pickup');
@@ -1527,8 +1545,11 @@ export class EdekaShopScene {
   }
 
   _checkInteractables() {
-    if (this._exiting || this._checkingOut || this._pfandBusy) {
+    const talkBtn = this.root?.querySelector('#ed-talk-btn');
+    if (this._exiting || this._checkingOut || this._pfandBusy || this._dialogueOpen) {
+      this._tobiasTalkAvailable = false;
       this._setInteractBtn(null);
+      talkBtn?.classList.remove('visible');
       this._crosshairHud?.setTarget('');
       return;
     }
@@ -1562,8 +1583,8 @@ export class EdekaShopScene {
         minDot: 0.84,
         priority: 0.02,
         accent: '#38bdf8',
-        aimTag: '👋 Tobias · EDEKA',
-        label: '👋 تحية Tobias (Kasse 1)'
+        aimTag: '💬 Tobias · EDEKA',
+        label: this._tr('💬 تحدّث مع Tobias (Kasse 1)', '💬 Mit Tobias sprechen (Kasse 1)', '💬 Talk to Tobias (Checkout 1)')
       });
     }
 
@@ -1623,12 +1644,63 @@ export class EdekaShopScene {
     const hit = pickCrosshairTarget(this._camera, candidates);
     this._setInteractBtn(hit);
     this._crosshairHud?.setTarget(hit ? hit.aimTag : '', hit?.accent || '#facc15');
+
+    // Secondary talk button stays available near Kasse 1 even when cart has items (never blocks checkout)
+    const distTobias = Math.hypot(this._playerPos.x - 4.23, this._playerPos.z - 3.3);
+    const showSecondaryTalk = Boolean(this._cashierNpc && distTobias < 3.6 && hit?.id !== 'greetTobias');
+    this._tobiasTalkAvailable = showSecondaryTalk;
+    if (talkBtn) {
+      if (showSecondaryTalk) {
+        const lbl = this._tr('💬 تحدّث مع Tobias', '💬 Mit Tobias sprechen', '💬 Talk to Tobias');
+        if (talkBtn.textContent !== lbl) talkBtn.textContent = lbl;
+        talkBtn.classList.add('visible');
+      } else {
+        talkBtn.classList.remove('visible');
+      }
+    }
+  }
+
+  _openTobiasDialogue() {
+    if (!this._cashierNpc || this._dialogueOpen || this._exiting || this._checkingOut || !this._dialogueUI) return;
+    const clock = getScheduleClockSnapshot();
+    const day = Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+    const memory = getEncounterRecord('tobias');
+    const dialogue = buildCharacterDialogue('tobias', {
+      sceneId: 'edeka',
+      dow: clock.dow,
+      hour: clock.hour,
+      rain: 0,
+      day,
+      lang: this._lang(),
+      memory
+    });
+    if (!dialogue) return;
+
+    this._dialogueOpen = true;
+    this._tobiasLocked = true;
+    this._tobiasTalkAvailable = false;
+    this._joyVec = { x: 0, y: 0 };
+    this._setInteractBtn(null);
+    this.root?.querySelector('#ed-talk-btn')?.classList.remove('visible');
+    this._crosshairHud?.setTarget('');
+    recordEncounterOpen('tobias', { day, openingId: dialogue.openingId });
+
+    this._dialogueUI.open(dialogue, {
+      onChoice: (ch) => {
+        if (ch?.topicKey) recordEncounterTopic('tobias', ch.topicKey);
+      },
+      onClose: () => {
+        this._dialogueOpen = false;
+        this._tobiasLocked = false;
+      }
+    });
   }
 
   _triggerInteract(target) {
-    if (!target || this._exiting || this._checkingOut) return;
+    if (!target || this._exiting || this._checkingOut || this._dialogueOpen) return;
     if (target.id === 'shelf' && target.station) this._addToCart(target.station);
     else if (target.id === 'checkout') this._run3DCheckout();
+    else if (target.id === 'greetTobias') this._openTobiasDialogue();
     else if (target.id === 'pfand') this._run3DPfandDeposit();
     else if (target.id === 'exit') this._exitShop();
   }
@@ -1676,9 +1748,10 @@ export class EdekaShopScene {
   }
 
   _updateWalk(dt) {
-    let moveZ = (this._exiting || this._checkingOut) ? 0 : this._joyVec.y;
-    let moveX = (this._exiting || this._checkingOut) ? 0 : this._joyVec.x;
-    if (!this._exiting && !this._checkingOut) {
+    const blocked = this._exiting || this._checkingOut || this._dialogueOpen;
+    let moveZ = blocked ? 0 : this._joyVec.y;
+    let moveX = blocked ? 0 : this._joyVec.x;
+    if (!blocked) {
       if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
       if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
       if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
@@ -1686,7 +1759,7 @@ export class EdekaShopScene {
     }
 
     const len = Math.hypot(moveX, moveZ);
-    const moving = len > 0.08 && !this._exiting && !this._checkingOut;
+    const moving = len > 0.08 && !blocked;
     if (moving) {
       const nX = moveX / Math.max(1, len);
       const nZ = moveZ / Math.max(1, len);
@@ -1777,6 +1850,11 @@ export class EdekaShopScene {
     }
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    this._dialogueUI?.destroy();
+    this._dialogueUI = null;
+    this._dialogueOpen = false;
+    this._tobiasLocked = false;
+    this._tobiasTalkAvailable = false;
     this._pendingTimers.forEach((id) => clearTimeout(id));
     this._pendingTimers = [];
     if (this._unbind) {

@@ -14,6 +14,17 @@ import {
   shouldRenderFrame
 } from '../systems/SmartThermalOptimizer.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
+import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
+import {
+  RECURRING_CHARACTERS,
+  getRecurringCharacterSlot,
+  getScheduleClockSnapshot,
+  getEncounterRecord,
+  recordEncounterOpen,
+  recordEncounterTopic
+} from '../world/RecurringCharacters.js';
+import { buildCharacterDialogue } from '../world/RecurringDialogues.js';
+import { RecurringDialogueUI } from '../world/RecurringDialogueUI.js';
 
 /* ==================================================================== */
 /*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
@@ -64,6 +75,10 @@ export class StairwellScene {
     this._recurringNpc = null;
     this._recurringScheduleAccum = 0;
     this._recurringLockTimer = 0;
+    this._recurringLocked = false;
+    this._dialogueOpen = false;
+    this._dialogueUI = null;
+    this._currentTalkTarget = null;
 
     this._playerPos =
       this.startAt === 'bottom'
@@ -477,7 +492,7 @@ export class StairwellScene {
       this._recurringScheduleAccum = 0;
       const slot = getRecurringCharacterSlot('herr_becker', 'stairwell');
       const farUpstairs = this._playerPos.z > 1.2;
-      if (!slot && this._recurringNpc && this._recurringLockTimer <= 0 && farUpstairs) {
+      if (!slot && this._recurringNpc && !this._recurringLocked && this._recurringLockTimer <= 0 && farUpstairs) {
         this._group?.remove(this._recurringNpc.group);
         this._recurringNpc = null;
       } else if (slot && !this._recurringNpc && farUpstairs) {
@@ -496,9 +511,9 @@ export class StairwellScene {
       const dz = this._playerPos.z - n.z;
       const dist = Math.hypot(dx, dz);
       let targetY = 0;
-      if (dist < 4.0) {
+      if (this._recurringLocked || dist < 4.0) {
         const rel = Math.atan2(dx, dz) - n.baseYaw;
-        targetY = Math.max(-0.65, Math.min(0.65, Math.atan2(Math.sin(rel), Math.cos(rel))));
+        targetY = Math.max(-0.75, Math.min(0.75, Math.atan2(Math.sin(rel), Math.cos(rel))));
       }
       n.headPivot.rotation.y += (targetY - n.headPivot.rotation.y) * Math.min(1, dt * 4);
     }
@@ -1234,7 +1249,7 @@ export class StairwellScene {
     const canvasWrap = this.root.querySelector('#st-canvas-wrap');
 
     const onJoyDown = (e) => {
-      if (this._transitioning) return;
+      if (this._transitioning || this._dialogueOpen) return;
       e.stopPropagation();
       this._joyPointerId = e.pointerId;
       const r = joyZone.getBoundingClientRect();
@@ -1243,6 +1258,7 @@ export class StairwellScene {
     };
 
     const onPointerMove = (e) => {
+      if (this._dialogueOpen) return;
       if (e.pointerId === this._joyPointerId) {
         this._updateJoy(e.clientX, e.clientY, joyKnob);
       } else if (e.pointerId === this._lookPointerId) {
@@ -1266,7 +1282,7 @@ export class StairwellScene {
     };
 
     const onLookDown = (e) => {
-      if (this._transitioning) return;
+      if (this._transitioning || this._dialogueOpen) return;
       if (e.target.closest('button') || e.target.closest('#st-joy-zone')) return;
       this._lookPointerId = e.pointerId;
       this._lastLook = { x: e.clientX, y: e.clientY };
@@ -1280,8 +1296,10 @@ export class StairwellScene {
 
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract) {
-        this._triggerInteract(this._currentInteract.id);
+      if (this._dialogueOpen) return;
+      if (e.code === 'KeyE') {
+        if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
+        else if (this._currentTalkTarget) this._openNpcDialogue(this._currentTalkTarget);
       }
     };
     const onKeyUp = (e) => {
@@ -1302,6 +1320,9 @@ export class StairwellScene {
 
     this.root.querySelector('#st-interact-btn').addEventListener('click', () => {
       if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
+    });
+    this.root.querySelector('#st-talk-btn')?.addEventListener('click', () => {
+      if (this._currentTalkTarget) this._openNpcDialogue(this._currentTalkTarget);
     });
 
     this._unbind = () => {
@@ -1330,9 +1351,11 @@ export class StairwellScene {
   }
 
   _checkInteractables() {
-    if (this._transitioning) {
+    if (this._transitioning || this._dialogueOpen) {
       this._currentInteract = null;
+      this._currentTalkTarget = null;
       this.root?.querySelector('#st-interact-btn')?.classList.remove('visible');
+      this.root?.querySelector('#st-talk-btn')?.classList.remove('visible');
       return;
     }
 
@@ -1365,6 +1388,59 @@ export class StairwellScene {
         btn.classList.remove('visible');
       }
     }
+
+    let talkTarget = null;
+    if (this._recurringNpc && Math.hypot(p.x - this._recurringNpc.x, p.z - this._recurringNpc.z) < 2.45) {
+      talkTarget = this._recurringNpc;
+    }
+    this._currentTalkTarget = talkTarget;
+    const talkBtn = this.root?.querySelector('#st-talk-btn');
+    if (talkBtn) {
+      if (talkTarget) {
+        const lbl = this._tr(`💬 تحدّث مع ${talkTarget.name}`, `💬 Mit ${talkTarget.name} sprechen`, `💬 Talk to ${talkTarget.name}`);
+        if (talkBtn.textContent !== lbl) talkBtn.textContent = lbl;
+        talkBtn.classList.add('visible');
+      } else {
+        talkBtn.classList.remove('visible');
+      }
+    }
+  }
+
+  _openNpcDialogue(npc) {
+    if (!npc || !npc.charId || this._dialogueOpen || this._transitioning || !this._dialogueUI) return;
+    const clock = getScheduleClockSnapshot();
+    const day = Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+    const memory = getEncounterRecord(npc.charId);
+    const dialogue = buildCharacterDialogue(npc.charId, {
+      sceneId: 'stairwell',
+      dow: clock.dow,
+      hour: clock.hour,
+      rain: 0,
+      day,
+      lang: this._lang(),
+      memory
+    });
+    if (!dialogue) return;
+
+    this._dialogueOpen = true;
+    this._recurringLocked = true;
+    this._joyVec = { x: 0, y: 0 };
+    this._currentInteract = null;
+    this._currentTalkTarget = null;
+    this.root?.querySelector('#st-interact-btn')?.classList.remove('visible');
+    this.root?.querySelector('#st-talk-btn')?.classList.remove('visible');
+    recordEncounterOpen(npc.charId, { day, openingId: dialogue.openingId });
+
+    this._dialogueUI.open(dialogue, {
+      onChoice: (ch) => {
+        if (ch?.topicKey) recordEncounterTopic(npc.charId, ch.topicKey);
+      },
+      onClose: () => {
+        this._dialogueOpen = false;
+        this._recurringLocked = false;
+        this._recurringLockTimer = Math.max(this._recurringLockTimer, 1.5);
+      }
+    });
   }
 
   _triggerInteract(id) {
@@ -1573,6 +1649,11 @@ export class StairwellScene {
     }
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    this._dialogueUI?.destroy();
+    this._dialogueUI = null;
+    this._dialogueOpen = false;
+    this._recurringLocked = false;
+    this._currentTalkTarget = null;
     if (this._unbind) {
       this._unbind();
       this._unbind = null;

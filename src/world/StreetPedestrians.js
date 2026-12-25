@@ -142,6 +142,7 @@ export class StreetPedestrians {
     this._hasPendingScheduleChange = false;
     this._interactionLockId = null;
     this._interactionLockTimer = 0;
+    this._activeDialogueCharId = null;
 
     this._spawnAll();
   }
@@ -417,6 +418,9 @@ export class StreetPedestrians {
 
   _isNpcInteracting(npc, playerPos) {
     if (!npc) return false;
+    if (npc.isRecurring && this._activeDialogueCharId === npc.charId) {
+      return true;
+    }
     if (npc.isRecurring && this._interactionLockId === npc.charId && this._interactionLockTimer > 0) {
       return true;
     }
@@ -426,10 +430,34 @@ export class StreetPedestrians {
     return false;
   }
 
-  markInteracting(npc, durationSec = 4.5) {
+  markInteracting(npc, durationSec = 4.5, opts = {}) {
     if (!npc || !npc.isRecurring || !npc.charId) return;
+    if (opts && opts.locked) {
+      this._activeDialogueCharId = npc.charId;
+      return;
+    }
     this._interactionLockId = npc.charId;
     this._interactionLockTimer = Math.max(this._interactionLockTimer, durationSec);
+  }
+
+  lockNpc(charId) {
+    if (!charId) return;
+    this._activeDialogueCharId = charId;
+    this._interactionLockId = charId;
+    this._interactionLockTimer = Math.max(this._interactionLockTimer, 6.0);
+  }
+
+  releaseInteraction(charId = null) {
+    if (!charId || this._activeDialogueCharId === charId) {
+      this._activeDialogueCharId = null;
+    }
+    if (!charId || this._interactionLockId === charId) {
+      this._interactionLockTimer = Math.min(this._interactionLockTimer, 1.5);
+      if (!charId) {
+        this._interactionLockId = null;
+        this._interactionLockTimer = 0;
+      }
+    }
   }
 
   _syncRecurringSchedule(playerPos, playerYaw, force = false) {
@@ -497,6 +525,22 @@ export class StreetPedestrians {
     for (let i = 0; i < this._npcs.length; i++) {
       const npc = this._npcs[i];
       if (npc.boarded) continue;
+      const d = Math.hypot(playerPos.x - npc.x, playerPos.z - npc.z);
+      if (d < bestD) {
+        bestD = d;
+        closest = npc;
+      }
+    }
+    return closest;
+  }
+
+  getNearbyRecurringNpc(playerPos, maxDist = 2.65) {
+    if (!playerPos) return null;
+    let closest = null;
+    let bestD = maxDist;
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
+      if (!npc.isRecurring || npc.boarded) continue;
       const d = Math.hypot(playerPos.x - npc.x, playerPos.z - npc.z);
       if (d < bestD) {
         bestD = d;
@@ -609,7 +653,16 @@ export class StreetPedestrians {
         npc.y += (targetY - npc.y) * Math.min(1, dt * 12);
       } else if (npc.role === 'busWait') {
         npc.idleTimer += dt;
-        if (npc.boardsBus && busState === 'boarding') {
+        const lockedForTalk = npc.isRecurring && this._activeDialogueCharId === npc.charId;
+        if (lockedForTalk && playerPos) {
+          const tx = playerPos.x - npc.x;
+          const tz = playerPos.z - npc.z;
+          if (tx * tx + tz * tz > 0.04) {
+            const targetYaw = Math.atan2(tx, tz);
+            const diff = Math.atan2(Math.sin(targetYaw - npc.group.rotation.y), Math.cos(targetYaw - npc.group.rotation.y));
+            npc.group.rotation.y += diff * Math.min(1, dt * 6);
+          }
+        } else if (npc.boardsBus && busState === 'boarding') {
           // Walk toward Bus 42 front door (x ≈ 14.6, z ≈ 1.65) and board!
           const tx = 14.6;
           const tz = 1.65;
@@ -631,7 +684,16 @@ export class StreetPedestrians {
         }
       } else if (npc.role === 'recurringWait') {
         npc.idleTimer += dt;
-        if (!npc.glbRoot && npc.head) {
+        const lockedForTalk = npc.isRecurring && this._activeDialogueCharId === npc.charId;
+        if (lockedForTalk && playerPos) {
+          const tx = playerPos.x - npc.x;
+          const tz = playerPos.z - npc.z;
+          if (tx * tx + tz * tz > 0.04) {
+            const targetYaw = Math.atan2(tx, tz);
+            const diff = Math.atan2(Math.sin(targetYaw - npc.group.rotation.y), Math.cos(targetYaw - npc.group.rotation.y));
+            npc.group.rotation.y += diff * Math.min(1, dt * 6);
+          }
+        } else if (!npc.glbRoot && npc.head) {
           npc.head.rotation.y = Math.sin(npc.idleTimer * 0.72 + npc.phase) * 0.2;
         }
       }
@@ -672,6 +734,7 @@ export class StreetPedestrians {
     this._recurringMap.clear();
     this._interactionLockId = null;
     this._interactionLockTimer = 0;
+    this._activeDialogueCharId = null;
     this._hasPendingScheduleChange = false;
     for (let i = 0; i < this._npcs.length; i++) {
       const npc = this._npcs[i];

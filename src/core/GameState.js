@@ -165,6 +165,51 @@ export function computeUnlockedPhoneTabsForDay(day = 1) {
   return ['messages', 'shop'];
 }
 
+const ENCOUNTER_MEMORY_IDS = ['herr_becker', 'tobias', 'lukas', 'anna', 'frau_mueller'];
+
+function createDefaultEncounterRecord() {
+  return {
+    met: false,
+    encounterCount: 0,
+    lastMetDay: 0,
+    lastTopic: '',
+    lastOpeningId: ''
+  };
+}
+
+function createDefaultEncounterMemoryState() {
+  const out = {};
+  for (const id of ENCOUNTER_MEMORY_IDS) {
+    out[id] = createDefaultEncounterRecord();
+  }
+  return out;
+}
+
+function sanitizeEncounterMemory(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = createDefaultEncounterMemoryState();
+  for (const id of ENCOUNTER_MEMORY_IDS) {
+    const rec = src[id];
+    if (!rec || typeof rec !== 'object') continue;
+    const count = Number.isFinite(Number(rec.encounterCount))
+      ? Math.max(0, Math.floor(Number(rec.encounterCount)))
+      : 0;
+    const lastMetDay = Number.isFinite(Number(rec.lastMetDay))
+      ? Math.max(0, Math.floor(Number(rec.lastMetDay)))
+      : 0;
+    const lastTopic = typeof rec.lastTopic === 'string' ? rec.lastTopic.slice(0, 64) : '';
+    const lastOpeningId = typeof rec.lastOpeningId === 'string' ? rec.lastOpeningId.slice(0, 64) : '';
+    out[id] = {
+      met: Boolean(rec.met || count > 0),
+      encounterCount: count,
+      lastMetDay,
+      lastTopic,
+      lastOpeningId
+    };
+  }
+  return out;
+}
+
 function createDefaultState() {
   return {
     meta: {
@@ -227,6 +272,7 @@ function createDefaultState() {
     },
     career: createDefaultCareerState(),
     economy: createDefaultEconomyState(),
+    encounterMemory: createDefaultEncounterMemoryState(),
     worldMemory: createDefaultWorldMemoryState(),
     socialGraph: createDefaultSocialGraphState(),
     lifeCompass: createDefaultLifeCompassState(),
@@ -354,6 +400,7 @@ class GameState {
         sundayReminderDay: Number(rawEconomy.sundayReminderDay ?? data.meta?.sundayReminderDay) || 0,
         lastRuhezeitComplaintDay: Number(rawEconomy.lastRuhezeitComplaintDay) || 0
       },
+      encounterMemory: sanitizeEncounterMemory(data.encounterMemory),
       worldMemory: (() => {
         const raw = data.worldMemory && typeof data.worldMemory === 'object' ? data.worldMemory : {};
         const rawCircles = raw.circles && typeof raw.circles === 'object' ? raw.circles : {};
