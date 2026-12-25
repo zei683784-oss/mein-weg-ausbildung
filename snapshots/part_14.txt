@@ -29,6 +29,7 @@ import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 import { opportunityWindowSystem } from './OpportunityWindowSystem.js';
 import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 import { careerPathSystem } from './CareerPathSystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { playCash, spawnFloatingPop } from './JuiceFeedbackSystem.js';
 
 export function getUnlockedPhoneTabs(dayOverride = null) {
@@ -535,8 +536,9 @@ class AudioAndPhoneSystem {
     const career = ausbildungSystem.ensure();
     const crisisUrgent = (career.warnings || 0) >= 3 ? 1 : 0;
     const ihkReady = isOfficialIHKUnlocked() ? 1 : 0;
-    const socialUnread = socialGraphSystem.getUnreadCount();
-    const suretyState = socialGraphSystem.getSuretyState?.();
+    const useSocial = isFeatureEnabled('socialGraphSystem');
+    const socialUnread = useSocial ? socialGraphSystem.getUnreadCount() : 0;
+    const suretyState = useSocial ? socialGraphSystem.getSuretyState?.() : null;
     const suretyUrgent = suretyState?.active && (suretyState.active.status === 'offered' || suretyState.active.status === 'active') ? 1 : 0;
     const count = ausbildungSystem.getUnreadCount() + socialUnread + crisisUrgent + ihkReady + suretyUrgent;
     if (count > 0) {
@@ -601,23 +603,42 @@ class AudioAndPhoneSystem {
     const neighborRep = germanEconomySystem.getNeighborReputation();
     const neighborInfo = germanEconomySystem.getNeighborRating(neighborRep);
 
-    const socialUnread = socialGraphSystem.getUnreadCount();
+    const useSocial = isFeatureEnabled('socialGraphSystem');
+    const useSeason = isFeatureEnabled('seasonAndCalendarSystem');
+    const useEconomyPulse = isFeatureEnabled('dynamicEconomyPulseSystem');
+    const useCareerPath = isFeatureEnabled('careerPathSystem');
+    const useCompass = isFeatureEnabled('lifeCompassSystem');
+    const useMemory = isFeatureEnabled('worldMemorySystem');
+    const useInnerLife = isFeatureEnabled('innerLifeSystem');
+    const useNpcLife = isFeatureEnabled('npcLifeLoopSystem');
+    const useOpp = isFeatureEnabled('opportunityWindowSystem');
+
+    const socialUnread = useSocial ? socialGraphSystem.getUnreadCount() : 0;
     const totalUnreadMsgs = unreadMsgs + socialUnread;
-    const suretySnap = socialGraphSystem.getSuretyState?.() || { active: null, history: [] };
+    const suretySnap = useSocial
+      ? (socialGraphSystem.getSuretyState?.() || { active: null, history: [] })
+      : { active: null, history: [] };
     const hasSuretyAlert = Boolean(suretySnap.active && (suretySnap.active.status === 'offered' || suretySnap.active.status === 'active'));
 
+    if (!useSocial) {
+      this._messagesMode = 'alerts';
+      this._activeChatActorId = null;
+    }
+
     const unlockedSet = new Set(getUnlockedPhoneTabs(sched.day));
-    if (!unlockedSet.has(this._activeTab)) {
+    if (!unlockedSet.has(this._activeTab) || (!useCompass && this._activeTab === 'compass')) {
       this._activeTab = 'messages';
     }
-    const rhythm = seasonAndCalendarSystem.getWeeklyRhythmInfo?.(sched.day) || { isSunday: false, isFriday: false, badgeAr: '', hintAr: '' };
+    const rhythm = useSeason
+      ? (seasonAndCalendarSystem.getWeeklyRhythmInfo?.(sched.day) || { isSunday: false, isFriday: false, badgeAr: '', hintAr: '' })
+      : { isSunday: sched.isWeekend && sched.weekday === 0, isFriday: sched.isFriday, badgeAr: '', hintAr: '' };
     const day1Obj = ausbildungSystem.getDay1Objective?.() || null;
 
     const tabs = [
       { id: 'career', icon: '🎓', label: 'المسار', dot: unlockedSet.has('career') && (!reportDone || inCrisis || ihkUnlocked), locked: !unlockedSet.has('career') },
       { id: 'budget', icon: '🏦', label: 'Sparkasse', dot: unlockedSet.has('budget') && (overdueBillsList.length > 0 || hasSuretyAlert || (activeBillsList.length > 0 && bills.daysUntilPayday <= 2)), locked: !unlockedSet.has('budget') },
       { id: 'shop', icon: '🛒', label: 'المتجر', dot: false, locked: !unlockedSet.has('shop') },
-      { id: 'compass', icon: '🧭', label: 'بوصلة', dot: false, locked: !unlockedSet.has('compass') },
+      ...(useCompass ? [{ id: 'compass', icon: '🧭', label: 'بوصلة', dot: false, locked: !unlockedSet.has('compass') }] : []),
       { id: 'messages', icon: '💬', label: totalUnreadMsgs ? `رسائل ${totalUnreadMsgs}` : 'الرسائل', dot: totalUnreadMsgs > 0, locked: false }
     ];
 
@@ -677,23 +698,31 @@ class AudioAndPhoneSystem {
         `;
       }
 
-      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
-      const activePathMeta = careerPathSystem.getActivePathMeta();
-      const foundationStage = careerPathSystem.getFoundationStage();
-      const pathActions = careerPathSystem.getAvailableActions();
-      const branchStatuses = careerPathSystem.getBranchStatuses();
-      const marketFeel = careerPathSystem.getMarketFeelSnapshot?.() || { isFreelance: false, isUniversity: false, multiplierLabel: '×1.00', multiplier: 1.0 };
-      const isStudio = activePathMeta.id === 'studio';
+      const ecoHead = useEconomyPulse
+        ? dynamicEconomyPulseSystem.getEconomyHeadline()
+        : { bg: 'rgba(15,23,42,0.55)', border: 'rgba(148,163,184,0.2)', color: '#cbd5e1', pillText: 'مستقر', freelanceMultiplier: 1.0, freelanceDeltaPct: 0, utilitiesDeltaPct: 0 };
+      const activePathMeta = useCareerPath
+        ? careerPathSystem.getActivePathMeta()
+        : { id: 'ausbildung', titleAr: 'Ausbildung', icon: '🎓' };
+      const foundationStage = useCareerPath
+        ? careerPathSystem.getFoundationStage()
+        : { labelAr: 'الأساس', progressPct: 0 };
+      const pathActions = useCareerPath ? careerPathSystem.getAvailableActions() : [];
+      const branchStatuses = useCareerPath ? careerPathSystem.getBranchStatuses() : [];
+      const marketFeel = useCareerPath
+        ? (careerPathSystem.getMarketFeelSnapshot?.() || { isFreelance: false, isUniversity: false, multiplierLabel: '×1.00', multiplier: 1.0 })
+        : { isFreelance: false, isUniversity: false, multiplierLabel: '×1.00', multiplier: 1.0 };
+      const isStudio = useCareerPath && activePathMeta.id === 'studio';
       const studioSnap = isStudio ? careerPathSystem.getStudioFinanceSnapshot() : null;
       const sideFreelancePay = Math.round((ausbildungSystem.hasUpgrade('thinkpad') ? 54 : 38) * Math.min(1.25, ecoHead.freelanceMultiplier || 1));
 
-      const pulsePillHtml = `
+      const pulsePillHtml = useEconomyPulse ? `
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
           <div style="font-size:0.65rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
           <div style="font-size:0.59rem; color:#e2e8f0; white-space:nowrap; direction:ltr;">${marketFeel.isFreelance ? `Gig/IT ${marketFeel.multiplierLabel}` : ecoHead.freelanceDeltaPct > 0 ? `+${ecoHead.freelanceDeltaPct}%` : ecoHead.freelanceDeltaPct < 0 ? `${ecoHead.freelanceDeltaPct}%` : ecoHead.utilitiesDeltaPct > 0 ? `+${ecoHead.utilitiesDeltaPct}% مصاريف` : 'متوازن'}</div>
         </div>
         ${marketFeel.isUniversity ? `<div style="background:rgba(59,130,246,0.14); border:1px solid rgba(96,165,250,0.4); border-radius:8px; padding:4px 8px; margin-bottom:7px; font-size:0.6rem; color:#bfdbfe; font-weight:700;">🏛️ مسار الجامعة يسرّع فك رموز الرسائل الألمانية الرسمية يومياً!</div>` : ''}
-      `;
+      ` : '';
 
       const studioSnapHtml = studioSnap
         ? `
@@ -866,12 +895,13 @@ class AudioAndPhoneSystem {
         })
         .join('');
 
-      const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
-      const rentSnap = dynamicEconomyPulseSystem.getRentMarketSnapshot();
-      const vbTagHtml = rentSnap.vitaminBApplied
-        ? `<div style="font-size:0.57rem; color:#4ade80; font-weight:800; margin-bottom:3px;">🤝 توصية Vitamin B نشطة: ${rentSnap.vitaminBDiscount > 0 ? `خصم ${rentSnap.vitaminBDiscount} € تأمين` : ''}${rentSnap.vitaminBDiscount > 0 && rentSnap.vitaminBSchufaEase > 0 ? ' · ' : ''}${rentSnap.vitaminBSchufaEase > 0 ? `تسهيل SCHUFA -${rentSnap.vitaminBSchufaEase}` : ''}</div>`
-        : '';
-      const housingCardHtml = `
+      const housingCardHtml = useEconomyPulse ? (() => {
+        const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
+        const rentSnap = dynamicEconomyPulseSystem.getRentMarketSnapshot();
+        const vbTagHtml = rentSnap.vitaminBApplied
+          ? `<div style="font-size:0.57rem; color:#4ade80; font-weight:800; margin-bottom:3px;">🤝 توصية Vitamin B نشطة: ${rentSnap.vitaminBDiscount > 0 ? `خصم ${rentSnap.vitaminBDiscount} € تأمين` : ''}${rentSnap.vitaminBDiscount > 0 && rentSnap.vitaminBSchufaEase > 0 ? ' · ' : ''}${rentSnap.vitaminBSchufaEase > 0 ? `تسهيل SCHUFA -${rentSnap.vitaminBSchufaEase}` : ''}</div>`
+          : '';
+        return `
         <div style="background:${rentSnap.alreadyUpgraded ? 'rgba(20,83,45,0.22)' : '#162032'}; border:1px solid ${rentSnap.alreadyUpgraded ? 'rgba(74,222,128,0.45)' : 'rgba(192,132,252,0.4)'}; border-radius:10px; padding:8px; margin-bottom:7px;">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:3px;">
             <strong style="font-size:0.71rem; color:${rentSnap.alreadyUpgraded ? '#86efac' : '#e9d5ff'};">${rentSnap.currentIcon} ${rentSnap.alreadyUpgraded ? '2-Zimmer Altbau' : 'ترقية السكن: 2-Zimmer Altbau'}</strong>
@@ -888,6 +918,7 @@ class AudioAndPhoneSystem {
           `}
         </div>
       `;
+      })() : '';
 
       const sAct = suretySnap.active;
       const curDayNow = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
@@ -1004,7 +1035,9 @@ class AudioAndPhoneSystem {
       const canBuyScooter = !ownedScooter && money >= SCOOTER_BUY_PRICE;
       const dStats = getDeliveryStats();
       const inStreetScene = Boolean(document.querySelector('.gs-root'));
-      const marketFeelShop = careerPathSystem.getMarketFeelSnapshot?.() || { isFreelance: false, multiplierLabel: '×1.00', icon: '⚖️', color: '#38bdf8' };
+      const marketFeelShop = useCareerPath
+        ? (careerPathSystem.getMarketFeelSnapshot?.() || { isFreelance: false, multiplierLabel: '×1.00', icon: '⚖️', color: '#38bdf8' })
+        : { isFreelance: false, multiplierLabel: '×1.00', icon: '⚖️', color: '#38bdf8' };
       const scooterHtml = `
         <div style="background:rgba(13,148,136,0.16); border:1px solid ${ownedScooter ? '#22c55e' : 'rgba(45,212,191,0.5)'}; border-radius:10px; padding:7px; margin-bottom:7px; display:flex; justify-content:space-between; align-items:center; gap:6px;">
           <div>
@@ -1074,6 +1107,9 @@ class AudioAndPhoneSystem {
         `;
       }).join('');
     } else if (this._activeTab === 'compass') {
+      if (!useCompass || !useMemory || !useInnerLife || !useSeason || !useOpp || !useSocial) {
+        bodyHtml = `<div style="background:#0f172a; border:1px dashed #334155; border-radius:10px; padding:16px; text-align:center; font-size:0.72rem; color:#94a3b8;">🧭 النظام متوقف مؤقتاً لتسريع التجربة الأساسية.</div>`;
+      } else {
       const activeAspIds = new Set(lifeCompassSystem.getActiveIds());
       const aspirationsHtml = lifeCompassSystem.getCatalog().map((asp) => {
         const isOn = activeAspIds.has(asp.id);
@@ -1254,6 +1290,7 @@ class AudioAndPhoneSystem {
         <div style="font-size:0.66rem; font-weight:800; color:#cbd5e1; margin-bottom:4px;">📜 محطات حياتي</div>
         <div>${timelineHtml || '<div style="font-size:0.64rem; color:#64748b;">لا توجد محطات مسجلة بعد.</div>'}</div>
       `;
+      }
     } else {
       // Unified Messages & Contacts (Kontakte & Chat)
       const day1CardHtml = day1Obj
@@ -1346,15 +1383,15 @@ class AudioAndPhoneSystem {
                 <span>${isPlayer ? 'أنت' : meta.name}</span>
                 <span>ي${msg.day || 1}</span>
               </div>
-              <div style="font-size:0.69rem; color:#f1f5f9; line-height:1.4;">${isPlayer ? msg.text : innerLifeSystem.applyLanguageFilter(msg.text)}</div>
+              <div style="font-size:0.69rem; color:#f1f5f9; line-height:1.4;">${isPlayer || !useInnerLife ? msg.text : innerLifeSystem.applyLanguageFilter(msg.text)}</div>
               ${choicesHtml}
             </div>
           `;
         }).join('') || `<div style="text-align:center; color:#64748b; font-size:0.68rem; padding:14px;">لا توجد رسائل بعد — سيراسلك ${meta.name} مع تقدّم أحداث حياتك.</div>`;
 
-        const actorMems = worldMemorySystem.getMemoriesForActor(meta.id, 2);
-        const npcLife = npcLifeLoopSystem.getNpcState(meta.id);
-        const npcLifeDesc = npcLifeLoopSystem.getStatusDescriptor(meta.id);
+        const actorMems = useMemory ? worldMemorySystem.getMemoriesForActor(meta.id, 2) : [];
+        const npcLife = useNpcLife ? npcLifeLoopSystem.getNpcState(meta.id) : null;
+        const npcLifeDesc = useNpcLife ? npcLifeLoopSystem.getStatusDescriptor(meta.id) : { ar: '' };
         const memChipHtml = actorMems.length
           ? `<div style="background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.2); border-radius:8px; padding:5px 7px; margin-bottom:6px; font-size:0.6rem; color:#cbd5e1;">
               <strong style="color:#fde68a;">🧠 ما يتذكّره عنك:</strong> ${actorMems[0].summaryAr}
@@ -1517,7 +1554,7 @@ class AudioAndPhoneSystem {
       const res = ausbildungSystem.doFreelanceGig();
       if (res.ok) {
         playCash();
-        const debt = Number(innerLifeSystem?.getCognitiveDebt?.() ?? 0);
+        const debt = isFeatureEnabled('innerLifeSystem') ? Number(innerLifeSystem?.getCognitiveDebt?.() ?? 0) : 0;
         spawnFloatingPop(debt >= 65 ? '💶 Freelance · خد راحة بعدها!' : '💶 +دخل Freelance!', { tone: 'cash', y: 98 });
       } else {
         this.playTone('click');

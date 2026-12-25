@@ -1,4 +1,416 @@
 ==========================================
+=== FILE: src/ui/styles.css ===
+==========================================
+:root {
+  --bg-dark: #0b1220;
+  --panel-bg: rgba(15, 23, 42, 0.86);
+  --panel-border: rgba(148, 163, 184, 0.22);
+  --primary: #38bdf8;
+  --primary-hover: #0ea5e9;
+  --danger: #ef4444;
+  --success: #22c55e;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --radius: 14px;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-dark);
+  color: var(--text-main);
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+#game-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+#ui-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+.screen {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  pointer-events: auto;
+}
+
+.overlay-bg {
+  background: radial-gradient(circle at top, rgba(30, 58, 138, 0.45), rgba(11, 18, 32, 0.92));
+  backdrop-filter: blur(6px);
+}
+
+.card {
+  width: 100%;
+  max-width: 420px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  padding: 22px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+}
+
+.title {
+  margin: 0 0 6px;
+  font-size: 1.55rem;
+  font-weight: 800;
+  text-align: center;
+  color: var(--text-main);
+}
+
+.subtitle {
+  margin: 0 0 22px;
+  font-size: 0.92rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.btn {
+  width: 100%;
+  padding: 13px 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.9);
+  color: var(--text-main);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.15s ease;
+}
+
+.btn:active {
+  transform: scale(0.98);
+}
+
+.btn-primary {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.4);
+}
+
+.btn-sm {
+  width: auto;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+}
+
+.field {
+  margin-bottom: 14px;
+}
+
+.field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 0.88rem;
+  color: var(--text-muted);
+}
+
+.input,
+.select {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.95);
+  color: var(--text-main);
+  font-size: 0.95rem;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.swatch.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px var(--primary);
+}
+
+/* Character Creation split layout */
+.creation-screen {
+  justify-content: flex-end;
+  background: linear-gradient(to top, rgba(11, 18, 32, 0.96) 35%, transparent 65%);
+}
+
+.creation-card {
+  max-height: 56vh;
+}
+
+/* HUD */
+#hud-top-stack {
+  position: absolute;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.hud-top {
+  position: relative;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.hud-obj-bar {
+  align-self: center;
+  max-width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 12px;
+  padding: 6px 11px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #e0f2fe;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+}
+
+.hud-obj-bar.optional { border-color: rgba(251, 191, 36, 0.55); color: #fef3c7; }
+.hud-obj-bar.home { border-color: rgba(74, 222, 128, 0.55); color: #dcfce7; }
+
+.hud-obj-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  line-height: 1.25;
+}
+
+.hud-obj-dist {
+  direction: ltr;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 900;
+  color: #38bdf8;
+  background: rgba(2, 6, 23, 0.55);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.hud-day1-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.32);
+  border-top: 1px solid rgba(251, 191, 36, 0.28);
+  padding-top: 4px;
+  pointer-events: auto;
+}
+
+.hud-day1-skip {
+  flex: 0 0 auto;
+  min-width: 28px;
+  min-height: 28px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(15, 23, 42, 0.8);
+  color: #fde68a;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 900;
+  cursor: pointer;
+  touch-action: manipulation;
+  pointer-events: auto;
+}
+
+.hud-pill {
+  pointer-events: auto;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  backdrop-filter: blur(6px);
+}
+
+.hud-bottom {
+  position: absolute;
+  bottom: 14px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.needs-grid {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 8px;
+}
+
+.need-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.72rem;
+  text-align: center;
+  color: var(--text-muted);
+}
+
+.need-bar {
+  width: 100%;
+  height: 6px;
+  border-radius: 99px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.need-fill {
+  height: 100%;
+  background: var(--primary);
+  border-radius: 99px;
+  transition: width 0.25s ease;
+}
+
+.toast {
+  position: fixed;
+  top: calc(122px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 92vw;
+  text-align: center;
+  background: var(--success);
+  color: #052e16;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.88rem;
+  z-index: 50;
+}
+
+.fps-badge {
+  position: fixed;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.72rem;
+  color: #38bdf8;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 2px 8px;
+  border-radius: 6px;
+  z-index: 60;
+}
+
+.fps-selector {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  direction: ltr;
+}
+
+.fps-opt {
+  padding: 8px 6px;
+  border-radius: 9px;
+  border: 1px solid var(--panel-border);
+  background: rgba(15, 23, 42, 0.9);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.fps-opt.active {
+  background: var(--primary);
+  color: #082f49;
+  border-color: transparent;
+}
+
+.pause-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.inner-life-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  transition: opacity 0.9s ease;
+  background: radial-gradient(circle at center, rgba(15, 23, 42, 0) 48%, rgba(30, 27, 24, 0.52) 100%);
+}
+
+==========================================
 === FILE: src/world/AtmosphereModule.js ===
 ==========================================
 import * as THREE from 'three';

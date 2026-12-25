@@ -8,6 +8,7 @@ import { dailyEventsSystem } from './DailyEventsSystem.js';
 import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
 import { innerLifeSystem } from './InnerLifeSystem.js';
 import { socialGraphSystem } from './SocialGraphSystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { playSuccess, playAlert, spawnFloatingPop } from './JuiceFeedbackSystem.js';
 
 export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
@@ -338,9 +339,13 @@ class AusbildungSystem {
     const dayInCycle = ((day - 1) % CYCLE_DAYS) + 1;
     const daysUntilPayday = CYCLE_DAYS - dayInCycle + 1;
 
-    const rent = dynamicEconomyPulseSystem.getCurrentCycleRent();
+    const rent = isFeatureEnabled('dynamicEconomyPulseSystem')
+      ? dynamicEconomyPulseSystem.getCurrentCycleRent()
+      : 420;
     const ticket = 49;
-    const utilities = Math.round(55 * dynamicEconomyPulseSystem.getPriceMultiplier('utilities'));
+    const utilities = isFeatureEnabled('dynamicEconomyPulseSystem')
+      ? Math.round(55 * dynamicEconomyPulseSystem.getPriceMultiplier('utilities'))
+      : 55;
     const totalBills = rent + ticket + utilities;
     const net = rank.monthlySalary - totalBills;
 
@@ -441,7 +446,9 @@ class AusbildungSystem {
     }
 
     const basePay = this.hasUpgrade('thinkpad') ? 54 : 38;
-    const cappedMult = Math.min(1.25, Math.max(0.8, Number(dynamicEconomyPulseSystem.getFreelanceRateMultiplier()) || 1.0));
+    const cappedMult = isFeatureEnabled('dynamicEconomyPulseSystem')
+      ? Math.min(1.25, Math.max(0.8, Number(dynamicEconomyPulseSystem.getFreelanceRateMultiplier()) || 1.0))
+      : 1.0;
     const pay = Math.round(basePay * cappedMult);
     const xp = this.hasUpgrade('thinkpad') ? 28 : 16;
 
@@ -577,11 +584,11 @@ class AusbildungSystem {
       meta.excusedDay = today;
     }
 
-    if (ch.debtDelta) {
+    if (ch.debtDelta && isFeatureEnabled('innerLifeSystem')) {
       if (ch.debtDelta > 0) innerLifeSystem.addCognitiveDebt(ch.debtDelta, `msg_${msg.id}`);
       else innerLifeSystem.relieveCognitiveDebt(Math.abs(ch.debtDelta), `msg_${msg.id}`);
     }
-    if (ch.socialActorId && (ch.socialTrustDelta || ch.socialClosenessDelta)) {
+    if (ch.socialActorId && (ch.socialTrustDelta || ch.socialClosenessDelta) && isFeatureEnabled('socialGraphSystem')) {
       socialGraphSystem.adjustAxes?.(
         ch.socialActorId,
         {
@@ -886,7 +893,9 @@ class AusbildungSystem {
       p.needs.stress = Math.max(0, (Number(p.needs.stress) || 15) - 14);
       p.needs.energy = Math.min(100, (Number(p.needs.energy) || 80) + 10);
     }
-    innerLifeSystem.relieveCognitiveDebt(10, 'sunday_tea');
+    if (isFeatureEnabled('innerLifeSystem')) {
+      innerLifeSystem.relieveCognitiveDebt(10, 'sunday_tea');
+    }
     timeSystem.advanceMinutes(35);
     playSuccess();
     spawnFloatingPop('☕ راحة أحد · -10 إرهاق', { tone: 'ok', y: 98 });

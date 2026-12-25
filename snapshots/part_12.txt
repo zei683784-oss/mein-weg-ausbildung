@@ -29,6 +29,7 @@ import { dynamicEconomyPulseSystem } from '../systems/DynamicEconomyPulseSystem.
 import { careerPathSystem, CAREER_PATHS } from '../systems/CareerPathSystem.js';
 import { lifeCompassSystem } from '../systems/LifeCompassSystem.js';
 import { mailboxSystem } from '../systems/MailboxSystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 
 function _safeEscapeHtml(str) {
   return String(str || '')
@@ -36,6 +37,95 @@ function _safeEscapeHtml(str) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function _roundEur(val) {
+  return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+function _fmtEur(val, showPlus = false) {
+  const n = _roundEur(val);
+  const abs = Math.abs(n).toFixed(2).replace(/\.00$/, '');
+  if (n > 0) return `${showPlus ? '+' : ''}${abs} €`;
+  if (n < 0) return `-${abs} €`;
+  return `0 €`;
+}
+
+/**
+ * Pure, testable itemized Euro breakdown for the End-of-Day card.
+ * Categorizes recorded transactions for `day` strictly in Euros (€)
+ * and calculates progress toward unpaid weekly/cycle rent & bills.
+ */
+export function buildDailyBreakdown(day = 1) {
+  const safeDay = Math.max(1, Math.floor(Number(day) || 1));
+  const txs = Array.isArray(gameState.state?.career?.transactions)
+    ? gameState.state.career.transactions
+    : [];
+
+  let ausbildung = 0;
+  let repairs = 0;
+  let deliveries = 0;
+  let bonus = 0;
+  let expenses = 0;
+
+  for (let i = 0; i < txs.length; i++) {
+    const tx = txs[i];
+    if (!tx || Number(tx.day) !== safeDay) continue;
+    const amt = Number(tx.amount) || 0;
+    const title = String(tx.title || '').toLowerCase();
+    if (amt < 0) {
+      expenses += amt;
+      continue;
+    }
+    if (amt === 0) continue;
+
+    if (title.includes('liefer') || title.includes('delivery') || title.includes('توصيل') || title.includes('trinkgeld')) {
+      deliveries += amt;
+    } else if (title.includes('reparatur') || title.includes('مهمة it') || title.includes('إصلاح') || title.includes('pc') || title.includes('patch') || title.includes('server')) {
+      repairs += amt;
+    } else if (title.includes('مكافأة') || title.includes('bonus') || title.includes('علاوة') || title.includes('freelance') || title.includes('مشروع')) {
+      bonus += amt;
+    } else {
+      ausbildung += amt;
+    }
+  }
+
+  const totalEarned = _roundEur(ausbildung + repairs + deliveries + bonus);
+  expenses = _roundEur(expenses);
+  const net = _roundEur(totalEarned + expenses);
+  const balance = _roundEur(gameState.state?.player?.money || 0);
+
+  let activeBills = [];
+  try {
+    activeBills = germanEconomySystem.getActiveBills?.() || [];
+  } catch {
+    activeBills = [];
+  }
+
+  const unpaidBillsTotal = activeBills.length > 0
+    ? _roundEur(activeBills.reduce((sum, b) => sum + (Number(b?.amount) || 0) + (Number(b?.lateFee) || 0), 0))
+    : 493.36; // Base Warmmiete 420 + Strom 55 + GEZ 18.36 fallback
+
+  const earliestDueDay = activeBills.length > 0
+    ? Math.min(...activeBills.map((b) => Number(b?.dueDay) || safeDay + 3))
+    : safeDay + 4;
+  const daysLeft = Math.max(0, earliestDueDay - safeDay);
+  const rentPct = unpaidBillsTotal > 0 ? Math.max(0, Math.min(100, Math.round((balance / unpaidBillsTotal) * 100))) : 100;
+
+  return {
+    day: safeDay,
+    ausbildung: _roundEur(ausbildung),
+    repairs: _roundEur(repairs),
+    deliveries: _roundEur(deliveries),
+    bonus: _roundEur(bonus),
+    totalEarned,
+    expenses,
+    net,
+    balance,
+    unpaidBillsTotal,
+    rentPct,
+    daysLeft
+  };
 }
 
 /**
@@ -58,51 +148,47 @@ export function buildSleepReflectionData({
   const safeAfterDebt = Number(afterDebt || 0);
   const debtDelta = Math.round(safeAfterDebt - safePrevDebt);
 
-  // Compute day net cashflow from recorded transactions for prevDay
-  let dayIncome = 0;
-  let dayExpense = 0;
-  const txs = Array.isArray(gameState.state?.career?.transactions) ? gameState.state.career.transactions : [];
-  for (let i = 0; i < txs.length; i++) {
-    const tx = txs[i];
-    if (!tx || Number(tx.day) !== safePrevDay) continue;
-    const amt = Number(tx.amount) || 0;
-    if (amt > 0) dayIncome += amt;
-    else if (amt < 0) dayExpense += amt;
-  }
-  const dayNet = Math.round((dayIncome + dayExpense) * 100) / 100;
-  const balanceDelta = Math.round((safeAfterMoney - safePrevMoney) * 100) / 100;
-  const displayNet = (dayIncome !== 0 || dayExpense !== 0) ? dayNet : balanceDelta;
+  const breakdown = buildDailyBreakdown(safePrevDay);
+  const balanceDelta = _roundEur(safeAfterMoney - safePrevMoney);
+  const displayNet = (breakdown.totalEarned !== 0 || breakdown.expenses !== 0) ? breakdown.net : balanceDelta;
 
-  // Pick 1 recent highlight from WorldMemorySystem
+  // Pick 1 recent highlight from WorldMemorySystem (if enabled)
   let highlightAr = '';
-  try {
-    const highlights = worldMemorySystem.getHighlightMemories?.(1) || [];
-    if (highlights[0]?.summaryAr) {
-      highlightAr = String(highlights[0].summaryAr);
+  if (isFeatureEnabled('worldMemorySystem')) {
+    try {
+      const highlights = worldMemorySystem.getHighlightMemories?.(1) || [];
+      if (highlights[0]?.summaryAr) {
+        highlightAr = String(highlights[0].summaryAr);
+      }
+    } catch {
+      highlightAr = '';
     }
-  } catch {
-    highlightAr = '';
   }
 
   let mentalDesc = { labelAr: 'صفاء ذهني متوازن', color: '#4ade80' };
-  try {
-    mentalDesc = innerLifeSystem.getMentalStateDescriptor?.() || mentalDesc;
-  } catch {
-    // keep fallback
+  if (isFeatureEnabled('innerLifeSystem')) {
+    try {
+      mentalDesc = innerLifeSystem.getMentalStateDescriptor?.() || mentalDesc;
+    } catch {
+      // keep fallback
+    }
   }
 
-  let calInfo = { icon: '🌱', nameAr: 'الربيع', year: 1 };
-  try {
-    calInfo = seasonAndCalendarSystem.getCalendarInfo?.(safeNextDay) || calInfo;
-  } catch {
-    // keep fallback
+  let calInfo = { icon: '📅', nameAr: 'برلين', year: 1 };
+  if (isFeatureEnabled('seasonAndCalendarSystem')) {
+    try {
+      calInfo = seasonAndCalendarSystem.getCalendarInfo?.(safeNextDay) || calInfo;
+    } catch {
+      // keep fallback
+    }
   }
 
   // Tomorrow Cliffhanger (strict priority order 1 -> 5)
   let hook = null;
 
   // 1. Active ephemeral opportunity expiring today or tomorrow
-  try {
+  if (isFeatureEnabled('opportunityWindowSystem')) {
+    try {
     const opps = opportunityWindowSystem.getActiveOpportunities?.() || [];
     const expiring = opps
       .filter((o) => o && (Number(o.expiresDay) || safeNextDay) <= safeNextDay + 1)
@@ -120,12 +206,13 @@ export function buildSleepReflectionData({
         accent: '#fbbf24'
       };
     }
-  } catch {
-    // ignore and fall through
+    } catch {
+      // ignore and fall through
+    }
   }
 
   // 2. Active/unresolved NPC crisis
-  if (!hook) {
+  if (!hook && isFeatureEnabled('npcLifeLoopSystem')) {
     try {
       const crises = npcLifeLoopSystem.getActiveCrisesList?.() || [];
       if (crises.length > 0) {
@@ -150,7 +237,7 @@ export function buildSleepReflectionData({
   }
 
   // 3. German seasonal festival arriving within 2 days (0 = today, 1 = tomorrow, 2 = day after)
-  if (!hook) {
+  if (!hook && isFeatureEnabled('seasonAndCalendarSystem')) {
     try {
       for (let d = 0; d <= 2; d++) {
         const info = seasonAndCalendarSystem.getCalendarInfo?.(safeNextDay + d);
@@ -225,10 +312,12 @@ export function buildSleepReflectionData({
     }
   }
 
-  // 5. Upcoming economic cycle shift or newly close LifeCompass door
-  if (!hook) {
+  // 5. Upcoming economic cycle shift or newly close LifeCompass door (when enabled)
+  if (!hook && (isFeatureEnabled('dynamicEconomyPulseSystem') || isFeatureEnabled('lifeCompassSystem'))) {
     try {
-      const econ = dynamicEconomyPulseSystem.getEconomyHeadline?.();
+      const econ = isFeatureEnabled('dynamicEconomyPulseSystem')
+        ? dynamicEconomyPulseSystem.getEconomyHeadline?.()
+        : null;
       if (econ && Number(econ.daysUntilNextShift) <= 2) {
         hook = {
           priority: 5,
@@ -239,7 +328,7 @@ export function buildSleepReflectionData({
           hintAr: 'راقب الأسعار وعوائد المشاريع التقنية خلال الأيام القادمة.',
           accent: '#38bdf8'
         };
-      } else {
+      } else if (isFeatureEnabled('lifeCompassSystem')) {
         const doors = lifeCompassSystem.getOpenDoors?.() || [];
         const nextDoor = doors.find((d) => d && !d.open);
         if (nextDoor) {
@@ -265,7 +354,7 @@ export function buildSleepReflectionData({
       priority: 9,
       kind: 'default',
       icon: '☀️',
-      badgeAr: `${calInfo.icon || '🌱'} ${calInfo.nameAr || 'برلين'}`,
+      badgeAr: `${calInfo.icon || '📅'} ${calInfo.nameAr || 'برلين'}`,
       titleAr: 'يوم جديد هادئ في شارع Lindenstraße',
       hintAr: 'راجع بريدك أو فطور المخبز وانطلق بخطوة واثقة.',
       accent: '#38bdf8'
@@ -281,14 +370,17 @@ export function buildSleepReflectionData({
     nextDay: safeNextDay,
     balanceStr: safeAfterMoney.toFixed(2).replace('.00', ''),
     dayNet: displayNet,
-    dayNetStr: `${displayNet > 0 ? '+' : ''}${Number(displayNet || 0).toFixed(2).replace('.00', '')} €`,
+    dayNetStr: _fmtEur(displayNet, true),
+    breakdown,
     prevDebt: Math.round(safePrevDebt),
     afterDebt: Math.round(safeAfterDebt),
     debtDelta,
     mentalLabelAr: String(mentalDesc.labelAr || 'متوازن'),
     mentalColor: String(mentalDesc.color || '#4ade80'),
     highlightAr,
-    seasonLabelAr: `${calInfo.icon || '🌱'} ${calInfo.nameAr || ''} · السنة ${calInfo.year || 1}`,
+    seasonLabelAr: isFeatureEnabled('seasonAndCalendarSystem')
+      ? `${calInfo.icon || '🌱'} ${calInfo.nameAr || ''} · السنة ${calInfo.year || 1}`
+      : `اليوم ${safeNextDay} · برلين`,
     ruhetagBonus: Boolean(sleepBonus?.ruhetagGranted),
     earlySleepBonus: Boolean(sleepBonus?.earlySleepGranted),
     lateSleepPenalty: Math.max(0, Number(sleepBonus?.lateSleepPenalty) || 0),
@@ -330,8 +422,9 @@ export class BedroomScene {
 
     this._moveInput = { x: 0, y: 0 };
     this._velocity = new THREE.Vector2(0, 0);
-    this._baseMoveSpeed = 2.2;
+    this._baseMoveSpeed = 3.6;
     this._playerRadius = 0.32;
+    this._objEmitAccum = 0;
 
     this._eyeHeight = 1.56;
     this._camYaw = -0.25;
@@ -507,24 +600,38 @@ export class BedroomScene {
     }, 6500);
   }
 
+  _isCoffeeBuffActive() {
+    const meta = gameState.state.meta || {};
+    return Number(meta.coffeeBuffUntilMs || 0) > Date.now();
+  }
+
+  _isFreshBuffActive() {
+    const meta = gameState.state.meta || {};
+    return Number(meta.freshBuffUntilMs || 0) > Date.now();
+  }
+
   _mountRoutineWidget() {
     document.getElementById('azubi-routine-box')?.remove();
     const box = document.createElement('div');
     box.id = 'azubi-routine-box';
     box.style.cssText = `
       position: fixed;
-      top: 72px;
-      right: 14px;
-      z-index: 38;
-      background: rgba(15, 23, 42, 0.82);
+      bottom: calc(86px + env(safe-area-inset-bottom, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 36;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.78);
       border: 1px solid rgba(148, 163, 184, 0.28);
-      border-radius: 12px;
-      padding: 8px 10px;
+      border-radius: 999px;
+      padding: 4px 8px;
       color: #f8fafc;
-      font-size: 0.75rem;
+      font-size: 0.72rem;
       backdrop-filter: blur(8px);
       pointer-events: auto;
-      min-width: 155px;
+      white-space: nowrap;
     `;
     document.body.appendChild(box);
     this._routineBox = box;
@@ -534,32 +641,25 @@ export class BedroomScene {
   _renderRoutineWidget() {
     if (!this._routineBox) return;
     const speed = gameState.state.meta?.timeSpeed || 1;
-    const items = [
-      ['wake', '☀️ الاستيقاظ'],
-      ['shower', '🚿 الاستحمام'],
-      ['breakfast', '🍳 الفطور'],
-      ['work', '💻 مهمة/تقرير'],
-      ['dinner', '🍝 العشاء'],
-      ['sleep', '🛏️ النوم']
-    ];
+    const coffeeOn = this._isCoffeeBuffActive();
+    const freshOn = this._isFreshBuffActive();
+
+    const buffHtml = [
+      coffeeOn ? `<span style="padding:2px 7px; border-radius:999px; background:rgba(245,158,11,0.22); border:1px solid rgba(251,191,36,0.5); color:#fde68a; font-weight:800; font-size:0.66rem;">☕ +12%</span>` : '',
+      freshOn ? `<span style="padding:2px 7px; border-radius:999px; background:rgba(56,189,248,0.2); border:1px solid rgba(56,189,248,0.5); color:#bae6fd; font-weight:800; font-size:0.66rem;">🚿 منعش</span>` : ''
+    ].filter(Boolean).join('');
 
     this._routineBox.innerHTML = `
-      <div style="display:flex; gap:4px; margin-bottom:6px; justify-content:space-between;">
+      <div style="display:flex; gap:3px; align-items:center;">
         ${[1, 2, 5].map((s) => `
-          <button data-speed="${s}" style="
-            flex:1; padding:3px 0; border-radius:6px; border:none; cursor:pointer;
-            font-weight:700; font-size:0.72rem;
-            background:${speed === s ? '#0284c7' : '#1e293b'}; color:#fff;
+          <button type="button" data-speed="${s}" style="
+            min-width: 30px; min-height: 26px; padding: 2px 6px; border-radius: 999px; border: none; cursor: pointer;
+            font-weight: 800; font-size: 0.68rem; touch-action: manipulation;
+            background:${speed === s ? '#0284c7' : 'rgba(30,41,59,0.9)'}; color:#fff;
           ">${s}x</button>
         `).join('')}
       </div>
-      <div style="display:flex; flex-direction:column; gap:2px;">
-        ${items.map(([k, lbl]) => `
-          <div style="opacity:${this._dailyTasks[k] ? '0.55' : '1'}; text-decoration:${this._dailyTasks[k] ? 'line-through' : 'none'};">
-            ${this._dailyTasks[k] ? '✅' : '⬜'} ${lbl}
-          </div>
-        `).join('')}
-      </div>
+      ${buffHtml}
     `;
 
     this._routineBox.querySelectorAll('[data-speed]').forEach((btn) => {
@@ -630,12 +730,16 @@ export class BedroomScene {
         : 0.2;
     }
 
-    // Subtly shift room light warmth/intensity based on cognitiveDebt & housingTier (event-driven, zero allocs)
+    // Subtly shift room light warmth/intensity based on cognitiveDebt & housingTier when enabled
     let debt = 10;
     let isAltbau = false;
     try {
-      debt = Math.max(0, Math.min(100, Number(innerLifeSystem.getCognitiveDebt?.() ?? 10)));
-      isAltbau = dynamicEconomyPulseSystem.getHousingTier?.() === 'modern_studio';
+      if (isFeatureEnabled('innerLifeSystem')) {
+        debt = Math.max(0, Math.min(100, Number(innerLifeSystem.getCognitiveDebt?.() ?? 10)));
+      }
+      if (isFeatureEnabled('dynamicEconomyPulseSystem')) {
+        isAltbau = dynamicEconomyPulseSystem.getHousingTier?.() === 'modern_studio';
+      }
     } catch {
       debt = 10;
       isAltbau = false;
@@ -872,25 +976,29 @@ export class BedroomScene {
     if (!this._keepsakes) return;
     try {
       const hasBakery = Boolean(
-        npcLifeLoopSystem.hasPerk?.('bakeryStammgast') ||
-        worldMemorySystem.hasMemoryTag?.('bakery_stammgast')
+        (isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk?.('bakeryStammgast')) ||
+        (isFeatureEnabled('worldMemorySystem') && worldMemorySystem.hasMemoryTag?.('bakery_stammgast'))
       );
       this._keepsakes.bakeryBag.visible = hasBakery;
 
-      const activePath = careerPathSystem.getActivePathId?.() || 'ausbildung';
+      const activePath = isFeatureEnabled('careerPathSystem')
+        ? (careerPathSystem.getActivePathId?.() || 'ausbildung')
+        : 'ausbildung';
       const advancedCareer = activePath !== 'ausbildung';
       this._keepsakes.careerFrame.visible = advancedCareer;
       if (advancedCareer) {
         this._drawCareerPlaque(activePath);
       }
 
-      const isAltbau = dynamicEconomyPulseSystem.getHousingTier?.() === 'modern_studio';
+      const isAltbau = isFeatureEnabled('dynamicEconomyPulseSystem')
+        && dynamicEconomyPulseSystem.getHousingTier?.() === 'modern_studio';
       this._keepsakes.altbauCue.visible = isAltbau;
 
-      const nbRep = Number(worldMemorySystem.getCircleScore?.('neighborhood') ?? 56);
+      const nbRep = isFeatureEnabled('worldMemorySystem')
+        ? Number(worldMemorySystem.getCircleScore?.('neighborhood') ?? 56)
+        : 56;
       const hasCommunityBond = Boolean(
-        npcLifeLoopSystem.hasPerk?.('doenerVip') ||
-        npcLifeLoopSystem.hasPerk?.('beckerAlly') ||
+        (isFeatureEnabled('npcLifeLoopSystem') && (npcLifeLoopSystem.hasPerk?.('doenerVip') || npcLifeLoopSystem.hasPerk?.('beckerAlly'))) ||
         nbRep >= 70
       );
       this._keepsakes.communityFrame.visible = hasCommunityBond;
@@ -907,14 +1015,17 @@ export class BedroomScene {
     if (this._needsDecayAccum < 12) return;
     this._needsDecayAccum = 0;
 
+    const coffeeMul = this._isCoffeeBuffActive() ? 0.7 : 1;
+    const freshMul = this._isFreshBuffActive() ? 0.65 : 1;
+
     needs.hunger = Math.max(0, (needs.hunger ?? 80) - 0.8);
-    needs.energy = Math.max(0, (needs.energy ?? 90) - 0.7);
+    needs.energy = Math.max(0, (needs.energy ?? 90) - 0.7 * coffeeMul);
     needs.hygiene = Math.max(0, (needs.hygiene ?? 85) - 0.5);
     needs.bladder = Math.max(0, (needs.bladder ?? 85) - 0.6);
 
     if (this._apartment?.windowOpen) {
       this._roomTemp = Math.max(12, this._roomTemp - 0.6);
-      needs.stress = Math.min(100, (needs.stress ?? 15) + 0.4);
+      needs.stress = Math.min(100, (needs.stress ?? 15) + 0.4 * freshMul);
     } else {
       this._roomTemp = Math.min(20, this._roomTemp + 0.4);
     }
@@ -942,21 +1053,23 @@ export class BedroomScene {
     veil.style.cssText = `
       position: fixed; inset: 0; z-index: 9999;
       background: #0b0e13; opacity: 0; pointer-events: none;
-      transition: opacity 0.14s ease;
+      transition: opacity 0.28s ease;
     `;
     document.body.appendChild(veil);
-    requestAnimationFrame(() => { veil.style.opacity = '0.65'; });
+    requestAnimationFrame(() => { veil.style.opacity = '1'; });
     setTimeout(() => {
-      fn();
-      veil.style.opacity = '0';
-      setTimeout(() => veil.remove(), 180);
-    }, 140);
+      try { fn(); } finally {
+        veil.style.opacity = '0';
+        setTimeout(() => veil.remove(), 300);
+      }
+    }, 280);
   }
 
   _updateMovement(dt) {
     const needs = gameState.state.player?.needs;
     const lowEnergyFactor = (needs?.energy ?? 90) < 20 ? 0.58 : 1;
-    const speed = this._baseMoveSpeed * lowEnergyFactor;
+    const coffeeBoost = this._isCoffeeBuffActive() ? 1.12 : 1;
+    const speed = this._baseMoveSpeed * lowEnergyFactor * coffeeBoost;
 
     const smooth = 1 - Math.exp(-12 * dt);
     this._velocity.x = THREE.MathUtils.lerp(this._velocity.x, this._moveInput.x, smooth);
@@ -1150,58 +1263,89 @@ export class BedroomScene {
     const h = data.hook || {};
     const accent = h.accent || '#38bdf8';
 
+    const bd = data.breakdown || buildDailyBreakdown(data.prevDay);
+    const ledgerRows = [
+      ['🏢 دوام Ausbildung', _fmtEur(bd.ausbildung, true), '#38bdf8'],
+      ['🔧 إصلاحات IT / PC', _fmtEur(bd.repairs, true), '#a78bfa'],
+      ['🛵 توصيل (Deliveries)', _fmtEur(bd.deliveries, true), '#4ade80'],
+      ['🎁 مكافآت / إضافي', _fmtEur(bd.bonus, true), '#fbbf24'],
+      bd.expenses < 0 ? ['💸 مصاريف اليوم', _fmtEur(bd.expenses), '#f87171'] : null
+    ].filter(Boolean);
+
+    const ledgerHtml = ledgerRows.map(([lbl, val, col]) => `
+      <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; padding:4px 0; border-bottom:1px solid rgba(148,163,184,0.12);">
+        <span style="color:#cbd5e1; font-weight:700;">${lbl}</span>
+        <span dir="ltr" style="color:${col}; font-weight:900; font-variant-numeric:tabular-nums;">${val}</span>
+      </div>
+    `).join('');
+
+    const rentColor = bd.rentPct >= 100 ? '#4ade80' : bd.rentPct >= 60 ? '#fbbf24' : '#f87171';
+    const showMental = isFeatureEnabled('innerLifeSystem');
+
     el.innerHTML = `
       <div style="
         width: min(450px, 94vw);
         max-height: 88dvh;
         overflow-y: auto;
         box-sizing: border-box;
-        background: linear-gradient(155deg, rgba(11,18,32,0.96) 0%, rgba(23,35,63,0.95) 100%);
+        background: linear-gradient(155deg, rgba(11,18,32,0.97) 0%, rgba(23,35,63,0.96) 100%);
         border: 1.5px solid rgba(148,163,184,0.38);
         border-radius: 18px;
-        padding: 13px 15px;
+        padding: 14px 16px;
         box-shadow: 0 24px 64px rgba(0,0,0,0.82);
       ">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding-bottom:8px; border-bottom:1px solid rgba(148,163,184,0.2);">
           <div>
-            <div style="font-size:0.95rem; font-weight:900; color:#f8fafc;">🌅 صباح اليوم ${data.nextDay}</div>
-            <div style="font-size:0.7rem; color:#94a3b8; margin-top:1px;">${_safeEscapeHtml(data.seasonLabelAr)} · الطاقة 100%</div>
+            <div style="font-size:0.98rem; font-weight:900; color:#f8fafc;">🌅 ملخص اليوم ${data.prevDay} → صباح اليوم ${data.nextDay}</div>
+            <div style="font-size:0.71rem; color:#94a3b8; margin-top:1px;">${_safeEscapeHtml(data.seasonLabelAr)} · الطاقة 100%</div>
           </div>
-          <span style="font-size:0.68rem; font-weight:800; padding:3px 8px; border-radius:999px; background:rgba(56,189,248,0.16); color:${data.mentalColor}; border:1px solid rgba(148,163,184,0.28);">
+          ${showMental ? `<span style="font-size:0.68rem; font-weight:800; padding:3px 8px; border-radius:999px; background:rgba(56,189,248,0.16); color:${data.mentalColor}; border:1px solid rgba(148,163,184,0.28);">
             ${_safeEscapeHtml(data.mentalLabelAr)}
-          </span>
+          </span>` : ''}
         </div>
 
-        <div style="margin-top:9px;">
-          <div style="font-size:0.72rem; font-weight:800; color:#cbd5e1; margin-bottom:6px;">📋 ملخص اليوم ${data.prevDay}</div>
-          <div style="display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px;">
-            <div style="background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:6px 8px; text-align:center;">
-              <div style="font-size:0.63rem; color:#94a3b8;">الرصيد</div>
-              <div style="font-size:0.8rem; font-weight:900; color:#4ade80; direction:ltr;">${_safeEscapeHtml(data.balanceStr)} €</div>
-            </div>
-            <div style="background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:6px 8px; text-align:center;">
-              <div style="font-size:0.63rem; color:#94a3b8;">صافي اليوم</div>
-              <div style="font-size:0.8rem; font-weight:900; color:${netColor}; direction:ltr;">${_safeEscapeHtml(data.dayNetStr)}</div>
-            </div>
-            <div style="background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:6px 8px; text-align:center;">
-              <div style="font-size:0.63rem; color:#94a3b8;">الذهن</div>
-              <div style="font-size:0.74rem; font-weight:900; color:#38bdf8;">${_safeEscapeHtml(debtBadge)}</div>
-            </div>
+        <div style="margin-top:10px; background:rgba(2,6,23,0.58); border:1px solid rgba(148,163,184,0.2); border-radius:12px; padding:9px 11px;">
+          <div style="font-size:0.74rem; font-weight:800; color:#f8fafc; margin-bottom:4px;">💶 تفصيل أرباح ومصاريف اليوم (€)</div>
+          ${ledgerHtml}
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.8rem; padding-top:6px; margin-top:2px;">
+            <span style="color:#f8fafc; font-weight:900;">صافي اليوم</span>
+            <span dir="ltr" style="color:${netColor}; font-weight:900;">${_safeEscapeHtml(data.dayNetStr)}</span>
           </div>
-          ${bonusChipsHtml}
-          ${highlightHtml}
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.74rem; padding-top:3px;">
+            <span style="color:#94a3b8; font-weight:700;">الرصيد الحالي</span>
+            <span dir="ltr" style="color:#4ade80; font-weight:900;">${_safeEscapeHtml(data.balanceStr)} €</span>
+          </div>
         </div>
 
-        <div style="margin-top:10px; padding:9px 11px; border-radius:12px; background:rgba(15,23,42,0.84); border:1.5px solid ${accent}66;">
-          <div style="display:flex; align-items:center; gap:6px; font-size:0.69rem; font-weight:800; color:${accent};">
-            <span>🪝 صنّارة الغد</span>
+        <div style="margin-top:9px; background:rgba(15,23,42,0.78); border:1px solid rgba(148,163,184,0.22); border-radius:12px; padding:8px 11px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; font-size:0.72rem; margin-bottom:5px;">
+            <strong style="color:#e2e8f0;">🏠 التقدم نحو الإيجار والفواتير</strong>
+            <span dir="ltr" style="color:${rentColor}; font-weight:900;">${bd.rentPct}% (${_fmtEur(bd.unpaidBillsTotal)})</span>
+          </div>
+          <div style="height:8px; border-radius:999px; background:rgba(30,41,59,0.95); overflow:hidden;">
+            <div style="height:100%; width:${bd.rentPct}%; background:${rentColor}; border-radius:999px; transition:width 0.3s ease;"></div>
+          </div>
+          <div style="font-size:0.65rem; color:#94a3b8; margin-top:4px;">
+            ${bd.rentPct >= 100
+              ? '✅ رصيدك يغطي الإيجار والفواتير المستحقة!'
+              : `⏳ باقي ${bd.daysLeft} يوم لموعد السداد — تحتاج ${_fmtEur(bd.unpaidBillsTotal - bd.balance)} إضافية`}
+          </div>
+        </div>
+
+        ${bonusChipsHtml}
+        ${highlightHtml}
+        ${showMental ? `<div style="margin-top:6px; font-size:0.68rem; color:#94a3b8;">الذهن: ${_safeEscapeHtml(debtBadge)}</div>` : ''}
+
+        <div style="margin-top:9px; padding:8px 11px; border-radius:12px; background:rgba(15,23,42,0.84); border:1.5px solid ${accent}66;">
+          <div style="display:flex; align-items:center; gap:6px; font-size:0.68rem; font-weight:800; color:${accent};">
+            <span>📌 غداً</span>
             <span style="opacity:0.6;">·</span>
             <span>${_safeEscapeHtml(h.badgeAr || '')}</span>
           </div>
-          <div style="font-size:0.84rem; font-weight:900; color:#f8fafc; margin-top:4px; line-height:1.35;">
+          <div style="font-size:0.82rem; font-weight:900; color:#f8fafc; margin-top:3px; line-height:1.35;">
             ${_safeEscapeHtml(h.icon || '✨')} ${_safeEscapeHtml(h.titleAr || '')}
           </div>
-          <div style="font-size:0.71rem; color:#cbd5e1; margin-top:3px; line-height:1.4;">
+          <div style="font-size:0.7rem; color:#cbd5e1; margin-top:2px; line-height:1.35;">
             ${_safeEscapeHtml(h.hintAr || '')}
           </div>
         </div>
@@ -1209,16 +1353,17 @@ export class BedroomScene {
         <button type="button" id="azubi-sleep-continue-btn" style="
           margin-top: 11px;
           width: 100%;
+          min-height: 46px;
           border: none;
           border-radius: 12px;
-          padding: 9px 14px;
+          padding: 10px 14px;
           background: linear-gradient(135deg, #38bdf8 0%, #0284c7 100%);
           color: #020617;
-          font-size: 0.84rem;
+          font-size: 0.9rem;
           font-weight: 900;
           cursor: pointer;
           touch-action: manipulation;
-        ">ابدأ اليوم الجديد</button>
+        ">ابدأ اليوم الجديد ☀️</button>
       </div>
     `;
 
@@ -1234,7 +1379,7 @@ export class BedroomScene {
         if (this._sleepCardEl === el) this._sleepCardEl = null;
         this._sleepFinishTimer = null;
         onDone?.();
-      }, 280);
+      }, 300);
     };
 
     el.querySelector('#azubi-sleep-continue-btn')?.addEventListener('click', (e) => {
@@ -1247,8 +1392,6 @@ export class BedroomScene {
     requestAnimationFrame(() => {
       el.style.opacity = '1';
     });
-
-    this._sleepAutoTimer = setTimeout(finish, 4200);
   }
 
   _sleep() {
@@ -1272,16 +1415,18 @@ export class BedroomScene {
     const prevDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
     const prevMoney = Number(gameState.state.player?.money || 0);
     let prevDebt = 0;
-    try {
-      prevDebt = Number(innerLifeSystem.getCognitiveDebt?.() ?? 0);
-    } catch {
-      prevDebt = 0;
+    if (isFeatureEnabled('innerLifeSystem')) {
+      try {
+        prevDebt = Number(innerLifeSystem.getCognitiveDebt?.() ?? 0);
+      } catch {
+        prevDebt = 0;
+      }
     }
 
     const fade = document.createElement('div');
     fade.style.cssText = `
       position: fixed; inset: 0; background: #000; opacity: 0;
-      z-index: 90; pointer-events: none; transition: opacity 0.65s ease;
+      z-index: 90; pointer-events: none; transition: opacity 0.32s ease;
     `;
     document.body.appendChild(fade);
     requestAnimationFrame(() => { fade.style.opacity = '1'; });
@@ -1297,7 +1442,9 @@ export class BedroomScene {
       needs.bladder = Math.max(0, (needs.bladder ?? 85) - 20);
       needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
 
-      innerLifeSystem.applyEarlyRestBonus?.(hour);
+      if (isFeatureEnabled('innerLifeSystem')) {
+        innerLifeSystem.applyEarlyRestBonus?.(hour);
+      }
 
       this._dailyTasks.sleep = true;
       this._lowEnergyWarned = false;
@@ -1313,10 +1460,12 @@ export class BedroomScene {
       const nextDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || prevDay));
       const afterMoney = Number(gameState.state.player?.money || 0);
       let afterDebt = prevDebt;
-      try {
-        afterDebt = Number(innerLifeSystem.getCognitiveDebt?.() ?? prevDebt);
-      } catch {
-        afterDebt = prevDebt;
+      if (isFeatureEnabled('innerLifeSystem')) {
+        try {
+          afterDebt = Number(innerLifeSystem.getCognitiveDebt?.() ?? prevDebt);
+        } catch {
+          afterDebt = prevDebt;
+        }
       }
 
       const summary = buildSleepReflectionData({
@@ -1333,7 +1482,7 @@ export class BedroomScene {
         this._sleeping = false;
         this._setCrosshairVisible(true);
       });
-    }, 680);
+    }, 340);
   }
 
   _openStairwell(startAt, onBackToApartmentCb, initialYaw = null, initialPitch = null) {
@@ -1403,19 +1552,21 @@ export class BedroomScene {
       }
       const today = Number(gameState.state.time?.day) || 1;
       const meta = (gameState.state.meta = gameState.state.meta || {});
-      if (meta.lastEspressoDay === today) {
+      if (meta.lastEspressoDay === today && this._isCoffeeBuffActive()) {
         this._holdTempCoffee();
-        eventBus.emit('ui:toast', '☕ شربت إسبريسو اليوم — الفنجان القادم غداً صباحاً!');
+        eventBus.emit('ui:toast', '☕ تأثير الإسبريسو نشط الآن (+12% سرعة وتركيز)!');
         return;
       }
       meta.lastEspressoDay = today;
+      meta.coffeeBuffUntilMs = Date.now() + 3 * 60 * 1000;
       needs.energy = Math.min(100, (needs.energy ?? 75) + 24);
       needs.focus = Math.min(100, (needs.focus ?? 70) + 15);
       needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
       this._holdTempCoffee();
+      this._renderRoutineWidget();
       audioAndPhone.playTone('cash');
       eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '☕ حضرت إسبريسو طازج من ماكينتك! (+24 طاقة · +15 تركيز)');
+      eventBus.emit('ui:toast', '☕ إسبريسو طازج! (+24 طاقة · +15 تركيز · +12% سرعة)');
       return;
     }
 
@@ -1453,12 +1604,16 @@ export class BedroomScene {
     }
 
     if (targetId === 'shower') {
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      meta.freshBuffUntilMs = Date.now() + 4 * 60 * 1000;
       needs.hygiene = 100;
-      needs.stress = Math.max(0, (needs.stress ?? 15) - 10);
+      needs.energy = Math.min(100, (needs.energy ?? 80) + 15);
+      needs.stress = Math.max(0, (needs.stress ?? 15) - 15);
+      needs.mood = Math.min(100, (needs.mood ?? 75) + 10);
       this._dailyTasks.shower = true;
       this._renderRoutineWidget();
       eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🚿 استحمام منعش! النظافة 100%');
+      eventBus.emit('ui:toast', '🚿 استحمام منعش! (+15 طاقة · +10 مزاج · -15 توتر)');
       return;
     }
 
@@ -1926,7 +2081,9 @@ export class BedroomScene {
       };
       if (gameState.state.meta) gameState.state.meta.dailyTasks = this._dailyTasks;
       this._renderRoutineWidget();
-      eventBus.emit('innerLife:calmBreak', { relief: 8, reason: 'bedroom_rest' });
+      if (isFeatureEnabled('innerLifeSystem')) {
+        eventBus.emit('innerLife:calmBreak', { relief: 8, reason: 'bedroom_rest' });
+      }
       this._updateAtmosphere();
       this._syncLifeKeepsakes();
     });
@@ -1938,26 +2095,28 @@ export class BedroomScene {
       this._syncLifeKeepsakes();
     });
 
-    this._unsubDebtChanged = eventBus.on('innerLife:debtChanged', () => {
-      this._updateAtmosphere();
-    });
+    this._unsubDebtChanged = isFeatureEnabled('innerLifeSystem')
+      ? eventBus.on('innerLife:debtChanged', () => this._updateAtmosphere())
+      : null;
 
-    this._unsubHousingUpgraded = eventBus.on('economy:housingUpgraded', () => {
-      this._updateAtmosphere();
-      this._syncLifeKeepsakes();
-    });
+    this._unsubHousingUpgraded = isFeatureEnabled('dynamicEconomyPulseSystem')
+      ? eventBus.on('economy:housingUpgraded', () => {
+          this._updateAtmosphere();
+          this._syncLifeKeepsakes();
+        })
+      : null;
 
-    this._unsubCareerPathChanged = eventBus.on('career:pathChanged', () => {
-      this._syncLifeKeepsakes();
-    });
+    this._unsubCareerPathChanged = isFeatureEnabled('careerPathSystem')
+      ? eventBus.on('career:pathChanged', () => this._syncLifeKeepsakes())
+      : null;
 
-    this._unsubCrisisResolved = eventBus.on('npcCrisis:resolved', () => {
-      this._syncLifeKeepsakes();
-    });
+    this._unsubCrisisResolved = isFeatureEnabled('npcLifeLoopSystem')
+      ? eventBus.on('npcCrisis:resolved', () => this._syncLifeKeepsakes())
+      : null;
 
-    this._unsubMemoryRecorded = eventBus.on('memory:recorded', () => {
-      this._syncLifeKeepsakes();
-    });
+    this._unsubMemoryRecorded = isFeatureEnabled('worldMemorySystem')
+      ? eventBus.on('memory:recorded', () => this._syncLifeKeepsakes())
+      : null;
 
     this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
       this._props?.sync();
@@ -2074,6 +2233,18 @@ export class BedroomScene {
     this._checkInteractions();
     this._updateNeedsLive(safeDt);
     this._savePosition();
+
+    this._objEmitAccum += safeDt;
+    if (this._objEmitAccum >= 0.2) {
+      this._objEmitAccum = 0;
+      if (!this._objPosePayload) {
+        this._objPosePayload = { scene: 'apartment', x: 0, z: 0, yaw: 0 };
+      }
+      this._objPosePayload.x = this._playerRoot.position.x;
+      this._objPosePayload.z = this._playerRoot.position.z;
+      this._objPosePayload.yaw = this._camYaw;
+      eventBus.emit('hud:objectivePose', this._objPosePayload);
+    }
   }
 
   resize(width, height) {

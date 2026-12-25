@@ -571,6 +571,12 @@ import {
   isFullScreenUIOverlayOpen,
   shouldRenderFrame
 } from './systems/SmartThermalOptimizer.js';
+import { FEATURE_FLAGS } from './core/FeatureFlags.js';
+
+export { FEATURE_FLAGS };
+if (typeof globalThis !== 'undefined') {
+  globalThis.__FEATURE_FLAGS__ = FEATURE_FLAGS;
+}
 
 function isMobileDevice() {
   if (typeof navigator === 'undefined') return false;
@@ -664,16 +670,18 @@ class App {
     germanLifeModule.init();
     germanEconomySystem.ensure();
     mailboxSystem.ensure();
-    worldMemorySystem.ensure();
-    socialGraphSystem.ensure();
-    lifeCompassSystem.ensure();
-    npcLifeLoopSystem.ensure();
-    innerLifeSystem.ensure();
-    innerLifeSystem.applyVisualState();
-    seasonAndCalendarSystem.ensure();
-    opportunityWindowSystem.ensure();
-    dynamicEconomyPulseSystem.ensure();
-    careerPathSystem.ensure();
+    if (FEATURE_FLAGS.worldMemorySystem) worldMemorySystem.ensure();
+    if (FEATURE_FLAGS.socialGraphSystem) socialGraphSystem.ensure();
+    if (FEATURE_FLAGS.lifeCompassSystem) lifeCompassSystem.ensure();
+    if (FEATURE_FLAGS.npcLifeLoopSystem) npcLifeLoopSystem.ensure();
+    if (FEATURE_FLAGS.innerLifeSystem) {
+      innerLifeSystem.ensure();
+      innerLifeSystem.applyVisualState();
+    }
+    if (FEATURE_FLAGS.seasonAndCalendarSystem) seasonAndCalendarSystem.ensure();
+    if (FEATURE_FLAGS.opportunityWindowSystem) opportunityWindowSystem.ensure();
+    if (FEATURE_FLAGS.dynamicEconomyPulseSystem) dynamicEconomyPulseSystem.ensure();
+    if (FEATURE_FLAGS.careerPathSystem) careerPathSystem.ensure();
 
     this.navigate('menu');
     this._startLoop();

@@ -45,6 +45,38 @@ import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
 import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
 import { worldMemorySystem } from '../systems/WorldMemorySystem.js';
 import { opportunityWindowSystem } from '../systems/OpportunityWindowSystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
+import { computeDailyObjectiveState, DAY1_HINT_STORAGE_KEY } from '../ui/HUD.js';
+
+function _getDefaultAtmosphereProfile(hour) {
+  const h = Number.isFinite(hour) ? hour : 10;
+  if (h >= 6 && h < 10) {
+    return {
+      season: 'spring', phase: 'morning', sky: '#b9d6f2', fogDensity: 0.0085,
+      hemiSky: '#f4f8ff', hemiGround: '#b8c0c8', hemiIntensity: 0.98,
+      ambientIntensity: 0.36, sunColor: '#fff4df', sunIntensity: 1.0, exposure: 1.06
+    };
+  }
+  if (h >= 10 && h < 17) {
+    return {
+      season: 'spring', phase: 'day', sky: '#9fc8f2', fogDensity: 0.008,
+      hemiSky: '#ffffff', hemiGround: '#b6bfc8', hemiIntensity: 1.05,
+      ambientIntensity: 0.38, sunColor: '#fffaf0', sunIntensity: 1.12, exposure: 1.08
+    };
+  }
+  if (h >= 17 && h < 20.5) {
+    return {
+      season: 'spring', phase: 'sunset', sky: '#e0a97f', fogDensity: 0.01,
+      hemiSky: '#ffe7cc', hemiGround: '#8f7f73', hemiIntensity: 0.85,
+      ambientIntensity: 0.32, sunColor: '#ffbe82', sunIntensity: 0.88, exposure: 1.02
+    };
+  }
+  return {
+    season: 'spring', phase: 'night', sky: '#111a2e', fogDensity: 0.012,
+    hemiSky: '#3b5278', hemiGround: '#1b2230', hemiIntensity: 0.65,
+    ambientIntensity: 0.28, sunColor: '#8baad9', sunIntensity: 0.35, exposure: 0.96
+  };
+}
 
 const HOME_BUS_STOP_X = 10.6;
 const DEST_BUS_STOP_X = 152.0;
@@ -540,6 +572,43 @@ export class GermanStreetScene {
   _setObjective(txt) {
     const el = this.root?.querySelector('#gs-objective');
     if (el && el.textContent !== txt) el.textContent = txt;
+    const objTxt = this.root?.querySelector('#gs-obj-text');
+    if (objTxt && objTxt.textContent !== txt) objTxt.textContent = txt;
+  }
+
+  _updateStreetObjectiveBar() {
+    const bar = this.root?.querySelector('#gs-obj-bar');
+    if (!bar) return;
+    const day = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const workedToday = Number(gameState.state.meta?.workedDay) === day || this.mode === 'return';
+    const dow = timeSystem.getDayOfWeek?.(day);
+    const isWeekend = dow === 0 || dow === 6;
+    const st = computeDailyObjectiveState({
+      sceneType: 'street',
+      day,
+      hour,
+      energy: Number(gameState.state.player?.needs?.energy ?? 90),
+      workedToday,
+      isWeekend,
+      mode: this.mode,
+      lang: this._lang(),
+      playerPos: { x: this._playerPos.x, z: this._playerPos.z, yaw: this._yaw }
+    });
+    bar.className = `hud-obj-bar ${st.tone}`;
+    const txtEl = bar.querySelector('#gs-obj-text');
+    const distEl = bar.querySelector('#gs-obj-dist');
+    const hintEl = bar.querySelector('#gs-day1-hint');
+    const hintTxt = bar.querySelector('#gs-day1-text');
+    if (txtEl && txtEl.textContent !== st.text) txtEl.textContent = st.text;
+    const cueStr = `${st.arrow} ${st.dist}m`;
+    if (distEl && distEl.textContent !== cueStr) distEl.textContent = cueStr;
+    if (hintEl) {
+      hintEl.style.display = st.showDay1Hint ? 'flex' : 'none';
+      if (hintTxt && st.showDay1Hint && hintTxt.textContent !== `💡 ${st.hintText}`) {
+        hintTxt.textContent = `💡 ${st.hintText}`;
+      }
+    }
   }
 
   _mount() {
@@ -570,7 +639,17 @@ export class GermanStreetScene {
             <span>·</span>
             <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
           </div>
-          <div class="gs-objective" id="gs-objective">${objText}</div>
+          <div class="gs-objective" id="gs-objective" style="display:none;">${objText}</div>
+        </div>
+        <div id="gs-obj-bar" class="hud-obj-bar work" dir="${isRtl ? 'rtl' : 'ltr'}">
+          <div class="hud-obj-row">
+            <span id="gs-obj-text">${objText}</span>
+            <span id="gs-obj-dist" class="hud-obj-dist">↑ --m</span>
+          </div>
+          <div id="gs-day1-hint" class="hud-day1-hint" style="display:none;">
+            <span id="gs-day1-text"></span>
+            <button type="button" id="gs-day1-skip" class="hud-day1-skip" aria-label="Skip hint">✕</button>
+          </div>
         </div>
       </div>
 
@@ -605,6 +684,14 @@ export class GermanStreetScene {
 
     this._init3D();
     this._bindControls();
+    this.root.querySelector('#gs-day1-skip')?.addEventListener('click', () => {
+      try {
+        localStorage.setItem(DAY1_HINT_STORAGE_KEY, '1');
+      } catch { /* ignore storage errors */ }
+      const hEl = this.root?.querySelector('#gs-day1-hint');
+      if (hEl) hEl.style.display = 'none';
+    });
+    this._updateStreetObjectiveBar();
     this._unsubHud = eventBus.on('hud:refresh', () => this._updateHudStats());
 
     if (this.mode === 'morning') {
@@ -786,7 +873,9 @@ export class GermanStreetScene {
 
     this._scene = new THREE.Scene();
     const startHour = timeSystem.getNormalizedDayTime() * 24;
-    const seasonProfile = seasonAndCalendarSystem.getSeasonVisualProfile(startHour);
+    const seasonProfile = isFeatureEnabled('seasonAndCalendarSystem')
+      ? seasonAndCalendarSystem.getSeasonVisualProfile(startHour)
+      : _getDefaultAtmosphereProfile(startHour);
     const dp = seasonProfile.phase || this._dayPhase();
     const skyCol = new THREE.Color(seasonProfile.sky);
     this._scene.background = skyCol;
@@ -1926,7 +2015,7 @@ export class GermanStreetScene {
 
     const doenerPreviewCost = this._getStreetSpotPrice('doener', isSunday ? 7 : 6);
     const doenerPriceStr = Number(doenerPreviewCost || 0).toFixed(2).replace('.00', '');
-    const doenerTag = npcLifeLoopSystem.hasPerk('doenerVip')
+    const doenerTag = isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk('doenerVip')
       ? ' · VIP'
       : nbRep >= 65
         ? ' · جار عزيز'
@@ -2091,6 +2180,27 @@ export class GermanStreetScene {
     this._setObjective(this._tr(`🚶 انزل من الباص وامشِ لمدخل ${destLabel}`, `🚶 Aussteigen & zu ${destLabel} gehen`, `🚶 Exit bus & walk to ${destLabel}`));
   }
 
+  _fadeSwap(fn, durationMs = 300) {
+    if (typeof document === 'undefined' || !document.body) {
+      fn?.();
+      return;
+    }
+    const veil = document.createElement('div');
+    veil.style.cssText = `
+      position: fixed; inset: 0; z-index: 9999;
+      background: #0b0e13; opacity: 0; pointer-events: none;
+      transition: opacity ${durationMs}ms ease;
+    `;
+    document.body.appendChild(veil);
+    requestAnimationFrame(() => { veil.style.opacity = '1'; });
+    setTimeout(() => {
+      try { fn?.(); } finally {
+        veil.style.opacity = '0';
+        setTimeout(() => veil.remove(), durationMs + 40);
+      }
+    }, durationMs);
+  }
+
   _enterDestinationBuilding() {
     if (this._enteringDest) return;
     this._enteringDest = true;
@@ -2103,15 +2213,16 @@ export class GermanStreetScene {
     const destName = this.destination === 'work' ? 'TechNova IT GmbH' : 'Berufsschule IT';
     this._toast(this._tr(`🚪 جاري الدخول إلى ${destName}...`, `🚪 Betrete ${destName}...`, `🚪 Entering ${destName}...`));
 
-    setTimeout(() => {
+    this._fadeSwap(() => {
       if (!this._active) return;
       const dest = this.destination;
       this.destroy();
       this.onArrive(dest);
-    }, 650);
+    }, 300);
   }
 
   _getNeighborhoodRep() {
+    if (!isFeatureEnabled('worldMemorySystem')) return 56;
     try {
       return Number(worldMemorySystem.getCircleScore?.('neighborhood') ?? 56);
     } catch {
@@ -2121,9 +2232,10 @@ export class GermanStreetScene {
 
   _getStreetSpotPrice(spotId, basePrice) {
     const base = Number(basePrice) || 0;
+    if (!isFeatureEnabled('worldMemorySystem') && !isFeatureEnabled('npcLifeLoopSystem')) return base;
     const nbRep = this._getNeighborhoodRep();
     if (spotId === 'bakery') {
-      if (npcLifeLoopSystem.hasPerk?.('bakeryStammgast')) {
+      if (isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk?.('bakeryStammgast')) {
         return Math.round(npcLifeLoopSystem.getBakeryPrice(base) * 100) / 100;
       }
       if (nbRep >= 65) return Math.max(2, Math.round((base - 0.5) * 100) / 100);
@@ -2131,7 +2243,7 @@ export class GermanStreetScene {
       return base;
     }
     if (spotId === 'doener') {
-      if (npcLifeLoopSystem.hasPerk?.('doenerVip')) {
+      if (isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk?.('doenerVip')) {
         return Math.round(npcLifeLoopSystem.getDoenerPrice(base) * 100) / 100;
       }
       if (nbRep >= 65) return Math.max(4, Math.round((base - 0.5) * 100) / 100);
@@ -2142,7 +2254,7 @@ export class GermanStreetScene {
   }
 
   _maybeShowOpportunityHintForSpot(spotId, force = false) {
-    if (!spotId) return null;
+    if (!spotId || !isFeatureEnabled('opportunityWindowSystem')) return null;
     try {
       const curDay = Math.max(1, Number(gameState.state.time?.day) || 1);
       const list = opportunityWindowSystem.getActiveOpportunities?.() || [];
@@ -2187,6 +2299,10 @@ export class GermanStreetScene {
 
   _updateOpportunityMarker() {
     if (!this._streetGroup) return;
+    if (!isFeatureEnabled('opportunityWindowSystem')) {
+      if (this._oppMarker) this._oppMarker.visible = false;
+      return;
+    }
     let targetPos = null;
     try {
       const list = opportunityWindowSystem.getActiveOpportunities?.() || [];
@@ -2327,7 +2443,7 @@ export class GermanStreetScene {
       this._homeDoorTarget = 1.25;
       this._sfx('door');
       const nbRepHome = this._getNeighborhoodRep();
-      const hasBeckerAlly = npcLifeLoopSystem.hasPerk?.('beckerAlly');
+      const hasBeckerAlly = isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk?.('beckerAlly');
       if (hasBeckerAlly || nbRepHome >= 65) {
         this._toast(this._tr('🚪 أهلاً بعودتك! Herr Becker يحيّيك بابتسامة دافئة عند مدخل Nr. 14', '🚪 Willkommen zurück! Herr Becker grüßt freundlich an Nr. 14', '🚪 Welcome back! Herr Becker greets you warmly at Nr. 14'));
       } else if (nbRepHome < 35) {
@@ -2335,11 +2451,11 @@ export class GermanStreetScene {
       } else {
         this._toast(this._tr('🚪 جاري فتح باب العمارة (Nr. 14)...', '🚪 Haustür Nr. 14 wird geöffnet...', '🚪 Opening Building Nr. 14 door...'));
       }
-      setTimeout(() => {
+      this._fadeSwap(() => {
         if (!this._active) return;
         this.destroy();
         this.onReturnHome();
-      }, 700);
+      }, 300);
       return;
     }
 
@@ -2359,7 +2475,7 @@ export class GermanStreetScene {
       const rain = this._scene?.userData?._weatherParams?.rain || 0;
       const baseLine = this._pedestrians.getGreetingLine(target.npc, { hour, rain, lang: this._lang() });
       let line = baseLine;
-      const topRumor = worldMemorySystem.getTopRumorForContext?.('neighborhood');
+      const topRumor = isFeatureEnabled('worldMemorySystem') ? worldMemorySystem.getTopRumorForContext?.('neighborhood') : null;
       if (topRumor?.summaryAr && !this._shownOppHints?.has(`rumor_${topRumor.id}`)) {
         this._shownOppHints?.add(`rumor_${topRumor.id}`);
         line = this._tr(
@@ -2387,7 +2503,7 @@ export class GermanStreetScene {
       return;
     } else if (id === 'bakery') {
       this._maybeShowOpportunityHintForSpot('bakery', false);
-      if (npcLifeLoopSystem.isBakeryEarlyClosed()) {
+      if (isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.isBakeryEarlyClosed()) {
         this._sfx('warn');
         this._toast(this._tr('🚪 Bäckerei مغلق باكراً اليوم — لافتة على الباب: "Ofen defekt". تفقد رسائل Frau Müller.', '🚪 Bäckerei heute früher zu — Ofen defekt.', '🚪 Bakery closed early today — oven issue.'));
         npcLifeLoopSystem.maybeShowStreetClue();
@@ -2403,7 +2519,7 @@ export class GermanStreetScene {
         return;
       }
       const nbRepBak = this._getNeighborhoodRep();
-      const isStammgast = npcLifeLoopSystem.hasPerk?.('bakeryStammgast');
+      const isStammgast = isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk?.('bakeryStammgast');
       const bakeryCost = this._getStreetSpotPrice('bakery', 4);
       const bakeryCostStr = Number(bakeryCost || 0).toFixed(2).replace('.00', '');
       if (Number(gameState.state.player?.money || 0) < bakeryCost) {
@@ -2418,7 +2534,7 @@ export class GermanStreetScene {
         n.energy = Math.min(100, (n.energy || 50) + 15);
         n.mood = Math.min(100, (n.mood || 60) + (isStammgast || nbRepBak >= 65 ? 14 : nbRepBak < 35 ? 6 : 10));
       }
-      if (isStammgast || nbRepBak >= 65) {
+      if ((isStammgast || nbRepBak >= 65) && isFeatureEnabled('innerLifeSystem')) {
         innerLifeSystem.relieveCognitiveDebt(3, 'bakery_warmth');
       }
       this._sfx('buy');
@@ -2666,7 +2782,9 @@ export class GermanStreetScene {
   }
 
   _applySeasonAtmosphere(hour) {
-    const profile = seasonAndCalendarSystem.getSeasonVisualProfile(hour);
+    const profile = isFeatureEnabled('seasonAndCalendarSystem')
+      ? seasonAndCalendarSystem.getSeasonVisualProfile(hour)
+      : _getDefaultAtmosphereProfile(hour);
     const key = `${profile.season}_${profile.phase}`;
     if (this._seasonLightKey === key) return;
     this._seasonLightKey = key;
@@ -2992,6 +3110,13 @@ export class GermanStreetScene {
     this._camera.rotation.z = ridingScooter ? (scState?.roll || 0) : 0;
 
     this._delivery?.update(dt, { playerPos: this._playerPos, yaw: this._yaw });
+    this._objBarAccum = (this._objBarAccum || 0) + dt;
+    if (this._objBarAccum >= 0.2) {
+      this._objBarAccum = 0;
+      if (this._busState !== 'riding' && this._busState !== 'boarded') {
+        this._updateStreetObjectiveBar();
+      }
+    }
 
     this._checkInteractables();
 

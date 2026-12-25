@@ -14,6 +14,8 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
+import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import {
   playSnap,
   playSuccess,
@@ -61,6 +63,10 @@ function _applyStakes({ xp = 0, mood = 0, debt = 0, rep = 0, money = 0, stress =
     }
     if (money) {
       player.money = Math.round(((Number(player.money) || 0) + money) * 100) / 100;
+      germanEconomySystem.addTransaction?.(
+        money > 0 ? '🔧 مكافأة مهمة IT (TechNova)' : '⚠️ غرامة مهمة IT',
+        money
+      );
     }
     if (mood) {
       needs.mood = _clamp((needs.mood ?? 70) + mood);
@@ -68,10 +74,12 @@ function _applyStakes({ xp = 0, mood = 0, debt = 0, rep = 0, money = 0, stress =
     if (stress) {
       needs.stress = _clamp((needs.stress ?? 20) + stress);
     }
-    if (debt > 0) {
-      innerLifeSystem?.addCognitiveDebt?.(debt, 'workday_mode');
-    } else if (debt < 0) {
-      innerLifeSystem?.relieveCognitiveDebt?.(Math.abs(debt), 'workday_win');
+    if (isFeatureEnabled('innerLifeSystem')) {
+      if (debt > 0) {
+        innerLifeSystem?.addCognitiveDebt?.(debt, 'workday_mode');
+      } else if (debt < 0) {
+        innerLifeSystem?.relieveCognitiveDebt?.(Math.abs(debt), 'workday_win');
+      }
     }
     eventBus?.emit?.('hud:refresh');
   } catch {

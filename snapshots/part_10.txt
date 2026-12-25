@@ -10,6 +10,8 @@ import { i18n } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { ausbildungSystem } from '../systems/AusbildungSystem.js';
 import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
+import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { enhanceStreetScene } from '../systems/LifeEconomyModule.js';
 import { HeldItemRig } from '../systems/HeldItemAndPropsModule.js';
 import { applyVisualUpgrade } from '../systems/VisualUpgradePipeline.js';
@@ -81,7 +83,10 @@ function injectWorkdayStyles() {
       padding: 12px; pointer-events: auto !important;
       font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
       color: #f8fafc; user-select: none; -webkit-user-select: none;
+      opacity: 0;
+      transition: opacity 0.28s ease;
     }
+    .wd-backdrop.wd-visible { opacity: 1; }
     .wd-backdrop * { box-sizing: border-box; }
     .wd-card {
       width: min(500px, 95vw); max-height: 92dvh; overflow-y: auto;
@@ -385,10 +390,14 @@ function handleShiftWrapUp(destination, score, onClose) {
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
     activeOverlay = backdrop;
+    requestAnimationFrame(() => backdrop.classList.add('wd-visible'));
 
     const finishRound = (bonusResult) => {
-      clearActiveOverlay();
-      renderFeierabendSummary(destination, score, onClose, bonusResult || {});
+      backdrop.classList.remove('wd-visible');
+      setTimeout(() => {
+        clearActiveOverlay();
+        renderFeierabendSummary(destination, score, onClose, bonusResult || {});
+      }, 280);
     };
 
     const modeIdx = day % 3;
@@ -426,6 +435,7 @@ function showFeierabendStampCard(report, onContinue) {
   const moodSign = report.moodDelta >= 0 ? '+' : '';
   const debtSign = report.debtDelta >= 0 ? '+' : '';
   const stampCls = report.rankKey === 'hero' ? 'hero' : report.rankKey === 'warn' ? 'warn' : '';
+  const showDebt = isFeatureEnabled('innerLifeSystem');
 
   backdrop.innerHTML = `
     <div class="wd-card wd-stamp-card">
@@ -435,7 +445,7 @@ function showFeierabendStampCard(report, onContinue) {
       </div>
       <div class="wd-rank-stamp ${stampCls}">${report.rankLabel}</div>
 
-      <div class="wd-summary-grid">
+      <div class="wd-summary-grid" style="${showDebt ? '' : 'grid-template-columns:repeat(3,1fr);'}">
         <div class="wd-stat">
           <div class="wd-stat-val gold">+${report.earnedMoney} €</div>
           <div class="wd-stat-lbl">المكافأة</div>
@@ -448,10 +458,10 @@ function showFeierabendStampCard(report, onContinue) {
           <div class="wd-stat-val ${report.moodDelta >= 0 ? 'pos' : 'warn'}">${moodSign}${report.moodDelta}</div>
           <div class="wd-stat-lbl">المزاج</div>
         </div>
-        <div class="wd-stat">
+        ${showDebt ? `<div class="wd-stat">
           <div class="wd-stat-val ${report.debtDelta <= 4 ? '' : 'warn'}">${debtSign}${report.debtDelta}</div>
           <div class="wd-stat-lbl">إرهاق ذهني</div>
-        </div>
+        </div>` : ''}
       </div>
 
       <div class="wd-quote">${report.quote}</div>
@@ -459,7 +469,6 @@ function showFeierabendStampCard(report, onContinue) {
       <div class="wd-actions">
         <button type="button" class="wd-btn wd-btn-pri" id="wd-go-street">${tr('انطلق للشارع 🌅', 'Ab auf die Straße 🌅', 'Step Outside 🌅')}</button>
       </div>
-      <div class="wd-auto-bar"><div class="wd-auto-fill"></div></div>
     </div>
   `;
 
@@ -467,14 +476,17 @@ function showFeierabendStampCard(report, onContinue) {
   const proceed = () => {
     if (done) return;
     done = true;
-    clearActiveOverlay();
-    onContinue?.();
+    backdrop.classList.remove('wd-visible');
+    setTimeout(() => {
+      clearActiveOverlay();
+      onContinue?.();
+    }, 280);
   };
 
   backdrop.querySelector('#wd-go-street')?.addEventListener('click', proceed);
   document.body.appendChild(backdrop);
   activeOverlay = backdrop;
-  activeAutoTimer = setTimeout(proceed, 3500);
+  requestAnimationFrame(() => backdrop.classList.add('wd-visible'));
 }
 
 function renderFeierabendSummary(destination, score, onClose, bonusResult = null) {
@@ -492,10 +504,13 @@ function renderFeierabendSummary(destination, score, onClose, bonusResult = null
     baseXp
   });
 
-  // Track cognitive debt gently from shift intensity
+  // Track cognitive debt gently only when innerLifeSystem is enabled
   const debtBump = score >= 3 ? 4 : score === 2 ? 7 : 10;
-  try { innerLifeSystem?.addCognitiveDebt?.(debtBump, isWork ? 'work_shift' : 'school_shift'); } catch { /* ignore */ }
-  const cognitiveDebt = Number(innerLifeSystem?.getCognitiveDebt?.() ?? 15);
+  let cognitiveDebt = 15;
+  if (isFeatureEnabled('innerLifeSystem')) {
+    try { innerLifeSystem?.addCognitiveDebt?.(debtBump, isWork ? 'work_shift' : 'school_shift'); } catch { /* ignore */ }
+    cognitiveDebt = Number(innerLifeSystem?.getCognitiveDebt?.() ?? 15);
+  }
   const repNow = Number(gameState.state.career?.workReputation ?? 55);
   const warnNow = Number(gameState.state.career?.probezeitWarnings ?? 0);
 
@@ -529,7 +544,7 @@ function renderFeierabendSummary(destination, score, onClose, bonusResult = null
     outcome: '📋 تم حفظ التقرير اليومي تلقائياً.'
   });
 
-  // Alive Feierabend Stamp Card (.wd-backdrop pauses 3D behind it!), then step onto sunset street
+  // Alive Feierabend Stamp Card (.wd-backdrop fades smoothly & waits for tap), then step onto sunset street
   showFeierabendStampCard(report, () => {
     activeStreet = enhanceStreetScene(
       new GermanStreetScene({
@@ -735,6 +750,31 @@ export class EventBus {
 }
 
 export const eventBus = new EventBus();
+
+==========================================
+=== FILE: src/core/FeatureFlags.js ===
+==========================================
+/**
+ * FeatureFlags.js
+ * Central toggle config for "Freeze, Don't Delete — One Complete Fun Day".
+ * Heavy background systems remain intact on disk and can be re-enabled
+ * individually by flipping their flag to `true`.
+ */
+export const FEATURE_FLAGS = Object.freeze({
+  dynamicEconomyPulseSystem: false,
+  seasonAndCalendarSystem: false,
+  opportunityWindowSystem: false,
+  worldMemorySystem: false,
+  lifeCompassSystem: false,
+  careerPathSystem: false,
+  socialGraphSystem: false,
+  npcLifeLoopSystem: false,
+  innerLifeSystem: false
+});
+
+export function isFeatureEnabled(name) {
+  return Boolean(FEATURE_FLAGS[name]);
+}
 
 ==========================================
 === FILE: src/core/GameState.js ===
