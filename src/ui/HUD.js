@@ -5,6 +5,104 @@ import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { LaptopUI } from './LaptopUI.js';
 import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
+
+export const DAY1_HINT_STORAGE_KEY = 'mwa_day1_hint_dismissed_v1';
+
+const DIR_ARROWS = ['↑', '↗', '→', '↘', '↓', '↙', '←', '↖'];
+
+function _computeBearingCue(px, pz, yaw, tx, tz) {
+  const dx = tx - px;
+  const dz = tz - pz;
+  const dist = Math.max(0, Math.round(Math.hypot(dx, dz)));
+  const sinY = Math.sin(yaw || 0);
+  const cosY = Math.cos(yaw || 0);
+  const fwdDot = dx * -sinY + dz * -cosY;
+  const rightDot = dx * cosY + dz * -sinY;
+  const angle = Math.atan2(rightDot, fwdDot); // 0 = ahead, +PI/2 = right
+  const idx = ((Math.round((angle / (Math.PI * 2)) * 8) % 8) + 8) % 8;
+  return { arrow: DIR_ARROWS[idx], dist };
+}
+
+function _isDay1HintDismissed() {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(DAY1_HINT_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shared pure objective resolver used by both HUD.js (apartment) and
+ * GermanStreetScene.js (street #gs-top-stack). Zero allocations beyond return value.
+ */
+export function computeDailyObjectiveState({
+  sceneType = 'apartment',
+  day = 1,
+  hour = 8,
+  energy = 90,
+  workedToday = false,
+  isWeekend = false,
+  mode = 'morning',
+  lang = 'ar',
+  playerPos = { x: 0, z: 1.15, yaw: 0 }
+} = {}) {
+  const tr = (ar, de, en) => (lang === 'de' ? de : lang === 'en' ? en : ar);
+  const px = Number(playerPos?.x) || 0;
+  const pz = Number(playerPos?.z) || 0;
+  const yaw = Number(playerPos?.yaw) || 0;
+
+  let tone = 'work';
+  let text = '';
+  let target = null;
+
+  const shouldReturnHome = mode === 'return' || (workedToday && (hour >= 19.5 || energy < 30));
+
+  if (sceneType === 'apartment') {
+    if (shouldReturnHome || (workedToday && !isWeekend)) {
+      tone = 'home';
+      text = tr('🛏️ ارجع للسرير لإنهاء اليوم وملخص اليورو (€)', '🛏️ Schlaf dich aus für den Tagesbericht (€)', '🛏️ Rest in bed to end the day (€ summary)');
+      target = { x: -1.85, z: -2.0 };
+    } else if (isWeekend) {
+      tone = 'optional';
+      text = tr('🌿 اختياري: انزل للشارع لـ EDEKA أو توصيل طلبات', '🌿 Optional: EDEKA oder Lieferung starten', '🌿 Optional: Grab supplies at EDEKA or run a delivery');
+      target = { x: -0.1, z: 3.65 };
+    } else {
+      tone = 'work';
+      text = tr('🚪 انطلق إلى مقر عمل Ausbildung (TechNova / المعهد)', '🚪 Geh zum Ausbildung-Arbeitsplatz', '🚪 Go to Ausbildung workplace');
+      target = { x: -0.1, z: 3.65 };
+    }
+  } else {
+    // GermanStreetScene coordinates
+    if (shouldReturnHome) {
+      tone = 'home';
+      text = tr('🏠 ارجع إلى العمارة رقم 14 لإنهاء اليوم', '🏠 Zurück zu Haus Nr. 14 zum Tagesende', '🏠 Return to Building 14 to end the day');
+      target = { x: -15.5, z: 5.4 };
+    } else if (!workedToday && !isWeekend) {
+      tone = 'work';
+      text = px > 95
+        ? tr('🏢 ادخل مبنى العمل / المعهد لإكمال مهامك', '🏢 Betritt den Ausbildungsbetrieb', '🏢 Enter your Ausbildung workplace')
+        : tr('🚌 توجّه لموقف الباص 42 للذهاب إلى العمل', '🚌 Geh zu Bus 42 Richtung Arbeit', '🚌 Go to Bus 42 to reach your workplace');
+      target = px > 95 ? { x: 152.0, z: 4.0 } : { x: 10.6, z: 0.62 };
+    } else {
+      tone = 'optional';
+      text = tr('🛒 اختياري: تسلّم أغراض من EDEKA أو ابدأ توصيل طلبات', '🛒 Optional: EDEKA oder Liefer-Schicht', '🛒 Optional: Grab supplies at EDEKA or run a delivery');
+      target = { x: 10.8, z: -9.5 };
+    }
+  }
+
+  const cue = target ? _computeBearingCue(px, pz, yaw, target.x, target.z) : { arrow: '•', dist: 0 };
+  const showDay1Hint = Math.floor(Number(day) || 1) === 1 && !_isDay1HintDismissed();
+  const hintText = showDay1Hint
+    ? tr(
+        'تلميح اليوم 1: القهوة اختيارية (+12% سرعة) — يمكنك الخروج فوراً!',
+        'Tag-1-Tipp: Kaffee ist optional (+12% Tempo) — einfach loslegen!',
+        'Day-1 tip: Coffee is optional (+12% speed) — head out anytime!'
+      )
+    : '';
+
+  return { tone, text, arrow: cue.arrow, dist: cue.dist, showDay1Hint, hintText };
+}
 
 export class HUD {
   constructor(container) {
@@ -15,6 +113,7 @@ export class HUD {
     this._joyPointerId = null;
     this._currentTarget = null;
     this._laptop = new LaptopUI();
+    this._lastPose = { x: 0, z: 1.15, yaw: -0.25 };
 
     this._unsubTime = eventBus.on('time:tick', () => this._updateClock());
     this._unsubLang = eventBus.on('i18n:changed', () => this.render());
@@ -24,11 +123,52 @@ export class HUD {
     this._unsubToast = eventBus.on('ui:toast', (msg) => this._showToast(msg));
     this._unsubLaptopOpen = eventBus.on('laptop:open', () => this._laptop.open());
     this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
+    this._unsubPose = eventBus.on('hud:objectivePose', (pose) => {
+      if (pose && pose.scene === 'apartment') {
+        this._lastPose.x = pose.x;
+        this._lastPose.z = pose.z;
+        this._lastPose.yaw = pose.yaw;
+        this._updateObjectiveBar();
+      }
+    });
 
     this._onKeyDown = (e) => this._handleKey(e, true);
     this._onKeyUp = (e) => this._handleKey(e, false);
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
+  }
+
+  _getObjState() {
+    const p = gameState.state.player || {};
+    const day = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const hour = timeSystem.getNormalizedDayTime() * 24;
+    const workedToday = Number(gameState.state.meta?.workedDay) === day;
+    const dow = timeSystem.getDayOfWeek?.(day);
+    const isWeekend = dow === 0 || dow === 6;
+    return computeDailyObjectiveState({
+      sceneType: 'apartment',
+      day,
+      hour,
+      energy: Number(p.needs?.energy ?? 90),
+      workedToday,
+      isWeekend,
+      lang: i18n.currentLanguage || 'ar',
+      playerPos: this._lastPose
+    });
+  }
+
+  _updateObjectiveBar() {
+    const bar = this.container.querySelector('#hud-objective-bar');
+    if (!bar) return;
+    const st = this._getObjState();
+    bar.className = `hud-obj-bar ${st.tone}`;
+    const txtEl = bar.querySelector('#hud-obj-text');
+    const distEl = bar.querySelector('#hud-obj-dist');
+    const hintEl = bar.querySelector('#hud-day1-hint');
+    if (txtEl && txtEl.textContent !== st.text) txtEl.textContent = st.text;
+    const cueStr = `${st.arrow} ${st.dist}m`;
+    if (distEl && distEl.textContent !== cueStr) distEl.textContent = cueStr;
+    if (hintEl) hintEl.style.display = st.showDay1Hint ? 'flex' : 'none';
   }
 
   render() {
@@ -63,27 +203,43 @@ export class HUD {
     const weekdayInfo = timeSystem.getWeekdayInfo();
     const isDe = (i18n.currentLanguage || 'ar') === 'de';
     const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
-    const seasonIcon = seasonAndCalendarSystem.getCalendarInfo().icon;
+    const seasonIcon = isFeatureEnabled('seasonAndCalendarSystem')
+      ? seasonAndCalendarSystem.getCalendarInfo().icon
+      : '📅';
+    const obj = this._getObjState();
 
     this.container.innerHTML = `
-      <div class="hud-top">
-        <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
-          <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
-          <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
-            <span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span>
-            <span> • </span>
-            <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
-            <span> • </span>
-            <span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>
+      <div id="hud-top-stack">
+        <div class="hud-top">
+          <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
+            <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
+            <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
+              <span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span>
+              <span> • </span>
+              <span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span>
+              <span> • </span>
+              <span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>
+            </div>
+          </div>
+
+          <div class="row" style="pointer-events: auto;">
+            <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
+              ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
+            </div>
+            <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
+            <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
           </div>
         </div>
 
-        <div class="row" style="pointer-events: auto;">
-          <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
-            ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
+        <div id="hud-objective-bar" class="hud-obj-bar ${obj.tone}" dir="${isDe ? 'ltr' : 'rtl'}">
+          <div class="hud-obj-row">
+            <span id="hud-obj-text">${obj.text}</span>
+            <span id="hud-obj-dist" class="hud-obj-dist">${obj.arrow} ${obj.dist}m</span>
           </div>
-          <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
-          <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
+          <div id="hud-day1-hint" class="hud-day1-hint" style="display: ${obj.showDay1Hint ? 'flex' : 'none'};">
+            <span>💡 ${obj.hintText}</span>
+            <button type="button" id="hud-day1-skip" class="hud-day1-skip" aria-label="Skip hint">✕</button>
+          </div>
         </div>
       </div>
 
@@ -177,6 +333,14 @@ export class HUD {
     this.container.querySelector('#hud-menu').addEventListener('click', () => {
       eventBus.emit('input:move', { x: 0, y: 0 });
       eventBus.emit('ui:pause');
+    });
+
+    this.container.querySelector('#hud-day1-skip')?.addEventListener('click', () => {
+      try {
+        localStorage.setItem(DAY1_HINT_STORAGE_KEY, '1');
+      } catch { /* ignore storage errors */ }
+      const hintEl = this.container.querySelector('#hud-day1-hint');
+      if (hintEl) hintEl.style.display = 'none';
     });
 
     this.container.querySelector('#hud-interact-btn').addEventListener('click', () => {
@@ -322,6 +486,7 @@ export class HUD {
 
   _updateClock() {
     this._updateNeeds();
+    this._updateObjectiveBar();
     const el = this.container.querySelector('#hud-clock');
     if (el) {
       const formattedDate = String(timeSystem.getFormattedDate());
@@ -329,7 +494,9 @@ export class HUD {
       const weekdayInfo = timeSystem.getWeekdayInfo();
       const isDe = (i18n.currentLanguage || 'ar') === 'de';
       const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
-      const seasonIcon = seasonAndCalendarSystem.getCalendarInfo().icon;
+      const seasonIcon = isFeatureEnabled('seasonAndCalendarSystem')
+        ? seasonAndCalendarSystem.getCalendarInfo().icon
+        : '📅';
       el.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
     }
   }
@@ -356,6 +523,7 @@ export class HUD {
     if (this._unsubToast) this._unsubToast();
     if (this._unsubLaptopOpen) this._unsubLaptopOpen();
     if (this._unsubRefresh) this._unsubRefresh();
+    if (this._unsubPose) this._unsubPose();
     this._laptop.close();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);

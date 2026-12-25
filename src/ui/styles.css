@@ -188,16 +188,98 @@ body {
 }
 
 /* HUD */
-.hud-top {
+#hud-top-stack {
   position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.hud-top {
+  position: relative;
+  width: 100%;
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
   gap: 10px;
   pointer-events: none;
+}
+
+.hud-obj-bar {
+  align-self: center;
+  max-width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 12px;
+  padding: 6px 11px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #e0f2fe;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  pointer-events: none;
+}
+
+.hud-obj-bar.optional { border-color: rgba(251, 191, 36, 0.55); color: #fef3c7; }
+.hud-obj-bar.home { border-color: rgba(74, 222, 128, 0.55); color: #dcfce7; }
+
+.hud-obj-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  line-height: 1.25;
+}
+
+.hud-obj-dist {
+  direction: ltr;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  font-weight: 900;
+  color: #38bdf8;
+  background: rgba(2, 6, 23, 0.55);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.hud-day1-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.32);
+  border-top: 1px solid rgba(251, 191, 36, 0.28);
+  padding-top: 4px;
+  pointer-events: auto;
+}
+
+.hud-day1-skip {
+  flex: 0 0 auto;
+  min-width: 28px;
+  min-height: 28px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(15, 23, 42, 0.8);
+  color: #fde68a;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 900;
+  cursor: pointer;
+  touch-action: manipulation;
+  pointer-events: auto;
 }
 
 .hud-pill {
@@ -258,9 +340,11 @@ body {
 
 .toast {
   position: fixed;
-  top: 70px;
+  top: calc(122px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
+  max-width: 92vw;
+  text-align: center;
   background: var(--success);
   color: #052e16;
   padding: 8px 16px;

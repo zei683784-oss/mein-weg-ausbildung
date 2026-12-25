@@ -186,15 +186,16 @@ export class StairwellScene {
     veil.style.cssText = `
       position: fixed; inset: 0; z-index: 9999;
       background: #0b0e13; opacity: 0; pointer-events: none;
-      transition: opacity 0.13s ease;
+      transition: opacity 0.28s ease;
     `;
     document.body.appendChild(veil);
-    requestAnimationFrame(() => { veil.style.opacity = '0.62'; });
+    requestAnimationFrame(() => { veil.style.opacity = '1'; });
     setTimeout(() => {
-      fn();
-      veil.style.opacity = '0';
-      setTimeout(() => veil.remove(), 170);
-    }, 130);
+      try { fn(); } finally {
+        veil.style.opacity = '0';
+        setTimeout(() => veil.remove(), 300);
+      }
+    }, 280);
   }
 
   _injectStyles() {

@@ -3,6 +3,7 @@ import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
 import { innerLifeSystem } from './InnerLifeSystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
@@ -535,18 +536,23 @@ class MailboxSystem {
               </div>
 
               ${(() => {
-                const decodedSub = innerLifeSystem.applyLanguageFilterWithMeta(letter.subjectAr);
-                const decodedBody = innerLifeSystem.applyLanguageFilterWithMeta(letter.bodyAr);
+                const useInnerLife = isFeatureEnabled('innerLifeSystem');
+                const decodedSub = useInnerLife
+                  ? innerLifeSystem.applyLanguageFilterWithMeta(letter.subjectAr)
+                  : { text: letter.subjectAr, totalFound: 0, decodedTerms: [], proficiency: 1, tier: null };
+                const decodedBody = useInnerLife
+                  ? innerLifeSystem.applyLanguageFilterWithMeta(letter.bodyAr)
+                  : { text: letter.bodyAr, totalFound: 0, decodedTerms: [], proficiency: 1, tier: null };
                 const totalTerms = decodedSub.totalFound + decodedBody.totalFound;
                 const unlockedTerms = decodedSub.decodedTerms.length + decodedBody.decodedTerms.length;
-                const tierInfo = decodedBody.tier || innerLifeSystem.getLanguageTierLabel();
+                const tierInfo = useInnerLife ? (decodedBody.tier || innerLifeSystem.getLanguageTierLabel()) : null;
                 const pct = Math.round((Number(decodedBody.proficiency) || 0) * 100);
-                const barHtml = `
+                const barHtml = tierInfo ? `
                   <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; flex-wrap:wrap; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:7px; padding:4px 8px; margin-bottom:8px; font-size:0.63rem; color:#334155;">
                     <span>🗣️ فهم الألمانية: <strong style="color:${tierInfo.color === '#f87171' ? '#b91c1c' : tierInfo.color === '#fbbf24' ? '#b45309' : '#15803d'};">${tierInfo.code} (${pct}%)</strong>${tierInfo.isUniversity ? ' · <strong style="color:#1d4ed8;">🏛️ تسريع الجامعة نشط</strong>' : ''}</span>
                     ${totalTerms > 0 ? `<span style="font-weight:800; color:#0f766e;">✓ ${unlockedTerms}/${totalTerms} مصطلحات مفهومة</span>` : ''}
                   </div>
-                `;
+                ` : '';
                 return `
                   ${barHtml}
                   <div style="font-size:0.86rem; font-weight:900; margin-bottom:6px; color:#1e293b;">

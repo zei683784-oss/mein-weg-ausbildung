@@ -3,6 +3,7 @@ import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { seasonAndCalendarSystem } from './SeasonAndCalendarSystem.js';
 import { dynamicEconomyPulseSystem } from './DynamicEconomyPulseSystem.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 
 /* ============================================================================
  * GermanEconomySystem.js
@@ -561,10 +562,18 @@ class GermanEconomySystem {
     if (dayInCycle === 1 && cycleNum > 1) {
       const hasCycleBills = eco.bills.some((b) => b.cycle === cycleNum);
       if (!hasCycleBills) {
-        const econMod = seasonAndCalendarSystem.getEconomicModifiers();
-        const pulseUtilMult = dynamicEconomyPulseSystem.getPriceMultiplier('utilities');
-        const rentAmount = dynamicEconomyPulseSystem.getCurrentCycleRent();
-        const housingMeta = dynamicEconomyPulseSystem.getHousingMeta();
+        const econMod = isFeatureEnabled('seasonAndCalendarSystem')
+          ? seasonAndCalendarSystem.getEconomicModifiers()
+          : { season: 'spring', stromMultiplier: 1 };
+        const pulseUtilMult = isFeatureEnabled('dynamicEconomyPulseSystem')
+          ? dynamicEconomyPulseSystem.getPriceMultiplier('utilities')
+          : 1.0;
+        const rentAmount = isFeatureEnabled('dynamicEconomyPulseSystem')
+          ? dynamicEconomyPulseSystem.getCurrentCycleRent()
+          : 420.00;
+        const housingMeta = isFeatureEnabled('dynamicEconomyPulseSystem')
+          ? dynamicEconomyPulseSystem.getHousingMeta()
+          : { id: 'wg_room', titleDe: 'Warmmiete (Lindenstraße 14, WG)' };
         const stromAmount = Math.round(55.00 * (econMod.stromMultiplier || 1) * pulseUtilMult * 100) / 100;
         const notes = [];
         if (econMod.season === 'winter') notes.push('تدفئة شتوية +12%');

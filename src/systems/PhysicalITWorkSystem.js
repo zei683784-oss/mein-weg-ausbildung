@@ -25,6 +25,105 @@ import {
 
 const ALL_FAULTS = ['lan_cable', 'server_blade', 'usb_recovery', 'switch_patch'];
 
+const REPAIR_FLOWS = {
+  lan_cable: {
+    id: 'lan_cable',
+    payoutEur: 12,
+    xp: 18,
+    titleAr: '🔌 فحص شبكة Frau Weber',
+    titleDe: '🔌 LAN-Diagnose: Frau Weber',
+    titleEn: '🔌 LAN Diagnostic: Frau Weber',
+    symptomLine: 'ETH0: LINK DOWN · PING TIMEOUT',
+    parts: [
+      { id: 'hdmi', label: 'HDMI Monitor', status: 'OK 60Hz', fault: false },
+      { id: 'rj45', label: 'RJ45 ETH0 Port', status: '✕ NO LINK', fault: true },
+      { id: 'usb', label: 'USB Mouse', status: 'OK HID', fault: false },
+      { id: 'pwr', label: 'PSU 230V', status: 'OK 100%', fault: false }
+    ],
+    missHint: '💡 هذا المنفذ سليم — ابحث عن المنفذ اللي يعطي NO LINK!',
+    fixPrompt: 'الكبل مرتخي وفيه تأكسد بالمشبك — شو الحل الصح؟',
+    fixes: [
+      { id: 'reseat', label: '🔧 تثبيت/استبدال رأس RJ45 وإعادة توصيل LAN', ok: true },
+      { id: 'format', label: '🧹 فرمتة كمبيوتر المحاسبة كامل', ok: false, hint: 'Lukas: "حرام عليك! الحسابات كلها رح تطير مشان كبل!"' },
+      { id: 'wifi_off', label: '📴 إطفاء راوتر الشركة', ok: false, hint: 'Frau Weber: "هيك فصلت المكتب كلو مو بس جهازي!"' }
+    ],
+    verifyLabel: '📡 تشغيل ping 192.168.1.1 (POST Check)',
+    verifyCmd: 'ping -c 3 gateway -> 11ms · 0% loss'
+  },
+  server_blade: {
+    id: 'server_blade',
+    payoutEur: 18,
+    xp: 26,
+    titleAr: '🖥️ صيانة Server Rack BAY-2',
+    titleDe: '🖥️ Server-Blade Diagnose',
+    titleEn: '🖥️ Server Blade Swap & POST',
+    symptomLine: 'ALERT: BAY-2 88°C · FAN FAULT · RED LED',
+    parts: [
+      { id: 'bay1', label: 'BAY-1 (DB)', status: 'OK 41°C', fault: false },
+      { id: 'bay2', label: 'BAY-2 (API)', status: '⚠ 88°C RED', fault: true },
+      { id: 'bay3', label: 'BAY-3 (NAS)', status: 'OK 38°C', fault: false },
+      { id: 'ups', label: 'UPS Battery', status: 'OK 98%', fault: false }
+    ],
+    missHint: '💡 حرارتها ممتازة — اضغط على الـ Blade اللي يومض أحمر!',
+    fixPrompt: 'تم تحديد العطل بـ BAY-2 — اختر إجراء الاستبدال الصحيح:',
+    fixes: [
+      { id: 'hotswap', label: '📤 سحب المعطّل ← تركيب الـ Blade الاحتياطي (Hot-Swap)', ok: true },
+      { id: 'mute', label: '🔇 كتم صوت الإنذار وتركه يبرد لحاله', ok: false, hint: 'Herr Schneider: "السيرفر رح يحترق قبل الغداء!"' },
+      { id: 'poweroff', label: '⚡ فصل كهرباء الـ Rack بالكامل', ok: false, hint: 'Lukas: "هاد يوقف كل العملاء لايف!"' }
+    ],
+    verifyLabel: '✅ فحص POST ودرجة الحرارة (42°C OK)',
+    verifyCmd: 'POST: CPU OK · FAN 3100RPM · TEMP 42°C'
+  },
+  usb_recovery: {
+    id: 'usb_recovery',
+    payoutEur: 16,
+    xp: 22,
+    titleAr: '💾 إنقاذ جهاز Linux (Kernel Panic)',
+    titleDe: '💾 Linux Recovery Check',
+    titleEn: '💾 USB Linux Recovery',
+    symptomLine: 'KERNEL PANIC: VFS unable to mount /dev/sda1',
+    parts: [
+      { id: 'ram', label: 'DDR4 RAM 16GB', status: 'OK MEMTEST', fault: false },
+      { id: 'gpu', label: 'GPU Output', status: 'OK HDMI', fault: false },
+      { id: 'boot', label: 'Boot /dev/sda1', status: '✕ CORRUPT', fault: true },
+      { id: 'nic', label: 'LAN NIC', status: 'OK UP', fault: false }
+    ],
+    missHint: '💡 شوف القطعة اللي مكتوب عليها CORRUPT!',
+    fixPrompt: 'فلاشة Recovery جاهزة — أي خيار يرمّم النظام بأمان؟',
+    fixes: [
+      { id: 'fsck', label: '🛠️ تشغيل fsck -y وإصلاح قطاع الإقلاع', ok: true },
+      { id: 'wipe', label: '🔥 تهيئة القرص وحذف بيانات الموظف', ok: false, hint: 'Frau Weber: "انتبه! بيانات السنة كلها عليه!"' },
+      { id: 'retry', label: '🔁 إعادة تشغيل 10 مرات بدون إصلاح', ok: false, hint: 'Lukas: "نفس الخطأ رح يرجع كل مرة!"' }
+    ],
+    verifyLabel: '🚀 التحقق من الإقلاع (systemd active)',
+    verifyCmd: 'EXT4 clean · kernel 6.6 booted · OK'
+  },
+  switch_patch: {
+    id: 'switch_patch',
+    payoutEur: 14,
+    xp: 20,
+    titleAr: '🔀 استكشاف Loop بالسويتش',
+    titleDe: '🔀 Switch-Loop Diagnose',
+    titleEn: '🔀 Switch Loop & Patch',
+    symptomLine: 'CORE-SW-01: Broadcast storm · PORT-4 AMBER',
+    parts: [
+      { id: 'p1', label: 'PORT-1 (Chef)', status: 'OK 1Gbps', fault: false },
+      { id: 'p2', label: 'PORT-2 (WiFi)', status: 'OK 1Gbps', fault: false },
+      { id: 'p4', label: 'PORT-4 (Loop)', status: '⚠ AMBER ERR', fault: true },
+      { id: 'p6', label: 'PORT-6 (Print)', status: 'OK 100Mbps', fault: false }
+    ],
+    missHint: '💡 هاد المنفذ أخضر — ركّز على PORT-4 البرتقالي!',
+    fixPrompt: 'كبل راجع لنفس السويتش عامل Loop — شو الحل الاحترافي؟',
+    fixes: [
+      { id: 'isolate', label: '🔄 عزل PORT-4 + Reset DHCP + تثبيت الباتش', ok: true },
+      { id: 'uplink', label: '🔌 فصل كبل الإنترنت الرئيسي', ok: false, hint: 'Herr Schneider: "هيك قطعت الشركة كلها!"' },
+      { id: 'tape', label: '🩹 لصق الضوء البرتقالي بلاصق أسود', ok: false, hint: 'Lukas: "إخفاء الـ LED ما بيحل الـ Loop!"' }
+    ],
+    verifyLabel: '💚 فحص جميع المنافذ (LED 6/6 Green)',
+    verifyCmd: 'STP OK · DHCP lease valid · 6/6 ports UP'
+  }
+};
+
 let _shared = null;
 
 function _markShared(obj) {
@@ -174,6 +273,7 @@ export class PhysicalITWorkSystem {
     this._serverAlarmMat = opts.serverAlarmMat || null;
     this._serverAlarmLight = opts.serverAlarmLight || null;
     this._onServerFixed = opts.onServerFixed || (() => {});
+    this._onPanelToggle = opts.onPanelToggle || (() => {});
     this._onAllDone = opts.onAllDone || (() => {});
 
     this._assets = getSharedITAssets();
@@ -189,6 +289,8 @@ export class PhysicalITWorkSystem {
     this._allDoneFired = false;
     this._beepCooldown = 0;
     this._audioCtx = null;
+    this._panelEl = null;
+    this._panelTimer = null;
 
     this._createdTextures = [];
     this._createdMaterials = [];
@@ -563,6 +665,317 @@ export class PhysicalITWorkSystem {
     return null;
   }
 
+  isPanelOpen() {
+    return Boolean(this._panelEl);
+  }
+
+  _closeRepairPanel() {
+    if (this._panelTimer) {
+      clearTimeout(this._panelTimer);
+      this._panelTimer = null;
+    }
+    if (this._panelEl) {
+      this._panelEl.remove();
+      this._panelEl = null;
+      this._onPanelToggle(false);
+    }
+  }
+
+  _injectRepairPanelStyles() {
+    if (typeof document === 'undefined' || document.getElementById('wi-repair-styles')) return;
+    const st = document.createElement('style');
+    st.id = 'wi-repair-styles';
+    st.textContent = `
+      .itx-backdrop {
+        position: absolute; inset: 0; z-index: 20;
+        background: rgba(2, 6, 23, 0.72);
+        display: flex; align-items: center; justify-content: center;
+        padding: 12px; pointer-events: auto !important;
+        opacity: 0; transition: opacity 0.25s ease;
+        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      }
+      .itx-backdrop.show { opacity: 1; }
+      .itx-card {
+        width: min(460px, 95vw); max-height: 90dvh; overflow-y: auto;
+        background: linear-gradient(155deg, #0f172a, #17253f);
+        border: 1.5px solid rgba(56, 189, 248, 0.55);
+        border-radius: 18px; padding: 14px 15px;
+        color: #f8fafc; box-shadow: 0 22px 54px rgba(0, 0, 0, 0.78);
+      }
+      .itx-steps {
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 8px 0 10px;
+      }
+      .itx-step {
+        font-size: 0.68rem; font-weight: 800; text-align: center;
+        padding: 5px 4px; border-radius: 999px;
+        background: rgba(30, 41, 59, 0.85); color: #94a3b8;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+      }
+      .itx-step.active {
+        background: rgba(2, 132, 199, 0.3); color: #bae6fd; border-color: #38bdf8;
+      }
+      .itx-step.done {
+        background: rgba(20, 83, 45, 0.45); color: #86efac; border-color: #4ade80;
+      }
+      .itx-term {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.72rem; direction: ltr; text-align: left;
+        background: #020617; color: #fca5a5;
+        border: 1px solid rgba(248, 113, 113, 0.4);
+        border-radius: 10px; padding: 7px 10px; margin-bottom: 9px;
+      }
+      .itx-term.ok { color: #86efac; border-color: rgba(74, 222, 128, 0.55); }
+      .itx-grid {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 8px;
+      }
+      .itx-btn {
+        min-height: 48px; padding: 10px 11px; border-radius: 12px;
+        border: 1.5px solid rgba(148, 163, 184, 0.35);
+        background: rgba(30, 41, 59, 0.92); color: #f8fafc;
+        font-size: 0.78rem; font-weight: 800; cursor: pointer;
+        text-align: center; touch-action: manipulation;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+        pointer-events: auto !important;
+      }
+      .itx-btn:active { transform: scale(0.97); }
+      .itx-btn.fault { border-color: rgba(248, 113, 113, 0.7); background: rgba(69, 10, 10, 0.65); }
+      .itx-btn.ok { border-color: #4ade80; background: rgba(20, 83, 45, 0.72); color: #dcfce7; }
+      .itx-btn.primary {
+        width: 100%; border-color: #38bdf8;
+        background: linear-gradient(135deg, #0ea5e9, #0284c7); color: #020617;
+        font-size: 0.85rem; font-weight: 900;
+      }
+      .itx-hint {
+        min-height: 30px; font-size: 0.73rem; font-weight: 800; color: #cbd5e1;
+        background: rgba(2, 6, 23, 0.65); border-radius: 10px;
+        padding: 6px 9px; text-align: center; margin-top: 6px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+      }
+      .itx-hint.ok { color: #86efac; border-color: rgba(74, 222, 128, 0.55); }
+      .itx-hint.err { color: #fca5a5; border-color: rgba(248, 113, 113, 0.55); }
+      .itx-bar { height: 8px; border-radius: 999px; background: #1e293b; overflow: hidden; margin-top: 8px; }
+      .itx-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #38bdf8, #22c55e); transition: width 0.65s ease; }
+    `;
+    document.head.appendChild(st);
+  }
+
+  _applyFaultVisualDone(faultId) {
+    if (faultId === 'lan_cable') {
+      this._lanFixed = true;
+      this._lanLed.material = this._assets.mat.mGreen;
+      this._lanCable.material = this._assets.mat.mCableBlue;
+      this._lanCable.position.set(0, -0.02, 0.02);
+      if (this._weberNetScr) {
+        drawMonitorCanvas(this._weberNetScr.ctx, 384, 224, 'ok');
+        this._weberNetScr.tex.needsUpdate = true;
+      }
+      return this._tr(
+        '✅ Frau Weber: "Danke! الإنترنت رجع بسرعة البرق!"',
+        '✅ Frau Weber: "Danke! Das Netz läuft wieder!"',
+        '✅ Frau Weber: "Thanks! Network is back!"'
+      );
+    }
+    if (faultId === 'server_blade') {
+      this._bladeState = 'fixed';
+      this._setHeldItem(null);
+      if (this._spareBladePickup) this._spareBladePickup.visible = false;
+      this._rackBladeMesh.material = this._assets.mat.mGreen;
+      this._rackBladeMesh.visible = true;
+      if (this._serverAlarmMat) {
+        this._serverAlarmMat.color.set('#22c55e');
+        this._serverAlarmMat.emissive.set('#22c55e');
+      }
+      if (this._serverAlarmLight) this._serverAlarmLight.color.set('#22c55e');
+      this._onServerFixed();
+      this._sfx('fan');
+      return this._tr(
+        '✅ تم استبدال الـ Blade واجتياز POST بنجاح!',
+        '✅ Neues Server-Blade läuft — POST OK!',
+        '✅ Spare blade installed & POST verified!'
+      );
+    }
+    if (faultId === 'usb_recovery') {
+      this._usbState = 'fixed';
+      this._usbProgress = 1;
+      this._setHeldItem(null);
+      if (this._usbPickup) this._usbPickup.visible = false;
+      if (this._bsodScreenScr) {
+        drawMonitorCanvas(this._bsodScreenScr.ctx, 384, 224, 'ok', 1);
+        this._bsodScreenScr.tex.needsUpdate = true;
+      }
+      return this._tr(
+        '✅ تم إصلاح قطاع الإقلاع وتشغيل Linux بنجاح!',
+        '✅ System wiederhergestellt (fsck OK)!',
+        '✅ Boot sector repaired & system recovered!'
+      );
+    }
+    this._switchClicks = 2;
+    for (let i = 0; i < this._switchLeds.length; i++) {
+      this._switchLeds[i].material = this._assets.mat.mGreen;
+    }
+    return this._tr(
+      '✅ تم عزل الـ Loop — جميع مؤشرات السويتش خضراء (6/6)!',
+      '✅ Loop behoben — alle 6 LEDs grün!',
+      '✅ Loop isolated — all 6 switch LEDs green!'
+    );
+  }
+
+  _openRepairFlow(faultId) {
+    const flow = REPAIR_FLOWS[faultId];
+    if (!flow || this._completed.has(faultId) || this._panelEl || !this._rootEl) return;
+
+    this._injectRepairPanelStyles();
+    this._onPanelToggle(true);
+
+    const wrap = document.createElement('div');
+    wrap.className = 'itx-backdrop';
+    wrap.dir = 'rtl';
+    const card = document.createElement('div');
+    card.className = 'itx-card';
+    wrap.appendChild(card);
+    this._rootEl.appendChild(wrap);
+    this._panelEl = wrap;
+    requestAnimationFrame(() => wrap.classList.add('show'));
+
+    let step = 1; // 1 = Inspect, 2 = Fix, 3 = POST Verify
+    let hintText = this._tr(
+      'اضغط على الجزء العطلان لتحديد السبب:',
+      'Tippe auf das defekte Teil:',
+      'Tap the faulty component:'
+    );
+    let hintTone = '';
+    let verifying = false;
+
+    const closeBtnHtml = `<button type="button" data-itx-close style="border:1px solid #475569; background:#1e293b; color:#cbd5e1; border-radius:999px; min-width:34px; min-height:34px; font-weight:900; cursor:pointer;">✕</button>`;
+
+    const render = () => {
+      if (!this._panelEl) return;
+      const stepsHtml = `
+        <div class="itx-steps">
+          <div class="itx-step ${step === 1 ? 'active' : 'done'}">1. فحص العطل</div>
+          <div class="itx-step ${step === 2 ? 'active' : step > 2 ? 'done' : ''}">2. الإصلاح</div>
+          <div class="itx-step ${step === 3 ? 'active' : ''}">3. فحص POST</div>
+        </div>
+      `;
+
+      let bodyHtml = '';
+      if (step === 1) {
+        bodyHtml = `
+          <div class="itx-term">${flow.symptomLine}</div>
+          <div class="itx-grid">
+            ${flow.parts.map((p) => `
+              <button type="button" class="itx-btn ${p.fault ? 'fault' : ''}" data-itx-part="${p.id}">
+                <span>${p.label}</span>
+                <span style="font-size:0.66rem; color:${p.fault ? '#fca5a5' : '#86efac'}; direction:ltr;">${p.status}</span>
+              </button>
+            `).join('')}
+          </div>
+        `;
+      } else if (step === 2) {
+        bodyHtml = `
+          <div style="font-size:0.8rem; font-weight:800; color:#e2e8f0; margin-bottom:8px;">${flow.fixPrompt}</div>
+          <div style="display:flex; flex-direction:column; gap:7px;">
+            ${flow.fixes.map((fx) => `
+              <button type="button" class="itx-btn" data-itx-fix="${fx.id}" style="width:100%; align-items:flex-start; text-align:right;">
+                ${fx.label}
+              </button>
+            `).join('')}
+          </div>
+        `;
+      } else {
+        bodyHtml = `
+          <div class="itx-term ok">READY: ${flow.verifyCmd}</div>
+          <button type="button" class="itx-btn primary" data-itx-verify ${verifying ? 'disabled' : ''}>
+            ${verifying ? '⏳ جاري التحقق (POST)...' : flow.verifyLabel}
+          </button>
+          <div class="itx-bar"><div class="itx-fill" id="itx-verify-fill"></div></div>
+        `;
+      }
+
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="font-size:0.94rem; font-weight:900;">${this._tr(flow.titleAr, flow.titleDe, flow.titleEn)}</div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span dir="ltr" style="font-size:0.72rem; font-weight:900; color:#fbbf24;">+${flow.payoutEur} €</span>
+            ${closeBtnHtml}
+          </div>
+        </div>
+        ${stepsHtml}
+        ${bodyHtml}
+        <div class="itx-hint ${hintTone}">${hintText}</div>
+      `;
+
+      card.querySelector('[data-itx-close]')?.addEventListener('click', () => this._closeRepairPanel());
+
+      card.querySelectorAll('[data-itx-part]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const picked = flow.parts.find((p) => p.id === btn.dataset.itxPart);
+          if (picked?.fault) {
+            this._sfx('click');
+            step = 2;
+            hintTone = 'ok';
+            hintText = `✅ تم تحديد العطل: ${picked.label}`;
+            render();
+          } else {
+            playAlert();
+            hintTone = 'err';
+            hintText = flow.missHint;
+            render();
+          }
+        });
+      });
+
+      card.querySelectorAll('[data-itx-fix]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const fx = flow.fixes.find((x) => x.id === btn.dataset.itxFix);
+          if (fx?.ok) {
+            this._sfx('click');
+            step = 3;
+            hintTone = 'ok';
+            hintText = '✅ تم الإصلاح — شغّل فحص POST النهائي للتأكيد!';
+            render();
+          } else {
+            playAlert();
+            hintTone = 'err';
+            hintText = fx?.hint || '💡 خيار غير آمن — جرّب حلاً آخر!';
+            render();
+          }
+        });
+      });
+
+      card.querySelector('[data-itx-verify]')?.addEventListener('click', () => {
+        if (verifying) return;
+        verifying = true;
+        this._sfx('click');
+        hintTone = 'ok';
+        hintText = '⏳ جاري التحقق من استقرار النظام...';
+        render();
+        const fill = card.querySelector('#itx-verify-fill');
+        requestAnimationFrame(() => {
+          if (fill) fill.style.width = '100%';
+        });
+        this._panelTimer = setTimeout(() => {
+          this._panelTimer = null;
+          const toastMsg = this._applyFaultVisualDone(faultId);
+          // Award instant repair payout in Euros (€) and record transaction
+          const p = gameState.state.player;
+          if (p) {
+            p.money = Math.round(((Number(p.money) || 0) + flow.payoutEur) * 100) / 100;
+          }
+          const c = (gameState.state.career = gameState.state.career || {});
+          c.xp = Math.max(0, (Number(c.xp) || 0) + flow.xp);
+          germanEconomySystem.addTransaction(`🔧 إصلاح IT: ${flow.id}`, flow.payoutEur);
+          spawnFloatingPop(`+${flow.payoutEur} € · +${flow.xp} XP`, { tone: 'gold', y: 92 });
+          eventBus.emit('hud:refresh');
+          this._closeRepairPanel();
+          this._markFaultComplete(faultId, `${toastMsg} (+${flow.payoutEur} €)`);
+        }, 720);
+      });
+    };
+
+    render();
+  }
+
   _markFaultComplete(id, toastMsg) {
     if (this._completed.has(id)) return;
     this._completed.add(id);
@@ -582,33 +995,12 @@ export class PhysicalITWorkSystem {
 
   handleInteract(actionId) {
     if (actionId === 'it_lan_fix') {
-      this._lanFixed = true;
-      this._lanLed.material = this._assets.mat.mGreen;
-      this._lanCable.material = this._assets.mat.mCableBlue;
-      this._lanCable.position.set(0, -0.02, 0.02);
-      if (this._weberNetScr) {
-        drawMonitorCanvas(this._weberNetScr.ctx, 384, 224, 'ok');
-        this._weberNetScr.tex.needsUpdate = true;
-      }
-      this._sfx('click');
-      this._markFaultComplete('lan_cable', this._tr(
-        '✅ Frau Weber: "Danke! الإنترنت رجع فوراً!"',
-        '✅ Frau Weber: "Danke! Das Netz läuft wieder!"',
-        '✅ Frau Weber: "Thanks! Network is back!"'
-      ));
+      this._openRepairFlow('lan_cable');
       return true;
     }
 
-    if (actionId === 'it_blade_pull') {
-      this._bladeState = 'removed';
-      this._rackBladeMesh.visible = false;
-      this._sfx('click');
-      this._updateBeaconTarget();
-      this._toast(this._tr(
-        '📤 تم سحب القطعة المعطّلة — روح الرف جنب مكتبك وجيب وحدة جديدة!',
-        '📤 Defektes Blade draußen — hol Ersatz am Regal!',
-        '📤 Faulty blade removed — grab spare blade from supply shelf!'
-      ));
+    if (actionId === 'it_blade_pull' || actionId === 'it_blade_insert') {
+      this._openRepairFlow('server_blade');
       return true;
     }
 
@@ -621,26 +1013,6 @@ export class PhysicalITWorkSystem {
         '📦 حملت قطعة السيرفر الجديدة — ارجع غرفة السيرفرات وركّبها!',
         '📦 Ersatz-Blade dabei — ab in den Serverraum!',
         '📦 Holding spare blade — return to server rack!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_blade_insert') {
-      this._bladeState = 'fixed';
-      this._setHeldItem(null);
-      this._rackBladeMesh.material = this._assets.mat.mGreen;
-      this._rackBladeMesh.visible = true;
-      if (this._serverAlarmMat) {
-        this._serverAlarmMat.color.set('#22c55e');
-        this._serverAlarmMat.emissive.set('#22c55e');
-      }
-      if (this._serverAlarmLight) this._serverAlarmLight.color.set('#22c55e');
-      this._onServerFixed();
-      this._sfx('fan');
-      this._markFaultComplete('server_blade', this._tr(
-        '✅ تم تركيب الـ Blade الجديد — المراوح والـ LED خضراء تمام!',
-        '✅ Neues Server-Blade läuft — alle LEDs grün!',
-        '✅ New server blade running — green LEDs!'
       ));
       return true;
     }
@@ -659,43 +1031,12 @@ export class PhysicalITWorkSystem {
     }
 
     if (actionId === 'it_usb_plug') {
-      this._usbState = 'recovering';
-      this._usbProgress = 0;
-      this._setHeldItem(null);
-      this._sfx('click');
-      this._toast(this._tr(
-        '⏳ جاري إصلاح النظام عبر Linux Recovery...',
-        '⏳ Linux Recovery läuft...',
-        '⏳ Running Linux Recovery...'
-      ));
+      this._openRepairFlow('usb_recovery');
       return true;
     }
 
-    if (actionId === 'it_switch_reset') {
-      this._switchClicks = 1;
-      for (let i = 0; i < 3; i++) {
-        this._switchLeds[i].material = this._assets.mat.mGreen;
-      }
-      this._sfx('click');
-      this._toast(this._tr(
-        '🔄 تمت إعادة التشغيل (3/6 LED خضراء) — ثبّت Patch الكابلات!',
-        '🔄 Neustart OK (3/6 LEDs grün) — jetzt patchen!',
-        '🔄 Switch reset OK (3/6 LEDs green) — patch remaining ports!'
-      ));
-      return true;
-    }
-
-    if (actionId === 'it_switch_patch') {
-      this._switchClicks = 2;
-      for (let i = 0; i < this._switchLeds.length; i++) {
-        this._switchLeds[i].material = this._assets.mat.mGreen;
-      }
-      this._sfx('click');
-      this._markFaultComplete('switch_patch', this._tr(
-        '✅ السويتش يعمل بكفاءة — جميع المؤشرات خضراء (6/6)!',
-        '✅ Switch gepatcht — alle 6 LEDs grün!',
-        '✅ Switch patched — all 6 LEDs green!'
-      ));
+    if (actionId === 'it_switch_reset' || actionId === 'it_switch_patch') {
+      this._openRepairFlow('switch_patch');
       return true;
     }
 
@@ -815,6 +1156,7 @@ export class PhysicalITWorkSystem {
   }
 
   dispose() {
+    this._closeRepairPanel();
     this._audioCtx = null;
     this._pillEl?.remove();
     this._pillEl = null;
@@ -825,5 +1167,6 @@ export class PhysicalITWorkSystem {
     this._createdMaterials.forEach((m) => m.dispose());
     this._createdMaterials = [];
     document.getElementById('wi-it-styles')?.remove();
+    document.getElementById('wi-repair-styles')?.remove();
   }
 }
