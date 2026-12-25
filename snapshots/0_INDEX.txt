@@ -101,6 +101,7 @@ src/world/GermanArchitecture.js
 src/world/GermanBuildingsV2.js
 src/world/GermanStreetModule.js
 src/world/GermanWorldTextures.js
+src/world/RecurringCharacters.js
 src/world/StairwellModule.js
 src/world/StreetClutterModule.js
 src/world/StreetLivingTraffic.js
@@ -125,19 +126,19 @@ src/world/WeatherModule.js
   - src/apartment/WindowBackdrop.js
   - src/assets/ProceduralTextures.js
 
-[part_4.txt] (66.9 KB):
+[part_4.txt] (67.0 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (128.2 KB):
+[part_5.txt] (128.3 KB):
   - src/commute/GermanStreetScene.js
 
-[part_6.txt] (56.5 KB):
+[part_6.txt] (58.8 KB):
   - src/commute/StairwellScene.js
 
 [part_7.txt] (31.7 KB):
   - src/commute/WalkableGermanBus.js
 
-[part_8.txt] (81.7 KB):
+[part_8.txt] (82.7 KB):
   - src/commute/WorkdayInteriorScene.js
 
 [part_9.txt] (51.9 KB):
@@ -302,15 +303,18 @@ src/world/WeatherModule.js
 [part_44.txt] (63.1 KB):
   - src/world/GermanStreetModule.js
 
-[part_45.txt] (53.7 KB):
+[part_45.txt] (46.9 KB):
   - src/world/GermanWorldTextures.js
+  - src/world/RecurringCharacters.js
   - src/world/StairwellModule.js
+
+[part_46.txt] (23.6 KB):
   - src/world/StreetClutterModule.js
 
-[part_46.txt] (48.7 KB):
+[part_47.txt] (48.7 KB):
   - src/world/StreetLivingTraffic.js
 
-[part_47.txt] (55.8 KB):
+[part_48.txt] (62.3 KB):
   - src/world/StreetPedestrians.js
   - src/world/StreetProps.js
   - src/world/StylizedNPCBuilder.js

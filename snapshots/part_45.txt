@@ -501,6 +501,543 @@ export function createFloorPlaqueTexture(label) {
 }
 
 ==========================================
+=== FILE: src/world/RecurringCharacters.js ===
+==========================================
+import { timeSystem } from '../systems/TimeSystem.js';
+import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
+
+/* ============================================================================
+ * RecurringCharacters.js
+ * Phase 2A — Lightweight Human Layer Registry
+ *  - Single deterministic source of truth for the 5 recognizable recurring NPCs.
+ *  - Zero new WebGLRenderers, zero polling loops, zero per-frame allocations.
+ *  - Does NOT import or activate any frozen FEATURE_FLAGS system.
+ *  - Reuses existing lore, StylizedNPCBuilder options, ped_*.glb tints,
+ *    TimeSystem weekday/clock, and GermanEconomySystem opening hours.
+ *  - Currency references (if any) strictly use Euro (€).
+ * ============================================================================ */
+
+export const RECURRING_CHARACTERS = Object.freeze({
+  herr_becker: Object.freeze({
+    id: 'herr_becker',
+    name: 'Herr Becker',
+    gender: 'male',
+    roleAr: 'جار البناية · Haus Nr. 14',
+    roleDe: 'Nachbar · Hausgemeinschaft Nr. 14',
+    roleEn: 'Neighbor · Building 14',
+    personalityTag: 'orderly',
+    backgroundAr: 'جار منظّم في Lindenstraße 14؛ يحب الالتزام بساعات الهدوء (Ruhezeit) والنظافة ويقدّر الجيران الملتزمين.',
+    backgroundDe: 'Ordnungsliebender Nachbar in Nr. 14. Achtet auf Ruhezeit und Mülltrennung.',
+    backgroundEn: 'Tidy neighbor in Building 14 who values quiet hours (Ruhezeit) and clear hallways.',
+    primaryLocation: 'stairwell / street (Nr. 14)',
+    appearance: Object.freeze({
+      idx: 11,
+      shirtCol: '#374151',
+      pantsCol: '#1e293b',
+      skinCol: '#ebc3a1',
+      hairCol: '#64748b',
+      collarCol: '#cbd5e1',
+      hairStyle: 1,
+      glasses: true,
+      hasBackpack: false,
+      hasLaptopBag: false,
+      glbTint: '#424852'
+    })
+  }),
+
+  tobias: Object.freeze({
+    id: 'tobias',
+    name: 'Tobias',
+    gender: 'male',
+    roleAr: 'عامل الكاشير · EDEKA Kasse 1',
+    roleDe: 'Kassierer · EDEKA Kasse 1',
+    roleEn: 'Cashier · EDEKA Checkout 1',
+    personalityTag: 'practical',
+    backgroundAr: 'يعمل في سوبرماركت EDEKA طوال أيام الإثنين–السبت؛ عملي وسريع ويذكّر الزبائن بقناني Pfand وعطلة الأحد.',
+    backgroundDe: 'Freundlicher, flotter Kassierer bei EDEKA (Mo–Sa). Sonntags ist geschlossen.',
+    backgroundEn: 'Practical, upbeat cashier at EDEKA (Mon–Sat). Closed on Sundays.',
+    primaryLocation: 'edeka (Kasse 1)',
+    appearance: Object.freeze({
+      idx: 17,
+      shirtCol: '#1d4ed8',
+      pantsCol: '#1e293b',
+      skinCol: '#f1c7a6',
+      hairCol: '#5c3a21',
+      capCol: '#1d4ed8',
+      collarCol: '#facc15',
+      hairStyle: 3,
+      glasses: false,
+      hasBackpack: false,
+      hasLaptopBag: false,
+      glbTint: '#2f4159'
+    })
+  }),
+
+  lukas: Object.freeze({
+    id: 'lukas',
+    name: 'Lukas',
+    gender: 'male',
+    roleAr: 'زميل التدريب Azubi · TechNova IT',
+    roleDe: 'Azubi-Kollege · TechNova IT',
+    roleEn: 'Apprentice Colleague · TechNova IT',
+    personalityTag: 'helpful',
+    backgroundAr: 'زميلك في الأوسبيلدونغ؛ يمر بنفس ضغط الدراسة والعمل، ويركب الباص 42 صباحاً ومساءً.',
+    backgroundDe: 'Dein Azubi-Kollege bei TechNova IT und in der Berufsschule. Pendelt mit Linie 42.',
+    backgroundEn: 'Your fellow IT apprentice at TechNova IT and vocational school. Takes Bus 42.',
+    primaryLocation: 'work / school / street (Bus 42 & Café)',
+    appearance: Object.freeze({
+      idx: 5,
+      shirtCol: '#0369a1',
+      pantsCol: '#1e293b',
+      skinCol: '#e3b28e',
+      hairCol: '#78350f',
+      collarCol: '#e2e8f0',
+      hairStyle: 0,
+      glasses: false,
+      hasBackpack: true,
+      hasLaptopBag: false,
+      glbTint: '#4f6780'
+    })
+  }),
+
+  anna: Object.freeze({
+    id: 'anna',
+    name: 'Anna',
+    gender: 'female',
+    roleAr: 'جارة الحي ومرتادة موقف الباص 42',
+    roleDe: 'Nachbarin · Haltestelle 42',
+    roleEn: 'Neighborhood Regular · Bus Stop 42',
+    personalityTag: 'calm',
+    backgroundAr: 'جارة هادئة تدرس التصميم في الحي؛ تلتقيها غالباً عند موقف الباص 42 أو أمام مقهى Café am Markt.',
+    backgroundDe: 'Ruhige Nachbarin und Designstudentin. Häufig an Haltestelle 42 oder beim Café.',
+    backgroundEn: 'Calm design student living nearby. Often seen waiting for Bus 42 or near the café.',
+    primaryLocation: 'street (Bus 42 & Café)',
+    appearance: Object.freeze({
+      idx: 2,
+      shirtCol: '#1f4d3a',
+      pantsCol: '#111827',
+      skinCol: '#f1c7a6',
+      hairCol: '#3b2416',
+      collarCol: '#e2e8f0',
+      hairStyle: 1,
+      glasses: false,
+      hasPhone: true,
+      hasBackpack: false,
+      glbTint: '#5c6e58'
+    })
+  }),
+
+  frau_mueller: Object.freeze({
+    id: 'frau_mueller',
+    name: 'Frau Müller',
+    gender: 'female',
+    roleAr: 'صاحبة المخبز · Bäckerei Müller · 3. OG',
+    roleDe: 'Inhaberin · Bäckerei Müller · 3. OG',
+    roleEn: 'Bakery Owner · Bäckerei Müller',
+    personalityTag: 'warm',
+    backgroundAr: 'تسكن في الطابق الثالث من البناية 14 وتفتح مخبزها باكراً؛ الأحد صباحاً فقط (07:00–12:00).',
+    backgroundDe: 'Wohnt im 3. OG von Nr. 14 und führt die Bäckerei (Sonntags nur 07:00–12:00).',
+    backgroundEn: 'Lives on the 3rd floor of Building 14 and runs the bakery (Sundays 07:00–12:00 only).',
+    primaryLocation: 'street (Bäckerei Müller)',
+    appearance: Object.freeze({
+      idx: 4,
+      shirtCol: '#7f1d1d',
+      pantsCol: '#292524',
+      skinCol: '#ebc3a1',
+      hairCol: '#5c4033',
+      collarCol: '#fef3c7',
+      hairStyle: 2,
+      glasses: false,
+      hasBag: true,
+      hasBackpack: false,
+      glbTint: '#6e3440'
+    })
+  })
+});
+
+export const RECURRING_CHARACTER_LIST = Object.freeze(Object.values(RECURRING_CHARACTERS));
+
+export const RECURRING_CHARACTER_NAMES = new Set(
+  RECURRING_CHARACTER_LIST.flatMap((c) => [c.name, `${c.name} (Azubi)`])
+);
+
+export const STREET_RECURRING_IDS = Object.freeze([
+  'herr_becker',
+  'frau_mueller',
+  'lukas',
+  'anna'
+]);
+
+/**
+ * Reads the current deterministic game clock snapshot without allocating heavy objects.
+ */
+export function getScheduleClockSnapshot(overrides = null) {
+  const dow = Number.isFinite(overrides?.dow)
+    ? overrides.dow
+    : timeSystem.getWeekdayInfo().index;
+  const hour = Number.isFinite(overrides?.hour)
+    ? overrides.hour
+    : timeSystem.getNormalizedDayTime() * 24;
+  return { dow, hour, isSunday: dow === 0, isWeekend: dow === 0 || dow === 6 };
+}
+
+/**
+ * Returns the deterministic physical presence slot for a recurring character
+ * in a specific scene (`street` | `stairwell` | `edeka` | `work` | `school`),
+ * or `null` if the character is believably absent (home, off-shift, break, Ruhezeit).
+ */
+export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null) {
+  const { dow, hour, isSunday, isWeekend } = getScheduleClockSnapshot(clockOverrides);
+
+  if (charId === 'herr_becker') {
+    if (sceneId === 'stairwell' && !isSunday && hour >= 8.5 && hour < 10.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'stairwell_eg',
+        role: 'stand',
+        x: -0.78,
+        y: -2.8,
+        z: -3.95,
+        yaw: Math.PI / 2 - 0.25,
+        hasBag: false,
+        hasPhone: false,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    if (sceneId === 'street') {
+      if (!isSunday && hour >= 10.5 && hour < 12.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'nr14_weekday',
+          role: 'recurringWait',
+          x: -13.7,
+          y: 0.14,
+          z: 4.75,
+          yaw: Math.PI + 0.32,
+          hasBag: true,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+      if (isSunday && hour >= 10.0 && hour < 11.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'nr14_sunday',
+          role: 'recurringWait',
+          x: -13.7,
+          y: 0.14,
+          z: 4.75,
+          yaw: Math.PI + 0.25,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    }
+    return null;
+  }
+
+  if (charId === 'tobias') {
+    if (sceneId === 'edeka') {
+      const open = Number.isFinite(clockOverrides?.dow)
+        ? (!isSunday && hour >= 7.0 && hour < 22.0)
+        : germanEconomySystem.isEdekaOpen(null, hour);
+      if (open) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'kasse_1',
+          role: 'cashier',
+          // Local coordinates inside Kasse 1 group at (3.55, 0, 2.55)
+          x: 0.68,
+          y: 0,
+          z: 0.75,
+          yaw: -Math.PI / 2,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    }
+    return null;
+  }
+
+  if (charId === 'lukas') {
+    if (!isWeekend) {
+      if (sceneId === 'street' && hour >= 7.25 && hour < 8.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'bus_morning',
+          role: 'busWait',
+          x: 12.1,
+          y: 0.14,
+          z: 4.45,
+          yaw: Math.PI - 0.22,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: true,
+          boardsBus: true
+        };
+      }
+      if (sceneId === 'street' && hour >= 16.5 && hour < 18.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'bus_evening',
+          role: 'busWait',
+          x: 12.1,
+          y: 0.14,
+          z: 4.45,
+          yaw: Math.PI - 0.22,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: true,
+          boardsBus: true
+        };
+      }
+      if (sceneId === 'work' && hour >= 8.5 && hour < 16.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'technova_coffee',
+          role: 'stand',
+          x: 4.95,
+          y: 0,
+          z: 4.05,
+          yaw: -Math.PI * 0.72,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+      if (sceneId === 'school' && hour >= 8.5 && hour < 16.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'room204_desk',
+          role: 'seated',
+          x: 3.45,
+          y: 0,
+          z: -1.86,
+          yaw: Math.PI,
+          seated: true,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    } else if (sceneId === 'street' && hour >= 13.0 && hour < 18.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'cafe_weekend',
+        role: 'recurringWait',
+        x: 2.05,
+        y: 0.14,
+        z: -8.85,
+        yaw: 0.25,
+        hasBag: false,
+        hasPhone: false,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    return null;
+  }
+
+  if (charId === 'anna') {
+    if (sceneId !== 'street') return null;
+    if (!isSunday) {
+      if ((hour >= 7.5 && hour < 9.5) || (hour >= 17.0 && hour < 19.5)) {
+        return {
+          charId,
+          sceneId,
+          slotKey: hour < 12 ? 'bus_morning' : 'bus_evening',
+          role: 'busWait',
+          x: 10.2,
+          y: 0.14,
+          z: 4.55,
+          yaw: Math.PI,
+          hasBag: false,
+          hasPhone: true,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+      if (hour >= 14.5 && hour < 17.0) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'cafe_afternoon',
+          role: 'recurringWait',
+          x: -0.95,
+          y: 0.14,
+          z: -8.85,
+          yaw: 0.18,
+          hasBag: false,
+          hasPhone: true,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    } else if (hour >= 11.0 && hour < 14.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'cafe_sunday',
+        role: 'recurringWait',
+        x: -0.95,
+        y: 0.14,
+        z: -8.85,
+        yaw: 0.15,
+        hasBag: false,
+        hasPhone: true,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    return null;
+  }
+
+  if (charId === 'frau_mueller') {
+    if (sceneId !== 'street') return null;
+    const bakeryOpen = Number.isFinite(clockOverrides?.dow)
+      ? (isSunday ? (hour >= 7.0 && hour < 12.0) : (hour >= 6.5 && hour < 18.5))
+      : germanEconomySystem.isBakeryOpen(null, hour);
+    if (!bakeryOpen) return null;
+
+    // Short believable lunch break on Mon–Sat (13:00–14:00)
+    if (!isSunday && hour >= 13.0 && hour < 14.0) return null;
+
+    return {
+      charId,
+      sceneId,
+      slotKey: isSunday ? 'bakery_sunday' : 'bakery_shift',
+      role: 'recurringWait',
+      x: -3.55,
+      y: 0.14,
+      z: 4.85,
+      yaw: Math.PI + 0.35,
+      hasBag: true,
+      hasPhone: false,
+      hasBackpack: false,
+      boardsBus: false
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Brief single-line greeting (no full dialogue trees — Phase 2A scope).
+ */
+export function getRecurringGreeting(charId, { dow = 1, hour = 9, rain = 0, lang = 'ar' } = {}) {
+  const isSunday = dow === 0;
+  const pick = (ar, de, en) => (lang === 'de' ? de : lang === 'en' ? en : ar);
+
+  if (charId === 'herr_becker') {
+    if (isSunday) {
+      return pick(
+        'Herr Becker: "Sonntag ist Ruhetag! يوم أحد هادئ للجميع."',
+        'Herr Becker: "Schönen ruhigen Sonntag!"',
+        'Herr Becker: "Have a quiet Sunday!"'
+      );
+    }
+    if (hour < 10.5) {
+      return pick(
+        'Herr Becker: "Guten Morgen! انتبه للهدوء بعد 22:00 وفرز النفايات تمام؟"',
+        'Herr Becker: "Guten Morgen! Alles ordentlich im Hausflur?"',
+        'Herr Becker: "Good morning! Hallway looks tidy today."'
+      );
+    }
+    return pick(
+      'Herr Becker: "Hallo Nachbar! طقس لطيف اليوم أمام Nr. 14."',
+      'Herr Becker: "Hallo Nachbar! Alles gut in Nr. 14?"',
+      'Herr Becker: "Hello neighbor! Everything good in Nr. 14?"'
+    );
+  }
+
+  if (charId === 'tobias') {
+    return pick(
+      'Tobias: "Hallo! تفضل عند Kasse 1 — لا تنسَ قناني Pfand (0,25 € لكل وحدة)."',
+      'Tobias: "Hallo! Bei Fragen einfach an Kasse 1 melden."',
+      'Tobias: "Hi! Drop by Checkout 1 — don’t forget Pfand (€0.25 each)."'
+    );
+  }
+
+  if (charId === 'lukas') {
+    if (dow === 0 || dow === 6) {
+      return pick(
+        'Lukas: "هلا! استراحة أسبوعية أخيراً بعيداً عن التذاكر والسيرفرات."',
+        'Lukas: "Endlich Wochenende — raus aus dem Serverraum!"',
+        'Lukas: "Weekend at last — break from the server room!"'
+      );
+    }
+    if (hour >= 8.5 && hour < 16.5) {
+      return pick(
+        'Lukas: "هلا! قهوة سريعة قبل ما نكمّل تذاكر اليوم؟"',
+        'Lukas: "Hey! Kurzer Kaffee bevor wir die Tickets machen?"',
+        'Lukas: "Hey! Quick coffee before tackling today’s tickets?"'
+      );
+    }
+    return pick(
+      'Lukas: "Guten Morgen! الباص 42 قرب يوصل — جاهز لدوام TechNova؟"',
+      'Lukas: "Bus 42 kommt gleich — bereit für TechNova?"',
+      'Lukas: "Bus 42 is almost here — ready for TechNova?"'
+    );
+  }
+
+  if (charId === 'anna') {
+    if (rain > 0.3) {
+      return pick(
+        'Anna: "مطر خفيف اليوم… الباص 42 أكيد بيتأخر دقيقتين!"',
+        'Anna: "Typischer Regen — Bus 42 hat bestimmt 2 Min. Verspätung!"',
+        'Anna: "Light rain today — Bus 42 is surely 2 mins late!"'
+      );
+    }
+    if (hour >= 14.5 && hour < 17.0 || (isSunday && hour >= 11.0)) {
+      return pick(
+        'Anna: "Hallo! القهوة هون عند Café am Markt ممتازة جداً."',
+        'Anna: "Hallo! Der Kaffee hier am Markt ist super."',
+        'Anna: "Hi! The coffee here at Café am Markt is great."'
+      );
+    }
+    return pick(
+      'Anna: "Hallo! أنتظر الباص 42 — يوم موفق!"',
+      'Anna: "Hallo! Ich warte auf Linie 42 — schönen Tag!"',
+      'Anna: "Hi! Waiting for Bus 42 — have a good day!"'
+    );
+  }
+
+  if (charId === 'frau_mueller') {
+    if (isSunday) {
+      return pick(
+        'Frau Müller: "Guten Morgen! نفتح الأحد فقط من 07:00 إلى 12:00 — بريتزل طازج!"',
+        'Frau Müller: "Sonntags nur 07:00–12:00 geöffnet — frische Brötchen!"',
+        'Frau Müller: "Sundays 07:00–12:00 only — fresh rolls while they last!"'
+      );
+    }
+    return pick(
+      'Frau Müller: "Guten Morgen يا جار! بريتزل طازج وقهوة دافية بـ 4 €."',
+      'Frau Müller: "Guten Morgen! Frische Brezel & Kaffee für 4 €."',
+      'Frau Müller: "Good morning! Fresh pretzel & coffee for €4."'
+    );
+  }
+
+  return pick('Hallo!', 'Hallo!', 'Hello!');
+}
+
+==========================================
 === FILE: src/world/StairwellModule.js ===
 ==========================================
 import * as THREE from 'three';
@@ -858,813 +1395,6 @@ export class StairwellModule {
     });
     Object.values(this._mats).forEach((m) => m.dispose());
     this.scene.remove(this.group);
-  }
-}
-
-==========================================
-=== FILE: src/world/StreetClutterModule.js ===
-==========================================
-import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { markShared } from '../core/GraphicsCache.js';
-
-/* ==================================================================== */
-/*  Helpers                                                              */
-/* ==================================================================== */
-
-function canvasTex(w, h, draw, repeat = false) {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  draw(c.getContext('2d'), w, h);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 4;
-  return t;
-}
-
-function makeRng(seed) {
-  let s = seed;
-  return () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
-  };
-}
-
-function fixDarkMaterials(scene) {
-  scene.traverse((obj) => {
-    if (!obj.isMesh || !obj.material) return;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    mats.forEach((m) => {
-      if (!m.isMeshStandardMaterial) return;
-      if (m.metalness > 0.5) {
-        m.metalness = Math.min(m.metalness, 0.35);
-        m.roughness = Math.max(m.roughness || 0.5, 0.5);
-        if (m.color) {
-          const hsl = {};
-          m.color.getHSL(hsl);
-          if (hsl.l < 0.25) {
-            m.color.setHSL(hsl.h, hsl.s, Math.min(0.35, hsl.l + 0.12));
-          }
-        }
-        m.needsUpdate = true;
-      }
-    });
-  });
-}
-
-/* ==================================================================== */
-/*  Shared leaf + bark textures                                          */
-/* ==================================================================== */
-
-let _sharedLeafMat = null;
-let _sharedTrunkMat = null;
-
-function createLeafTexture() {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, 512, 512);
-
-  const cx = 256;
-  const cy = 256;
-  const maxR = 235;
-
-  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR);
-  grad.addColorStop(0, 'rgba(50, 80, 35, 0.35)');
-  grad.addColorStop(0.7, 'rgba(50, 80, 35, 0.15)');
-  grad.addColorStop(1, 'rgba(50, 80, 35, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  for (let i = 0; i < 220; i++) {
-    const angle = Math.random() * Math.PI * 2;
-    const dist = Math.pow(Math.random(), 0.65) * maxR;
-    const lx = cx + Math.cos(angle) * dist;
-    const ly = cy + Math.sin(angle) * dist;
-
-    const leafSize = 10 + Math.random() * 14;
-    const leafAngle = Math.random() * Math.PI * 2;
-
-    const hue = 85 + Math.random() * 40;
-    const sat = 45 + Math.random() * 40;
-    const lig = 22 + Math.random() * 32;
-    ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
-
-    ctx.save();
-    ctx.translate(lx, ly);
-    ctx.rotate(leafAngle);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, leafSize * 0.55, leafSize * 0.28, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
-}
-
-function createBarkTexture() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 256;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#4a3520';
-  ctx.fillRect(0, 0, 128, 256);
-
-  for (let i = 0; i < 45; i++) {
-    const x = Math.random() * 128;
-    ctx.strokeStyle = Math.random() > 0.5 ? '#2e1e10' : '#5f4630';
-    ctx.lineWidth = 1 + Math.random() * 2;
-    ctx.beginPath();
-    ctx.moveTo(x, Math.random() * 256);
-    ctx.lineTo(x + (Math.random() - 0.5) * 5, Math.random() * 256);
-    ctx.stroke();
-  }
-
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 4;
-  return t;
-}
-
-function normalizeGeo(rawGeo) {
-  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
-  if (!g.attributes.normal) g.computeVertexNormals();
-  if (!g.attributes.uv) {
-    const count = g.attributes.position.count;
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
-  }
-  for (const key of Object.keys(g.attributes)) {
-    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
-      g.deleteAttribute(key);
-    }
-  }
-  return g;
-}
-
-function mergeNormalizedParts(parts) {
-  if (!parts.length) return null;
-  const normalized = parts.map((p) => {
-    const n = normalizeGeo(p);
-    p.dispose();
-    return n;
-  });
-  let merged = null;
-  try {
-    merged = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized, false);
-  } catch {
-    merged = null;
-  }
-  if (merged) {
-    if (merged !== normalized[0]) normalized.forEach((n) => n.dispose());
-    return merged;
-  }
-  normalized.forEach((n) => n.dispose());
-  return null;
-}
-
-function getSharedLeafMat() {
-  if (!_sharedLeafMat) {
-    const tex = markShared(createLeafTexture());
-    _sharedLeafMat = markShared(new THREE.MeshStandardMaterial({
-      map: tex,
-      alphaTest: 0.5,
-      side: THREE.DoubleSide,
-      roughness: 0.85,
-      color: '#ffffff'
-    }));
-  }
-  return _sharedLeafMat;
-}
-
-function getSharedTrunkMat() {
-  if (!_sharedTrunkMat) {
-    const tex = markShared(createBarkTexture());
-    _sharedTrunkMat = markShared(new THREE.MeshStandardMaterial({
-      map: tex,
-      roughness: 0.95
-    }));
-  }
-  return _sharedTrunkMat;
-}
-
-/* ==================================================================== */
-/*  Proper Linden Tree (cross-plane foliage + merged geometry)           */
-/* ==================================================================== */
-
-function createProperTree(seed = 1) {
-  const g = new THREE.Group();
-  const rng = makeRng(seed);
-
-  /* ---------- Trunk + branches (merged) ---------- */
-  const trunkParts = [];
-
-  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 2.6, 10, 2);
-  trunkGeo.translate(0, 1.3, 0);
-  trunkParts.push(trunkGeo);
-
-  for (let i = 0; i < 3; i++) {
-    const angle = (i / 3) * Math.PI * 2 + rng() * 0.4;
-    const branch = new THREE.CylinderGeometry(0.045, 0.09, 1.1, 7);
-    branch.translate(0, 0.55, 0);
-
-    const tilt = 0.6;
-    const rotX = Math.cos(angle) * tilt;
-    const rotZ = Math.sin(angle) * tilt;
-
-    branch.applyMatrix4(new THREE.Matrix4().makeRotationX(rotX));
-    branch.applyMatrix4(new THREE.Matrix4().makeRotationZ(rotZ));
-    branch.translate(0, 2.35, 0);
-
-    trunkParts.push(branch);
-  }
-
-  const mergedTrunk = mergeNormalizedParts(trunkParts);
-  if (mergedTrunk) {
-    const trunkMesh = new THREE.Mesh(mergedTrunk, getSharedTrunkMat());
-    trunkMesh.castShadow = false;
-    trunkMesh.receiveShadow = false;
-    g.add(trunkMesh);
-  }
-
-  /* ---------- Foliage (merged cross-planes) ---------- */
-  const clusters = [
-    { x: 0,    y: 3.4, z: 0,     s: 2.0 },
-    { x: 0.8,  y: 3.0, z: 0.4,   s: 1.5 },
-    { x: -0.7, y: 3.1, z: -0.5,  s: 1.5 },
-    { x: 0.5,  y: 4.0, z: -0.5,  s: 1.4 },
-    { x: -0.5, y: 3.9, z: 0.6,   s: 1.3 },
-    { x: 0.9,  y: 3.5, z: -0.6,  s: 1.2 },
-    { x: -0.8, y: 3.3, z: 0.5,   s: 1.2 },
-    { x: 0.3,  y: 4.6, z: 0.3,   s: 1.3 }
-  ];
-
-  const leafPlanes = [];
-
-  clusters.forEach(({ x, y, z, s }) => {
-    // 3 cross-planes rotated around Y
-    for (let p = 0; p < 3; p++) {
-      const size = s * 1.5;
-      const geo = new THREE.PlaneGeometry(size, size);
-
-      const rotY = (p / 3) * Math.PI + rng() * 0.35;
-      const tiltX = (rng() - 0.5) * 0.35;
-
-      const m = new THREE.Matrix4();
-      const rotM = new THREE.Matrix4()
-        .makeRotationY(rotY)
-        .multiply(new THREE.Matrix4().makeRotationX(tiltX));
-      m.copy(rotM);
-      m.setPosition(x, y, z);
-
-      geo.applyMatrix4(m);
-      leafPlanes.push(geo);
-    }
-
-    // horizontal plane
-    const hSize = s * 1.5;
-    const hGeo = new THREE.PlaneGeometry(hSize, hSize);
-    const hM = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
-    hM.setPosition(x, y + 0.15, z);
-    hGeo.applyMatrix4(hM);
-    leafPlanes.push(hGeo);
-  });
-
-  const mergedLeaves = mergeNormalizedParts(leafPlanes);
-  if (mergedLeaves) {
-    const leafMesh = new THREE.Mesh(mergedLeaves, getSharedLeafMat());
-    leafMesh.castShadow = false;
-    leafMesh.receiveShadow = false;
-    g.add(leafMesh);
-  }
-
-  return g;
-}
-
-/* ==================================================================== */
-/*  Replace old trees (spheres or my previous blobs)                     */
-/* ==================================================================== */
-
-function replaceTrees(scene) {
-  const oldTrees = [];
-
-  scene.traverse((obj) => {
-    if (!obj.isGroup) return;
-    if (obj.userData._newTree) return;
-    if (Math.abs(obj.position.y - 0.14) > 0.5) return;
-    if (obj.position.z > -5) return;
-
-    let hasSphere = false;
-    let hasCylinder = false;
-
-    obj.traverse((child) => {
-      if (child.isMesh && child.geometry) {
-        const t = child.geometry.type;
-        if (t === 'SphereGeometry') hasSphere = true;
-        if (t === 'CylinderGeometry') hasCylinder = true;
-      }
-    });
-
-    if (hasSphere && hasCylinder) {
-      oldTrees.push(obj);
-    }
-  });
-
-  let seed = 1;
-  oldTrees.forEach((oldTree) => {
-    const pos = oldTree.position.clone();
-    const parent = oldTree.parent;
-    if (!parent) return;
-
-    oldTree.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-    });
-    parent.remove(oldTree);
-
-    const newTree = createProperTree(seed++);
-    newTree.position.copy(pos);
-    newTree.userData._newTree = true;
-    parent.add(newTree);
-  });
-
-  return oldTrees.length;
-}
-
-/* ==================================================================== */
-/*  Clutter items (same as before)                                       */
-/* ==================================================================== */
-
-function createLitfasssaeule() {
-  const g = new THREE.Group();
-  const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.45, 0.5, 0.3, 16),
-    new THREE.MeshStandardMaterial({ color: '#3a3f4a', roughness: 0.7, metalness: 0.3 })
-  );
-  base.position.y = 0.15;
-  g.add(base);
-
-  const posterTex = canvasTex(512, 512, (ctx, w, h) => {
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(0, 0, w, h);
-    const posters = [
-      { x: 10, y: 10, w: 240, h: 340, bg: '#fef3c7', title: 'KONZERT', sub: 'Stadthalle · Samstag', color: '#dc2626' },
-      { x: 262, y: 10, w: 240, h: 340, bg: '#1e3a8a', title: 'KINO', sub: 'Neue Filme', color: '#ffffff' },
-      { x: 10, y: 362, w: 240, h: 140, bg: '#dcfce7', title: 'FLOHMARKT', sub: 'Sonntag 10-16 Uhr', color: '#166534' },
-      { x: 262, y: 362, w: 240, h: 140, bg: '#fef9c3', title: 'BAUARBEITEN', sub: 'Achtung!', color: '#a16207' }
-    ];
-    posters.forEach((p) => {
-      ctx.fillStyle = p.bg;
-      ctx.fillRect(p.x, p.y, p.w, p.h);
-      ctx.fillStyle = p.color;
-      ctx.font = 'bold 28px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(p.title, p.x + p.w / 2, p.y + 60);
-      ctx.font = '14px sans-serif';
-      ctx.fillText(p.sub, p.x + p.w / 2, p.y + p.h - 20);
-    });
-  }, true);
-  posterTex.repeat.set(2, 1);
-
-  const column = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.5, 0.5, 2.4, 20),
-    new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.75 })
-  );
-  column.position.y = 1.5;
-  g.add(column);
-
-  const cap = new THREE.Mesh(
-    new THREE.ConeGeometry(0.62, 0.4, 20),
-    new THREE.MeshStandardMaterial({ color: '#2c3140', roughness: 0.6, metalness: 0.3 })
-  );
-  cap.position.y = 2.9;
-  g.add(cap);
-  return g;
-}
-
-function createStreetSign(text) {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.035, 2.6, 10),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 1.3;
-  g.add(pole);
-
-  const signTex = canvasTex(512, 96, (ctx, w, h) => {
-    ctx.fillStyle = '#1e40af';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(4, 4, w - 8, h - 8);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 56px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, w / 2, h / 2 + 4);
-  });
-
-  const sign = new THREE.Mesh(
-    new THREE.BoxGeometry(0.9, 0.18, 0.02),
-    [
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
-    ]
-  );
-  sign.position.y = 2.4;
-  g.add(sign);
-  return g;
-}
-
-function createZone30Sign() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.035, 2.4, 10),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 1.2;
-  g.add(pole);
-
-  const signTex = canvasTex(256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#dc2626';
-    ctx.lineWidth = 24;
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, w / 2 - 16, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = '#111827';
-    ctx.font = 'bold 130px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('30', w / 2, h / 2 + 10);
-  });
-
-  const sign = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.35, 0.35, 0.03, 20),
-    [
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
-    ]
-  );
-  sign.rotation.x = Math.PI / 2;
-  sign.position.y = 2.2;
-  g.add(sign);
-  return g;
-}
-
-function createParkenVerbotenSign() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.035, 2.2, 10),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 1.1;
-  g.add(pole);
-
-  const signTex = canvasTex(256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#1e40af';
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, w / 2 - 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#dc2626';
-    ctx.lineWidth = 28;
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, w / 2 - 22, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(40, 40);
-    ctx.lineTo(w - 40, h - 40);
-    ctx.stroke();
-  });
-
-  const sign = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.32, 0.03, 20),
-    [
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
-    ]
-  );
-  sign.rotation.x = Math.PI / 2;
-  sign.position.y = 2.0;
-  g.add(sign);
-  return g;
-}
-
-function createDeutschePostBriefkasten() {
-  const g = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(0.6, 0.9, 0.4),
-    new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.55, metalness: 0.15 })
-  );
-  box.position.y = 1.1;
-  g.add(box);
-
-  const slot = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.06, 0.06),
-    new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.6 })
-  );
-  slot.position.set(0, 1.35, 0.22);
-  g.add(slot);
-
-  const postTex = canvasTex(256, 128, (ctx, w, h) => {
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#dc2626';
-    ctx.font = 'bold 56px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('POST', w / 2, h / 2);
-  });
-  const label = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.45, 0.22),
-    new THREE.MeshBasicMaterial({ map: postTex })
-  );
-  label.position.set(0, 1.1, 0.21);
-  g.add(label);
-
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.06, 0.07, 0.65, 12),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 0.325;
-  g.add(pole);
-
-  const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.36, 0.1, 20),
-    new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.55, metalness: 0.3 })
-  );
-  base.position.y = 0.05;
-  g.add(base);
-  return g;
-}
-
-function createKundenstopper(text = 'FRISCH', bgColor = '#451a03', fg = '#fef3c7') {
-  const g = new THREE.Group();
-  const boardTex = canvasTex(512, 640, (ctx, w, h) => {
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = fg;
-    ctx.lineWidth = 12;
-    ctx.strokeRect(16, 16, w - 32, h - 32);
-    ctx.fillStyle = fg;
-    ctx.font = 'bold 96px serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(text, w / 2, h * 0.35);
-    ctx.font = 'bold 48px serif';
-    ctx.fillText('TÄGLICH', w / 2, h * 0.6);
-    ctx.font = '36px serif';
-    ctx.fillText('FRISCH GEBACKEN', w / 2, h * 0.75);
-  });
-
-  const boardMat = new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.65 });
-  const board1 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.04), boardMat);
-  board1.position.set(0, 0.42, 0.15);
-  board1.rotation.x = 0.35;
-  g.add(board1);
-
-  const board2 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.04), boardMat);
-  board2.position.set(0, 0.42, -0.15);
-  board2.rotation.x = -0.35;
-  g.add(board2);
-  return g;
-}
-
-function createMuellereimer() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.04, 0.04, 1.1, 10),
-    new THREE.MeshStandardMaterial({ color: '#52525b', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 0.55;
-  g.add(pole);
-
-  const bin = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.16, 0.14, 0.36, 16),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.7, metalness: 0.2 })
-  );
-  bin.position.y = 0.9;
-  g.add(bin);
-
-  const lid = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.17, 0.17, 0.04, 16),
-    new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.6, metalness: 0.3 })
-  );
-  lid.position.y = 1.1;
-  g.add(lid);
-  return g;
-}
-
-function createPoller() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.05, 0.05, 1.0, 12),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.55, metalness: 0.3 })
-  );
-  pole.position.y = 0.5;
-  g.add(pole);
-
-  const stripe = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.052, 0.052, 0.14, 12),
-    new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 })
-  );
-  stripe.position.y = 0.8;
-  g.add(stripe);
-
-  const cap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.055, 10, 8),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.5, metalness: 0.3 })
-  );
-  cap.position.y = 1.0;
-  g.add(cap);
-  return g;
-}
-
-function createFahrradbuegel() {
-  const g = new THREE.Group();
-  const metalMat = new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.5, metalness: 0.35 });
-  const v1 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
-  v1.position.set(-0.32, 0.45, 0);
-  g.add(v1);
-  const v2 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
-  v2.position.set(0.32, 0.45, 0);
-  g.add(v2);
-  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), metalMat);
-  top.rotation.z = Math.PI / 2;
-  top.position.set(0, 0.9, 0);
-  g.add(top);
-  return g;
-}
-
-function createZeitungskasten() {
-  const g = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.5, 0.3),
-    new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.6 })
-  );
-  box.position.y = 0.85;
-  g.add(box);
-
-  const win = new THREE.Mesh(
-    new THREE.BoxGeometry(0.38, 0.3, 0.02),
-    new THREE.MeshStandardMaterial({
-      color: '#fef3c7',
-      emissive: '#fef3c7',
-      emissiveIntensity: 0.2,
-      roughness: 0.4
-    })
-  );
-  win.position.set(0, 0.9, 0.16);
-  g.add(win);
-
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.04, 0.04, 0.6, 10),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 0.3;
-  g.add(pole);
-  return g;
-}
-
-function createBlumenkasten() {
-  const g = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(1.0, 0.16, 0.22),
-    new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 })
-  );
-  box.position.y = 0.08;
-  g.add(box);
-
-  const leafCluster = new THREE.Mesh(
-    new THREE.SphereGeometry(0.1, 10, 6),
-    new THREE.MeshStandardMaterial({ color: '#3f7a3f', roughness: 0.85 })
-  );
-  leafCluster.scale.set(4, 0.7, 0.9);
-  leafCluster.position.y = 0.22;
-  g.add(leafCluster);
-
-  const flowerMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.75 });
-  [-0.32, 0, 0.32].forEach((x) => {
-    const flower = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), flowerMat);
-    flower.position.set(x, 0.28, 0);
-    g.add(flower);
-  });
-  return g;
-}
-
-/* ==================================================================== */
-/*  Main attach                                                          */
-/* ==================================================================== */
-
-export class StreetClutterModule {
-  static attach(scene) {
-    if (!scene) return false;
-    if (scene.userData._streetClutter) return true;
-    scene.userData._streetClutter = true;
-
-    fixDarkMaterials(scene);
-    const replaced = replaceTrees(scene);
-    console.log(`[StreetClutter] Replaced ${replaced} trees`);
-
-    const clutterGroup = new THREE.Group();
-    clutterGroup.name = 'german-clutter';
-    scene.add(clutterGroup);
-
-    const Y = 0.14;
-
-    const litfass1 = createLitfasssaeule();
-    litfass1.position.set(-18.5, Y, 5.7);
-    clutterGroup.add(litfass1);
-
-    const litfass2 = createLitfasssaeule();
-    litfass2.position.set(22, Y, 5.7);
-    clutterGroup.add(litfass2);
-
-    const sign1 = createStreetSign('Lindenstraße');
-    sign1.position.set(-10.5, Y, 3.2);
-    clutterGroup.add(sign1);
-
-    const sign2 = createStreetSign('Bahnhofstraße');
-    sign2.position.set(15.5, Y, 3.2);
-    clutterGroup.add(sign2);
-
-    const zone30 = createZone30Sign();
-    zone30.position.set(-22, Y, 3.2);
-    clutterGroup.add(zone30);
-
-    const parken = createParkenVerbotenSign();
-    parken.position.set(8, Y, 3.2);
-    clutterGroup.add(parken);
-
-    const briefkasten = createDeutschePostBriefkasten();
-    briefkasten.position.set(-14.2, Y, 5.9);
-    clutterGroup.add(briefkasten);
-
-    const stopper1 = createKundenstopper('BROT', '#451a03', '#fef3c7');
-    stopper1.position.set(-4.5, Y, 5.5);
-    stopper1.rotation.y = Math.PI / 2;
-    clutterGroup.add(stopper1);
-
-    const stopper2 = createKundenstopper('KUCHEN', '#7c2d12', '#fef3c7');
-    stopper2.position.set(-6.0, Y, 5.5);
-    stopper2.rotation.y = -Math.PI / 2;
-    clutterGroup.add(stopper2);
-
-    const zk1 = createZeitungskasten();
-    zk1.position.set(-7.5, Y, 5.8);
-    clutterGroup.add(zk1);
-
-    const zk2 = createZeitungskasten();
-    zk2.position.set(-7.0, Y, 5.8);
-    clutterGroup.add(zk2);
-
-    [-14, 0, 18].forEach((x) => {
-      const bin = createMuellereimer();
-      bin.position.set(x, Y, 2.05);
-      clutterGroup.add(bin);
-    });
-
-    [-18, -12, -6, 0, 6, 12, 18].forEach((x) => {
-      const poller = createPoller();
-      poller.position.set(x, Y, 2.05);
-      clutterGroup.add(poller);
-    });
-
-    [-1.5, 0, 1.5].forEach((dx) => {
-      const rack = createFahrradbuegel();
-      rack.position.set(5 + dx, Y, 5.6);
-      clutterGroup.add(rack);
-    });
-
-    const blumenPositions = [
-      { x: -16.55, y: 1.89 },
-      { x: -14.45, y: 4.74 },
-      { x: -8.08,  y: 1.89 },
-      { x: -6.16,  y: 4.74 },
-      { x: 3.5,    y: 1.89 },
-      { x: 5.6,    y: 4.74 },
-      { x: 16.48,  y: 1.89 },
-      { x: 18.52,  y: 4.74 }
-    ];
-
-    blumenPositions.forEach(({ x, y }) => {
-      const fbox = createBlumenkasten();
-      fbox.position.set(x, y, 6.3);
-      clutterGroup.add(fbox);
-    });
-
-    return true;
   }
 }
 
