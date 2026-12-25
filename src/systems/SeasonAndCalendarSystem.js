@@ -1,5 +1,6 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { worldMemorySystem } from './WorldMemorySystem.js';
 
 /* ============================================================================
@@ -213,6 +214,7 @@ class SeasonAndCalendarSystem {
   }
 
   _bindEvents() {
+    if (!isFeatureEnabled('seasonAndCalendarSystem')) return;
     if (this._bound) return;
     this._bound = true;
 

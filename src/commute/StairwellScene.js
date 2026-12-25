@@ -1504,6 +1504,8 @@ export class StairwellScene {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    clearTimeout(this._toastTimer);
+    this._toastTimer = null;
     if (this._unbind) {
       this._unbind();
       this._unbind = null;

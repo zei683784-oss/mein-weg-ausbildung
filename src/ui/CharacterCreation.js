@@ -4,6 +4,7 @@ import { i18n } from '../systems/I18nSystem.js';
 import { gameState } from '../core/GameState.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { getRendererThermalConfig } from '../systems/SmartThermalOptimizer.js';
 
 const SKIN_TONES = ['#f5d0b5', '#e5b899', '#d9a78b', '#b87d56', '#8d5524', '#5c3818'];
 const HAIR_COLORS = ['#18181b', '#3f2a1d', '#78350f', '#ca8a04', '#991b1b', '#cbd5e1'];
@@ -899,12 +900,13 @@ export class CharacterCreation {
     this._camera.position.copy(this._camPos);
     this._camera.lookAt(this._camLook);
 
+    const thermalCfg = getRendererThermalConfig();
     this._renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: thermalCfg.antialias,
       alpha: true,
-      powerPreference: 'high-performance'
+      powerPreference: thermalCfg.powerPreference
     });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this._renderer.setPixelRatio(thermalCfg.pixelRatio);
     this._renderer.setSize(w, h);
     this._renderer.outputColorSpace = THREE.SRGBColorSpace;
     this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -945,6 +947,10 @@ export class CharacterCreation {
     this._clock.start();
     const tick = () => {
       this._rafId = requestAnimationFrame(tick);
+      if (document.hidden) {
+        this._clock.getDelta();
+        return;
+      }
       this._animate();
       this._renderer.render(this._scene, this._camera);
     };
@@ -1524,6 +1530,7 @@ export class CharacterCreation {
     if (this._renderer) {
       this._renderer.dispose();
       this._renderer.forceContextLoss();
+      this._renderer.domElement?.remove?.();
       this._renderer = null;
     }
     this._charRoot = null;

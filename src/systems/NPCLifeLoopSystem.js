@@ -1,5 +1,6 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { worldMemorySystem } from './WorldMemorySystem.js';
 import { socialGraphSystem, SOCIAL_CAST } from './SocialGraphSystem.js';
 import { timeSystem } from './TimeSystem.js';
@@ -340,6 +341,7 @@ class NPCLifeLoopSystem {
   }
 
   init() {
+    if (!isFeatureEnabled('npcLifeLoopSystem')) return;
     if (this._bound) return;
     this._bound = true;
 
@@ -732,9 +734,11 @@ class NPCLifeLoopSystem {
 export const npcLifeLoopSystem = new NPCLifeLoopSystem();
 
 // React seamlessly when player replies to a crisis message inside SocialGraphSystem chat
-eventBus.on('social:replied', (payload) => {
-  const { choice } = payload || {};
-  if (choice?.crisisActorId && choice?.crisisChoiceId) {
-    npcLifeLoopSystem.resolveCrisisChoice(choice.crisisActorId, choice.crisisChoiceId, { fromSocialReply: true });
-  }
-});
+if (isFeatureEnabled('npcLifeLoopSystem')) {
+  eventBus.on('social:replied', (payload) => {
+    const { choice } = payload || {};
+    if (choice?.crisisActorId && choice?.crisisChoiceId) {
+      npcLifeLoopSystem.resolveCrisisChoice(choice.crisisActorId, choice.crisisChoiceId, { fromSocialReply: true });
+    }
+  });
+}

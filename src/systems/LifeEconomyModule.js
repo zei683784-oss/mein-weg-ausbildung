@@ -267,6 +267,10 @@ export function enhanceStreetScene(street, deps = {}) {
     const tickRig = (now) => {
       if (!street._active) return;
       rigRaf = requestAnimationFrame(tickRig);
+      if (document.hidden || activeShop) {
+        rigLast = now;
+        return;
+      }
       const dt = Math.min((now - rigLast) / 1000, 0.05);
       rigLast = now;
       const j = street._joyVec || { x: 0, y: 0 };

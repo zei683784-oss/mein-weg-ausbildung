@@ -1,5 +1,6 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { worldMemorySystem } from './WorldMemorySystem.js';
 
 /* ============================================================================
@@ -278,6 +279,7 @@ class SocialGraphSystem {
   }
 
   init() {
+    if (!isFeatureEnabled('socialGraphSystem')) return;
     if (this._bound) return;
     this._bound = true;
 
