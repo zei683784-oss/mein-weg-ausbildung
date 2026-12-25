@@ -1069,6 +1069,8 @@ class GermanDriveSession {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    clearTimeout(this._toastTimer);
+    this._toastTimer = null;
     this._unbind?.();
     if (this._engOsc) {
       try { this._engOsc.stop(); } catch { /* ignore */ }

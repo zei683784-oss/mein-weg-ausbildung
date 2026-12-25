@@ -128,10 +128,10 @@ src/world/WeatherModule.js
 [part_4.txt] (66.9 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (128.0 KB):
+[part_5.txt] (128.2 KB):
   - src/commute/GermanStreetScene.js
 
-[part_6.txt] (56.4 KB):
+[part_6.txt] (56.5 KB):
   - src/commute/StairwellScene.js
 
 [part_7.txt] (31.7 KB):
@@ -174,12 +174,12 @@ src/world/WeatherModule.js
 [part_15.txt] (40.7 KB):
   - src/systems/AusbildungSystem.js
 
-[part_16.txt] (44.6 KB):
+[part_16.txt] (44.7 KB):
   - src/systems/CareerPathSystem.js
   - src/systems/CinematicPostFX.js
   - src/systems/CrosshairAimSystem.js
 
-[part_17.txt] (58.9 KB):
+[part_17.txt] (59.1 KB):
   - src/systems/DailyEventsSystem.js
   - src/systems/DeliveryGigSystem.js
   - src/systems/DynamicEconomyPulseSystem.js
@@ -208,7 +208,7 @@ src/world/WeatherModule.js
   - src/systems/IHKExamModule.js
   - src/systems/ImmersionRealismSystem.js
 
-[part_23.txt] (36.1 KB):
+[part_23.txt] (36.2 KB):
   - src/systems/InnerLifeSystem.js
   - src/systems/JuiceFeedbackSystem.js
 
@@ -216,7 +216,7 @@ src/world/WeatherModule.js
   - src/systems/KitchenCook3DMode.js
   - src/systems/KitchenCookBench.js
 
-[part_25.txt] (62.0 KB):
+[part_25.txt] (62.1 KB):
   - src/systems/LaptopHubModule.js
   - src/systems/LifeCompassSystem.js
   - src/systems/LifeEconomyModule.js
@@ -229,7 +229,7 @@ src/world/WeatherModule.js
   - src/systems/MeinWegJourneySystem.js
   - src/systems/MuellTrennungModule.js
 
-[part_28.txt] (60.3 KB):
+[part_28.txt] (60.6 KB):
   - src/systems/NPCLifeLoopSystem.js
   - src/systems/OpportunityWindowSystem.js
 
@@ -249,7 +249,7 @@ src/world/WeatherModule.js
   - src/systems/SaveSystem.js
   - src/systems/ScooterRideSystem.js
 
-[part_33.txt] (16.9 KB):
+[part_33.txt] (17.0 KB):
   - src/systems/SeasonAndCalendarSystem.js
 
 [part_34.txt] (47.1 KB):
@@ -266,10 +266,10 @@ src/world/WeatherModule.js
   - src/systems/SimulatorEffectsSystem.js
   - src/systems/SmartThermalOptimizer.js
 
-[part_37.txt] (62.7 KB):
+[part_37.txt] (62.8 KB):
   - src/systems/SocialGraphSystem.js
 
-[part_38.txt] (55.6 KB):
+[part_38.txt] (55.7 KB):
   - src/systems/TimeSystem.js
   - src/systems/VehicleDriveSystem.js
   - src/systems/VisualUpgradePipeline.js
@@ -279,7 +279,7 @@ src/world/WeatherModule.js
   - src/systems/WorldStationsSystem.js
   - src/ui/AutoSave.js
 
-[part_40.txt] (57.3 KB):
+[part_40.txt] (57.5 KB):
   - src/ui/CharacterCreation.js
   - src/ui/Feedback.js
 

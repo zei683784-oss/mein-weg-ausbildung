@@ -2000,7 +2000,7 @@ export class GermanStreetScene {
     const nbRep = this._getNeighborhoodRep();
     const bakeryPreviewCost = this._getStreetSpotPrice('bakery', 4);
     const bakeryPriceStr = Number(bakeryPreviewCost || 0).toFixed(2).replace('.00', '');
-    const bakeryTag = npcLifeLoopSystem.hasPerk('bakeryStammgast')
+    const bakeryTag = isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk('bakeryStammgast')
       ? ' · Stammgast'
       : nbRep >= 65
         ? ' · جار عزيز'
@@ -2594,7 +2594,7 @@ export class GermanStreetScene {
     } else if (id === 'doener') {
       const isSun = germanEconomySystem.isSunday();
       const nbRepDon = this._getNeighborhoodRep();
-      const isVip = npcLifeLoopSystem.hasPerk?.('doenerVip');
+      const isVip = isFeatureEnabled('npcLifeLoopSystem') && npcLifeLoopSystem.hasPerk?.('doenerVip');
       const doenerPrice = this._getStreetSpotPrice('doener', isSun ? 7 : 6);
       const doenerPriceStr = Number(doenerPrice || 0).toFixed(2).replace('.00', '');
       if (this._boughtDoener) {
@@ -2613,7 +2613,7 @@ export class GermanStreetScene {
         n.mood = Math.min(100, (n.mood || 60) + (isVip || nbRepDon >= 65 ? 18 : nbRepDon < 35 ? 9 : 14));
         n.stress = Math.max(0, (n.stress || 20) - (isVip || nbRepDon >= 65 ? 12 : 8));
       }
-      if (isVip || nbRepDon >= 65) {
+      if ((isVip || nbRepDon >= 65) && isFeatureEnabled('innerLifeSystem')) {
         innerLifeSystem.relieveCognitiveDebt(3, 'doener_warmth');
       }
       this._sfx('buy');
@@ -2628,7 +2628,7 @@ export class GermanStreetScene {
       } else {
         this._toast(this._tr(`🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -${doenerPriceStr} €)`, `🥙 Lecker Döner! (+Satt +Laune · -${doenerPriceStr} €)`, `🥙 Best Döner in town! (+Hunger +Mood)`));
       }
-      npcLifeLoopSystem.maybeShowStreetClue();
+      if (isFeatureEnabled('npcLifeLoopSystem')) npcLifeLoopSystem.maybeShowStreetClue();
     } else if (id === 'cafe') {
       this._maybeShowOpportunityHintForSpot('cafe', false);
       if (this._boughtCafe) {
@@ -3216,6 +3216,8 @@ export class GermanStreetScene {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    clearTimeout(this._toastTimer);
+    this._toastTimer = null;
     if (this._unsubHud) {
       this._unsubHud();
       this._unsubHud = null;
