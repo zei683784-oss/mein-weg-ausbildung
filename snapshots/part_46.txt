@@ -1,807 +1,1030 @@
 ==========================================
-=== FILE: src/world/StreetClutterModule.js ===
+=== FILE: src/world/RecurringDialogues.js ===
 ==========================================
-import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { markShared } from '../core/GraphicsCache.js';
+/* ============================================================================
+ * RecurringDialogues.js
+ * Phase 2B — Contextual, Non-Repetitive Short Dialogues for the 5 Recurring NPCs
+ *  - Pure data + deterministic selection (zero WebGL, zero timers, zero loops).
+ *  - Natural Arabic woven with authentic everyday German expressions (default),
+ *    plus German (`de`) and English (`en`) matching existing scene `_lang()`.
+ *  - Aware of: first meeting vs returning encounter, count/day, time-of-day,
+ *    weekday vs weekend/Sunday, scene/location, light rain, and lastOpeningId
+ *    so the exact same opening line is never repeated consecutively.
+ *  - Currency strictly in Euros (€). No romance trees, no artificial rewards.
+ * ============================================================================ */
 
-/* ==================================================================== */
-/*  Helpers                                                              */
-/* ==================================================================== */
+import { RECURRING_CHARACTERS } from './RecurringCharacters.js';
 
-function canvasTex(w, h, draw, repeat = false) {
-  const c = document.createElement('canvas');
-  c.width = w;
-  c.height = h;
-  draw(c.getContext('2d'), w, h);
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 4;
-  return t;
+function loc(lang, ar, de, en) {
+  if (lang === 'de') return de;
+  if (lang === 'en') return en;
+  return ar;
 }
 
-function makeRng(seed) {
-  let s = seed;
-  return () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
+function getTimeBucket(hour) {
+  if (hour < 11.5) return 'morning';
+  if (hour < 14.5) return 'midday';
+  if (hour < 18.0) return 'afternoon';
+  return 'evening';
+}
+
+function getReturnHint(lang, memory, currentDay) {
+  if (!memory?.met) return '';
+  if (memory.lastMetDay > 0 && memory.lastMetDay === currentDay) {
+    return loc(
+      lang,
+      'نلتقي مجدداً اليوم!',
+      'Wir sehen uns heute ja wieder!',
+      'Running into each other again today!'
+    );
+  }
+  if (memory.lastMetDay > 0 && currentDay - memory.lastMetDay === 1) {
+    return loc(
+      lang,
+      'شفتك أمس أيضاً — Alles klar?',
+      'Gestern haben wir uns schon gesehen — alles klar?',
+      'Saw you yesterday too — all good?'
+    );
+  }
+  return loc(
+    lang,
+    'أهلاً بعودتك، أعرف وجهك جيداً!',
+    'Schön, dich wiederzusehen!',
+    'Good to see you again!'
+  );
+}
+
+function pickNonRepeating(candidates, lastOpeningId, seed) {
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const filtered = candidates.filter((c) => c.id !== lastOpeningId);
+  const pool = filtered.length ? filtered : candidates;
+  const idx = Math.abs(Math.floor(seed)) % pool.length;
+  return pool[idx];
+}
+
+function buildHerrBecker({ sceneId, dow, hour, rain, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'becker_first',
+      text: loc(
+        lang,
+        'Guten Morgen يا جار جديد! أنا Herr Becker من الطابق الأرضي في Nr. 14. النظام والهدوء (Ruhezeit) أساس راحة الجميع هنا.',
+        'Guten Tag, neuer Nachbar! Ich bin Herr Becker aus dem EG in Nr. 14. Ruhezeit und Ordnung liegen mir am Herzen.',
+        'Good day, new neighbor! I’m Herr Becker from the ground floor in Nr. 14. Quiet hours (Ruhezeit) keep everyone happy.'
+      )
+    });
+  } else {
+    if (sceneId === 'stairwell') {
+      openings.push({
+        id: 'becker_stair_1',
+        text: loc(
+          lang,
+          `${ret} الدرج نظيف اليوم، لكن تذكّر الهدوء بعد 22:00 في Hausflur.`,
+          `${ret} Das Treppenhaus ist ordentlich — ab 22:00 gilt wie immer Ruhezeit.`,
+          `${ret} Stairwell looks clean today — just remember quiet hours after 22:00.`
+        )
+      });
+      openings.push({
+        id: 'becker_stair_2',
+        text: loc(
+          lang,
+          `${ret} فرز النفايات (Mülltrennung) في الفناء واضح؛ إذا احترت أسألني ولا تتردد.`,
+          `${ret} Denken Sie an die Mülltrennung im Hof — Papier, Gelber Sack und Restmüll.`,
+          `${ret} Don’t forget waste sorting (Mülltrennung) in the courtyard if you’re unsure.`
+        )
+      });
+    } else if (isSunday) {
+      openings.push({
+        id: 'becker_sun_1',
+        text: loc(
+          lang,
+          `${ret} Sonntag ist Ruhetag! يوم أحد هادئ تماماً أمام Nr. 14، بلا ضجيج أو مثقاب.`,
+          `${ret} Sonntag ist Ruhetag! Schön ruhig heute vor Haus Nr. 14.`,
+          `${ret} Sonntag ist Ruhetag! Nice and peaceful outside Nr. 14 today.`
+        )
+      });
+      openings.push({
+        id: 'becker_sun_2',
+        text: loc(
+          lang,
+          `${ret} الأحد أفضل وقت لمراجعة بريدك في Briefkasten بهدوء على مهل.`,
+          `${ret} Sonntags hat man endlich Ruhe für Post und Papierkram.`,
+          `${ret} Sunday is the calmest time to sort out mail and plans.`
+        )
+      });
+    } else {
+      openings.push({
+        id: 'becker_street_1',
+        text: loc(
+          lang,
+          rain > 0.3
+            ? `${ret} المطر اليوم شديد — امسح حذاءك جيداً عند مدخل Nr. 14 حتى لا تنزلق.`
+            : `${ret} Alles klar أمام البناية اليوم؟ ${tb === 'morning' ? 'صباح لطيف للانطلاق.' : 'طقس مناسب قبل الظهر.'}`,
+          rain > 0.3
+            ? `${ret} Bei dem Regen bitte im Hausflur gut abtreten.`
+            : `${ret} Alles klar vor Nr. 14? Angenehmer Tag heute.`,
+          rain > 0.3
+            ? `${ret} Heavy rain today — please wipe your shoes inside Nr. 14.`
+            : `${ret} Everything in order outside Nr. 14? Nice day today.`
+        )
+      });
+      openings.push({
+        id: 'becker_street_2',
+        text: loc(
+          lang,
+          `${ret} هل تفقّدت صندوق البريد (Briefkasten)؟ الأوراق الرسمية في ألمانيا لا تحب التأخير.`,
+          `${ret} Schon in den Briefkasten geschaut? Behördenpost duldet keinen Aufschub.`,
+          `${ret} Checked your mailbox (Briefkasten) yet? Official letters don’t like waiting.`
+        )
+      });
+    }
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'stairwell' ? 1 : 0));
+
+  const choices = [
+    {
+      topicKey: 'ruhezeit',
+      label: loc(lang, 'أكيد، ملتزم بـ Ruhezeit', 'Klar, ich achte auf die Ruhezeit', 'Sure, I respect quiet hours'),
+      reply: loc(
+        lang,
+        'Sehr gut! هكذا نعيش جميعاً بارتياح في Lindenstraße 14. Schönen Tag noch!',
+        'Sehr gut! So klappt das Nachbarschaftsleben in Nr. 14. Schönen Tag!',
+        'Very good! That makes Building 14 pleasant for everyone. Have a good day!'
+      )
+    },
+    {
+      topicKey: 'mail_sorting',
+      label: loc(lang, 'شكراً، سأتفقد البريد وفرز النفايات', 'Danke, ich prüfe Post & Mülltrennung', 'Thanks, I’ll check mail & sorting'),
+      reply: loc(
+        lang,
+        'ممتاز! النظام يوفر عليك وجع رأس كبير هنا. Alles Gute في الأوسبيلدونغ!',
+        'Ausgezeichnet! Ordnung spart viel Ärger. Viel Erfolg in der Ausbildung!',
+        'Excellent! Staying organized saves a lot of trouble. Best of luck with your Ausbildung!'
+      )
+    },
+    {
+      topicKey: 'quick_greet',
+      label: loc(lang, 'يومك سعيد Herr Becker!', 'Schönen Tag, Herr Becker!', 'Have a nice day, Herr Becker!'),
+      reply: loc(
+        lang,
+        'Gleichfalls! نراك قريباً في البناية.',
+        'Gleichfalls! Bis bald im Hausflur.',
+        'Likewise! See you around the building.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildTobias({ hour, day, lang, memory }) {
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'tobias_first',
+      text: loc(
+        lang,
+        'Hallo! أنا Tobias على Kasse 1. خذ راحتك بالتسوق، وعندما تكون جاهزاً تعال هنا — لا تنسَ ماكينة Pfand!',
+        'Hallo! Ich bin Tobias an Kasse 1. Schau dich in Ruhe um — und denk an die Pfandflaschen!',
+        'Hi! I’m Tobias at Checkout 1. Take your time shopping — and don’t forget Pfand bottles!'
+      )
+    });
+  } else {
+    if (tb === 'morning') {
+      openings.push({
+        id: 'tobias_morn',
+        text: loc(
+          lang,
+          `${ret} Guten Morgen! الرفوف ممتلئة الآن وطازجة، والمخبز داخل المحل للتو أخرج خبز الصباح.`,
+          `${ret} Guten Morgen! Frisch eingeräumt, und der Backshop ist noch warm.`,
+          `${ret} Guten Morgen! Shelves are freshly stocked and the bakery corner is warm.`
+        )
+      });
+    }
+    if (tb === 'evening') {
+      openings.push({
+        id: 'tobias_eve',
+        text: loc(
+          lang,
+          `${ret} اقترب وقت الإغلاق (22:00) — Feierabend قريب! هل تحتاج شيئاً سريعاً قبل الدفع؟`,
+          `${ret} Bald ist Feierabend um 22:00! Brauchst du noch was Schnelles?`,
+          `${ret} Almost closing time (22:00) — Feierabend is near! Need anything quick?`
+        )
+      });
+    }
+    openings.push({
+      id: 'tobias_pfand',
+      text: loc(
+        lang,
+        `${ret} Alles klar؟ تذكّر أن كل قنينة بلاستيك أو علبة هنا ترجع لك 0,25 € في ماكينة Pfand.`,
+        `${ret} Alles klar? Jede Pfandflasche bringt dir 0,25 € am Automaten.`,
+        `${ret} All good? Every returnable bottle gives you €0.25 back at the Pfand machine.`
+      )
+    });
+    openings.push({
+      id: 'tobias_sunday',
+      text: loc(
+        lang,
+        `${ret} نصيحة سريعة: الأحد عطلة Sonntagsruhe وEDEKA مغلق، فاشترِ حاجتك قبل المساء.`,
+        `${ret} Kleiner Tipp: Sonntags ist wegen Sonntagsruhe zu — lieber vorher eindecken.`,
+        `${ret} Quick tip: EDEKA is closed Sundays (Sonntagsruhe), so stock up beforehand.`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'pfand_tip',
+      label: loc(lang, 'كيف أسترجع قناني Pfand؟', 'Wie funktioniert das Pfand?', 'How does Pfand return work?'),
+      reply: loc(
+        lang,
+        'سهلة! خذ القناني الفارغة إلى Pfandautomat الأخضر باليسار؛ كل وحدة تضيف 0,25 € مباشرة لرصيدك.',
+        'Ganz einfach: Leere Flaschen links in den Automaten — 0,25 € pro Stück!',
+        'Easy! Put empty bottles into the green machine on the left — €0.25 each!'
+      )
+    },
+    {
+      topicKey: 'checkout_rush',
+      label: loc(lang, 'أنهي تسوقي وأدفع عندك الآن', 'Ich zahle gleich hier an Kasse 1', 'I’ll pay at Checkout 1 right away'),
+      reply: loc(
+        lang,
+        'تمام! Kasse 1 مفتوحة دائماً — فقط اضغط زر الدفع عندما تنتهي من السلة.',
+        'Super! Kasse 1 ist frei — einfach bezahlen, sobald dein Korb voll ist.',
+        'Great! Checkout 1 is open — just hit pay whenever your basket is ready.'
+      )
+    },
+    {
+      topicKey: 'shift_chat',
+      label: loc(lang, 'كيف الشفت اليوم؟', 'Wie läuft die Schicht heute?', 'How’s the shift going?'),
+      reply: loc(
+        lang,
+        'ماشي حاله، الزبائن هادئين اليوم! بالتوفيق في الأوسبيلدونغ يا بطل.',
+        'Läuft entspannt heute! Dir noch viel Erfolg bei der Ausbildung.',
+        'Pretty smooth today! Good luck with your Ausbildung.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildLukas({ sceneId, dow, hour, day, lang, memory }) {
+  const isWeekend = dow === 0 || dow === 6;
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'lukas_first',
+      text: loc(
+        lang,
+        'هلا! أنا Lukas، زميلك في الـ Ausbildung بشركة TechNova IT وRaum 204. إذا ضغطتك التذاكر أو الباص 42، نكمّلها سوى!',
+        'Hey! Ich bin Lukas, dein Azubi-Kollege bei TechNova und in Raum 204. Wir rocken das zusammen!',
+        'Hey! I’m Lukas, your fellow IT apprentice at TechNova and Room 204. We’ve got this!'
+      )
+    });
+  } else if (sceneId === 'work') {
+    openings.push({
+      id: 'lukas_work_1',
+      text: loc(
+        lang,
+        `${ret} تذاكر السيرفر اليوم تحتاج تركيز! أخذت فنجان قهوة قبل ما ندخل بالمعمعة؟`,
+        `${ret} Die Server-Tickets heute haben’s in sich — erst mal einen Kaffee?`,
+        `${ret} Today’s server tickets need focus! Grabbed a coffee yet?`
+      )
+    });
+    openings.push({
+      id: 'lukas_work_2',
+      text: loc(
+        lang,
+        `${ret} Herr Schneider يقدّر لما نصلّح الأعطال بهدوء وبدون استعجال. بعدين Feierabend مريح!`,
+        `${ret} Herr Schneider mag saubere Arbeit ohne Hektik. Danach wartet der Feierabend!`,
+        `${ret} Herr Schneider appreciates clean troubleshooting without rushing. Then Feierabend!`
+      )
+    });
+  } else if (sceneId === 'school') {
+    openings.push({
+      id: 'lukas_school_1',
+      text: loc(
+        lang,
+        `${ret} في Raum 204 اليوم تركيز Herr Bergmann على الأساسيات: DNS وLinux وGit.`,
+        `${ret} In Raum 204 stehen heute wieder Grundlagen an: DNS, Linux und Git.`,
+        `${ret} In Room 204 today it’s fundamentals again: DNS, Linux, and Git.`
+      )
+    });
+    openings.push({
+      id: 'lukas_school_2',
+      text: loc(
+        lang,
+        `${ret} كل ما تحل تمريناً بهدوء يصير اختبار IHK أسهل بكتير. بالتوفيق!`,
+        `${ret} Jede gelöste Übung macht die IHK-Prüfung später entspannter.`,
+        `${ret} Every lab task we finish makes the IHK exam feel way easier.`
+      )
+    });
+  } else if (isWeekend) {
+    openings.push({
+      id: 'lukas_wknd_1',
+      text: loc(
+        lang,
+        `${ret} أخيراً Wochenende! بدون تذاكر وبدون شاشات أخطاء حمراء أمام Café am Markt.`,
+        `${ret} Endlich Wochenende — keine Tickets, keine roten Fehlermeldungen!`,
+        `${ret} Weekend at last — no tickets, no red error logs outside the café!`
+      )
+    });
+    openings.push({
+      id: 'lukas_wknd_2',
+      text: loc(
+        lang,
+        `${ret} القهوة هنا مريحة جداً! نسترجع طاقتنا قبل دوام الاثنين.`,
+        `${ret} Ein ruhiger Kaffee hier tut gut, bevor Montag wieder losgeht.`,
+        `${ret} Relaxing coffee here before Monday kicks off again.`
+      )
+    });
+  } else {
+    openings.push({
+      id: 'lukas_bus_1',
+      text: loc(
+        lang,
+        hour < 12
+          ? `${ret} Guten Morgen! الباص 42 قرب يوصل — لا تنسَ مسح بطاقة Deutschlandticket عند الصعود.`
+          : `${ret} Feierabend أخيراً! طريق الرجعة بالباص 42 أروق من الصبح.`,
+        hour < 12
+          ? `${ret} Guten Morgen! Linie 42 kommt gleich — Ticket nicht vergessen.`
+          : `${ret} Endlich Feierabend! Die Rückfahrt mit Bus 42 ist viel entspannter.`,
+        hour < 12
+          ? `${ret} Guten Morgen! Bus 42 is almost here — don’t forget to scan your ticket.`
+          : `${ret} Feierabend at last! The ride back on Bus 42 is much calmer.`
+      )
+    });
+    openings.push({
+      id: 'lukas_bus_2',
+      text: loc(
+        lang,
+        `${ret} Alles klar؟ كيف ماشية معك أمور التدريب والأوسبيلدونغ هذا الأسبوع؟`,
+        `${ret} Alles klar? Wie läuft die Ausbildung diese Woche so bei dir?`,
+        `${ret} Everything good? How’s your Ausbildung going this week?`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'school' ? 2 : 0));
+
+  const choices = [
+    {
+      topicKey: 'it_progress',
+      label: loc(lang, 'الأمور تمام وأتعلّم كل يوم', 'Läuft gut, ich lerne jeden Tag dazu', 'Going well, learning every day'),
+      reply: loc(
+        lang,
+        'كفو! الأهم الاستمرارية — خطوة بخطوة نخلّص الأوسبيلدونغ بثقة.',
+        'Stark! Dranbleiben ist alles — Schritt für Schritt klappt das.',
+        'Nice! Consistency is everything — step by step we’ll nail it.'
+      )
+    },
+    {
+      topicKey: 'tired_break',
+      label: loc(lang, 'اليوم متعب شوي، محتاج قهوة', 'Etwas müde, ein Kaffee hilft', 'A bit tired, need coffee'),
+      reply: loc(
+        lang,
+        'فاهمك تماماً! استراحة قصيرة ومشروب دافئ تعيد التركيز بسرعة. Mach langsam!',
+        'Versteh ich total! Kurze Pause, tief durchatmen und weiter geht’s.',
+        'Totally get it! A short break and warm drink reset your focus fast.'
+      )
+    },
+    {
+      topicKey: 'bus_timing',
+      label: loc(lang, 'شو وضع الباص 42؟', 'Kommt Bus 42 pünktlich?', 'Is Bus 42 on time?'),
+      reply: loc(
+        lang,
+        'كالعادة متأخر دقيقة أو دقيقتين — لكنه أحسن من المشي وقت المطر! Bis gleich!',
+        'Wie immer 1–2 Minuten zu spät — Hauptsache er kommt! Bis gleich!',
+        'Usually 1–2 minutes late — still beats walking in the rain!'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildAnna({ dow, hour, rain, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const isCafe = (hour >= 14.5 && hour < 17.0) || (isSunday && hour >= 11.0);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'anna_first',
+      text: loc(
+        lang,
+        'Hallo! أنا Anna، أسكن قريباً من هنا وأدرس التصميم. أراك دائماً بين موقف الباص 42 وCafé am Markt.',
+        'Hallo! Ich bin Anna, ich studiere Design hier im Viertel. Man sieht sich sicher öfter an Haltestelle 42.',
+        'Hi! I’m Anna, a design student living nearby. I’m often at Bus Stop 42 or the café.'
+      )
+    });
+  } else if (rain > 0.3) {
+    openings.push({
+      id: 'anna_rain_1',
+      text: loc(
+        lang,
+        `${ret} هذا الطقس الألماني الكلاسيكي! صوت المطر هادئ، لكن الباص 42 أكيد يتأخر دقيقتين.`,
+        `${ret} Typischer Regen heute — der Bus 42 hat bestimmt zwei Minuten Verspätung.`,
+        `${ret} Classic rain today — Bus 42 is definitely two minutes late.`
+      )
+    });
+  }
+
+  if (!isFirst) {
+    if (isCafe) {
+      openings.push({
+        id: 'anna_cafe_1',
+        text: loc(
+          lang,
+          `${ret} أجواء Café am Markt هادئة اليوم. أرسم ملاحظات بسيطة مع فنجان قهوة.`,
+          `${ret} Schön ruhig hier beim Café am Markt — perfekt für eine kleine Pause.`,
+          `${ret} Calm atmosphere by Café am Markt today — nice for a quiet break.`
+        )
+      });
+      openings.push({
+        id: 'anna_cafe_2',
+        text: loc(
+          lang,
+          `${ret} ${isSunday ? 'أحد هادئ ومثالي لشرب قهوة بلا استعجال.' : 'بعد الظهر هو أحسن وقت تبتعد فيه قليلاً عن ضغط اليوم.'}`,
+          `${ret} ${isSunday ? 'Sonntags schmeckt der Kaffee irgendwie am besten.' : 'Nachmittags durchzuatmen tut richtig gut.'}`,
+          `${ret} ${isSunday ? 'Coffee somehow always tastes better on Sundays.' : 'Stepping back for a breather in the afternoon feels great.'}`
+        )
+      });
+    } else {
+      openings.push({
+        id: 'anna_bus_1',
+        text: loc(
+          lang,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'مساء الخير!'} أنتظر الباص 42 — إن شاء الله يومك خفيف ومنظّم.`,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Guten Abend!'} Ich warte auf Linie 42 — dir einen ruhigen Tag.`,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Good evening!'} Waiting for Bus 42 — hope your day stays calm.`
+        )
+      });
+      openings.push({
+        id: 'anna_bus_2',
+        text: loc(
+          lang,
+          `${ret} أحب هذا الشارع في هذه الساعة قبل ما يزدحم. Alles klar معك؟`,
+          `${ret} Ich mag die Straße um diese Uhrzeit, wenn es noch ruhiger ist. Alles klar?`,
+          `${ret} I like this street at this hour before it gets busy. All good?`
+        )
+      });
+    }
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'weather_mood',
+      label: loc(lang, 'الأجواء فعلاً لطيفة هنا اليوم', 'Ja, die Stimmung ist heute angenehm', 'Yes, nice atmosphere today'),
+      reply: loc(
+        lang,
+        'صحيح! تفاصيل صغيرة مثل قهوة دافئة أو تحية سريعة تغيّر مزاج اليوم كله.',
+        'Stimmt! Kleine Dinge wie ein Kaffee oder ein kurzes Hallo machen den Tag besser.',
+        'True! Little moments like warm coffee or a quick hello make the whole day better.'
+      )
+    },
+    {
+      topicKey: 'cafe_note',
+      label: loc(lang, 'تنصحينني بأخذ استراحة في المقهى؟', 'Lohnt sich eine Pause beim Café?', 'Worth a break at the café?'),
+      reply: loc(
+        lang,
+        'أكيد، إسبريسو وكيك هنا بـ 4,50 € فقط — يستحق الاستراحة بعد الدوام!',
+        'Auf jeden Fall — Espresso & Kuchen für 4,50 € lohnen sich echt.',
+        'Definitely — espresso and cake are €4.50, well worth it after work!'
+      )
+    },
+    {
+      topicKey: 'polite_bye',
+      label: loc(lang, 'يوم موفق Anna!', 'Schönen Tag noch, Anna!', 'Have a good day, Anna!'),
+      reply: loc(
+        lang,
+        'شكراً، وأنت أيضاً! نلتقي عند الموقف أو المقهى.',
+        'Danke, dir auch! Bis demnächst an der Haltestelle.',
+        'Thanks, you too! See you around the stop or the café.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildFrauMueller({ dow, hour, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'mueller_first',
+      text: loc(
+        lang,
+        'Guten Morgen يا عزيزي! أنا Frau Müller، أسكن في 3. OG بالبناية 14 وأفتح المخبز باكراً. البريتزل والقهوة عندي بـ 4 € فقط!',
+        'Guten Morgen! Ich bin Frau Müller aus dem 3. OG von Nr. 14. Frische Brezel und Kaffee gibt’s bei mir für 4 €!',
+        'Guten Morgen! I’m Frau Müller from the 3rd floor of Nr. 14. Fresh pretzel and coffee are just €4!'
+      )
+    });
+  } else if (isSunday) {
+    openings.push({
+      id: 'mueller_sun_1',
+      text: loc(
+        lang,
+        `${ret} يوم أحد مبارك! نفتح اليوم فقط من 07:00 إلى 12:00 — لحّق على الخبز الطازج قبل ما يخلص.`,
+        `${ret} Schönen Sonntag! Heute nur von 07:00 bis 12:00 geöffnet — die Brötchen sind noch warm!`,
+        `${ret} Happy Sunday! Open 07:00–12:00 only today — rolls are still warm!`
+      )
+    });
+    openings.push({
+      id: 'mueller_sun_2',
+      text: loc(
+        lang,
+        `${ret} ريحة المخبز صباح الأحد أحلى شيء بالحي. Alles klar معك اليوم؟`,
+        `${ret} Der Duft am Sonntagmorgen macht das ganze Viertel gemütlich. Alles klar?`,
+        `${ret} The Sunday morning bakery smell warms up the whole block. All good?`
+      )
+    });
+  } else {
+    openings.push({
+      id: 'mueller_wk_1',
+      text: loc(
+        lang,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen يا جار!' : 'أهلاً يا جار!'} الفرن طالع منه بريتزل طازج وقهوة دافية بـ 4 € عند الشباك.`,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hallo!'} Frische Brezel und Kaffee für 4 € direkt am Schalter.`,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hello!'} Fresh pretzel and warm coffee for €4 right at the counter.`
+      )
+    });
+    openings.push({
+      id: 'mueller_wk_2',
+      text: loc(
+        lang,
+        `${ret} الجو برّا يخليك تحتاج فطور سريع! أنا آخذ استراحة قصيرة بين 13:00 و14:00 ثم نكمّل حتى 18:30.`,
+        `${ret} Zwischen 13:00 und 14:00 mache ich kurz Pause, danach sind wir bis 18:30 wieder da.`,
+        `${ret} I take a short break 13:00–14:00, then we’re open again until 18:30.`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'bakery_hours',
+      label: loc(lang, 'شكراً على المعلومة حول المواعيد', 'Danke für die Öffnungszeiten!', 'Thanks for the hours!'),
+      reply: loc(
+        lang,
+        'أهلاً وسهلاً بأي وقت! لا تنسَ إننا نفتح الأحد صباحاً فقط 07:00–12:00.',
+        'Immer gerne! Denken Sie dran: Sonntags nur 07:00–12:00.',
+        'Anytime! Just remember Sundays are 07:00–12:00 only.'
+      )
+    },
+    {
+      topicKey: 'warm_pretzel',
+      label: loc(lang, 'ريحة البريتزل تفتح النفس (4 €)!', 'Die Brezeln riechen super (4 €)!', 'The pretzels smell great (€4)!'),
+      reply: loc(
+        lang,
+        'بالعافية مقدماً! اضغط على شباك المخبز متى ما حبيت تطلب فطورك.',
+        'Lass es dir schmecken! Einfach am Schalter zugreifen.',
+        'Enjoy! Just step up to the bakery counter whenever you want breakfast.'
+      )
+    },
+    {
+      topicKey: 'neighbor_wish',
+      label: loc(lang, 'يومك سعيد Frau Müller!', 'Schönen Tag, Frau Müller!', 'Have a lovely day, Frau Müller!'),
+      reply: loc(
+        lang,
+        'تسلم يا جارنا العزيز! بالتوفيق في يومك وSchönen Tag!',
+        'Danke sehr, lieber Nachbar! Einen wunderschönen Tag!',
+        'Thank you, dear neighbor! Wishing you a wonderful day!'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+/**
+ * Builds a contextual short dialogue payload for any of the 5 recurring characters.
+ */
+export function buildCharacterDialogue(charId, context = {}) {
+  const def = RECURRING_CHARACTERS[charId];
+  if (!def) return null;
+
+  const lang = context.lang === 'de' ? 'de' : context.lang === 'en' ? 'en' : 'ar';
+  const dow = Number.isFinite(context.dow) ? context.dow : 1;
+  const hour = Number.isFinite(context.hour) ? context.hour : 9;
+  const rain = Number.isFinite(context.rain) ? context.rain : 0;
+  const day = Number.isFinite(context.day) && context.day >= 1 ? Math.floor(context.day) : 1;
+  const sceneId = context.sceneId || 'street';
+  const memory = context.memory || { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+
+  const args = { sceneId, dow, hour, rain, day, lang, memory };
+  let payload = null;
+  if (charId === 'herr_becker') payload = buildHerrBecker(args);
+  else if (charId === 'tobias') payload = buildTobias(args);
+  else if (charId === 'lukas') payload = buildLukas(args);
+  else if (charId === 'anna') payload = buildAnna(args);
+  else if (charId === 'frau_mueller') payload = buildFrauMueller(args);
+  if (!payload) return null;
+
+  const role = lang === 'de' ? def.roleDe : lang === 'en' ? def.roleEn : def.roleAr;
+  const badge = memory.met
+    ? loc(lang, `لقاء #${memory.encounterCount + 1}`, `Begegnung #${memory.encounterCount + 1}`, `Meet #${memory.encounterCount + 1}`)
+    : loc(lang, 'أول لقاء', 'Erstes Treffen', 'First meeting');
+
+  return {
+    charId,
+    name: def.name,
+    role,
+    badge,
+    lang,
+    isRtl: lang === 'ar',
+    openingId: payload.openingId,
+    text: payload.text,
+    choices: payload.choices,
+    closeLabel: loc(lang, 'إغلاق', 'Schließen', 'Close')
   };
 }
 
-function fixDarkMaterials(scene) {
-  scene.traverse((obj) => {
-    if (!obj.isMesh || !obj.material) return;
-    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-    mats.forEach((m) => {
-      if (!m.isMeshStandardMaterial) return;
-      if (m.metalness > 0.5) {
-        m.metalness = Math.min(m.metalness, 0.35);
-        m.roughness = Math.max(m.roughness || 0.5, 0.5);
-        if (m.color) {
-          const hsl = {};
-          m.color.getHSL(hsl);
-          if (hsl.l < 0.25) {
-            m.color.setHSL(hsl.h, hsl.s, Math.min(0.35, hsl.l + 0.12));
-          }
+==========================================
+=== FILE: src/world/StairwellModule.js ===
+==========================================
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import {
+  createPutzTexture,
+  createStoneBaseTexture,
+  createFloorPlaqueTexture,
+  createCanvasTexture
+} from './GermanWorldTextures.js';
+
+const PI = Math.PI;
+
+const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+const rbox = (w, h, d, r = 0.02) => new RoundedBoxGeometry(w, h, d, 2, r);
+const cyl = (rt, rb, h, s = 16) => new THREE.CylinderGeometry(rt, rb, h, s);
+
+/**
+ * German Altbau Treppenhaus:
+ * 1. OG landing (y=0) outside Apartment 14 -> Flight 1 down (+Z) -> Podest (y=-1.4)
+ * -> Flight 2 down (-Z) -> EG Lobby (y=-2.8) -> Building exit door.
+ */
+export class StairwellModule {
+  constructor(scene, texturesSink = []) {
+    this.scene = scene;
+    this._textures = texturesSink;
+    this.group = new THREE.Group();
+    this.group.visible = false;
+    this.scene.add(this.group);
+
+    this.obstacles = [];
+    this.interactables = [];
+    this._lights = [];
+    this._motionLightsOn = false;
+
+    this._mats = {};
+    this._buildMaterials();
+    this._buildStructure();
+    this._buildStairsAndRailings();
+    this._buildDetails();
+    this._buildLights();
+    this._registerInteractables();
+  }
+
+  _track(t) {
+    if (t && Array.isArray(this._textures)) this._textures.push(t);
+    return t;
+  }
+
+  _buildMaterials() {
+    const S = (o) => new THREE.MeshStandardMaterial(o);
+    const putz = this._track(createPutzTexture('#d5cfc2', 3, 4));
+    const base = this._track(createStoneBaseTexture(3, 1));
+    const pla14 = this._track(createFloorPlaqueTexture('Nr. 14'));
+    const pla15 = this._track(createFloorPlaqueTexture('Nr. 15'));
+    const pla1OG = this._track(createFloorPlaqueTexture('1. OG'));
+    const plaEG = this._track(createFloorPlaqueTexture('EG'));
+
+    const exitSignTex = this._track(createCanvasTexture(256, 96, (g, w, h) => {
+      g.fillStyle = '#15803d';
+      g.fillRect(0, 0, w, h);
+      g.fillStyle = '#ffffff';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = 'bold 34px sans-serif';
+      g.fillText('NOTAUSGANG →', w / 2, h / 2);
+    }));
+
+    const mailboxTex = this._track(createCanvasTexture(256, 256, (g, w, h) => {
+      g.fillStyle = '#94a3b8';
+      g.fillRect(0, 0, w, h);
+      const cols = 2, rows = 4;
+      const cw = w / cols, rh = h / rows;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          g.fillStyle = '#cbd5e1';
+          g.fillRect(c * cw + 4, r * rh + 4, cw - 8, rh - 8);
+          g.fillStyle = '#1e293b';
+          g.fillRect(c * cw + 12, r * rh + 18, cw - 24, 8);
+          g.fillStyle = '#f59e0b';
+          g.fillRect(c * cw + 14, r * rh + 30, 14, 6);
         }
-        m.needsUpdate = true;
       }
-    });
-  });
-}
-
-/* ==================================================================== */
-/*  Shared leaf + bark textures                                          */
-/* ==================================================================== */
-
-let _sharedLeafMat = null;
-let _sharedTrunkMat = null;
-
-function createLeafTexture() {
-  const c = document.createElement('canvas');
-  c.width = 512;
-  c.height = 512;
-  const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, 512, 512);
-
-  const cx = 256;
-  const cy = 256;
-  const maxR = 235;
-
-  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, maxR);
-  grad.addColorStop(0, 'rgba(50, 80, 35, 0.35)');
-  grad.addColorStop(0.7, 'rgba(50, 80, 35, 0.15)');
-  grad.addColorStop(1, 'rgba(50, 80, 35, 0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  for (let i = 0; i < 220; i++) {
-    const angle = Math.random() * Math.PI * 2;
-    const dist = Math.pow(Math.random(), 0.65) * maxR;
-    const lx = cx + Math.cos(angle) * dist;
-    const ly = cy + Math.sin(angle) * dist;
-
-    const leafSize = 10 + Math.random() * 14;
-    const leafAngle = Math.random() * Math.PI * 2;
-
-    const hue = 85 + Math.random() * 40;
-    const sat = 45 + Math.random() * 40;
-    const lig = 22 + Math.random() * 32;
-    ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
-
-    ctx.save();
-    ctx.translate(lx, ly);
-    ctx.rotate(leafAngle);
-    ctx.beginPath();
-    ctx.ellipse(0, 0, leafSize * 0.55, leafSize * 0.28, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
-  return t;
-}
-
-function createBarkTexture() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 256;
-  const ctx = c.getContext('2d');
-  ctx.fillStyle = '#4a3520';
-  ctx.fillRect(0, 0, 128, 256);
-
-  for (let i = 0; i < 45; i++) {
-    const x = Math.random() * 128;
-    ctx.strokeStyle = Math.random() > 0.5 ? '#2e1e10' : '#5f4630';
-    ctx.lineWidth = 1 + Math.random() * 2;
-    ctx.beginPath();
-    ctx.moveTo(x, Math.random() * 256);
-    ctx.lineTo(x + (Math.random() - 0.5) * 5, Math.random() * 256);
-    ctx.stroke();
-  }
-
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 4;
-  return t;
-}
-
-function normalizeGeo(rawGeo) {
-  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
-  if (!g.attributes.normal) g.computeVertexNormals();
-  if (!g.attributes.uv) {
-    const count = g.attributes.position.count;
-    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
-  }
-  for (const key of Object.keys(g.attributes)) {
-    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
-      g.deleteAttribute(key);
-    }
-  }
-  return g;
-}
-
-function mergeNormalizedParts(parts) {
-  if (!parts.length) return null;
-  const normalized = parts.map((p) => {
-    const n = normalizeGeo(p);
-    p.dispose();
-    return n;
-  });
-  let merged = null;
-  try {
-    merged = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized, false);
-  } catch {
-    merged = null;
-  }
-  if (merged) {
-    if (merged !== normalized[0]) normalized.forEach((n) => n.dispose());
-    return merged;
-  }
-  normalized.forEach((n) => n.dispose());
-  return null;
-}
-
-function getSharedLeafMat() {
-  if (!_sharedLeafMat) {
-    const tex = markShared(createLeafTexture());
-    _sharedLeafMat = markShared(new THREE.MeshStandardMaterial({
-      map: tex,
-      alphaTest: 0.5,
-      side: THREE.DoubleSide,
-      roughness: 0.85,
-      color: '#ffffff'
     }));
-  }
-  return _sharedLeafMat;
-}
 
-function getSharedTrunkMat() {
-  if (!_sharedTrunkMat) {
-    const tex = markShared(createBarkTexture());
-    _sharedTrunkMat = markShared(new THREE.MeshStandardMaterial({
-      map: tex,
-      roughness: 0.95
-    }));
-  }
-  return _sharedTrunkMat;
-}
-
-/* ==================================================================== */
-/*  Proper Linden Tree (cross-plane foliage + merged geometry)           */
-/* ==================================================================== */
-
-function createProperTree(seed = 1) {
-  const g = new THREE.Group();
-  const rng = makeRng(seed);
-
-  /* ---------- Trunk + branches (merged) ---------- */
-  const trunkParts = [];
-
-  const trunkGeo = new THREE.CylinderGeometry(0.14, 0.24, 2.6, 10, 2);
-  trunkGeo.translate(0, 1.3, 0);
-  trunkParts.push(trunkGeo);
-
-  for (let i = 0; i < 3; i++) {
-    const angle = (i / 3) * Math.PI * 2 + rng() * 0.4;
-    const branch = new THREE.CylinderGeometry(0.045, 0.09, 1.1, 7);
-    branch.translate(0, 0.55, 0);
-
-    const tilt = 0.6;
-    const rotX = Math.cos(angle) * tilt;
-    const rotZ = Math.sin(angle) * tilt;
-
-    branch.applyMatrix4(new THREE.Matrix4().makeRotationX(rotX));
-    branch.applyMatrix4(new THREE.Matrix4().makeRotationZ(rotZ));
-    branch.translate(0, 2.35, 0);
-
-    trunkParts.push(branch);
+    this._mats = {
+      wall: S({ map: putz, roughness: 0.92 }),
+      base: S({ map: base, roughness: 0.88 }),
+      concrete: S({ color: '#9ca3af', roughness: 0.85 }),
+      stepTop: S({ color: '#b8b2a6', roughness: 0.72 }),
+      ceiling: S({ color: '#e7e3da', roughness: 0.95 }),
+      woodDoor: S({ color: '#8b5a2b', roughness: 0.62 }),
+      woodDark: S({ color: '#5c3a1e', roughness: 0.7 }),
+      frame: S({ color: '#f1f5f9', roughness: 0.55 }),
+      metal: S({ color: '#334155', roughness: 0.35, metalness: 0.75 }),
+      chrome: S({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 }),
+      glass: S({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.08 }),
+      lampOff: S({ color: '#fef9c3', emissive: '#facc15', emissiveIntensity: 0.15 }),
+      lampOn: S({ color: '#fef9c3', emissive: '#fde047', emissiveIntensity: 1.4 }),
+      exitSign: new THREE.MeshBasicMaterial({ map: exitSignTex }),
+      mailbox: S({ map: mailboxTex, roughness: 0.45, metalness: 0.35 }),
+      pla14: new THREE.MeshBasicMaterial({ map: pla14 }),
+      pla15: new THREE.MeshBasicMaterial({ map: pla15 }),
+      pla1OG: new THREE.MeshBasicMaterial({ map: pla1OG }),
+      plaEG: new THREE.MeshBasicMaterial({ map: plaEG })
+    };
   }
 
-  const mergedTrunk = mergeNormalizedParts(trunkParts);
-  if (mergedTrunk) {
-    const trunkMesh = new THREE.Mesh(mergedTrunk, getSharedTrunkMat());
-    trunkMesh.castShadow = false;
-    trunkMesh.receiveShadow = false;
-    g.add(trunkMesh);
+  _put(geo, mat, x, y, z, rot = null, cast = true, receive = true, parent = this.group) {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
+    m.castShadow = cast;
+    m.receiveShadow = receive;
+    parent.add(m);
+    return m;
   }
 
-  /* ---------- Foliage (merged cross-planes) ---------- */
-  const clusters = [
-    { x: 0,    y: 3.4, z: 0,     s: 2.0 },
-    { x: 0.8,  y: 3.0, z: 0.4,   s: 1.5 },
-    { x: -0.7, y: 3.1, z: -0.5,  s: 1.5 },
-    { x: 0.5,  y: 4.0, z: -0.5,  s: 1.4 },
-    { x: -0.5, y: 3.9, z: 0.6,   s: 1.3 },
-    { x: 0.9,  y: 3.5, z: -0.6,  s: 1.2 },
-    { x: -0.8, y: 3.3, z: 0.5,   s: 1.2 },
-    { x: 0.3,  y: 4.6, z: 0.3,   s: 1.3 }
-  ];
+  _obs(minX, maxX, minZ, maxZ) {
+    this.obstacles.push({ minX, maxX, minZ, maxZ });
+  }
 
-  const leafPlanes = [];
+  _buildStructure() {
+    const M = this._mats;
+    // Bounds: x in [-1.45, 1.15] (width 2.6), z in [3.65, 8.65]
+    // Top ceiling height: y=2.8 (at 1.OG), lower extends to y=-5.6? EG floor -2.8 + 2.8 = 0.0 (under 1.OG!)
+    // Actually each floor H=2.8: 1.OG floor 0, ceiling 2.8; Podest floor -1.4, ceiling 1.4; EG floor -2.8, ceiling 0.
 
-  clusters.forEach(({ x, y, z, s }) => {
-    // 3 cross-planes rotated around Y
-    for (let p = 0; p < 3; p++) {
-      const size = s * 1.5;
-      const geo = new THREE.PlaneGeometry(size, size);
+    // Side walls (full height from -2.8 to +2.8)
+    this._put(box(0.14, 5.6, 5.0), M.wall, -1.52, 0, 6.15);
+    this._put(box(0.14, 5.6, 5.0), M.wall, 1.22, 0, 6.15);
+    // Stone base strips
+    this._put(box(0.16, 1.1, 5.0), M.base, -1.52, -2.25, 6.15);
+    this._put(box(0.16, 1.1, 5.0), M.base, 1.22, -2.25, 6.15);
 
-      const rotY = (p / 3) * Math.PI + rng() * 0.35;
-      const tiltX = (rng() - 0.5) * 0.35;
+    // Front wall (z=3.65, separating from apartment/outside)
+    this._put(box(2.8, 2.8, 0.16), M.wall, -0.15, 1.4, 3.58);
+    this._put(box(2.8, 2.8, 0.16), M.wall, -0.15, -1.4, 3.58);
+    this._put(box(2.8, 0.8, 0.16), M.wall, -0.15, 2.4, 3.58);
+    this._put(box(2.8, 0.4, 0.16), M.wall, -0.15, -0.2, 3.58);
 
-      const m = new THREE.Matrix4();
-      const rotM = new THREE.Matrix4()
-        .makeRotationY(rotY)
-        .multiply(new THREE.Matrix4().makeRotationX(tiltX));
-      m.copy(rotM);
-      m.setPosition(x, y, z);
+    // Back wall (z=8.65) with tall stairwell window on Podest
+    this._put(box(1.0, 5.6, 0.18), M.wall, -0.95, 0, 8.65);
+    this._put(box(1.0, 5.6, 0.18), M.wall, 0.65, 0, 8.65);
+    this._put(box(0.6, 2.2, 0.18), M.wall, -0.15, -2.3, 8.65);
+    this._put(box(0.6, 1.2, 0.18), M.wall, -0.15, 1.1, 8.65);
 
-      geo.applyMatrix4(m);
-      leafPlanes.push(geo);
+    // Window on Podest back wall
+    this._put(box(0.75, 1.35, 0.12), M.frame, -0.15, -0.5, 8.65);
+    this._put(box(0.62, 1.22, 0.04), M.glass, -0.15, -0.5, 8.65, null, false, false);
+    this._put(box(0.04, 1.22, 0.06), M.frame, -0.15, -0.5, 8.64);
+    this._put(box(0.62, 0.04, 0.06), M.frame, -0.15, -0.5, 8.64);
+
+    // Ceilings
+    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, 2.8, 6.15, null, false, true);
+    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, 0.0, 6.15, null, false, true);
+    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, -2.8, 6.15, null, false, true);
+
+    // Floor slabs
+    // 1. OG landing (z 3.65 -> 5.35, y=0)
+    this._put(box(2.76, 0.12, 1.7), M.concrete, -0.15, -0.06, 4.5);
+    // Podest (z 7.45 -> 8.65, y=-1.4)
+    this._put(box(2.76, 0.12, 1.2), M.concrete, -0.15, -1.46, 8.05);
+    // EG Lobby (z 3.65 -> 5.35, y=-2.8)
+    this._put(box(2.76, 0.12, 1.7), M.concrete, -0.15, -2.86, 4.5);
+
+    // Collision outer bounds (within stairwell)
+    this._obs(-1.8, -1.38, 3.3, 8.9);
+    this._obs(1.08, 1.5, 3.3, 8.9);
+    this._obs(-1.8, 1.5, 8.55, 9.0);
+
+    // Apartment 14 door on 1. OG (z=3.66)
+    this._put(box(0.98, 0.06, 0.1), M.frame, -0.15, 2.13, 3.67);
+    [-0.62, 0.32].forEach((x) => this._put(box(0.06, 2.1, 0.1), M.frame, x, 1.05, 3.67));
+    this._put(rbox(0.88, 2.06, 0.06), M.woodDoor, -0.15, 1.03, 3.67);
+    this._put(box(0.14, 0.2, 0.02), M.chrome, -0.15, 1.72, 3.64);
+    this._put(new THREE.PlaneGeometry(0.22, 0.12), M.pla14, -0.15, 1.72, 3.629, [0, PI, 0], false, false);
+    this._put(cyl(0.02, 0.02, 0.12, 10), M.chrome, 0.18, 1.0, 3.63, [PI / 2, 0, 0]);
+
+    // Neighbor door Nr. 15 on right wall (x=1.15)
+    this._put(rbox(0.06, 2.05, 0.9), M.woodDark, 1.14, 1.02, 4.6);
+    this._put(new THREE.PlaneGeometry(0.22, 0.12), M.pla15, 1.105, 1.7, 4.6, [0, -PI / 2, 0], false, false);
+
+    // Building exit door on EG (z=3.66, x=-0.15)
+    this._put(box(1.1, 0.08, 0.12), M.metal, -0.15, -1.74, 3.67);
+    [-0.65, 0.35].forEach((x) => this._put(box(0.07, 2.08, 0.12), M.metal, x, -0.75, 3.67));
+    this._put(rbox(0.96, 2.0, 0.06), M.woodDark, -0.15, -0.75, 3.67);
+    this._put(box(0.55, 0.9, 0.03), M.glass, -0.15, -0.55, 3.64, null, false, false);
+    this._put(box(0.03, 0.32, 0.08), M.chrome, 0.22, -0.8, 3.62);
+  }
+
+  _buildStairsAndRailings() {
+    const M = this._mats;
+    // Flight 1: from y=0 at z=5.35 down to y=-1.4 at z=7.45, width x in [-1.38, -0.02]
+    // 7 steps, rise=0.2, run=0.3
+    for (let i = 0; i < 7; i++) {
+      const stepY = -i * 0.2 - 0.1;
+      const stepZ = 5.35 + (i + 0.5) * 0.3;
+      this._put(box(1.36, 0.2, 0.32), M.concrete, -0.7, stepY, stepZ);
+      this._put(box(1.36, 0.04, 0.32), M.stepTop, -0.7, stepY + 0.1, stepZ, null, false, true);
     }
 
-    // horizontal plane
-    const hSize = s * 1.5;
-    const hGeo = new THREE.PlaneGeometry(hSize, hSize);
-    const hM = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
-    hM.setPosition(x, y + 0.15, z);
-    hGeo.applyMatrix4(hM);
-    leafPlanes.push(hGeo);
-  });
+    // Flight 2: from Podest y=-1.4 at z=7.45 down to EG y=-2.8 at z=5.35, width x in [0.02, 1.08]
+    for (let i = 0; i < 7; i++) {
+      const stepY = -1.4 - i * 0.2 - 0.1;
+      const stepZ = 7.45 - (i + 0.5) * 0.3;
+      this._put(box(1.06, 0.2, 0.32), M.concrete, 0.55, stepY, stepZ);
+      this._put(box(1.06, 0.04, 0.32), M.stepTop, 0.55, stepY + 0.1, stepZ, null, false, true);
+    }
 
-  const mergedLeaves = mergeNormalizedParts(leafPlanes);
-  if (mergedLeaves) {
-    const leafMesh = new THREE.Mesh(mergedLeaves, getSharedLeafMat());
-    leafMesh.castShadow = false;
-    leafMesh.receiveShadow = false;
-    g.add(leafMesh);
-  }
+    // Center divider / stringer wall between flights
+    this._put(box(0.12, 1.5, 2.1), M.wall, -0.15, -0.75, 6.4);
 
-  return g;
-}
-
-/* ==================================================================== */
-/*  Replace old trees (spheres or my previous blobs)                     */
-/* ==================================================================== */
-
-function replaceTrees(scene) {
-  const oldTrees = [];
-
-  scene.traverse((obj) => {
-    if (!obj.isGroup) return;
-    if (obj.userData._newTree) return;
-    if (Math.abs(obj.position.y - 0.14) > 0.5) return;
-    if (obj.position.z > -5) return;
-
-    let hasSphere = false;
-    let hasCylinder = false;
-
-    obj.traverse((child) => {
-      if (child.isMesh && child.geometry) {
-        const t = child.geometry.type;
-        if (t === 'SphereGeometry') hasSphere = true;
-        if (t === 'CylinderGeometry') hasCylinder = true;
+    // Handrails (Geländer) - metallic posts + top rail
+    const addRail = (x, z1, y1, z2, y2) => {
+      const len = Math.hypot(z2 - z1, y2 - y1);
+      const midZ = (z1 + z2) / 2;
+      const midY = (y1 + y2) / 2;
+      const angle = Math.atan2(y2 - y1, z2 - z1);
+      // top rail at +0.95m above steps
+      this._put(cyl(0.025, 0.025, len, 10), M.metal, x, midY + 0.98, midZ, [PI / 2 - angle, 0, 0]);
+      for (let k = 0; k <= 4; k++) {
+        const t = k / 4;
+        const pz = z1 + (z2 - z1) * t;
+        const py = y1 + (y2 - y1) * t;
+        this._put(cyl(0.015, 0.015, 0.95, 8), M.metal, x, py + 0.475, pz);
       }
-    });
-
-    if (hasSphere && hasCylinder) {
-      oldTrees.push(obj);
+    };
+    addRail(-1.34, 5.35, 0, 7.45, -1.4);
+    addRail(1.04, 7.45, -1.4, 5.35, -2.8);
+    // Podest guard rail
+    this._put(cyl(0.025, 0.025, 2.3, 10), M.metal, -0.15, -0.45, 7.45, [0, 0, PI / 2]);
+    for (let k = 0; k <= 6; k++) {
+      this._put(cyl(0.014, 0.014, 0.95, 8), M.metal, -1.3 + k * 0.38, -0.925, 7.45);
     }
-  });
+  }
 
-  let seed = 1;
-  oldTrees.forEach((oldTree) => {
-    const pos = oldTree.position.clone();
-    const parent = oldTree.parent;
-    if (!parent) return;
+  _buildDetails() {
+    const M = this._mats;
+    // Mailboxes (Briefkästen) on 1. OG left wall
+    this._put(box(0.08, 0.85, 0.68), M.mailbox, -1.41, 1.35, 4.45);
+    // Intercom panel
+    this._put(box(0.03, 0.34, 0.22), M.metal, -1.41, 1.38, 5.05);
+    // 1. OG plaque
+    this._put(new THREE.PlaneGeometry(0.32, 0.16), M.pla1OG, -1.43, 2.25, 4.55, [0, PI / 2, 0], false, false);
+    // EG plaque
+    this._put(new THREE.PlaneGeometry(0.32, 0.16), M.plaEG, -1.43, -0.55, 4.55, [0, PI / 2, 0], false, false);
+    // Notausgang sign above EG exit
+    this._put(new THREE.PlaneGeometry(0.55, 0.2), M.exitSign, -0.15, -0.12, 3.72, [0, 0, 0], false, false);
+    // Doormat at EG
+    this._put(rbox(0.85, 0.018, 0.5, 0.006), M.metal, -0.15, -2.78, 4.15, null, false, true);
+  }
 
-    oldTree.traverse((o) => {
+  _buildLights() {
+    const positions = [
+      [-0.15, 2.72, 4.6, 0],      // 1. OG landing
+      [-0.15, 1.32, 8.0, -1.4],   // Podest
+      [-0.15, -0.08, 4.6, -2.8]   // EG
+    ];
+    positions.forEach(([x, y, z, floorY]) => {
+      this._put(cyl(0.16, 0.16, 0.04, 18), this._mats.lampOff, x, y, z, null, false, false);
+      const pl = new THREE.PointLight('#fef08a', 0.85, 5.5, 2);
+      pl.position.set(x, y - 0.15, z);
+      this.group.add(pl);
+      this._lights.push({ light: pl, meshY: y, z, floorY });
+    });
+  }
+
+  _registerInteractables() {
+    this.interactables = [
+      { id: 'enter_apartment_14', icon: '🚪', key: 'interact.apt14', fallback: 'دخول شقة رقم 14', x: -0.15, z: 4.25, radius: 1.3 },
+      { id: 'building_exit', icon: '🏙️', key: 'interact.bldg_exit', fallback: 'الخروج إلى الشارع', x: -0.15, z: 4.25, radius: 1.4, yMax: -1.8, yMin: -3.2 }
+    ];
+  }
+
+  /**
+   * Smooth floor height & zone collision.
+   * Returns height for player position (x,z), and blocks moving off flights.
+   */
+  getHeight(x, z) {
+    // 1. OG landing
+    if (z <= 5.35) {
+      return x >= -1.38 && x <= 1.08 ? 0 : 0;
+    }
+    // Flight 1: z 5.35 -> 7.45, x in [-1.38, -0.02]
+    if (z > 5.35 && z <= 7.45) {
+      if (x <= -0.02) {
+        const t = (z - 5.35) / 2.1;
+        return -t * 1.4;
+      }
+      // Flight 2: z 7.45 -> 5.35, x in [0.02, 1.08]
+      if (x >= 0.02) {
+        const t = (7.45 - z) / 2.1;
+        return -1.4 - t * 1.4;
+      }
+      // Divider wall in middle: keep nearest flight height to avoid glitch
+      return z > 6.4 ? -1.4 : -2.8;
+    }
+    // Podest: z > 7.45
+    return -1.4;
+  }
+
+  canMoveTo(x, z, radius = 0.3, currentY = 0) {
+    // Stairwell outer walls
+    if (x - radius < -1.38 || x + radius > 1.08) return false;
+    if (z + radius > 8.52) return false;
+
+    // Block crossing between Flight 1 and Flight 2 (divider x in [-0.12, 0.12] for z in 5.35..7.45)
+    if (z > 5.35 && z < 7.45) {
+      if (x + radius > -0.12 && x - radius < 0.12) return false;
+    }
+
+    // At z near 5.35, prevent falling off edge between flights unless on matching height
+    if (z < 5.45) {
+      const expectedY = x < 0 ? 0 : -2.8;
+      if (Math.abs(currentY - expectedY) > 0.9) return false;
+    }
+
+    // At Podest (z > 7.35), allow U-turn between flights
+    return true;
+  }
+
+  updateMotionLight(playerX, playerZ, playerY) {
+    let anyNear = false;
+    for (const item of this._lights) {
+      const d = Math.hypot(playerZ - item.z, playerY - item.floorY);
+      if (d < 3.4) {
+        anyNear = true;
+        break;
+      }
+    }
+    if (anyNear !== this._motionLightsOn) {
+      this._motionLightsOn = anyNear;
+      const mat = anyNear ? this._mats.lampOn : this._mats.lampOff;
+      this.group.traverse((o) => {
+        if (o.isMesh && o.geometry?.type === 'CylinderGeometry' && o.material === this._mats.lampOff) {
+          o.material = mat;
+        } else if (o.isMesh && o.geometry?.type === 'CylinderGeometry' && o.material === this._mats.lampOn) {
+          o.material = mat;
+        }
+      });
+      for (const item of this._lights) {
+        item.light.intensity = anyNear ? 1.15 : 0.22;
+      }
+    }
+  }
+
+  setVisible(v) {
+    this.group.visible = v;
+  }
+
+  dispose() {
+    this.group.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
     });
-    parent.remove(oldTree);
-
-    const newTree = createProperTree(seed++);
-    newTree.position.copy(pos);
-    newTree.userData._newTree = true;
-    parent.add(newTree);
-  });
-
-  return oldTrees.length;
-}
-
-/* ==================================================================== */
-/*  Clutter items (same as before)                                       */
-/* ==================================================================== */
-
-function createLitfasssaeule() {
-  const g = new THREE.Group();
-  const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.45, 0.5, 0.3, 16),
-    new THREE.MeshStandardMaterial({ color: '#3a3f4a', roughness: 0.7, metalness: 0.3 })
-  );
-  base.position.y = 0.15;
-  g.add(base);
-
-  const posterTex = canvasTex(512, 512, (ctx, w, h) => {
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(0, 0, w, h);
-    const posters = [
-      { x: 10, y: 10, w: 240, h: 340, bg: '#fef3c7', title: 'KONZERT', sub: 'Stadthalle · Samstag', color: '#dc2626' },
-      { x: 262, y: 10, w: 240, h: 340, bg: '#1e3a8a', title: 'KINO', sub: 'Neue Filme', color: '#ffffff' },
-      { x: 10, y: 362, w: 240, h: 140, bg: '#dcfce7', title: 'FLOHMARKT', sub: 'Sonntag 10-16 Uhr', color: '#166534' },
-      { x: 262, y: 362, w: 240, h: 140, bg: '#fef9c3', title: 'BAUARBEITEN', sub: 'Achtung!', color: '#a16207' }
-    ];
-    posters.forEach((p) => {
-      ctx.fillStyle = p.bg;
-      ctx.fillRect(p.x, p.y, p.w, p.h);
-      ctx.fillStyle = p.color;
-      ctx.font = 'bold 28px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(p.title, p.x + p.w / 2, p.y + 60);
-      ctx.font = '14px sans-serif';
-      ctx.fillText(p.sub, p.x + p.w / 2, p.y + p.h - 20);
-    });
-  }, true);
-  posterTex.repeat.set(2, 1);
-
-  const column = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.5, 0.5, 2.4, 20),
-    new THREE.MeshStandardMaterial({ map: posterTex, roughness: 0.75 })
-  );
-  column.position.y = 1.5;
-  g.add(column);
-
-  const cap = new THREE.Mesh(
-    new THREE.ConeGeometry(0.62, 0.4, 20),
-    new THREE.MeshStandardMaterial({ color: '#2c3140', roughness: 0.6, metalness: 0.3 })
-  );
-  cap.position.y = 2.9;
-  g.add(cap);
-  return g;
-}
-
-function createStreetSign(text) {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.035, 2.6, 10),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 1.3;
-  g.add(pole);
-
-  const signTex = canvasTex(512, 96, (ctx, w, h) => {
-    ctx.fillStyle = '#1e40af';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(4, 4, w - 8, h - 8);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 56px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, w / 2, h / 2 + 4);
-  });
-
-  const sign = new THREE.Mesh(
-    new THREE.BoxGeometry(0.9, 0.18, 0.02),
-    [
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
-    ]
-  );
-  sign.position.y = 2.4;
-  g.add(sign);
-  return g;
-}
-
-function createZone30Sign() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.035, 2.4, 10),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 1.2;
-  g.add(pole);
-
-  const signTex = canvasTex(256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = '#dc2626';
-    ctx.lineWidth = 24;
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, w / 2 - 16, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = '#111827';
-    ctx.font = 'bold 130px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('30', w / 2, h / 2 + 10);
-  });
-
-  const sign = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.35, 0.35, 0.03, 20),
-    [
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
-    ]
-  );
-  sign.rotation.x = Math.PI / 2;
-  sign.position.y = 2.2;
-  g.add(sign);
-  return g;
-}
-
-function createParkenVerbotenSign() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.035, 2.2, 10),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 1.1;
-  g.add(pole);
-
-  const signTex = canvasTex(256, 256, (ctx, w, h) => {
-    ctx.fillStyle = '#1e40af';
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, w / 2 - 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#dc2626';
-    ctx.lineWidth = 28;
-    ctx.beginPath();
-    ctx.arc(w / 2, h / 2, w / 2 - 22, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(40, 40);
-    ctx.lineTo(w - 40, h - 40);
-    ctx.stroke();
-  });
-
-  const sign = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.32, 0.03, 20),
-    [
-      new THREE.MeshStandardMaterial({ color: '#6b7280' }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 }),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.5 })
-    ]
-  );
-  sign.rotation.x = Math.PI / 2;
-  sign.position.y = 2.0;
-  g.add(sign);
-  return g;
-}
-
-function createDeutschePostBriefkasten() {
-  const g = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(0.6, 0.9, 0.4),
-    new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.55, metalness: 0.15 })
-  );
-  box.position.y = 1.1;
-  g.add(box);
-
-  const slot = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.06, 0.06),
-    new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.6 })
-  );
-  slot.position.set(0, 1.35, 0.22);
-  g.add(slot);
-
-  const postTex = canvasTex(256, 128, (ctx, w, h) => {
-    ctx.fillStyle = '#facc15';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#dc2626';
-    ctx.font = 'bold 56px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('POST', w / 2, h / 2);
-  });
-  const label = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.45, 0.22),
-    new THREE.MeshBasicMaterial({ map: postTex })
-  );
-  label.position.set(0, 1.1, 0.21);
-  g.add(label);
-
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.06, 0.07, 0.65, 12),
-    new THREE.MeshStandardMaterial({ color: '#6b7280', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 0.325;
-  g.add(pole);
-
-  const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.32, 0.36, 0.1, 20),
-    new THREE.MeshStandardMaterial({ color: '#4b5563', roughness: 0.55, metalness: 0.3 })
-  );
-  base.position.y = 0.05;
-  g.add(base);
-  return g;
-}
-
-function createKundenstopper(text = 'FRISCH', bgColor = '#451a03', fg = '#fef3c7') {
-  const g = new THREE.Group();
-  const boardTex = canvasTex(512, 640, (ctx, w, h) => {
-    ctx.fillStyle = bgColor;
-    ctx.fillRect(0, 0, w, h);
-    ctx.strokeStyle = fg;
-    ctx.lineWidth = 12;
-    ctx.strokeRect(16, 16, w - 32, h - 32);
-    ctx.fillStyle = fg;
-    ctx.font = 'bold 96px serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(text, w / 2, h * 0.35);
-    ctx.font = 'bold 48px serif';
-    ctx.fillText('TÄGLICH', w / 2, h * 0.6);
-    ctx.font = '36px serif';
-    ctx.fillText('FRISCH GEBACKEN', w / 2, h * 0.75);
-  });
-
-  const boardMat = new THREE.MeshStandardMaterial({ map: boardTex, roughness: 0.65 });
-  const board1 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.04), boardMat);
-  board1.position.set(0, 0.42, 0.15);
-  board1.rotation.x = 0.35;
-  g.add(board1);
-
-  const board2 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.75, 0.04), boardMat);
-  board2.position.set(0, 0.42, -0.15);
-  board2.rotation.x = -0.35;
-  g.add(board2);
-  return g;
-}
-
-function createMuellereimer() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.04, 0.04, 1.1, 10),
-    new THREE.MeshStandardMaterial({ color: '#52525b', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 0.55;
-  g.add(pole);
-
-  const bin = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.16, 0.14, 0.36, 16),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.7, metalness: 0.2 })
-  );
-  bin.position.y = 0.9;
-  g.add(bin);
-
-  const lid = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.17, 0.17, 0.04, 16),
-    new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.6, metalness: 0.3 })
-  );
-  lid.position.y = 1.1;
-  g.add(lid);
-  return g;
-}
-
-function createPoller() {
-  const g = new THREE.Group();
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.05, 0.05, 1.0, 12),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.55, metalness: 0.3 })
-  );
-  pole.position.y = 0.5;
-  g.add(pole);
-
-  const stripe = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.052, 0.052, 0.14, 12),
-    new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 })
-  );
-  stripe.position.y = 0.8;
-  g.add(stripe);
-
-  const cap = new THREE.Mesh(
-    new THREE.SphereGeometry(0.055, 10, 8),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.5, metalness: 0.3 })
-  );
-  cap.position.y = 1.0;
-  g.add(cap);
-  return g;
-}
-
-function createFahrradbuegel() {
-  const g = new THREE.Group();
-  const metalMat = new THREE.MeshStandardMaterial({ color: '#9ca3af', roughness: 0.5, metalness: 0.35 });
-  const v1 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
-  v1.position.set(-0.32, 0.45, 0);
-  g.add(v1);
-  const v2 = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.9, 8), metalMat);
-  v2.position.set(0.32, 0.45, 0);
-  g.add(v2);
-  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.65, 8), metalMat);
-  top.rotation.z = Math.PI / 2;
-  top.position.set(0, 0.9, 0);
-  g.add(top);
-  return g;
-}
-
-function createZeitungskasten() {
-  const g = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(0.45, 0.5, 0.3),
-    new THREE.MeshStandardMaterial({ color: '#1e3a8a', roughness: 0.6 })
-  );
-  box.position.y = 0.85;
-  g.add(box);
-
-  const win = new THREE.Mesh(
-    new THREE.BoxGeometry(0.38, 0.3, 0.02),
-    new THREE.MeshStandardMaterial({
-      color: '#fef3c7',
-      emissive: '#fef3c7',
-      emissiveIntensity: 0.2,
-      roughness: 0.4
-    })
-  );
-  win.position.set(0, 0.9, 0.16);
-  g.add(win);
-
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.04, 0.04, 0.6, 10),
-    new THREE.MeshStandardMaterial({ color: '#374151', roughness: 0.5, metalness: 0.3 })
-  );
-  pole.position.y = 0.3;
-  g.add(pole);
-  return g;
-}
-
-function createBlumenkasten() {
-  const g = new THREE.Group();
-  const box = new THREE.Mesh(
-    new THREE.BoxGeometry(1.0, 0.16, 0.22),
-    new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 })
-  );
-  box.position.y = 0.08;
-  g.add(box);
-
-  const leafCluster = new THREE.Mesh(
-    new THREE.SphereGeometry(0.1, 10, 6),
-    new THREE.MeshStandardMaterial({ color: '#3f7a3f', roughness: 0.85 })
-  );
-  leafCluster.scale.set(4, 0.7, 0.9);
-  leafCluster.position.y = 0.22;
-  g.add(leafCluster);
-
-  const flowerMat = new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.75 });
-  [-0.32, 0, 0.32].forEach((x) => {
-    const flower = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), flowerMat);
-    flower.position.set(x, 0.28, 0);
-    g.add(flower);
-  });
-  return g;
-}
-
-/* ==================================================================== */
-/*  Main attach                                                          */
-/* ==================================================================== */
-
-export class StreetClutterModule {
-  static attach(scene) {
-    if (!scene) return false;
-    if (scene.userData._streetClutter) return true;
-    scene.userData._streetClutter = true;
-
-    fixDarkMaterials(scene);
-    const replaced = replaceTrees(scene);
-    console.log(`[StreetClutter] Replaced ${replaced} trees`);
-
-    const clutterGroup = new THREE.Group();
-    clutterGroup.name = 'german-clutter';
-    scene.add(clutterGroup);
-
-    const Y = 0.14;
-
-    const litfass1 = createLitfasssaeule();
-    litfass1.position.set(-18.5, Y, 5.7);
-    clutterGroup.add(litfass1);
-
-    const litfass2 = createLitfasssaeule();
-    litfass2.position.set(22, Y, 5.7);
-    clutterGroup.add(litfass2);
-
-    const sign1 = createStreetSign('Lindenstraße');
-    sign1.position.set(-10.5, Y, 3.2);
-    clutterGroup.add(sign1);
-
-    const sign2 = createStreetSign('Bahnhofstraße');
-    sign2.position.set(15.5, Y, 3.2);
-    clutterGroup.add(sign2);
-
-    const zone30 = createZone30Sign();
-    zone30.position.set(-22, Y, 3.2);
-    clutterGroup.add(zone30);
-
-    const parken = createParkenVerbotenSign();
-    parken.position.set(8, Y, 3.2);
-    clutterGroup.add(parken);
-
-    const briefkasten = createDeutschePostBriefkasten();
-    briefkasten.position.set(-14.2, Y, 5.9);
-    clutterGroup.add(briefkasten);
-
-    const stopper1 = createKundenstopper('BROT', '#451a03', '#fef3c7');
-    stopper1.position.set(-4.5, Y, 5.5);
-    stopper1.rotation.y = Math.PI / 2;
-    clutterGroup.add(stopper1);
-
-    const stopper2 = createKundenstopper('KUCHEN', '#7c2d12', '#fef3c7');
-    stopper2.position.set(-6.0, Y, 5.5);
-    stopper2.rotation.y = -Math.PI / 2;
-    clutterGroup.add(stopper2);
-
-    const zk1 = createZeitungskasten();
-    zk1.position.set(-7.5, Y, 5.8);
-    clutterGroup.add(zk1);
-
-    const zk2 = createZeitungskasten();
-    zk2.position.set(-7.0, Y, 5.8);
-    clutterGroup.add(zk2);
-
-    [-14, 0, 18].forEach((x) => {
-      const bin = createMuellereimer();
-      bin.position.set(x, Y, 2.05);
-      clutterGroup.add(bin);
-    });
-
-    [-18, -12, -6, 0, 6, 12, 18].forEach((x) => {
-      const poller = createPoller();
-      poller.position.set(x, Y, 2.05);
-      clutterGroup.add(poller);
-    });
-
-    [-1.5, 0, 1.5].forEach((dx) => {
-      const rack = createFahrradbuegel();
-      rack.position.set(5 + dx, Y, 5.6);
-      clutterGroup.add(rack);
-    });
-
-    const blumenPositions = [
-      { x: -16.55, y: 1.89 },
-      { x: -14.45, y: 4.74 },
-      { x: -8.08,  y: 1.89 },
-      { x: -6.16,  y: 4.74 },
-      { x: 3.5,    y: 1.89 },
-      { x: 5.6,    y: 4.74 },
-      { x: 16.48,  y: 1.89 },
-      { x: 18.52,  y: 4.74 }
-    ];
-
-    blumenPositions.forEach(({ x, y }) => {
-      const fbox = createBlumenkasten();
-      fbox.position.set(x, y, 6.3);
-      clutterGroup.add(fbox);
-    });
-
-    return true;
+    Object.values(this._mats).forEach((m) => m.dispose());
+    this.scene.remove(this.group);
   }
 }
 

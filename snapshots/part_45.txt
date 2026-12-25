@@ -503,6 +503,7 @@ export function createFloorPlaqueTexture(label) {
 ==========================================
 === FILE: src/world/RecurringCharacters.js ===
 ==========================================
+import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
 
@@ -713,10 +714,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
           sceneId,
           slotKey: 'nr14_weekday',
           role: 'recurringWait',
-          x: -13.7,
+          x: -12.8,
           y: 0.14,
-          z: 4.75,
-          yaw: Math.PI + 0.32,
+          z: 4.55,
+          yaw: Math.PI + 0.35,
           hasBag: true,
           hasPhone: false,
           hasBackpack: false,
@@ -729,10 +730,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
           sceneId,
           slotKey: 'nr14_sunday',
           role: 'recurringWait',
-          x: -13.7,
+          x: -12.8,
           y: 0.14,
-          z: 4.75,
-          yaw: Math.PI + 0.25,
+          z: 4.55,
+          yaw: Math.PI + 0.28,
           hasBag: false,
           hasPhone: false,
           hasBackpack: false,
@@ -842,10 +843,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
         sceneId,
         slotKey: 'cafe_weekend',
         role: 'recurringWait',
-        x: 2.05,
+        x: 3.55,
         y: 0.14,
-        z: -8.85,
-        yaw: 0.25,
+        z: -8.65,
+        yaw: 0.35,
         hasBag: false,
         hasPhone: false,
         hasBackpack: false,
@@ -880,10 +881,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
           sceneId,
           slotKey: 'cafe_afternoon',
           role: 'recurringWait',
-          x: -0.95,
+          x: -2.35,
           y: 0.14,
-          z: -8.85,
-          yaw: 0.18,
+          z: -8.65,
+          yaw: 0.25,
           hasBag: false,
           hasPhone: true,
           hasBackpack: false,
@@ -896,10 +897,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
         sceneId,
         slotKey: 'cafe_sunday',
         role: 'recurringWait',
-        x: -0.95,
+        x: -2.35,
         y: 0.14,
-        z: -8.85,
-        yaw: 0.15,
+        z: -8.65,
+        yaw: 0.22,
         hasBag: false,
         hasPhone: true,
         hasBackpack: false,
@@ -924,10 +925,10 @@ export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null
       sceneId,
       slotKey: isSunday ? 'bakery_sunday' : 'bakery_shift',
       role: 'recurringWait',
-      x: -3.55,
+      x: -2.2,
       y: 0.14,
-      z: 4.85,
-      yaw: Math.PI + 0.35,
+      z: 4.75,
+      yaw: Math.PI + 0.42,
       hasBag: true,
       hasPhone: false,
       hasBackpack: false,
@@ -1037,364 +1038,461 @@ export function getRecurringGreeting(charId, { dow = 1, hour = 9, rain = 0, lang
   return pick('Hallo!', 'Hallo!', 'Hello!');
 }
 
+/* ============================================================================
+ * Phase 2B — Persistent Encounter Memory Helpers (outside frozen FEATURE_FLAGS)
+ * ============================================================================ */
+
+function _ensureEncounterBucket() {
+  const root = gameState.state || (gameState.state = {});
+  if (!root.encounterMemory || typeof root.encounterMemory !== 'object') {
+    root.encounterMemory = {};
+  }
+  return root.encounterMemory;
+}
+
+export function getEncounterRecord(charId) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) {
+    return { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+  }
+  const bucket = _ensureEncounterBucket();
+  const raw = bucket[charId];
+  if (!raw || typeof raw !== 'object') {
+    const clean = { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+    bucket[charId] = clean;
+    return { ...clean };
+  }
+  const count = Number.isFinite(Number(raw.encounterCount)) ? Math.max(0, Math.floor(Number(raw.encounterCount))) : 0;
+  return {
+    met: Boolean(raw.met || count > 0),
+    encounterCount: count,
+    lastMetDay: Number.isFinite(Number(raw.lastMetDay)) ? Math.max(0, Math.floor(Number(raw.lastMetDay))) : 0,
+    lastTopic: typeof raw.lastTopic === 'string' ? raw.lastTopic : '',
+    lastOpeningId: typeof raw.lastOpeningId === 'string' ? raw.lastOpeningId : ''
+  };
+}
+
+export function recordEncounterOpen(charId, { day = null, openingId = '' } = {}) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const resolvedDay = Number.isFinite(Number(day)) && Number(day) >= 1
+    ? Math.floor(Number(day))
+    : Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+  const next = {
+    met: true,
+    encounterCount: prev.encounterCount + 1,
+    lastMetDay: resolvedDay,
+    lastTopic: prev.lastTopic,
+    lastOpeningId: typeof openingId === 'string' ? openingId.slice(0, 64) : prev.lastOpeningId
+  };
+  bucket[charId] = next;
+  return { ...next };
+}
+
+export function recordEncounterTopic(charId, topicKey) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const next = {
+    ...prev,
+    met: true,
+    lastTopic: typeof topicKey === 'string' ? topicKey.slice(0, 64) : prev.lastTopic
+  };
+  bucket[charId] = next;
+  return { ...next };
+}
+
 ==========================================
-=== FILE: src/world/StairwellModule.js ===
+=== FILE: src/world/RecurringDialogueUI.js ===
 ==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import {
-  createPutzTexture,
-  createStoneBaseTexture,
-  createFloorPlaqueTexture,
-  createCanvasTexture
-} from './GermanWorldTextures.js';
+/* ============================================================================
+ * RecurringDialogueUI.js
+ * Phase 2B — Lightweight Mobile-First Dialogue Card
+ *  - Zero WebGLRenderers, zero setInterval loops, zero backdrop-filter blur.
+ *  - Positioned at lower-center so it NEVER overlaps #gs-top-stack or any
+ *    scene objective bar / top HUD chip.
+ *  - Not registered in FULLSCREEN_MODAL_SELECTORS, so the 3D scene keeps
+ *    rendering smoothly behind the dialogue while the NPC stays locked facing
+ *    the player.
+ *  - Smooth open/close transition (opacity + translateY), NO forced auto-close
+ *    timer while reading, clean Escape/scrim/button dismissal, full destroy().
+ * ============================================================================ */
 
-const PI = Math.PI;
+const STYLE_ID = 'rc-dialogue-ui-styles';
+const EXIT_MS = 190;
 
-const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
-const rbox = (w, h, d, r = 0.02) => new RoundedBoxGeometry(w, h, d, 2, r);
-const cyl = (rt, rb, h, s = 16) => new THREE.CylinderGeometry(rt, rb, h, s);
-
-/**
- * German Altbau Treppenhaus:
- * 1. OG landing (y=0) outside Apartment 14 -> Flight 1 down (+Z) -> Podest (y=-1.4)
- * -> Flight 2 down (-Z) -> EG Lobby (y=-2.8) -> Building exit door.
- */
-export class StairwellModule {
-  constructor(scene, texturesSink = []) {
-    this.scene = scene;
-    this._textures = texturesSink;
-    this.group = new THREE.Group();
-    this.group.visible = false;
-    this.scene.add(this.group);
-
-    this.obstacles = [];
-    this.interactables = [];
-    this._lights = [];
-    this._motionLightsOn = false;
-
-    this._mats = {};
-    this._buildMaterials();
-    this._buildStructure();
-    this._buildStairsAndRailings();
-    this._buildDetails();
-    this._buildLights();
-    this._registerInteractables();
-  }
-
-  _track(t) {
-    if (t && Array.isArray(this._textures)) this._textures.push(t);
-    return t;
-  }
-
-  _buildMaterials() {
-    const S = (o) => new THREE.MeshStandardMaterial(o);
-    const putz = this._track(createPutzTexture('#d5cfc2', 3, 4));
-    const base = this._track(createStoneBaseTexture(3, 1));
-    const pla14 = this._track(createFloorPlaqueTexture('Nr. 14'));
-    const pla15 = this._track(createFloorPlaqueTexture('Nr. 15'));
-    const pla1OG = this._track(createFloorPlaqueTexture('1. OG'));
-    const plaEG = this._track(createFloorPlaqueTexture('EG'));
-
-    const exitSignTex = this._track(createCanvasTexture(256, 96, (g, w, h) => {
-      g.fillStyle = '#15803d';
-      g.fillRect(0, 0, w, h);
-      g.fillStyle = '#ffffff';
-      g.textAlign = 'center';
-      g.textBaseline = 'middle';
-      g.font = 'bold 34px sans-serif';
-      g.fillText('NOTAUSGANG →', w / 2, h / 2);
-    }));
-
-    const mailboxTex = this._track(createCanvasTexture(256, 256, (g, w, h) => {
-      g.fillStyle = '#94a3b8';
-      g.fillRect(0, 0, w, h);
-      const cols = 2, rows = 4;
-      const cw = w / cols, rh = h / rows;
-      for (let r = 0; r < rows; r++) {
-        for (let c = 0; c < cols; c++) {
-          g.fillStyle = '#cbd5e1';
-          g.fillRect(c * cw + 4, r * rh + 4, cw - 8, rh - 8);
-          g.fillStyle = '#1e293b';
-          g.fillRect(c * cw + 12, r * rh + 18, cw - 24, 8);
-          g.fillStyle = '#f59e0b';
-          g.fillRect(c * cw + 14, r * rh + 30, 14, 6);
-        }
+function ensureStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById(STYLE_ID)) return;
+  const s = document.createElement('style');
+  s.id = STYLE_ID;
+  s.textContent = `
+    .rc-dialogue-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 22;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+      background: rgba(2, 6, 23, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity ${EXIT_MS}ms ease;
+    }
+    .rc-dialogue-backdrop.open {
+      opacity: 1;
+      pointer-events: auto !important;
+    }
+    .rc-dialogue-card {
+      width: min(460px, calc(100vw - 24px));
+      max-height: 54dvh;
+      overflow-y: auto;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1.5px solid rgba(56, 189, 248, 0.58);
+      border-radius: 18px;
+      padding: 14px 16px;
+      color: #f8fafc;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+      transform: translateY(14px);
+      transition: transform ${EXIT_MS}ms ease;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      pointer-events: auto !important;
+      touch-action: pan-y;
+    }
+    .rc-dialogue-backdrop.open .rc-dialogue-card {
+      transform: translateY(0);
+    }
+    .rc-dlg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+    }
+    .rc-dlg-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .rc-dlg-name-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rc-dlg-name {
+      font-size: 0.98rem;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+    .rc-dlg-badge {
+      font-size: 0.68rem;
+      font-weight: 800;
+      color: #bae6fd;
+      background: rgba(2, 132, 199, 0.28);
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      border-radius: 999px;
+      padding: 2px 8px;
+      white-space: nowrap;
+    }
+    .rc-dlg-role {
+      font-size: 0.72rem;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .rc-dlg-x {
+      min-width: 38px;
+      min-height: 38px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(30, 41, 59, 0.9);
+      color: #e2e8f0;
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .rc-dlg-text {
+      font-size: 0.9rem;
+      line-height: 1.55;
+      color: #f1f5f9;
+      margin: 0 0 12px 0;
+      unicode-bidi: plaintext;
+    }
+    .rc-dlg-choices {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .rc-dlg-choice {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(30, 41, 59, 0.92);
+      color: #e0f2fe;
+      font-size: 0.84rem;
+      font-weight: 700;
+      text-align: start;
+      cursor: pointer;
+      transition: background 120ms ease, transform 120ms ease;
+    }
+    .rc-dlg-choice:active {
+      background: rgba(2, 132, 199, 0.42);
+      transform: scale(0.99);
+    }
+    .rc-dlg-close {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      background: rgba(14, 165, 233, 0.2);
+      color: #e0f2fe;
+      font-size: 0.86rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .rc-dlg-close:active {
+      background: rgba(14, 165, 233, 0.36);
+    }
+    /* Secondary compact talk button inside scene action stacks */
+    .rc-talk-btn {
+      display: none;
+      align-items: center;
+      gap: 7px;
+      min-height: 44px;
+      padding: 10px 15px;
+      border-radius: 14px;
+      border: 2px solid rgba(186, 230, 253, 0.8);
+      background: linear-gradient(135deg, #0ea5e9, #0369a1);
+      color: #f8fafc;
+      font-size: 0.84rem;
+      font-weight: 800;
+      box-shadow: 0 6px 18px rgba(2, 132, 199, 0.42);
+      cursor: pointer;
+      pointer-events: auto !important;
+      white-space: nowrap;
+    }
+    .rc-talk-btn.visible {
+      display: inline-flex;
+    }
+    @media (max-height: 500px) {
+      .rc-dialogue-card {
+        max-height: 68dvh;
+        padding: 10px 12px;
       }
-    }));
-
-    this._mats = {
-      wall: S({ map: putz, roughness: 0.92 }),
-      base: S({ map: base, roughness: 0.88 }),
-      concrete: S({ color: '#9ca3af', roughness: 0.85 }),
-      stepTop: S({ color: '#b8b2a6', roughness: 0.72 }),
-      ceiling: S({ color: '#e7e3da', roughness: 0.95 }),
-      woodDoor: S({ color: '#8b5a2b', roughness: 0.62 }),
-      woodDark: S({ color: '#5c3a1e', roughness: 0.7 }),
-      frame: S({ color: '#f1f5f9', roughness: 0.55 }),
-      metal: S({ color: '#334155', roughness: 0.35, metalness: 0.75 }),
-      chrome: S({ color: '#cbd5e1', roughness: 0.22, metalness: 0.85 }),
-      glass: S({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.08 }),
-      lampOff: S({ color: '#fef9c3', emissive: '#facc15', emissiveIntensity: 0.15 }),
-      lampOn: S({ color: '#fef9c3', emissive: '#fde047', emissiveIntensity: 1.4 }),
-      exitSign: new THREE.MeshBasicMaterial({ map: exitSignTex }),
-      mailbox: S({ map: mailboxTex, roughness: 0.45, metalness: 0.35 }),
-      pla14: new THREE.MeshBasicMaterial({ map: pla14 }),
-      pla15: new THREE.MeshBasicMaterial({ map: pla15 }),
-      pla1OG: new THREE.MeshBasicMaterial({ map: pla1OG }),
-      plaEG: new THREE.MeshBasicMaterial({ map: plaEG })
-    };
-  }
-
-  _put(geo, mat, x, y, z, rot = null, cast = true, receive = true, parent = this.group) {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    if (rot) m.rotation.set(rot[0], rot[1], rot[2]);
-    m.castShadow = cast;
-    m.receiveShadow = receive;
-    parent.add(m);
-    return m;
-  }
-
-  _obs(minX, maxX, minZ, maxZ) {
-    this.obstacles.push({ minX, maxX, minZ, maxZ });
-  }
-
-  _buildStructure() {
-    const M = this._mats;
-    // Bounds: x in [-1.45, 1.15] (width 2.6), z in [3.65, 8.65]
-    // Top ceiling height: y=2.8 (at 1.OG), lower extends to y=-5.6? EG floor -2.8 + 2.8 = 0.0 (under 1.OG!)
-    // Actually each floor H=2.8: 1.OG floor 0, ceiling 2.8; Podest floor -1.4, ceiling 1.4; EG floor -2.8, ceiling 0.
-
-    // Side walls (full height from -2.8 to +2.8)
-    this._put(box(0.14, 5.6, 5.0), M.wall, -1.52, 0, 6.15);
-    this._put(box(0.14, 5.6, 5.0), M.wall, 1.22, 0, 6.15);
-    // Stone base strips
-    this._put(box(0.16, 1.1, 5.0), M.base, -1.52, -2.25, 6.15);
-    this._put(box(0.16, 1.1, 5.0), M.base, 1.22, -2.25, 6.15);
-
-    // Front wall (z=3.65, separating from apartment/outside)
-    this._put(box(2.8, 2.8, 0.16), M.wall, -0.15, 1.4, 3.58);
-    this._put(box(2.8, 2.8, 0.16), M.wall, -0.15, -1.4, 3.58);
-    this._put(box(2.8, 0.8, 0.16), M.wall, -0.15, 2.4, 3.58);
-    this._put(box(2.8, 0.4, 0.16), M.wall, -0.15, -0.2, 3.58);
-
-    // Back wall (z=8.65) with tall stairwell window on Podest
-    this._put(box(1.0, 5.6, 0.18), M.wall, -0.95, 0, 8.65);
-    this._put(box(1.0, 5.6, 0.18), M.wall, 0.65, 0, 8.65);
-    this._put(box(0.6, 2.2, 0.18), M.wall, -0.15, -2.3, 8.65);
-    this._put(box(0.6, 1.2, 0.18), M.wall, -0.15, 1.1, 8.65);
-
-    // Window on Podest back wall
-    this._put(box(0.75, 1.35, 0.12), M.frame, -0.15, -0.5, 8.65);
-    this._put(box(0.62, 1.22, 0.04), M.glass, -0.15, -0.5, 8.65, null, false, false);
-    this._put(box(0.04, 1.22, 0.06), M.frame, -0.15, -0.5, 8.64);
-    this._put(box(0.62, 0.04, 0.06), M.frame, -0.15, -0.5, 8.64);
-
-    // Ceilings
-    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, 2.8, 6.15, null, false, true);
-    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, 0.0, 6.15, null, false, true);
-    this._put(box(2.8, 0.12, 5.0), M.ceiling, -0.15, -2.8, 6.15, null, false, true);
-
-    // Floor slabs
-    // 1. OG landing (z 3.65 -> 5.35, y=0)
-    this._put(box(2.76, 0.12, 1.7), M.concrete, -0.15, -0.06, 4.5);
-    // Podest (z 7.45 -> 8.65, y=-1.4)
-    this._put(box(2.76, 0.12, 1.2), M.concrete, -0.15, -1.46, 8.05);
-    // EG Lobby (z 3.65 -> 5.35, y=-2.8)
-    this._put(box(2.76, 0.12, 1.7), M.concrete, -0.15, -2.86, 4.5);
-
-    // Collision outer bounds (within stairwell)
-    this._obs(-1.8, -1.38, 3.3, 8.9);
-    this._obs(1.08, 1.5, 3.3, 8.9);
-    this._obs(-1.8, 1.5, 8.55, 9.0);
-
-    // Apartment 14 door on 1. OG (z=3.66)
-    this._put(box(0.98, 0.06, 0.1), M.frame, -0.15, 2.13, 3.67);
-    [-0.62, 0.32].forEach((x) => this._put(box(0.06, 2.1, 0.1), M.frame, x, 1.05, 3.67));
-    this._put(rbox(0.88, 2.06, 0.06), M.woodDoor, -0.15, 1.03, 3.67);
-    this._put(box(0.14, 0.2, 0.02), M.chrome, -0.15, 1.72, 3.64);
-    this._put(new THREE.PlaneGeometry(0.22, 0.12), M.pla14, -0.15, 1.72, 3.629, [0, PI, 0], false, false);
-    this._put(cyl(0.02, 0.02, 0.12, 10), M.chrome, 0.18, 1.0, 3.63, [PI / 2, 0, 0]);
-
-    // Neighbor door Nr. 15 on right wall (x=1.15)
-    this._put(rbox(0.06, 2.05, 0.9), M.woodDark, 1.14, 1.02, 4.6);
-    this._put(new THREE.PlaneGeometry(0.22, 0.12), M.pla15, 1.105, 1.7, 4.6, [0, -PI / 2, 0], false, false);
-
-    // Building exit door on EG (z=3.66, x=-0.15)
-    this._put(box(1.1, 0.08, 0.12), M.metal, -0.15, -1.74, 3.67);
-    [-0.65, 0.35].forEach((x) => this._put(box(0.07, 2.08, 0.12), M.metal, x, -0.75, 3.67));
-    this._put(rbox(0.96, 2.0, 0.06), M.woodDark, -0.15, -0.75, 3.67);
-    this._put(box(0.55, 0.9, 0.03), M.glass, -0.15, -0.55, 3.64, null, false, false);
-    this._put(box(0.03, 0.32, 0.08), M.chrome, 0.22, -0.8, 3.62);
-  }
-
-  _buildStairsAndRailings() {
-    const M = this._mats;
-    // Flight 1: from y=0 at z=5.35 down to y=-1.4 at z=7.45, width x in [-1.38, -0.02]
-    // 7 steps, rise=0.2, run=0.3
-    for (let i = 0; i < 7; i++) {
-      const stepY = -i * 0.2 - 0.1;
-      const stepZ = 5.35 + (i + 0.5) * 0.3;
-      this._put(box(1.36, 0.2, 0.32), M.concrete, -0.7, stepY, stepZ);
-      this._put(box(1.36, 0.04, 0.32), M.stepTop, -0.7, stepY + 0.1, stepZ, null, false, true);
-    }
-
-    // Flight 2: from Podest y=-1.4 at z=7.45 down to EG y=-2.8 at z=5.35, width x in [0.02, 1.08]
-    for (let i = 0; i < 7; i++) {
-      const stepY = -1.4 - i * 0.2 - 0.1;
-      const stepZ = 7.45 - (i + 0.5) * 0.3;
-      this._put(box(1.06, 0.2, 0.32), M.concrete, 0.55, stepY, stepZ);
-      this._put(box(1.06, 0.04, 0.32), M.stepTop, 0.55, stepY + 0.1, stepZ, null, false, true);
-    }
-
-    // Center divider / stringer wall between flights
-    this._put(box(0.12, 1.5, 2.1), M.wall, -0.15, -0.75, 6.4);
-
-    // Handrails (Geländer) - metallic posts + top rail
-    const addRail = (x, z1, y1, z2, y2) => {
-      const len = Math.hypot(z2 - z1, y2 - y1);
-      const midZ = (z1 + z2) / 2;
-      const midY = (y1 + y2) / 2;
-      const angle = Math.atan2(y2 - y1, z2 - z1);
-      // top rail at +0.95m above steps
-      this._put(cyl(0.025, 0.025, len, 10), M.metal, x, midY + 0.98, midZ, [PI / 2 - angle, 0, 0]);
-      for (let k = 0; k <= 4; k++) {
-        const t = k / 4;
-        const pz = z1 + (z2 - z1) * t;
-        const py = y1 + (y2 - y1) * t;
-        this._put(cyl(0.015, 0.015, 0.95, 8), M.metal, x, py + 0.475, pz);
+      .rc-dlg-text {
+        font-size: 0.82rem;
+        margin-bottom: 8px;
       }
-    };
-    addRail(-1.34, 5.35, 0, 7.45, -1.4);
-    addRail(1.04, 7.45, -1.4, 5.35, -2.8);
-    // Podest guard rail
-    this._put(cyl(0.025, 0.025, 2.3, 10), M.metal, -0.15, -0.45, 7.45, [0, 0, PI / 2]);
-    for (let k = 0; k <= 6; k++) {
-      this._put(cyl(0.014, 0.014, 0.95, 8), M.metal, -1.3 + k * 0.38, -0.925, 7.45);
+      .rc-dlg-choice, .rc-dlg-close {
+        min-height: 40px;
+        padding: 8px 12px;
+        font-size: 0.78rem;
+      }
+      .rc-talk-btn {
+        min-height: 40px;
+        padding: 8px 12px;
+        font-size: 0.78rem;
+      }
     }
+  `;
+  document.head.appendChild(s);
+}
+
+export class RecurringDialogueUI {
+  constructor(parentEl) {
+    this._parent = parentEl;
+    this._root = null;
+    this._isOpen = false;
+    this._onClose = null;
+    this._exitTimer = null;
+    this._keyHandler = null;
+    ensureStyles();
   }
 
-  _buildDetails() {
-    const M = this._mats;
-    // Mailboxes (Briefkästen) on 1. OG left wall
-    this._put(box(0.08, 0.85, 0.68), M.mailbox, -1.41, 1.35, 4.45);
-    // Intercom panel
-    this._put(box(0.03, 0.34, 0.22), M.metal, -1.41, 1.38, 5.05);
-    // 1. OG plaque
-    this._put(new THREE.PlaneGeometry(0.32, 0.16), M.pla1OG, -1.43, 2.25, 4.55, [0, PI / 2, 0], false, false);
-    // EG plaque
-    this._put(new THREE.PlaneGeometry(0.32, 0.16), M.plaEG, -1.43, -0.55, 4.55, [0, PI / 2, 0], false, false);
-    // Notausgang sign above EG exit
-    this._put(new THREE.PlaneGeometry(0.55, 0.2), M.exitSign, -0.15, -0.12, 3.72, [0, 0, 0], false, false);
-    // Doormat at EG
-    this._put(rbox(0.85, 0.018, 0.5, 0.006), M.metal, -0.15, -2.78, 4.15, null, false, true);
+  isOpen() {
+    return this._isOpen;
   }
 
-  _buildLights() {
-    const positions = [
-      [-0.15, 2.72, 4.6, 0],      // 1. OG landing
-      [-0.15, 1.32, 8.0, -1.4],   // Podest
-      [-0.15, -0.08, 4.6, -2.8]   // EG
-    ];
-    positions.forEach(([x, y, z, floorY]) => {
-      this._put(cyl(0.16, 0.16, 0.04, 18), this._mats.lampOff, x, y, z, null, false, false);
-      const pl = new THREE.PointLight('#fef08a', 0.85, 5.5, 2);
-      pl.position.set(x, y - 0.15, z);
-      this.group.add(pl);
-      this._lights.push({ light: pl, meshY: y, z, floorY });
+  open(dialogue, { onChoice = null, onClose = null } = {}) {
+    if (!dialogue || !this._parent) return false;
+    this._clearExitTimer();
+    this._removeDomOnly();
+
+    this._isOpen = true;
+    this._onClose = typeof onClose === 'function' ? onClose : null;
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rc-dialogue-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('dir', dialogue.isRtl ? 'rtl' : 'ltr');
+
+    const card = document.createElement('div');
+    card.className = 'rc-dialogue-card';
+
+    const head = document.createElement('div');
+    head.className = 'rc-dlg-head';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'rc-dlg-title-wrap';
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'rc-dlg-name-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'rc-dlg-name';
+    nameEl.textContent = dialogue.name;
+
+    const badgeEl = document.createElement('span');
+    badgeEl.className = 'rc-dlg-badge';
+    badgeEl.textContent = dialogue.badge;
+
+    nameRow.append(nameEl, badgeEl);
+
+    const roleEl = document.createElement('div');
+    roleEl.className = 'rc-dlg-role';
+    roleEl.textContent = dialogue.role;
+
+    titleWrap.append(nameRow, roleEl);
+
+    const xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.className = 'rc-dlg-x';
+    xBtn.setAttribute('aria-label', dialogue.closeLabel || 'Close');
+    xBtn.textContent = '✕';
+    xBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
     });
-  }
 
-  _registerInteractables() {
-    this.interactables = [
-      { id: 'enter_apartment_14', icon: '🚪', key: 'interact.apt14', fallback: 'دخول شقة رقم 14', x: -0.15, z: 4.25, radius: 1.3 },
-      { id: 'building_exit', icon: '🏙️', key: 'interact.bldg_exit', fallback: 'الخروج إلى الشارع', x: -0.15, z: 4.25, radius: 1.4, yMax: -1.8, yMin: -3.2 }
-    ];
-  }
+    head.append(titleWrap, xBtn);
 
-  /**
-   * Smooth floor height & zone collision.
-   * Returns height for player position (x,z), and blocks moving off flights.
-   */
-  getHeight(x, z) {
-    // 1. OG landing
-    if (z <= 5.35) {
-      return x >= -1.38 && x <= 1.08 ? 0 : 0;
-    }
-    // Flight 1: z 5.35 -> 7.45, x in [-1.38, -0.02]
-    if (z > 5.35 && z <= 7.45) {
-      if (x <= -0.02) {
-        const t = (z - 5.35) / 2.1;
-        return -t * 1.4;
+    const textEl = document.createElement('p');
+    textEl.className = 'rc-dlg-text';
+    textEl.textContent = dialogue.text;
+
+    const choicesWrap = document.createElement('div');
+    choicesWrap.className = 'rc-dlg-choices';
+
+    const renderCloseButton = () => {
+      choicesWrap.innerHTML = '';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'rc-dlg-close';
+      closeBtn.textContent = dialogue.closeLabel || 'Close';
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.close();
+      });
+      choicesWrap.appendChild(closeBtn);
+    };
+
+    const list = Array.isArray(dialogue.choices) ? dialogue.choices : [];
+    if (list.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rc-dlg-choice';
+        btn.textContent = ch.label;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (typeof onChoice === 'function') onChoice(ch);
+          textEl.textContent = ch.reply;
+          renderCloseButton();
+        });
+        choicesWrap.appendChild(btn);
       }
-      // Flight 2: z 7.45 -> 5.35, x in [0.02, 1.08]
-      if (x >= 0.02) {
-        const t = (7.45 - z) / 2.1;
-        return -1.4 - t * 1.4;
+    } else {
+      renderCloseButton();
+    }
+
+    card.append(head, textEl, choicesWrap);
+    card.addEventListener('pointerdown', (e) => e.stopPropagation());
+    backdrop.appendChild(card);
+    backdrop.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.target === backdrop) this.close();
+    });
+
+    this._keyHandler = (e) => {
+      if (e.code === 'Escape' && this._isOpen) {
+        e.preventDefault();
+        this.close();
       }
-      // Divider wall in middle: keep nearest flight height to avoid glitch
-      return z > 6.4 ? -1.4 : -2.8;
-    }
-    // Podest: z > 7.45
-    return -1.4;
-  }
+    };
+    window.addEventListener('keydown', this._keyHandler);
 
-  canMoveTo(x, z, radius = 0.3, currentY = 0) {
-    // Stairwell outer walls
-    if (x - radius < -1.38 || x + radius > 1.08) return false;
-    if (z + radius > 8.52) return false;
-
-    // Block crossing between Flight 1 and Flight 2 (divider x in [-0.12, 0.12] for z in 5.35..7.45)
-    if (z > 5.35 && z < 7.45) {
-      if (x + radius > -0.12 && x - radius < 0.12) return false;
-    }
-
-    // At z near 5.35, prevent falling off edge between flights unless on matching height
-    if (z < 5.45) {
-      const expectedY = x < 0 ? 0 : -2.8;
-      if (Math.abs(currentY - expectedY) > 0.9) return false;
-    }
-
-    // At Podest (z > 7.35), allow U-turn between flights
+    this._parent.appendChild(backdrop);
+    this._root = backdrop;
+    // Trigger smooth CSS open transition on next frame
+    requestAnimationFrame(() => {
+      if (this._root === backdrop && this._isOpen) {
+        backdrop.classList.add('open');
+      }
+    });
     return true;
   }
 
-  updateMotionLight(playerX, playerZ, playerY) {
-    let anyNear = false;
-    for (const item of this._lights) {
-      const d = Math.hypot(playerZ - item.z, playerY - item.floorY);
-      if (d < 3.4) {
-        anyNear = true;
-        break;
-      }
+  close() {
+    if (!this._isOpen) return;
+    this._isOpen = false;
+    this._detachKey();
+
+    const cb = this._onClose;
+    this._onClose = null;
+
+    const el = this._root;
+    this._root = null;
+    if (el) {
+      el.classList.remove('open');
+      this._clearExitTimer();
+      this._exitTimer = setTimeout(() => {
+        el.remove();
+        this._exitTimer = null;
+      }, EXIT_MS + 20);
     }
-    if (anyNear !== this._motionLightsOn) {
-      this._motionLightsOn = anyNear;
-      const mat = anyNear ? this._mats.lampOn : this._mats.lampOff;
-      this.group.traverse((o) => {
-        if (o.isMesh && o.geometry?.type === 'CylinderGeometry' && o.material === this._mats.lampOff) {
-          o.material = mat;
-        } else if (o.isMesh && o.geometry?.type === 'CylinderGeometry' && o.material === this._mats.lampOn) {
-          o.material = mat;
-        }
-      });
-      for (const item of this._lights) {
-        item.light.intensity = anyNear ? 1.15 : 0.22;
-      }
+
+    if (typeof cb === 'function') cb();
+  }
+
+  _clearExitTimer() {
+    if (this._exitTimer) {
+      clearTimeout(this._exitTimer);
+      this._exitTimer = null;
     }
   }
 
-  setVisible(v) {
-    this.group.visible = v;
+  _detachKey() {
+    if (this._keyHandler) {
+      window.removeEventListener('keydown', this._keyHandler);
+      this._keyHandler = null;
+    }
   }
 
-  dispose() {
-    this.group.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-    });
-    Object.values(this._mats).forEach((m) => m.dispose());
-    this.scene.remove(this.group);
+  _removeDomOnly() {
+    this._detachKey();
+    if (this._root) {
+      this._root.remove();
+      this._root = null;
+    }
+  }
+
+  destroy() {
+    const cb = this._onClose;
+    this._onClose = null;
+    this._isOpen = false;
+    this._clearExitTimer();
+    this._removeDomOnly();
+    if (typeof cb === 'function') cb();
   }
 }
 

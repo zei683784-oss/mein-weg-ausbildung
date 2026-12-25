@@ -47,6 +47,14 @@ import { worldMemorySystem } from '../systems/WorldMemorySystem.js';
 import { opportunityWindowSystem } from '../systems/OpportunityWindowSystem.js';
 import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { computeDailyObjectiveState, DAY1_HINT_STORAGE_KEY } from '../ui/HUD.js';
+import {
+  getScheduleClockSnapshot,
+  getEncounterRecord,
+  recordEncounterOpen,
+  recordEncounterTopic
+} from '../world/RecurringCharacters.js';
+import { buildCharacterDialogue } from '../world/RecurringDialogues.js';
+import { RecurringDialogueUI } from '../world/RecurringDialogueUI.js';
 
 function _getDefaultAtmosphereProfile(hour) {
   const h = Number.isFinite(hour) ? hour : 10;
@@ -173,6 +181,10 @@ export class GermanStreetScene {
     this._lastLook = { x: 0, y: 0 };
     this._keys = {};
     this._currentInteract = null;
+    this._currentTalkNpc = null;
+    this._activeDialogueCharId = null;
+    this._dialogueOpen = false;
+    this._dialogueUI = null;
     this._lastHintSpotId = null;
     this._shownOppHints = new Set();
 
@@ -664,6 +676,7 @@ export class GermanStreetScene {
       </button>
 
       <div class="gs-action-wrap">
+        <button type="button" class="rc-talk-btn" id="gs-talk-btn"></button>
         <button type="button" class="gs-interact-btn" id="gs-interact-btn"></button>
       </div>
 
@@ -681,6 +694,7 @@ export class GermanStreetScene {
       </div>
     `;
     document.body.appendChild(this.root);
+    this._dialogueUI = new RecurringDialogueUI(this.root);
 
     this._init3D();
     this._bindControls();
@@ -1752,8 +1766,10 @@ export class GermanStreetScene {
 
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract) {
-        this._triggerInteract(this._currentInteract);
+      if (this._dialogueOpen) return;
+      if (e.code === 'KeyE') {
+        if (this._currentInteract) this._triggerInteract(this._currentInteract);
+        else if (this._currentTalkNpc) this._openRecurringDialogue(this._currentTalkNpc);
       }
     };
     const onKeyUp = (e) => {
@@ -1772,6 +1788,9 @@ export class GermanStreetScene {
 
     this.root.querySelector('#gs-interact-btn').addEventListener('click', () => {
       if (this._currentInteract) this._triggerInteract(this._currentInteract);
+    });
+    this.root.querySelector('#gs-talk-btn')?.addEventListener('click', () => {
+      if (this._currentTalkNpc) this._openRecurringDialogue(this._currentTalkNpc);
     });
 
     this.root.querySelector('#gs-atm-close').addEventListener('click', () => {
@@ -1871,9 +1890,11 @@ export class GermanStreetScene {
   }
 
   _checkInteractables() {
-    if (this._homeDoorOpening || this._enteringDest) {
+    if (this._homeDoorOpening || this._enteringDest || this._dialogueOpen) {
       this._scooter?.setBuyPromptVisible(false);
       this._delivery?.setStartPromptForShop(null);
+      this._currentTalkNpc = null;
+      this.root?.querySelector('#gs-talk-btn')?.classList.remove('visible');
       this._setInteractButton(null);
       return;
     }
@@ -1883,6 +1904,8 @@ export class GermanStreetScene {
     if (this.phase === 'busRide') {
       this._scooter?.setBuyPromptVisible(false);
       this._delivery?.setStartPromptForShop(null);
+      this._currentTalkNpc = null;
+      this.root?.querySelector('#gs-talk-btn')?.classList.remove('visible');
       if (this._busState === 'arrivedDest') {
         this._setInteractButton({
           id: 'standUpBus',
@@ -2116,12 +2139,28 @@ export class GermanStreetScene {
 
     if (!found && !this._scooter?.isRiding() && this._pedestrians) {
       const npc = this._pedestrians.getNearbyNpc(p, 2.35);
-      if (npc) {
+      if (npc && !npc.isRecurring) {
         found = {
           id: 'npcGreet',
           npc,
           label: this._tr(`👋 تحية ${npc.name} (Hallo!)`, `👋 ${npc.name} grüßen`, `👋 Greet ${npc.name}`)
         };
+      }
+    }
+
+    const talkBtn = this.root?.querySelector('#gs-talk-btn');
+    let talkNpc = null;
+    if (!this._scooter?.isRiding() && this._pedestrians && this.phase === 'street') {
+      talkNpc = this._pedestrians.getNearbyRecurringNpc(p, 2.65);
+    }
+    this._currentTalkNpc = talkNpc;
+    if (talkBtn) {
+      if (talkNpc) {
+        const lbl = this._tr(`💬 تحدّث مع ${talkNpc.name}`, `💬 Mit ${talkNpc.name} sprechen`, `💬 Talk to ${talkNpc.name}`);
+        if (talkBtn.textContent !== lbl) talkBtn.textContent = lbl;
+        talkBtn.classList.add('visible');
+      } else {
+        talkBtn.classList.remove('visible');
       }
     }
 
@@ -2360,8 +2399,52 @@ export class GermanStreetScene {
     this._oppMarker.visible = true;
   }
 
+  _openRecurringDialogue(npc) {
+    if (!npc || !npc.isRecurring || !npc.charId || this._dialogueOpen || !this._dialogueUI) return;
+    if (this._homeDoorOpening || this._enteringDest || this.phase !== 'street') return;
+    const clock = getScheduleClockSnapshot();
+    const rain = this._scene?.userData?._weatherParams?.rain || 0;
+    const day = Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+    const memory = getEncounterRecord(npc.charId);
+    const dialogue = buildCharacterDialogue(npc.charId, {
+      sceneId: 'street',
+      slotKey: npc.slotKey,
+      dow: clock.dow,
+      hour: clock.hour,
+      rain,
+      day,
+      lang: this._lang(),
+      memory
+    });
+    if (!dialogue) return;
+
+    this._dialogueOpen = true;
+    this._activeDialogueCharId = npc.charId;
+    this.phase = 'dialogue';
+    this._joyVec = { x: 0, y: 0 };
+    this._currentTalkNpc = null;
+    this._setInteractButton(null);
+    this.root?.querySelector('#gs-talk-btn')?.classList.remove('visible');
+    this._pedestrians?.lockNpc?.(npc.charId);
+    this._sfx('greet');
+    recordEncounterOpen(npc.charId, { day, openingId: dialogue.openingId });
+
+    this._dialogueUI.open(dialogue, {
+      onChoice: (ch) => {
+        if (ch?.topicKey) recordEncounterTopic(npc.charId, ch.topicKey);
+      },
+      onClose: () => {
+        const prevId = this._activeDialogueCharId;
+        this._dialogueOpen = false;
+        this._activeDialogueCharId = null;
+        if (this.phase === 'dialogue') this.phase = 'street';
+        if (prevId) this._pedestrians?.releaseInteraction?.(prevId);
+      }
+    });
+  }
+
   _triggerInteract(target) {
-    if (this._homeDoorOpening || this._enteringDest || !target) return;
+    if (this._homeDoorOpening || this._enteringDest || this._dialogueOpen || !target) return;
     const id = target.id;
     const n = gameState.state.player.needs;
 
@@ -2471,6 +2554,10 @@ export class GermanStreetScene {
     }
 
     if (id === 'npcGreet' && target.npc) {
+      if (target.npc.isRecurring) {
+        this._openRecurringDialogue(target.npc);
+        return;
+      }
       this._pedestrians.markInteracting?.(target.npc, 4.5);
       const hour = timeSystem.getNormalizedDayTime() * 24;
       const rain = this._scene?.userData?._weatherParams?.rain || 0;
@@ -2915,6 +3002,15 @@ export class GermanStreetScene {
 
     if (this.phase === 'street') {
       this._updateStreet(dt);
+    } else if (this.phase === 'dialogue') {
+      const rain = this._scene?.userData?._weatherParams?.rain || 0;
+      this._pedestrians?.update(dt, {
+        pedGreen: this._ampelGreen,
+        rain,
+        busState: this._busState,
+        playerPos: this._playerPos,
+        playerYaw: this._yaw
+      });
     } else if (this.phase === 'busRide') {
       this._updateSeatedBusRide(dt);
     }
@@ -3220,6 +3316,12 @@ export class GermanStreetScene {
     }
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    this._dialogueUI?.destroy();
+    this._dialogueUI = null;
+    this._dialogueOpen = false;
+    this._activeDialogueCharId = null;
+    this._currentTalkNpc = null;
+    this._pedestrians?.releaseInteraction?.(null);
     if (this._unsubHud) {
       this._unsubHud();
       this._unsubHud = null;

@@ -15,8 +15,14 @@ import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAim
 import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
 import {
   RECURRING_CHARACTERS,
-  getRecurringCharacterSlot
+  getRecurringCharacterSlot,
+  getScheduleClockSnapshot,
+  getEncounterRecord,
+  recordEncounterOpen,
+  recordEncounterTopic
 } from '../world/RecurringCharacters.js';
+import { buildCharacterDialogue } from '../world/RecurringDialogues.js';
+import { RecurringDialogueUI } from '../world/RecurringDialogueUI.js';
 import {
   safeDisposeGeo,
   safeDisposeMat,
@@ -46,6 +52,10 @@ export class WorkdayInteriorScene {
 
     this._active = true;
     this._modalOpen = false;
+    this._dialogueOpen = false;
+    this._dialogueUI = null;
+    this._activeDialogueCharId = null;
+    this._currentTalkNpc = null;
     this._finishing = false;
     this._textures = [];
     this._materials = new Set();
@@ -452,6 +462,7 @@ export class WorkdayInteriorScene {
       </div>
 
       <div class="wi-action-wrap">
+        <button type="button" class="rc-talk-btn" id="wi-talk-btn"></button>
         <button type="button" class="wi-interact-btn" id="wi-interact-btn"></button>
       </div>
 
@@ -460,6 +471,7 @@ export class WorkdayInteriorScene {
       </div>
     `;
     document.body.appendChild(this.root);
+    this._dialogueUI = new RecurringDialogueUI(this.root);
 
     this._crosshairHud = createCrosshairHUD({
       parent: this.root,
@@ -769,6 +781,7 @@ export class WorkdayInteriorScene {
 
   _buildNPC({
     name,
+    charId = null,
     x,
     z,
     ry = 0,
@@ -828,6 +841,10 @@ export class WorkdayInteriorScene {
 
     this._world.add(g);
     this._npcs.push({
+      charId,
+      name,
+      x,
+      z,
       group: g,
       torso: npc.torso,
       headPivot: npc.headPivot,
@@ -1323,6 +1340,7 @@ export class WorkdayInteriorScene {
       const lukasDef = RECURRING_CHARACTERS.lukas;
       this._buildNPC({
         name: lukasDef.name,
+        charId: lukasDef.id,
         x: lukasWorkSlot.x,
         z: lukasWorkSlot.z,
         ry: lukasWorkSlot.yaw,
@@ -1428,6 +1446,7 @@ export class WorkdayInteriorScene {
       const lukasDef = RECURRING_CHARACTERS.lukas;
       this._buildNPC({
         name: lukasDef.name,
+        charId: lukasDef.id,
         x: lukasSchoolSlot.x,
         z: lukasSchoolSlot.z,
         ry: lukasSchoolSlot.yaw,
@@ -1654,8 +1673,10 @@ export class WorkdayInteriorScene {
 
     const onKeyDown = (e) => {
       this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract) {
-        this._triggerInteract(this._currentInteract);
+      if (this._modalOpen || this._finishing) return;
+      if (e.code === 'KeyE') {
+        if (this._currentInteract) this._triggerInteract(this._currentInteract);
+        else if (this._currentTalkNpc) this._openNpcDialogue(this._currentTalkNpc);
       }
     };
     const onKeyUp = (e) => {
@@ -1674,6 +1695,9 @@ export class WorkdayInteriorScene {
 
     this.root.querySelector('#wi-interact-btn').addEventListener('click', () => {
       if (this._currentInteract) this._triggerInteract(this._currentInteract);
+    });
+    this.root.querySelector('#wi-talk-btn')?.addEventListener('click', () => {
+      if (this._currentTalkNpc) this._openNpcDialogue(this._currentTalkNpc);
     });
 
     this._unbind = () => {
@@ -1715,12 +1739,84 @@ export class WorkdayInteriorScene {
     }
   }
 
+  _updateRecurringTalkButton() {
+    const talkBtn = this.root?.querySelector('#wi-talk-btn');
+    if (this._modalOpen || this._finishing || this._dialogueOpen) {
+      this._currentTalkNpc = null;
+      talkBtn?.classList.remove('visible');
+      return;
+    }
+    let found = null;
+    let bestD = 2.65;
+    for (let i = 0; i < this._npcs.length; i++) {
+      const npc = this._npcs[i];
+      if (!npc.charId) continue;
+      const d = Math.hypot(this._playerPos.x - npc.x, this._playerPos.z - npc.z);
+      if (d < bestD) {
+        bestD = d;
+        found = npc;
+      }
+    }
+    this._currentTalkNpc = found;
+    if (talkBtn) {
+      if (found) {
+        const lbl = this._tr(`💬 تحدّث مع ${found.name}`, `💬 Mit ${found.name} sprechen`, `💬 Talk to ${found.name}`);
+        if (talkBtn.textContent !== lbl) talkBtn.textContent = lbl;
+        talkBtn.classList.add('visible');
+      } else {
+        talkBtn.classList.remove('visible');
+      }
+    }
+  }
+
+  _openNpcDialogue(npc) {
+    if (!npc || !npc.charId || this._dialogueOpen || this._modalOpen || this._finishing || !this._dialogueUI) return;
+    const clock = getScheduleClockSnapshot();
+    const day = Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+    const memory = getEncounterRecord(npc.charId);
+    const dialogue = buildCharacterDialogue(npc.charId, {
+      sceneId: this.destination === 'school' ? 'school' : 'work',
+      dow: clock.dow,
+      hour: clock.hour,
+      rain: 0,
+      day,
+      lang: this._lang(),
+      memory
+    });
+    if (!dialogue) return;
+
+    this._dialogueOpen = true;
+    this._activeDialogueCharId = npc.charId;
+    this._modalOpen = true;
+    this._joyVec = { x: 0, y: 0 };
+    this._currentTalkNpc = null;
+    this._setInteractBtn(null);
+    this.root?.querySelector('#wi-talk-btn')?.classList.remove('visible');
+    this._crosshairHud?.setTarget('');
+    recordEncounterOpen(npc.charId, { day, openingId: dialogue.openingId });
+
+    this._dialogueUI.open(dialogue, {
+      onChoice: (ch) => {
+        if (ch?.topicKey) recordEncounterTopic(npc.charId, ch.topicKey);
+      },
+      onClose: () => {
+        this._dialogueOpen = false;
+        this._activeDialogueCharId = null;
+        this._modalOpen = false;
+      }
+    });
+  }
+
   _checkInteractables() {
     if (this._modalOpen || this._finishing) {
+      this._currentTalkNpc = null;
+      this.root?.querySelector('#wi-talk-btn')?.classList.remove('visible');
       this._setInteractBtn(null);
       this._crosshairHud?.setTarget('');
       return;
     }
+
+    this._updateRecurringTalkButton();
 
     if (this._physicalIT) {
       const itHit = this._physicalIT.getInteractCandidate(this._playerPos);
@@ -2067,9 +2163,9 @@ export class WorkdayInteriorScene {
       const dz = this._playerPos.z - n.group.position.z;
       const dist = Math.hypot(dx, dz);
       let targetHeadY = 0;
-      if (dist < 4.5) {
+      if (dist < 4.5 || (this._activeDialogueCharId && n.charId === this._activeDialogueCharId)) {
         const angToPlayer = Math.atan2(dx, dz) - n.group.rotation.y;
-        targetHeadY = Math.max(-0.7, Math.min(0.7, Math.atan2(Math.sin(angToPlayer), Math.cos(angToPlayer))));
+        targetHeadY = Math.max(-0.75, Math.min(0.75, Math.atan2(Math.sin(angToPlayer), Math.cos(angToPlayer))));
       }
       n.headPivot.rotation.y += (targetHeadY - n.headPivot.rotation.y) * Math.min(1, dt * 4);
     }
@@ -2108,6 +2204,11 @@ export class WorkdayInteriorScene {
     }
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    this._dialogueUI?.destroy();
+    this._dialogueUI = null;
+    this._dialogueOpen = false;
+    this._activeDialogueCharId = null;
+    this._currentTalkNpc = null;
     if (this._unbind) {
       this._unbind();
       this._unbind = null;
