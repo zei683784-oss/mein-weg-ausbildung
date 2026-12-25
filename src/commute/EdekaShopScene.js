@@ -30,6 +30,13 @@ import {
   getCachedNormalizedClone,
   loadNormalizedClone
 } from '../core/ModelAssetManager.js';
+import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
+import {
+  RECURRING_CHARACTERS,
+  getRecurringCharacterSlot,
+  getRecurringGreeting,
+  getScheduleClockSnapshot
+} from '../world/RecurringCharacters.js';
 
 const EDEKA_BELT_GLBS = {
   week_basket: { file: 'food_bag.glb', targetHeight: 0.28 },
@@ -189,6 +196,8 @@ export class EdekaShopScene {
     this._doorOpen = 0.85;
     this._cashierHead = null;
     this._cashierTorso = null;
+    this._cashierBaseY = 1.07;
+    this._cashierNpc = null;
     this._kasseScreenMat = null;
     this._kasseBeacon = null;
     this._pfandRingMat = null;
@@ -1180,26 +1189,22 @@ export class EdekaShopScene {
     diamond.scale.set(0.85, 1.15, 0.85);
     this._put(new THREE.BoxGeometry(0.04, 0.06, 2.76), mKasseGo, -0.59, 0.87, 0, 0, 0, g);
 
-    const npc = new THREE.Group();
-    npc.position.set(0.68, 0, 0.75);
-    npc.rotation.y = -Math.PI / 2;
-    const mSkin = this._mat({ color: '#ebc3a1', roughness: 0.7 });
-    const mPolo = this._mat({ color: '#1d4ed8', roughness: 0.72 });
-    const mCollar = this._mat({ color: '#facc15', roughness: 0.7 });
-    const mHair = this._mat({ color: '#5c3a21', roughness: 0.82 });
-    const mEye = this._mat({ color: '#0f172a', roughness: 0.35 });
-    this._cashierTorso = this._put(new RoundedBoxGeometry(0.36, 0.54, 0.2, 2, 0.06), mPolo, 0, 1.08, 0, 0, 0, npc);
-    this._put(new THREE.CylinderGeometry(0.068, 0.082, 0.065, 10), mCollar, 0, 1.36, 0, 0, 0, npc);
-    this._put(new THREE.CylinderGeometry(0.05, 0.055, 0.09, 8), mSkin, 0, 1.4, 0, 0, 0, npc);
-    const head = new THREE.Group();
-    head.position.set(0, 1.52, 0);
-    this._put(new THREE.SphereGeometry(0.138, 12, 10), mSkin, 0, 0, 0, 0, 0, head);
-    this._put(new THREE.SphereGeometry(0.145, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58), mHair, 0, 0.02, -0.015, 0, 0, head);
-    const eyeGeo = new THREE.SphereGeometry(0.014, 6, 5);
-    [-0.045, 0.045].forEach((ex) => this._put(eyeGeo, mEye, ex, 0.012, 0.13, 0, 0, head));
-    npc.add(head);
-    this._cashierHead = head;
-    g.add(npc);
+    const tobiasSlot = getRecurringCharacterSlot('tobias', 'edeka');
+    if (tobiasSlot && !this._cashierNpc) {
+      const def = RECURRING_CHARACTERS.tobias;
+      const rig = buildStylizedNPC({
+        ...def.appearance,
+        includeShadow: true
+      });
+      rig.group.name = 'recurring-tobias';
+      rig.group.position.set(tobiasSlot.x, tobiasSlot.y || 0, tobiasSlot.z);
+      rig.group.rotation.y = tobiasSlot.yaw;
+      g.add(rig.group);
+      this._cashierNpc = rig;
+      this._cashierHead = rig.headPivot || rig.head;
+      this._cashierTorso = rig.torso;
+      this._cashierBaseY = rig.baseY || 1.07;
+    }
 
     this._world.add(g);
     this._shadows.add(3.55, 2.55, 2.1, 3.35, 0.6);
@@ -1530,7 +1535,7 @@ export class EdekaShopScene {
 
     const candidates = [];
 
-    // 1. Kasse 1 Checkout Counter (only when cart has items)
+    // 1. Kasse 1 Checkout Counter (only when cart has items) or greet Tobias when cart is empty
     if (this._cart.length > 0) {
       candidates.push({
         id: 'checkout',
@@ -1545,6 +1550,20 @@ export class EdekaShopScene {
         accent: '#4ade80',
         aimTag: `💳 Kasse 1 (${fmtEuro(this._cartTotal())} €)`,
         label: `💳 الدفع عند Kasse 1 (${fmtEuro(this._cartTotal())} €)`
+      });
+    } else if (this._cashierNpc) {
+      candidates.push({
+        id: 'greetTobias',
+        x: 4.23,
+        y: 1.45,
+        z: 3.3,
+        maxDist: 3.6,
+        hitRadius: 1.0,
+        minDot: 0.84,
+        priority: 0.02,
+        accent: '#38bdf8',
+        aimTag: '👋 Tobias · EDEKA',
+        label: '👋 تحية Tobias (Kasse 1)'
       });
     }
 
@@ -1734,7 +1753,7 @@ export class EdekaShopScene {
     }
 
     if (this._cashierTorso) {
-      this._cashierTorso.position.y = 1.08 + Math.sin(t * 2.1) * 0.01;
+      this._cashierTorso.position.y = this._cashierBaseY + Math.sin(t * 2.1) * 0.01;
     }
     if (this._cashierHead) {
       this._cashierHead.rotation.y = Math.sin(t * 0.9) * 0.18;
@@ -1811,6 +1830,7 @@ export class EdekaShopScene {
     this._slideDoorR = null;
     this._cashierHead = null;
     this._cashierTorso = null;
+    this._cashierNpc = null;
     this._world = null;
     this._handsPivot = null;
     if (this._renderer) {

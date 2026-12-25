@@ -11,6 +11,10 @@ import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
 import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
 import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
 import {
+  RECURRING_CHARACTERS,
+  getRecurringCharacterSlot
+} from '../world/RecurringCharacters.js';
+import {
   safeDisposeGeo,
   safeDisposeMat,
   safeDisposeTex,
@@ -775,7 +779,7 @@ export class WorkdayInteriorScene {
     const hairStyle =
       lower.includes('mia') ? 2 :
       lower.includes('weber') ? 2 :
-      lower.includes('becker') || lower.includes('schneider') ? 1 :
+      lower.includes('bergmann') || lower.includes('becker') || lower.includes('schneider') ? 1 :
       lower.includes('youssef') ? 3 :
       0;
     const hashIdx = lower.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
@@ -788,7 +792,7 @@ export class WorkdayInteriorScene {
       seated,
       glasses,
       hairStyle,
-      hasLaptopBag: !seated && (lower.includes('becker') || lower.includes('schneider')),
+      hasLaptopBag: !seated && (lower.includes('bergmann') || lower.includes('becker') || lower.includes('schneider')),
       includeShadow: true
     });
 
@@ -1311,6 +1315,21 @@ export class WorkdayInteriorScene {
       btnEn: '☕ Free Office Espresso (+Energy)'
     };
 
+    const lukasWorkSlot = getRecurringCharacterSlot('lukas', 'work');
+    if (lukasWorkSlot) {
+      const lukasDef = RECURRING_CHARACTERS.lukas;
+      this._buildNPC({
+        name: lukasDef.name,
+        x: lukasWorkSlot.x,
+        z: lukasWorkSlot.z,
+        ry: lukasWorkSlot.yaw,
+        shirtCol: lukasDef.appearance.shirtCol,
+        hairCol: lukasDef.appearance.hairCol,
+        skinCol: lukasDef.appearance.skinCol,
+        glasses: lukasDef.appearance.glasses
+      });
+    }
+
     // Physical in-world 3D IT tasks (replaces blocking 2D ticket modals!)
     this._physicalIT = new PhysicalITWorkSystem({
       world: this._world,
@@ -1378,17 +1397,17 @@ export class WorkdayInteriorScene {
     const doorSign = this._makeSignTex('RAUM 204 · IT-LABOR', 'Fachinformatiker Ausbildung', '#1e3a8a', '#facc15', '#ffffff', 512, 112);
     this._put(new THREE.PlaneGeometry(1.85, 0.4), this._basicMat({ map: doorSign }), 0, 2.94, -7.39);
 
-    // 1. TEACHER PODIUM & Herr Becker
+    // 1. TEACHER PODIUM & Herr Bergmann
     this._buildDesk(0, -5.45, Math.PI, 'terminal', mBirch, mAlu, mDark, { folderCol: '#15803d' });
     this._addBoxCollider(-1.1, 1.1, -5.94, -4.94);
-    this._buildNPC({ name: 'Herr Becker', x: 1.18, z: -6.25, ry: -0.25, shirtCol: '#374151', hairCol: '#64748b', glasses: true });
+    this._buildNPC({ name: 'Herr Bergmann', x: 1.18, z: -6.25, ry: -0.25, shirtCol: '#374151', hairCol: '#64748b', glasses: true });
     this._stations.teacher = {
       x: 0, z: -4.15,
       aimX: 0.4, aimY: 1.35, aimZ: -5.85,
       maxDist: 3.9, hitRadius: 1.45,
       btnAr: '👨‍🏫 تمرين السبورة مع الأستاذ',
-      btnDe: '👨‍🏫 Aufgabe bei Herr Becker',
-      btnEn: '👨‍🏫 Smartboard Task with Herr Becker'
+      btnDe: '👨‍🏫 Aufgabe bei Herr Bergmann',
+      btnEn: '👨‍🏫 Smartboard Task with Herr Bergmann'
     };
 
     // 2. THREE ROWS OF STUDENT COMPUTER DESKS
@@ -1401,7 +1420,20 @@ export class WorkdayInteriorScene {
       });
     });
 
-    this._buildNPC({ name: 'Lukas', x: 3.45, z: -1.86, ry: Math.PI, shirtCol: '#0369a1', hairCol: '#78350f', seated: true });
+    const lukasSchoolSlot = getRecurringCharacterSlot('lukas', 'school');
+    if (lukasSchoolSlot) {
+      const lukasDef = RECURRING_CHARACTERS.lukas;
+      this._buildNPC({
+        name: lukasDef.name,
+        x: lukasSchoolSlot.x,
+        z: lukasSchoolSlot.z,
+        ry: lukasSchoolSlot.yaw,
+        shirtCol: lukasDef.appearance.shirtCol,
+        hairCol: lukasDef.appearance.hairCol,
+        skinCol: lukasDef.appearance.skinCol,
+        seated: true
+      });
+    }
     this._buildNPC({ name: 'Mia', x: -3.45, z: -1.86, ry: Math.PI, shirtCol: '#be185d', hairCol: '#92400e', seated: true, glasses: true });
     this._buildNPC({ name: 'Youssef', x: 3.45, z: 0.44, ry: Math.PI, shirtCol: '#15803d', hairCol: '#1f2937', seated: true });
 

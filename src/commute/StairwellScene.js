@@ -61,6 +61,9 @@ export class StairwellScene {
     this._outsideCars = [];
     this._aptPreviewGroup = null;
     this._streetPreviewGroup = null;
+    this._recurringNpc = null;
+    this._recurringScheduleAccum = 0;
+    this._recurringLockTimer = 0;
 
     this._playerPos =
       this.startAt === 'bottom'
@@ -436,6 +439,69 @@ export class StairwellScene {
     this._buildStreetOutsidePreview(dp);
     this._buildDetails();
     this._buildLamps();
+    this._buildRecurringNeighbor();
+  }
+
+  _buildRecurringNeighbor() {
+    if (this._recurringNpc) return;
+    const slot = getRecurringCharacterSlot('herr_becker', 'stairwell');
+    if (!slot) return;
+    const def = RECURRING_CHARACTERS.herr_becker;
+    const rig = buildStylizedNPC({
+      ...def.appearance,
+      includeShadow: true
+    });
+    rig.group.name = 'recurring-herr-becker';
+    rig.group.position.set(slot.x, GROUND_Y, slot.z);
+    rig.group.rotation.y = slot.yaw || 0;
+    this._group.add(rig.group);
+    this._recurringNpc = {
+      ...rig,
+      charId: def.id,
+      name: def.name,
+      x: slot.x,
+      z: slot.z,
+      baseYaw: slot.yaw || 0,
+      phase: 0
+    };
+  }
+
+  _updateRecurringNeighbor(dt) {
+    if (this._recurringLockTimer > 0) {
+      this._recurringLockTimer = Math.max(0, this._recurringLockTimer - dt);
+    }
+
+    // Throttled check inside existing RAF loop (zero setInterval, zero allocations)
+    this._recurringScheduleAccum += dt;
+    if (this._recurringScheduleAccum >= 5.0) {
+      this._recurringScheduleAccum = 0;
+      const slot = getRecurringCharacterSlot('herr_becker', 'stairwell');
+      const farUpstairs = this._playerPos.z > 1.2;
+      if (!slot && this._recurringNpc && this._recurringLockTimer <= 0 && farUpstairs) {
+        this._group?.remove(this._recurringNpc.group);
+        this._recurringNpc = null;
+      } else if (slot && !this._recurringNpc && farUpstairs) {
+        this._buildRecurringNeighbor();
+      }
+    }
+
+    const n = this._recurringNpc;
+    if (!n) return;
+    n.phase += dt * 1.9;
+    if (n.torso) {
+      n.torso.position.y = n.baseY + Math.sin(n.phase) * 0.009;
+    }
+    if (n.headPivot) {
+      const dx = this._playerPos.x - n.x;
+      const dz = this._playerPos.z - n.z;
+      const dist = Math.hypot(dx, dz);
+      let targetY = 0;
+      if (dist < 4.0) {
+        const rel = Math.atan2(dx, dz) - n.baseYaw;
+        targetY = Math.max(-0.65, Math.min(0.65, Math.atan2(Math.sin(rel), Math.cos(rel))));
+      }
+      n.headPivot.rotation.y += (targetY - n.headPivot.rotation.y) * Math.min(1, dt * 4);
+    }
   }
 
   _put(geo, mat, x, y, z, ry = 0, rx = 0, parent = this._group) {
@@ -1358,6 +1424,7 @@ export class StairwellScene {
     this._updateOutsidePreview(dt);
     this._updateWalk(dt);
     this._updateLamps(dt);
+    this._updateRecurringNeighbor(dt);
     this._updateHud();
 
     this._renderer.render(this._scene, this._camera);
@@ -1525,6 +1592,9 @@ export class StairwellScene {
     this._textures.forEach((t) => safeDisposeTex(t));
     this._textures = [];
     this._outsideCars = [];
+    this._recurringNpc = null;
+    this._recurringLockTimer = 0;
+    this._recurringScheduleAccum = 0;
     if (this._renderer) {
       this._renderer.dispose();
       this._renderer.forceContextLoss();

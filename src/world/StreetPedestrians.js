@@ -3,17 +3,20 @@ import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { buildStylizedNPC } from './StylizedNPCBuilder.js';
 import { loadModelAsset } from '../core/ModelAssetManager.js';
 import { markShared, safeDisposeGeo, safeDisposeMat } from '../core/GraphicsCache.js';
+import {
+  RECURRING_CHARACTERS,
+  STREET_RECURRING_IDS,
+  getRecurringCharacterSlot,
+  getRecurringGreeting,
+  getScheduleClockSnapshot
+} from './RecurringCharacters.js';
 
 const FEMALE_NPC_NAMES = [
-  'Frau Müller',
-  'Anna',
   'Frau Klein',
   'Sofia'
 ];
 
 const MALE_NPC_NAMES = [
-  'Herr Becker',
-  'Lukas (Azubi)',
   'Herr Weber',
   'Jonas',
   'Markus',
@@ -133,20 +136,31 @@ export class StreetPedestrians {
     parentGroup.add(this._root);
 
     this._npcs = [];
+    this._recurringMap = new Map();
     this._umbrellaScale = 0;
+    this._scheduleAccum = 0;
+    this._hasPendingScheduleChange = false;
+    this._interactionLockId = null;
+    this._interactionLockTimer = 0;
 
     this._spawnAll();
   }
 
   _createNpcMesh(idx, opts = {}) {
     return buildStylizedNPC({
-      idx,
+      idx: typeof opts.idx === 'number' ? opts.idx : idx,
+      shirtCol: opts.shirtCol,
+      pantsCol: opts.pantsCol,
+      skinCol: opts.skinCol,
+      hairCol: opts.hairCol,
+      capCol: opts.capCol,
+      collarCol: opts.collarCol,
       hasBackpack: opts.hasBackpack,
       hasLaptopBag: opts.hasLaptopBag,
       hasBag: opts.hasBag,
       hasPhone: opts.hasPhone,
-      glasses: idx % 3 === 0,
-      hairStyle: idx,
+      glasses: typeof opts.glasses === 'boolean' ? opts.glasses : (idx % 3 === 0),
+      hairStyle: typeof opts.hairStyle === 'number' ? opts.hairStyle : idx,
       withUmbrella: true,
       includeShadow: true
     });
@@ -158,7 +172,7 @@ export class StreetPedestrians {
     if (!spec) return;
 
     loadModelAsset(spec.file).then((asset) => {
-      if (!asset || !asset.scene || this._root.userData._disposed || npc.boarded) return;
+      if (!asset || !asset.scene || this._root.userData._disposed || npc._removed || npc.boarded) return;
 
       // Clone rigged human cleanly with independent skeleton binding
       const clone = SkeletonUtils.clone(asset.scene);
@@ -177,7 +191,9 @@ export class StreetPedestrians {
       clone.position.z -= _normCenter.z;
       clone.position.y -= _normBox.min.y;
 
-      const tintHex = spec.tints[Math.floor(idx / 2) % spec.tints.length];
+      const tintHex = npc.glbTint !== undefined
+        ? npc.glbTint
+        : spec.tints[Math.floor(idx / 2) % spec.tints.length];
       clone.traverse((obj) => {
         if (!obj || !obj.isMesh) return;
         obj.frustumCulled = true;
@@ -247,21 +263,17 @@ export class StreetPedestrians {
   }
 
   _spawnAll() {
+    // 6 ambient pedestrians (4 walkers + 2 crosswalk) + up to 4 scheduled recurring NPCs = max 10 total.
     const configs = [
       // Near sidewalk walkers (clear of Radweg z=2.58, signs z=3.2, clutter z=5.5)
       { role: 'walk',      gender: 'female', x: -21, z: 3.95,  dir: 1,  speed: 1.35, hasBackpack: true },
-      { role: 'walk',      gender: 'male',   x: -2,  z: 4.45,  dir: -1, speed: 1.22, hasBag: true },
       { role: 'walk',      gender: 'male',   x: 16,  z: 3.95,  dir: -1, speed: 1.42, hasLaptopBag: true },
       // Far sidewalk walkers (outside Sparkasse, Café, EDEKA)
       { role: 'walk',      gender: 'female', x: -16, z: -8.1,  dir: 1,  speed: 1.28, hasBag: true },
-      { role: 'walk',      gender: 'male',   x: 8,   z: -8.75, dir: -1, speed: 1.38, hasBackpack: true },
       { role: 'walk',      gender: 'male',   x: 24,  z: -8.1,  dir: -1, speed: 1.20 },
       // Crosswalk NPCs (obey German Ampel strictly!)
       { role: 'crosswalk', gender: 'female', x: 1.6, z: 3.45,  targetSide: -1, speed: 1.32, hasBackpack: true },
-      { role: 'crosswalk', gender: 'male',   x: 2.4, z: -7.1,  targetSide: 1,  speed: 1.26, hasBag: true },
-      // Bus Stop (Haltestelle 42) commuters
-      { role: 'busWait',   gender: 'female', x: 10.2, z: 4.55, yaw: Math.PI, hasPhone: true },
-      { role: 'busWait',   gender: 'male',   x: 12.1, z: 4.45, yaw: Math.PI - 0.22, hasBackpack: true, boardsBus: true }
+      { role: 'crosswalk', gender: 'male',   x: 2.4, z: -7.1,  targetSide: 1,  speed: 1.26, hasBag: true }
     ];
 
     let femaleIdx = 0;
@@ -277,8 +289,6 @@ export class StreetPedestrians {
       rig.group.position.set(cfg.x, y, cfg.z);
       if (cfg.role === 'walk') {
         rig.group.rotation.y = cfg.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-      } else if (cfg.role === 'busWait') {
-        rig.group.rotation.y = cfg.yaw;
       } else if (cfg.role === 'crosswalk') {
         rig.group.rotation.y = cfg.targetSide < 0 ? Math.PI : 0;
       }
@@ -289,12 +299,16 @@ export class StreetPedestrians {
         ...cfg,
         gender,
         name: npcName,
+        isRecurring: false,
+        charId: null,
+        slotKey: null,
         y,
         phase: Math.random() * Math.PI * 2,
         idleTimer: Math.random() * 5,
         greeted: false,
         boarded: false,
         crossing: false,
+        _removed: false,
         glbRoot: null,
         mixer: null,
         actions: null,
@@ -303,6 +317,167 @@ export class StreetPedestrians {
       this._npcs.push(npc);
       this._attachRealisticHuman(npc, idx);
     });
+
+    // Spawn any recurring characters currently on-schedule for the street immediately on mount.
+    this._syncRecurringSchedule(null, null, true);
+  }
+
+  _spawnRecurringNpc(charId, slot) {
+    if (!charId || !slot || this._recurringMap.has(charId)) return;
+    const def = RECURRING_CHARACTERS[charId];
+    if (!def) return;
+
+    const app = def.appearance;
+    const rig = this._createNpcMesh(app.idx, {
+      idx: app.idx,
+      shirtCol: app.shirtCol,
+      pantsCol: app.pantsCol,
+      skinCol: app.skinCol,
+      hairCol: app.hairCol,
+      capCol: app.capCol,
+      collarCol: app.collarCol,
+      hairStyle: app.hairStyle,
+      glasses: app.glasses,
+      hasBackpack: Boolean(slot.hasBackpack),
+      hasLaptopBag: Boolean(app.hasLaptopBag),
+      hasBag: Boolean(slot.hasBag),
+      hasPhone: Boolean(slot.hasPhone)
+    });
+
+    const y = typeof slot.y === 'number' ? slot.y : 0.14;
+    rig.group.position.set(slot.x, y, slot.z);
+    rig.group.rotation.y = slot.yaw || 0;
+    this._root.add(rig.group);
+
+    const npc = {
+      ...rig,
+      role: slot.role || 'recurringWait',
+      gender: def.gender,
+      name: def.name,
+      isRecurring: true,
+      charId,
+      slotKey: slot.slotKey,
+      x: slot.x,
+      z: slot.z,
+      y,
+      yaw: slot.yaw || 0,
+      hasBackpack: Boolean(slot.hasBackpack),
+      hasBag: Boolean(slot.hasBag),
+      hasPhone: Boolean(slot.hasPhone),
+      boardsBus: Boolean(slot.boardsBus),
+      glbTint: app.glbTint,
+      phase: (app.idx % 7) * 0.65,
+      idleTimer: (app.idx % 5) * 0.8,
+      greeted: false,
+      boarded: false,
+      crossing: false,
+      _removed: false,
+      glbRoot: null,
+      mixer: null,
+      actions: null,
+      activeActionKey: null
+    };
+
+    this._npcs.push(npc);
+    this._recurringMap.set(charId, npc);
+    this._attachRealisticHuman(npc, app.idx);
+  }
+
+  _removeRecurringNpc(charId) {
+    const npc = this._recurringMap.get(charId);
+    if (!npc) return;
+    npc._removed = true;
+    this._recurringMap.delete(charId);
+    if (npc.mixer) {
+      npc.mixer.stopAllAction();
+      if (npc.glbRoot) npc.mixer.uncacheRoot(npc.glbRoot);
+      npc.mixer = null;
+    }
+    this._root.remove(npc.group);
+    const idx = this._npcs.indexOf(npc);
+    if (idx !== -1) this._npcs.splice(idx, 1);
+    npc.glbRoot = null;
+    npc.actions = null;
+  }
+
+  _isSafeToChange(x, z, playerPos, playerYaw) {
+    if (!playerPos) return true;
+    const dx = x - playerPos.x;
+    const dz = z - playerPos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 12) return false;
+    if (typeof playerYaw === 'number' && Number.isFinite(playerYaw) && dist < 24) {
+      const fx = -Math.sin(playerYaw);
+      const fz = -Math.cos(playerYaw);
+      const dot = (dx * fx + dz * fz) / (dist || 1);
+      if (dot > 0.2) return false;
+    }
+    return true;
+  }
+
+  _isNpcInteracting(npc, playerPos) {
+    if (!npc) return false;
+    if (npc.isRecurring && this._interactionLockId === npc.charId && this._interactionLockTimer > 0) {
+      return true;
+    }
+    if (playerPos && Math.hypot(playerPos.x - npc.x, playerPos.z - npc.z) < 3.4) {
+      return true;
+    }
+    return false;
+  }
+
+  markInteracting(npc, durationSec = 4.5) {
+    if (!npc || !npc.isRecurring || !npc.charId) return;
+    this._interactionLockId = npc.charId;
+    this._interactionLockTimer = Math.max(this._interactionLockTimer, durationSec);
+  }
+
+  _syncRecurringSchedule(playerPos, playerYaw, force = false) {
+    let pending = false;
+    const clock = getScheduleClockSnapshot();
+
+    for (let i = 0; i < STREET_RECURRING_IDS.length; i++) {
+      const charId = STREET_RECURRING_IDS[i];
+      const slot = getRecurringCharacterSlot(charId, 'street', clock);
+      const existing = this._recurringMap.get(charId) || null;
+
+      if (!slot) {
+        if (!existing) continue;
+        if (existing.boarded) {
+          this._removeRecurringNpc(charId);
+          continue;
+        }
+        if (force || (!this._isNpcInteracting(existing, playerPos) && this._isSafeToChange(existing.x, existing.z, playerPos, playerYaw))) {
+          this._removeRecurringNpc(charId);
+        } else {
+          pending = true;
+        }
+        continue;
+      }
+
+      if (existing) {
+        if (existing.slotKey === slot.slotKey) continue;
+        // Different slot on the street: relocate only when out of view and not interacting.
+        const canLeaveOld = force || (!this._isNpcInteracting(existing, playerPos) && this._isSafeToChange(existing.x, existing.z, playerPos, playerYaw));
+        const canEnterNew = force || this._isSafeToChange(slot.x, slot.z, playerPos, playerYaw);
+        if (canLeaveOld && canEnterNew) {
+          this._removeRecurringNpc(charId);
+          this._spawnRecurringNpc(charId, slot);
+        } else {
+          pending = true;
+        }
+        continue;
+      }
+
+      // Not yet spawned: spawn only if safe (out of view / far from player) or initial mount.
+      if (force || this._isSafeToChange(slot.x, slot.z, playerPos, playerYaw)) {
+        this._spawnRecurringNpc(charId, slot);
+      } else {
+        pending = true;
+      }
+    }
+
+    this._hasPendingScheduleChange = pending;
   }
 
   _switchAction(npc, targetKey) {
@@ -332,6 +507,11 @@ export class StreetPedestrians {
   }
 
   getGreetingLine(npc, { hour = 9, rain = 0, lang = 'ar' } = {}) {
+    if (npc && npc.isRecurring && npc.charId) {
+      const { dow } = getScheduleClockSnapshot();
+      return getRecurringGreeting(npc.charId, { dow, hour, rain, lang });
+    }
+
     const isMorning = hour >= 5 && hour < 11.5;
     const isEvening = hour >= 18 || hour < 5;
 
@@ -360,7 +540,20 @@ export class StreetPedestrians {
     return `${npc.name}: "Hallo! الصمون بمخبز Müller اليوم طازة وممتاز!"`;
   }
 
-  update(dt, { pedGreen = true, rain = 0, busState = 'hidden', playerPos = null } = {}) {
+  update(dt, { pedGreen = true, rain = 0, busState = 'hidden', playerPos = null, playerYaw = null } = {}) {
+    if (this._interactionLockTimer > 0) {
+      this._interactionLockTimer = Math.max(0, this._interactionLockTimer - dt);
+      if (this._interactionLockTimer === 0) this._interactionLockId = null;
+    }
+
+    // Throttled schedule sync inside existing RAF update loop (zero setInterval, zero per-frame allocations).
+    this._scheduleAccum += dt;
+    const syncInterval = this._hasPendingScheduleChange ? 1.5 : 5.0;
+    if (this._scheduleAccum >= syncInterval) {
+      this._scheduleAccum = 0;
+      this._syncRecurringSchedule(playerPos, playerYaw, false);
+    }
+
     for (let i = 0; i < this._npcs.length; i++) {
       const npc = this._npcs[i];
       if (npc.boarded) continue;
@@ -436,6 +629,11 @@ export class StreetPedestrians {
         } else if (!npc.glbRoot && npc.head) {
           npc.head.rotation.y = Math.sin(npc.idleTimer * 0.8) * 0.22;
         }
+      } else if (npc.role === 'recurringWait') {
+        npc.idleTimer += dt;
+        if (!npc.glbRoot && npc.head) {
+          npc.head.rotation.y = Math.sin(npc.idleTimer * 0.72 + npc.phase) * 0.2;
+        }
       }
 
       if (npc.mixer) {
@@ -471,8 +669,13 @@ export class StreetPedestrians {
 
   dispose() {
     this._root.userData._disposed = true;
+    this._recurringMap.clear();
+    this._interactionLockId = null;
+    this._interactionLockTimer = 0;
+    this._hasPendingScheduleChange = false;
     for (let i = 0; i < this._npcs.length; i++) {
       const npc = this._npcs[i];
+      npc._removed = true;
       if (npc.mixer) {
         npc.mixer.stopAllAction();
         if (npc.glbRoot) npc.mixer.uncacheRoot(npc.glbRoot);

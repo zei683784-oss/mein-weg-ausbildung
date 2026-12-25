@@ -2468,6 +2468,7 @@ export class GermanStreetScene {
     }
 
     if (id === 'npcGreet' && target.npc) {
+      this._pedestrians.markInteracting?.(target.npc, 4.5);
       const hour = timeSystem.getNormalizedDayTime() * 24;
       const rain = this._scene?.userData?._weatherParams?.rain || 0;
       const baseLine = this._pedestrians.getGreetingLine(target.npc, { hour, rain, lang: this._lang() });
@@ -3093,7 +3094,8 @@ export class GermanStreetScene {
       pedGreen: this._ampelGreen,
       rain,
       busState: this._busState,
-      playerPos: this._playerPos
+      playerPos: this._playerPos,
+      playerYaw: this._yaw
     });
 
     this._updateSeasonParticles(dt);
