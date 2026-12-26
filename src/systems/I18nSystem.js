@@ -65,7 +65,6 @@ export function getUiLang(fallbackLang = null) {
   const docDir = typeof document !== 'undefined' ? document.documentElement?.dir : '';
   const raw = String(
     i18n.lang ||
-    i18n.currentLang ||
     docLang ||
     fallbackLang ||
     gameState.state?.settings?.language ||

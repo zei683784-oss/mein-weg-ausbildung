@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
+import { settingsSystem } from './SettingsSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
@@ -36,7 +38,7 @@ function pickInitialWeather() {
 }
 
 function getRainVolume() {
-  const s = gameState.state?.settings || {};
+  const s = { ...(gameState.state?.settings || {}), ...(settingsSystem?.settings || {}) };
   if (s.muted) return 0;
   const norm = (v, def) => {
     if (typeof v !== 'number' || Number.isNaN(v)) return def;
@@ -271,6 +273,9 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
     if (!disposed && currentMode === 'rainy') syncRainSound(true);
   };
   window.addEventListener('pointerdown', onUserGesture, { passive: true });
+  const unsubSettings = eventBus.on('settings:changed', () => {
+    if (!disposed) syncRainSound(currentMode === 'rainy');
+  });
 
   /* ---------------- Apply Weather State ---------------- */
 
@@ -418,6 +423,7 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
         rafId = null;
       }
       window.removeEventListener('pointerdown', onUserGesture);
+      unsubSettings?.();
       pill.remove();
 
       // Restore original street materials & atmosphere cleanly

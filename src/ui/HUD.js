@@ -1,4 +1,4 @@
-import { i18n } from '../systems/I18nSystem.js';
+import { i18n, getUiLang, tr } from '../systems/I18nSystem.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { saveSystem } from '../systems/SaveSystem.js';
@@ -152,7 +152,7 @@ export class HUD {
       energy: Number(p.needs?.energy ?? 90),
       workedToday,
       isWeekend,
-      lang: i18n.currentLanguage || 'ar',
+      lang: getUiLang(),
       playerPos: this._lastPose
     });
   }
@@ -162,6 +162,7 @@ export class HUD {
     if (!bar) return;
     const st = this._getObjState();
     bar.className = `hud-obj-bar ${st.tone}`;
+    bar.dir = getUiLang() === 'ar' ? 'rtl' : 'ltr';
     const txtEl = bar.querySelector('#hud-obj-text');
     const distEl = bar.querySelector('#hud-obj-dist');
     const hintEl = bar.querySelector('#hud-day1-hint');
@@ -181,13 +182,18 @@ export class HUD {
       focus: 75
     };
 
+    const uiLang = getUiLang();
+    const isRtl = uiLang === 'ar';
+    const textDir = isRtl ? 'rtl' : 'ltr';
+    const EN_WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
     const needKeys = ['hunger', 'energy', 'hygiene', 'stress', 'focus'];
     const needsHtml = needKeys
       .map((k) => {
         const val = Math.max(0, Math.min(100, Math.round(needs[k] ?? 50)));
         return `
           <div class="need-item">
-            <span dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
+            <span dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t(`hud.${k}`))}</span>
             <div class="need-bar">
               <div class="need-fill" data-need="${k}" style="width: ${val}%;"></div>
             </div>
@@ -201,8 +207,11 @@ export class HUD {
     const formattedDate = String(timeSystem.getFormattedDate());
     const formattedTime = String(timeSystem.getFormattedTime());
     const weekdayInfo = timeSystem.getWeekdayInfo();
-    const isDe = (i18n.currentLanguage || 'ar') === 'de';
-    const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
+    const weekdayLabel = uiLang === 'ar'
+      ? weekdayInfo.nameAr
+      : uiLang === 'en'
+        ? (EN_WEEKDAYS_SHORT[weekdayInfo.index] || weekdayInfo.nameDeShort)
+        : weekdayInfo.nameDeShort;
     const seasonIcon = isFeatureEnabled('seasonAndCalendarSystem')
       ? seasonAndCalendarSystem.getCalendarInfo().icon
       : '📅';
@@ -211,7 +220,7 @@ export class HUD {
     this.container.innerHTML = `
       <div id="hud-top-stack">
         <div class="hud-top">
-          <div class="hud-pill" dir="rtl" style="unicode-bidi: plaintext;">
+          <div class="hud-pill" dir="${textDir}" style="unicode-bidi: plaintext;">
             <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
             <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
               <span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span>
@@ -226,12 +235,12 @@ export class HUD {
             <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
               ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
             </div>
-            <button class="btn btn-sm" id="hud-save" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
-            <button class="btn btn-sm" id="hud-menu" dir="rtl" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
+            <button class="btn btn-sm" id="hud-save" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
+            <button class="btn btn-sm" id="hud-menu" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
           </div>
         </div>
 
-        <div id="hud-objective-bar" class="hud-obj-bar ${obj.tone}" dir="${isDe ? 'ltr' : 'rtl'}">
+        <div id="hud-objective-bar" class="hud-obj-bar ${obj.tone}" dir="${textDir}">
           <div class="hud-obj-row">
             <span id="hud-obj-text">${obj.text}</span>
             <span id="hud-obj-dist" class="hud-obj-dist">${obj.arrow} ${obj.dist}m</span>
@@ -289,7 +298,7 @@ export class HUD {
         "></div>
       </div>
 
-      <button id="hud-interact-btn" dir="rtl" style="
+      <button id="hud-interact-btn" dir="${textDir}" style="
         position: fixed;
         bottom: 96px;
         right: 28px;
@@ -492,12 +501,15 @@ export class HUD {
       const formattedDate = String(timeSystem.getFormattedDate());
       const formattedTime = String(timeSystem.getFormattedTime());
       const weekdayInfo = timeSystem.getWeekdayInfo();
-      const isDe = (i18n.currentLanguage || 'ar') === 'de';
-      const weekdayLabel = isDe ? weekdayInfo.nameDeShort : weekdayInfo.nameAr;
+      const uiLang = getUiLang();
+      const enShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][weekdayInfo.index] || weekdayInfo.nameDeShort;
+      const weekdayLabel = tr(weekdayInfo.nameAr, weekdayInfo.nameDeShort, enShort);
       const seasonIcon = isFeatureEnabled('seasonAndCalendarSystem')
         ? seasonAndCalendarSystem.getCalendarInfo().icon
         : '📅';
       el.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedDate}</span><span> • </span><span dir="ltr" style="unicode-bidi: isolate;">${formattedTime}</span>`;
+      const hudPill = el.closest('.hud-pill');
+      if (hudPill) hudPill.dir = uiLang === 'ar' ? 'rtl' : 'ltr';
     }
   }
 
@@ -507,7 +519,7 @@ export class HUD {
 
     const toast = document.createElement('div');
     toast.className = 'toast';
-    toast.setAttribute('dir', 'rtl');
+    toast.setAttribute('dir', getUiLang() === 'ar' ? 'rtl' : 'ltr');
     toast.style.unicodeBidi = 'plaintext';
     toast.textContent = String(message);
     document.body.appendChild(toast);

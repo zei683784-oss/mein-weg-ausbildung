@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { i18n } from '../systems/I18nSystem.js';
+import { i18n, getUiLang, tr } from '../systems/I18nSystem.js';
 import { gameState } from '../core/GameState.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
@@ -78,24 +78,11 @@ export class CharacterCreation {
   }
 
   _lang() {
-    const sample = String(i18n.t('creation.title') || '');
-    if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
-    const raw = String(
-      i18n.lang ||
-      i18n.currentLang ||
-      i18n.language ||
-      document.documentElement.lang ||
-      gameState.state.settings?.language ||
-      'ar'
-    ).toLowerCase();
-    if (raw.startsWith('ar') || document.documentElement.dir === 'rtl') return 'ar';
-    if (raw.startsWith('de')) return 'de';
-    return 'en';
+    return getUiLang();
   }
 
   _tr(ar, de, en) {
-    const l = this._lang();
-    return l === 'de' ? de : l === 'en' ? en : ar;
+    return tr(ar, de, en);
   }
 
   _injectStyles() {

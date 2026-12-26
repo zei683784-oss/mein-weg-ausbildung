@@ -1,4 +1,4 @@
-import { i18n } from '../systems/I18nSystem.js';
+import { i18n, tr } from '../systems/I18nSystem.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
 
@@ -144,15 +144,51 @@ export class MainMenu {
     });
 
     this.container.querySelectorAll('[data-del]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const slot = Number(btn.getAttribute('data-del'));
-        await saveSystem.delete(slot);
-        this.render();
+        this._confirmDeleteSlot(slot);
       });
     });
 
     this.container.querySelector('#btn-back').addEventListener('click', () => {
       this._mode = 'main';
+      this.render();
+    });
+  }
+
+  _confirmDeleteSlot(slot) {
+    const existing = this.container.querySelector('#delete-confirm-modal');
+    if (existing) existing.remove();
+
+    const modal = document.createElement('div');
+    modal.id = 'delete-confirm-modal';
+    modal.className = 'screen overlay-bg';
+    modal.style.cssText = 'z-index: 60;';
+    modal.innerHTML = `
+      <div class="card" style="max-width: 340px; text-align: center;">
+        <h3 class="title" style="font-size: 1.05rem;">${i18n.t('menu.delete')} — ${i18n.t('menu.slot', { slot })}</h3>
+        <p class="subtitle" style="margin: 10px 0 16px;">
+          ${tr(
+            'متأكد بدك تحذف هاد الحفظ نهائياً؟ ما في تراجع.',
+            'Diesen Spielstand wirklich endgültig löschen?',
+            'Permanently delete this save slot? This cannot be undone.'
+          )}
+        </p>
+        <div class="row" style="gap: 10px; justify-content: center;">
+          <button type="button" class="btn btn-danger" id="btn-confirm-del">${i18n.t('menu.delete')}</button>
+          <button type="button" class="btn" id="btn-cancel-del">${i18n.t('menu.back')}</button>
+        </div>
+      </div>
+    `;
+    this.container.appendChild(modal);
+
+    modal.querySelector('#btn-cancel-del').addEventListener('click', () => {
+      modal.remove();
+    });
+
+    modal.querySelector('#btn-confirm-del').addEventListener('click', async () => {
+      modal.remove();
+      await saveSystem.delete(slot);
       this.render();
     });
   }

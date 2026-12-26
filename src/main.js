@@ -105,6 +105,10 @@ class App {
       }
     });
 
+    this._setPaused(false);
+    eventBus.on('state:loaded', () => this._setPaused(this._paused));
+    eventBus.on('state:reset', () => this._setPaused(false));
+
     eventBus.on('settings:changed', (next) => this._applyGraphicsSettings(next));
 
     eventBus.on('ui:navigate', ({ screen, returnTo }) => {
@@ -198,6 +202,14 @@ class App {
     }
   }
 
+  _setPaused(paused) {
+    const next = Boolean(paused);
+    this._paused = next;
+    if (gameState.state?.meta) {
+      gameState.state.meta.paused = next;
+    }
+  }
+
   _openPauseMenu() {
     if (this._currentScreen !== 'gameplay' || !this.activeScene) {
       this.navigate('menu');
@@ -206,16 +218,16 @@ class App {
     if (this._paused) return;
 
     this.activeScene._savePosition?.();
-    autoSave.save(true);
+    autoSave.save(true, true);
 
-    this._paused = true;
+    this._setPaused(true);
     this._stopLoop();
     this._renderPauseOverlay();
   }
 
   _closePauseMenu() {
     this._clearPauseOverlay();
-    this._paused = false;
+    this._setPaused(false);
     this._startLoop();
   }
 
@@ -284,9 +296,9 @@ class App {
 
     overlay.querySelector('#pause-main-menu').addEventListener('click', async () => {
       this.activeScene?._savePosition?.();
-      await autoSave.save(true);
+      await autoSave.save(true, true);
       this._clearPauseOverlay();
-      this._paused = false;
+      this._setPaused(false);
       this.navigate('menu');
       this._startLoop();
     });
@@ -294,7 +306,7 @@ class App {
 
   _clearActive() {
     this._clearPauseOverlay();
-    this._paused = false;
+    this._setPaused(false);
     if (this.activeUI) {
       this.activeUI.destroy();
       this.activeUI = null;

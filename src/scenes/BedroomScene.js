@@ -1450,9 +1450,6 @@ export class BedroomScene {
       this._updateAtmosphere();
       this._syncLifeKeepsakes();
       eventBus.emit('hud:refresh');
-      if (typeof timeSystem.triggerAutoSave === 'function') {
-        timeSystem.triggerAutoSave();
-      }
 
       const nextDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || prevDay));
       const afterMoney = Number(gameState.state.player?.money || 0);
@@ -1473,6 +1470,8 @@ export class BedroomScene {
         prevDebt,
         afterDebt
       });
+
+      eventBus.emit('sleep:completed', summary);
 
       fade.remove();
       this._showSleepReflectionCard(summary, () => {
@@ -1516,9 +1515,6 @@ export class BedroomScene {
             this._lighting.updateByTime(timeSystem.getNormalizedDayTime());
             this._updateAtmosphere();
             eventBus.emit('hud:refresh');
-            if (typeof timeSystem.triggerAutoSave === 'function') {
-              timeSystem.triggerAutoSave();
-            }
 
             if (result.returnedHome) {
               this._modalOpen = true;

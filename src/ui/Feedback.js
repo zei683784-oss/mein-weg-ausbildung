@@ -1,5 +1,6 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { settingsSystem } from '../systems/SettingsSystem.js';
 
 const NEEDS = ['hunger', 'energy', 'hygiene', 'stress', 'focus'];
 
@@ -28,6 +29,7 @@ class Feedback {
 
   _vibrate(pattern) {
     try {
+      if (settingsSystem.get('vibration') === false) return;
       if (navigator.vibrate) navigator.vibrate(pattern);
     } catch {
       // بعض الأجهزة ما بتدعم الاهتزاز

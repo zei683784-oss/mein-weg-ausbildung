@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { gameState } from '../core/GameState.js';
+import { eventBus } from '../core/EventBus.js';
 import { SCENE_ANCHORS } from '../core/SceneRegistry.js';
 import {
   getSharedContactShadowGeo,
   getSharedContactShadowMaterial
 } from '../core/GraphicsCache.js';
+import { settingsSystem } from './SettingsSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 const _camPos = new THREE.Vector3();
@@ -28,7 +30,7 @@ function isOurAddonObject(obj) {
 }
 
 function getSfxGain() {
-  const s = gameState.state?.settings || {};
+  const s = { ...(gameState.state?.settings || {}), ...(settingsSystem?.settings || {}) };
   if (s.muted) return 0;
   const norm = (v, def) => {
     if (typeof v !== 'number' || Number.isNaN(v)) return def;
@@ -77,12 +79,17 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
     }
   };
 
+  let cachedSfxGain = getSfxGain();
+  const unsubSettings = eventBus.on('settings:changed', () => {
+    cachedSfxGain = getSfxGain();
+  });
+
   const onGesture = () => unlockAudio();
   window.addEventListener('pointerdown', onGesture, { passive: true });
   window.addEventListener('keydown', onGesture, { passive: true });
 
   const playFootstep = (surface) => {
-    const gainMult = getSfxGain();
+    const gainMult = cachedSfxGain;
     if (!audioCtx || !noiseBuf || audioCtx.state !== 'running' || gainMult <= 0.01) return;
 
     const now = audioCtx.currentTime;
@@ -411,6 +418,7 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
       }
       window.removeEventListener('pointerdown', onGesture);
       window.removeEventListener('keydown', onGesture);
+      unsubSettings?.();
 
       audioCtx = null;
       noiseBuf = null;

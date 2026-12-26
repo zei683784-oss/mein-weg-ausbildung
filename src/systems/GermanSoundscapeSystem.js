@@ -1,6 +1,7 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
+import { settingsSystem } from './SettingsSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
 /* ============================================================================
@@ -17,7 +18,7 @@ let _cachedPinkNoiseCtx = null;
 let _cachedPinkNoiseBuf = null;
 
 function getAmbienceGain() {
-  const s = gameState.state?.settings || {};
+  const s = { ...(gameState.state?.settings || {}), ...(settingsSystem?.settings || {}) };
   if (s.muted) return 0;
   const norm = (v, def) => {
     if (typeof v !== 'number' || Number.isNaN(v)) return def;
