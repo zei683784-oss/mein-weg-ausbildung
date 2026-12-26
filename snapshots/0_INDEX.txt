@@ -128,7 +128,7 @@ src/world/WeatherModule.js
   - src/apartment/WindowBackdrop.js
   - src/assets/ProceduralTextures.js
 
-[part_4.txt] (70.1 KB):
+[part_4.txt] (70.7 KB):
   - src/commute/EdekaShopScene.js
 
 [part_5.txt] (132.2 KB):
@@ -171,7 +171,7 @@ src/world/WeatherModule.js
   - src/scenes/CharacterPreviewScene.js
   - src/scenes/LightingRig.js
 
-[part_14.txt] (95.6 KB):
+[part_14.txt] (95.7 KB):
   - src/systems/AudioAndPhone.js
 
 [part_15.txt] (40.7 KB):
