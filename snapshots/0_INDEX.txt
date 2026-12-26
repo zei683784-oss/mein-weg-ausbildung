@@ -128,19 +128,19 @@ src/world/WeatherModule.js
   - src/apartment/WindowBackdrop.js
   - src/assets/ProceduralTextures.js
 
-[part_4.txt] (70.7 KB):
+[part_4.txt] (70.2 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (132.2 KB):
+[part_5.txt] (131.8 KB):
   - src/commute/GermanStreetScene.js
 
-[part_6.txt] (61.9 KB):
+[part_6.txt] (61.5 KB):
   - src/commute/StairwellScene.js
 
 [part_7.txt] (31.7 KB):
   - src/commute/WalkableGermanBus.js
 
-[part_8.txt] (86.2 KB):
+[part_8.txt] (85.8 KB):
   - src/commute/WorkdayInteriorScene.js
 
 [part_9.txt] (51.9 KB):
@@ -202,7 +202,7 @@ src/world/WeatherModule.js
   - src/systems/GermanSoundscapeSystem.js
   - src/systems/GermanWeatherSystem.js
 
-[part_21.txt] (51.5 KB):
+[part_21.txt] (52.3 KB):
   - src/systems/GrabAndPlace3DSystem.js
   - src/systems/HeldItemAndPropsModule.js
   - src/systems/I18nSystem.js
