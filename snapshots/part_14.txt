@@ -1637,7 +1637,7 @@ class AudioAndPhoneSystem {
     this._phoneShell.querySelector('[data-act="toggleDelivery"]')?.addEventListener('click', () => {
       eventBus.emit('delivery:toggleShift');
       this.playTone('click');
-      this.closePhone?.();
+      this.closeModal();
     });
 
     this._phoneShell.querySelector('[data-act="lieferando"]')?.addEventListener('click', () => {
