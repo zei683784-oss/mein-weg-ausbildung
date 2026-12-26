@@ -879,7 +879,7 @@ import { eventBus } from '../core/EventBus.js';
 
 const SETTINGS_KEY = 'mein_weg_settings_v1';
 
-export const FPS_OPTIONS = [30, 60, 90, 120];
+export const FPS_OPTIONS = [30, 60];
 
 export function normalizeFpsLimit(val) {
   const n = Number(val);
@@ -889,7 +889,7 @@ export function normalizeFpsLimit(val) {
 export const DEFAULT_SETTINGS = {
   language: 'de', // 'de' | 'ar' | 'en'
   graphicsQuality: 'medium', // 'low' | 'medium' | 'high'
-  fpsLimit: 60, // 30 | 60 | 90 | 120
+  fpsLimit: 60, // 30 | 60
   showFps: false,
   masterVolume: 0.8,
   musicVolume: 0.6,

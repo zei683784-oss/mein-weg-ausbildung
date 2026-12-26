@@ -114,7 +114,7 @@ src/world/WeatherModule.js
 
 === SNAPSHOT PARTS MAP ===
 
-[part_1.txt] (2.6 KB):
+[part_1.txt] (2.7 KB):
   - index.html
   - package.json
   - src/Tuning.js
@@ -146,7 +146,7 @@ src/world/WeatherModule.js
 [part_9.txt] (51.9 KB):
   - src/commute/WorkdayMiniGames.js
 
-[part_10.txt] (61.8 KB):
+[part_10.txt] (61.3 KB):
   - src/commute/WorkdayModule.js
   - src/core/Engine.js
   - src/core/EventBus.js
@@ -154,7 +154,7 @@ src/world/WeatherModule.js
   - src/core/GameState.js
   - src/core/GraphicsCache.js
 
-[part_11.txt] (52.3 KB):
+[part_11.txt] (52.6 KB):
   - src/core/ModelAssetManager.js
   - src/core/PBRTextureLoader.js
   - src/core/SceneRegistry.js
@@ -163,7 +163,7 @@ src/world/WeatherModule.js
   - src/player/HeldItems.js
   - src/player/InventoryModule.js
 
-[part_12.txt] (86.4 KB):
+[part_12.txt] (86.2 KB):
   - src/scenes/BedroomScene.js
 
 [part_13.txt] (13.9 KB):
@@ -196,7 +196,7 @@ src/world/WeatherModule.js
   - src/systems/GermanMailbox3DMode.js
   - src/systems/GermanMailboxSystem.js
 
-[part_20.txt] (60.6 KB):
+[part_20.txt] (61.0 KB):
   - src/systems/GermanNightAtmosphere.js
   - src/systems/GermanPBRMaterials.js
   - src/systems/GermanSoundscapeSystem.js
@@ -207,7 +207,7 @@ src/world/WeatherModule.js
   - src/systems/HeldItemAndPropsModule.js
   - src/systems/I18nSystem.js
 
-[part_22.txt] (54.1 KB):
+[part_22.txt] (54.4 KB):
   - src/systems/IHKExamModule.js
   - src/systems/ImmersionRealismSystem.js
 
@@ -258,7 +258,7 @@ src/world/WeatherModule.js
 [part_34.txt] (47.1 KB):
   - src/systems/ServerPatch3DMode.js
 
-[part_35.txt] (61.4 KB):
+[part_35.txt] (61.3 KB):
   - src/systems/ServerPatchBench.js
   - src/systems/SettingsSystem.js
   - src/systems/SimulatorCameraFeel.js
@@ -282,11 +282,11 @@ src/world/WeatherModule.js
   - src/systems/WorldStationsSystem.js
   - src/ui/AutoSave.js
 
-[part_40.txt] (57.5 KB):
+[part_40.txt] (57.2 KB):
   - src/ui/CharacterCreation.js
   - src/ui/Feedback.js
 
-[part_41.txt] (55.9 KB):
+[part_41.txt] (57.9 KB):
   - src/ui/HUD.js
   - src/ui/LaptopUI.js
   - src/ui/MainMenu.js
@@ -302,7 +302,7 @@ src/world/WeatherModule.js
 [part_43.txt] (40.4 KB):
   - src/world/GermanBuildingsV2.js
 
-[part_44.txt] (63.1 KB):
+[part_44.txt] (62.7 KB):
   - src/world/GermanStreetModule.js
 
 [part_45.txt] (46.2 KB):

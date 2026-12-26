@@ -6,7 +6,7 @@ import { WorkdayInteriorScene } from './WorkdayInteriorScene.js';
 import { EdekaShopScene } from './EdekaShopScene.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
-import { i18n } from '../systems/I18nSystem.js';
+import { getUiLang, tr } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { ausbildungSystem } from '../systems/AusbildungSystem.js';
 import { innerLifeSystem } from '../systems/InnerLifeSystem.js';
@@ -49,25 +49,7 @@ const WORK_STATIONS = [
   { station: 'azubi', titleAr: 'مهمة دعم سريعة', titleDe: 'Azubi Support', titleEn: 'Quick Support' }
 ];
 
-function getLang() {
-  const sample = String(i18n.t?.('creation.title') || '');
-  if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
-  const raw = String(
-    i18n.lang ||
-    i18n.currentLang ||
-    (typeof document !== 'undefined' ? document.documentElement?.lang : '') ||
-    gameState.state?.settings?.language ||
-    'ar'
-  ).toLowerCase();
-  if (raw.startsWith('ar') || (typeof document !== 'undefined' && document.documentElement?.dir === 'rtl')) return 'ar';
-  if (raw.startsWith('de')) return 'de';
-  return 'en';
-}
-
-function tr(ar, de, en) {
-  const l = getLang();
-  return l === 'de' ? de : l === 'en' ? en : ar;
-}
+const getLang = () => getUiLang();
 
 function injectWorkdayStyles() {
   if (typeof document === 'undefined' || !document.head) return;

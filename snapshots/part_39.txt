@@ -1036,16 +1036,15 @@ class AutoSave {
     // حفظ دوري
     this._timer = setInterval(() => this.save(), INTERVAL_MS);
 
-    // حفظ بعد النوم (رسالة "نمت جيداً" بتطلع بعد ما يخلص النوم)
-    eventBus.on('ui:toast', (msg) => {
-      if (typeof msg === 'string' && msg.includes('نمت جيداً')) {
-        setTimeout(() => this.save(), 1200);
-      }
+    // حفظ بعد النوم عبر حدث صريح (sleep:completed) بدل البحث عن نص عربي
+    eventBus.on('sleep:completed', () => {
+      if (gameState.state?.meta?.paused) return;
+      this.save(false, true);
     });
 
     // حفظ لما تطلع من التطبيق أو تقفل الشاشة
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') this.save(true);
+      if (document.visibilityState === 'hidden') this.save(true, true);
     });
   }
 
@@ -1053,8 +1052,9 @@ class AutoSave {
     return Boolean(document.getElementById('hud-interact-btn'));
   }
 
-  async save(silent = false) {
+  async save(silent = false, force = false) {
     if (this._busy || !this._inGameplay()) return;
+    if (!force && gameState.state?.meta?.paused) return;
     this._busy = true;
     try {
       const slot = gameState.state?.meta?.saveSlot || 1;
