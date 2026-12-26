@@ -230,6 +230,26 @@ export class EdekaShopScene {
     this._mount();
   }
 
+  _lang() {
+    const sample = String(i18n.t('creation.title') || '');
+    if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
+    const raw = String(
+      i18n.lang ||
+      i18n.currentLang ||
+      document.documentElement.lang ||
+      gameState.state?.settings?.language ||
+      'ar'
+    ).toLowerCase();
+    if (raw.startsWith('ar') || document.documentElement.dir === 'rtl') return 'ar';
+    if (raw.startsWith('de')) return 'de';
+    return 'en';
+  }
+
+  _tr(ar, de, en) {
+    const l = this._lang();
+    return l === 'de' ? de : l === 'en' ? en : ar;
+  }
+
   /* ---------------- Audio ---------------- */
 
   _ensureAudio() {

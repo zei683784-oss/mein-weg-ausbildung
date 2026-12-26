@@ -892,8 +892,10 @@ class AudioAndPhoneSystem {
         })
         .join('');
 
+      const ecoHead = useEconomyPulse
+        ? dynamicEconomyPulseSystem.getEconomyHeadline()
+        : null;
       const housingCardHtml = useEconomyPulse ? (() => {
-        const ecoHead = dynamicEconomyPulseSystem.getEconomyHeadline();
         const rentSnap = dynamicEconomyPulseSystem.getRentMarketSnapshot();
         const vbTagHtml = rentSnap.vitaminBApplied
           ? `<div style="font-size:0.57rem; color:#4ade80; font-weight:800; margin-bottom:3px;">🤝 توصية Vitamin B نشطة: ${rentSnap.vitaminBDiscount > 0 ? `خصم ${rentSnap.vitaminBDiscount} € تأمين` : ''}${rentSnap.vitaminBDiscount > 0 && rentSnap.vitaminBSchufaEase > 0 ? ' · ' : ''}${rentSnap.vitaminBSchufaEase > 0 ? `تسهيل SCHUFA -${rentSnap.vitaminBSchufaEase}` : ''}</div>`
@@ -969,11 +971,11 @@ class AudioAndPhoneSystem {
           </div>
         </div>
 
-        <!-- Market Pulse Pill -->
+        ${ecoHead ? `<!-- Market Pulse Pill -->
         <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; background:${ecoHead.bg}; border:1px solid ${ecoHead.border}; border-radius:9px; padding:5px 8px; margin-bottom:7px;">
           <div style="font-size:0.64rem; font-weight:800; color:${ecoHead.color};">نبض السوق والحي: ${ecoHead.pillText}</div>
           <div style="font-size:0.58rem; color:#e2e8f0;">${String(ecoHead?.summaryAr || '').split('،')[0]}</div>
-        </div>
+        </div>` : ''}
 
         ${housingCardHtml}
 
