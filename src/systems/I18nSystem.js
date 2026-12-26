@@ -2,6 +2,7 @@ import ar from '../data/locales/ar.json';
 import de from '../data/locales/de.json';
 import en from '../data/locales/en.json';
 import { eventBus } from '../core/EventBus.js';
+import { gameState } from '../core/GameState.js';
 
 const LOCALES = { ar, de, en };
 const RTL_LANGS = new Set(['ar']);
@@ -56,3 +57,26 @@ class I18nSystem {
 }
 
 export const i18n = new I18nSystem();
+
+export function getUiLang(fallbackLang = null) {
+  const sample = String(i18n.t('creation.title') || '');
+  if (/[\u0600-\u06FF]/.test(sample)) return 'ar';
+  const docLang = typeof document !== 'undefined' ? document.documentElement?.lang : '';
+  const docDir = typeof document !== 'undefined' ? document.documentElement?.dir : '';
+  const raw = String(
+    i18n.lang ||
+    i18n.currentLang ||
+    docLang ||
+    fallbackLang ||
+    gameState.state?.settings?.language ||
+    'ar'
+  ).toLowerCase();
+  if (raw.startsWith('ar') || docDir === 'rtl') return 'ar';
+  if (raw.startsWith('de')) return 'de';
+  return 'en';
+}
+
+export function tr(ar, de, en) {
+  const l = getUiLang();
+  return l === 'de' ? de : l === 'en' ? en : ar;
+}

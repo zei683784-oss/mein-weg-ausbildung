@@ -2,9 +2,10 @@
 
 For all future tasks in this repository:
 
-1. Always run `npm run build` after editing code.
-2. Never stage or commit `node_modules/` or `dist/`.
-3. If and only if `npm run build` succeeds with zero errors, automatically commit the modified files with a clear message and push directly to `main`.
+1. Always run `eslint src/` (using `eslint.config.mjs` for `no-undef` and core error rules) **and** `npm run build` after editing code. When modifying scenes or classes, also verify no `this.*()` calls reference missing methods on that class.
+2. Never stage or commit `node_modules/`, `dist/`, or `package-lock.json` unless explicitly requested.
+3. If and only if **both** the static check (`eslint src/`) and `npm run build` succeed with zero errors, automatically commit the modified files with a clear message and push directly to `main`.
+4. Reuse shared helpers (e.g. `getUiLang` / `tr` from `src/systems/I18nSystem.js`) instead of copy-pasting helpers across scenes. Keep frozen systems in `src/core/FeatureFlags.js` disabled unless explicitly requested.
 
 ## Mobile Graphics & FPS Rules
 
