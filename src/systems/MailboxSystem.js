@@ -545,12 +545,13 @@ class MailboxSystem {
 
               ${(() => {
                 const useInnerLife = isFeatureEnabled('innerLifeSystem');
+                const escapeLetterHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                 const decodedSub = useInnerLife
                   ? innerLifeSystem.applyLanguageFilterWithMeta(letter.subjectAr)
-                  : { text: letter.subjectAr, totalFound: 0, decodedTerms: [], proficiency: 1, tier: null };
+                  : { text: letter.subjectAr, html: escapeLetterHtml(letter.subjectAr), totalFound: 0, decodedTerms: [], proficiency: 1, tier: null };
                 const decodedBody = useInnerLife
                   ? innerLifeSystem.applyLanguageFilterWithMeta(letter.bodyAr)
-                  : { text: letter.bodyAr, totalFound: 0, decodedTerms: [], proficiency: 1, tier: null };
+                  : { text: letter.bodyAr, html: escapeLetterHtml(letter.bodyAr), totalFound: 0, decodedTerms: [], proficiency: 1, tier: null };
                 const totalTerms = decodedSub.totalFound + decodedBody.totalFound;
                 const unlockedTerms = decodedSub.decodedTerms.length + decodedBody.decodedTerms.length;
                 const tierInfo = useInnerLife ? (decodedBody.tier || innerLifeSystem.getLanguageTierLabel()) : null;

@@ -848,8 +848,12 @@ export class WalkableGermanBus {
         else mats.add(o.material);
       }
     });
-    geos.forEach((g) => g.dispose());
-    mats.forEach((m) => m.dispose());
+    geos.forEach((g) => {
+      if (g && !g.userData?._sharedCache && typeof g.dispose === 'function') g.dispose();
+    });
+    mats.forEach((m) => {
+      if (m && !m.userData?._sharedCache && typeof m.dispose === 'function') m.dispose();
+    });
     if (this.group.parent) this.group.parent.remove(this.group);
   }
 }

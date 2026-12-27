@@ -83,7 +83,7 @@ function injectGtaPhoneStyles() {
     .gtap-shell * { box-sizing: border-box; }
     #azubi-phone-btn {
       position: fixed;
-      top: calc(64px + env(safe-area-inset-top, 0px));
+      top: calc(74px + env(safe-area-inset-top, 0px));
       right: calc(14px + env(safe-area-inset-right, 0px));
       z-index: 9590;
       padding: 7px 12px;
@@ -104,18 +104,6 @@ function injectGtaPhoneStyles() {
     body.azubi-menu-open #azubi-phone-btn,
     body.azubi-menu-open #azubi-gta-phone {
       display: none !important;
-    }
-    @media (max-height: 500px) {
-      #azubi-phone-btn {
-        top: calc(56px + env(safe-area-inset-top, 0px));
-        right: calc(12px + env(safe-area-inset-right, 0px));
-        padding: 5px 10px;
-        font-size: 0.72rem;
-      }
-      .gtap-shell {
-        width: min(300px, 44vw);
-        height: calc(100dvh - 76px);
-      }
     }
     .gtap-status {
       display: flex;
@@ -151,7 +139,8 @@ function injectGtaPhoneStyles() {
     }
     .gtap-dock {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-auto-flow: column;
+      grid-auto-columns: 1fr;
       gap: 2px;
       padding: 5px 5px 6px;
       background: #060b16;
@@ -186,13 +175,20 @@ function injectGtaPhoneStyles() {
       margin: 0 auto 5px;
     }
 
-    /* Compact mobile landscape mode: comfortable full-height phone panel respecting safe areas */
+    /* Compact mobile landscape mode: dock cleanly on right side without covering left joystick or top HUD */
     @media (max-height: 520px) {
+      #azubi-phone-btn {
+        top: calc(64px + env(safe-area-inset-top, 0px));
+        right: calc(12px + env(safe-area-inset-right, 0px));
+        padding: 5px 10px;
+        font-size: 0.72rem;
+      }
       .gtap-shell {
-        left: calc(8px + env(safe-area-inset-left, 0px));
+        left: auto;
+        right: calc(10px + env(safe-area-inset-right, 0px));
         bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-        width: min(296px, 38vw);
-        height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+        width: min(300px, 42vw);
+        height: calc(100dvh - 82px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
         border-radius: 18px;
       }
       .gtap-status { padding: 3px 10px 2px; font-size: 0.6rem; }
@@ -201,12 +197,6 @@ function injectGtaPhoneStyles() {
       .gtap-dock { padding: 3px 4px 4px; }
       .gtap-tab { padding: 2px 1px; font-size: 0.56rem; }
       .gtap-homebar { margin: 0 auto 2px; }
-    }
-    @media (max-height: 500px) {
-      .gtap-shell {
-        left: calc(8px + env(safe-area-inset-left, 0px));
-        height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
-      }
     }
   `;
   document.head.appendChild(s);
@@ -583,10 +573,14 @@ class AudioAndPhoneSystem {
     if (!isPhoneTabUnlocked(this._activeTab)) {
       this._activeTab = 'messages';
     }
+    clearTimeout(this._closeTimer);
+    this._closeTimer = null;
     if (this._phoneShell) {
+      this._phoneShell.classList.add('open');
       this._renderPhone();
       return;
     }
+    document.getElementById('azubi-gta-phone')?.remove();
 
     injectGtaPhoneStyles();
     const shell = document.createElement('div');
@@ -599,7 +593,9 @@ class AudioAndPhoneSystem {
     document.body.appendChild(shell);
     this._phoneShell = shell;
     this._renderPhone();
-    requestAnimationFrame(() => shell.classList.add('open'));
+    requestAnimationFrame(() => {
+      if (this._phoneShell === shell) shell.classList.add('open');
+    });
   }
 
   _renderPhone() {
@@ -649,9 +645,15 @@ class AudioAndPhoneSystem {
     if (!unlockedSet.has(this._activeTab) || (!useCompass && this._activeTab === 'compass')) {
       this._activeTab = 'messages';
     }
+    const isSundayFallback = Boolean(sched.isWeekend && sched.weekday === 0);
     const rhythm = useSeason
       ? (seasonAndCalendarSystem.getWeeklyRhythmInfo?.(sched.day) || { isSunday: false, isFriday: false, badgeAr: '', hintAr: '' })
-      : { isSunday: sched.isWeekend && sched.weekday === 0, isFriday: sched.isFriday, badgeAr: '', hintAr: '' };
+      : {
+          isSunday: isSundayFallback,
+          isFriday: sched.isFriday,
+          badgeAr: isSundayFallback ? '☀️ عطلة الأحد (Sonntagsruhe)' : '',
+          hintAr: isSundayFallback ? 'المحلات الكبرى مغلقة — وقت مناسب للراحة والشاي' : ''
+        };
     const day1Obj = ausbildungSystem.getDay1Objective?.() || null;
 
     const tabs = [
@@ -1327,7 +1329,8 @@ class AudioAndPhoneSystem {
         : rhythm.badgeAr
           ? `<div style="background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.3); border-radius:8px; padding:5px 8px; margin-bottom:6px; font-size:0.6rem; color:#e2e8f0;"><strong>${rhythm.badgeAr}</strong> · <span style="color:#94a3b8;">${rhythm.hintAr}</span></div>`
           : '';
-      const subBar = day1CardHtml + rhythmCardHtml + `
+      const subBar = day1CardHtml + rhythmCardHtml + (useSocial
+        ? `
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:7px;">
           <button type="button" data-msgmode="contacts" style="
             padding:5px; border-radius:7px; border:1px solid ${this._messagesMode === 'contacts' ? '#38bdf8' : '#334155'};
@@ -1340,7 +1343,12 @@ class AudioAndPhoneSystem {
             color:${this._messagesMode === 'alerts' ? '#e0f2fe' : '#94a3b8'}; font-size:0.65rem; font-weight:800; cursor:pointer;
           ">📋 إشعارات الشركة${unreadMsgs ? ` (${unreadMsgs})` : ''}</button>
         </div>
-      `;
+      `
+        : `
+        <div style="margin-bottom:7px; padding:5px 8px; border-radius:7px; border:1px solid #38bdf8; background:rgba(2,132,199,0.2); color:#e0f2fe; font-size:0.65rem; font-weight:800; text-align:center;">
+          📋 إشعارات الشركة${unreadMsgs ? ` (${unreadMsgs})` : ''}
+        </div>
+      `);
 
       if (this._messagesMode === 'alerts') {
         const legacyHtml = career.messages
@@ -1813,11 +1821,16 @@ class AudioAndPhoneSystem {
   }
 
   closeModal() {
+    clearTimeout(this._closeTimer);
+    this._closeTimer = null;
     if (this._phoneShell) {
       const el = this._phoneShell;
       this._phoneShell = null;
       el.classList.remove('open');
-      setTimeout(() => el.remove(), 180);
+      this._closeTimer = setTimeout(() => {
+        el.remove();
+        this._closeTimer = null;
+      }, 180);
     }
   }
 

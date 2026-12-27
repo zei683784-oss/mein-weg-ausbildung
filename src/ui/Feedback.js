@@ -19,7 +19,7 @@ class Feedback {
 
     eventBus.on('interaction:trigger', () => this._vibrate(18));
     eventBus.on('time:tick', () => this._check());
-    eventBus.on('hud:refresh', () => this._check());
+    eventBus.on('hud:refresh', () => queueMicrotask(() => this._check()));
     // عند تغيير الشاشة (حفظ جديد/متابعة) منصفّر المراقبة حتى ما يطلع نص غلط
     eventBus.on('ui:navigate', () => {
       this._lastMoney = null;
@@ -49,12 +49,14 @@ class Feedback {
         100% { opacity: 0; transform: translate(-50%, -26px) scale(1); }
       }
       .fb-money {
-        position: fixed; top: 84px; left: 50%;
+        position: fixed;
+        top: calc(84px + env(safe-area-inset-top, 0px));
+        left: 50%;
         padding: 6px 14px; border-radius: 999px;
         font-weight: 800; font-size: 1rem;
         background: rgba(15, 23, 42, 0.9);
         border: 1px solid rgba(148, 163, 184, 0.35);
-        z-index: 60; pointer-events: none;
+        z-index: 9860; pointer-events: none;
         animation: fb-float 1.5s ease-out forwards;
       }
       .fb-money.plus { color: #4ade80; }
@@ -109,7 +111,7 @@ class Feedback {
     const el = document.createElement('div');
     el.className = `fb-money ${amount > 0 ? 'plus' : 'minus'}`;
     el.setAttribute('dir', 'ltr');
-    el.textContent = `${amount > 0 ? '+' : '-'}${Math.abs(amount)} €`;
+    el.textContent = `${amount > 0 ? '+' : '-'}${Math.abs(amount).toFixed(2)} €`;
     document.body.appendChild(el);
     this._popupTimer = setTimeout(() => el.remove(), 1600);
   }

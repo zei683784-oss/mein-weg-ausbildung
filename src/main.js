@@ -341,7 +341,6 @@ class App {
     } else if (screen === 'settings') {
       this.activeScene = new BedroomScene(this.renderer);
       this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
-      this.activeUI.render();
     } else if (screen === 'creation') {
       this.activeUI = new CharacterCreation(this.uiRoot);
       this.activeScene = null;

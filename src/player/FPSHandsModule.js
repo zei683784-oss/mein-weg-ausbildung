@@ -226,7 +226,13 @@ export class FPSHandsModule {
     if (prev) {
       prev.traverse((x) => {
         if (x.geometry) x.geometry.dispose();
-        if (x.material && !Array.isArray(x.material)) x.material.dispose();
+        if (x.material) {
+          const mats = Array.isArray(x.material) ? x.material : [x.material];
+          mats.forEach((m) => {
+            if (m.map) m.map.dispose();
+            m.dispose();
+          });
+        }
       });
     }
 
@@ -296,6 +302,8 @@ export class FPSHandsModule {
 
   dispose() {
     this._disposed = true;
+    this.clearHeld('left');
+    this.clearHeld('right');
     if (this._unsubInv) {
       this._unsubInv();
       this._unsubInv = null;

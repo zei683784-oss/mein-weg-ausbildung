@@ -318,7 +318,9 @@ export class DeliveryGigSystem {
 
     const dist = Math.hypot(drop.x - shop.x, drop.z - shop.z);
     const rawBasePay = Math.round(Math.min(13, Math.max(6, 5 + dist * 0.2)));
-    const isFreelance = gameState.state?.careerPath?.activePath === 'freelance';
+    const isFreelance =
+      isFeatureEnabled('careerPathSystem') &&
+      gameState.state?.careerPath?.activePath === 'freelance';
     const marketMult = isFreelance && isFeatureEnabled('dynamicEconomyPulseSystem')
       ? Number(dynamicEconomyPulseSystem.getFreelanceRateMultiplier?.() || 1.0)
       : 1.0;

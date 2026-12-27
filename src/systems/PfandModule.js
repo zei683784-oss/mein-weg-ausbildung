@@ -58,7 +58,7 @@ class PfandModule {
   }
 
   _pollScene() {
-    if (!this._initialized) return;
+    if (!this._initialized || (typeof document !== 'undefined' && document.hidden)) return;
     const gsRoot = document.querySelector('.gs-root');
     if (gsRoot && !this._scene) {
       this._attachToStreet();

@@ -755,7 +755,9 @@ export class GermanStreetScene {
       eventBus.emit('ui:pause');
     });
 
-    this.root.querySelector('#gs-day1-skip')?.addEventListener('click', () => {
+    this.root.querySelector('#gs-day1-skip')?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.querySelector('#gs-day1-skip')?.addEventListener('click', (e) => {
+      e.stopPropagation();
       try {
         localStorage.setItem(DAY1_HINT_STORAGE_KEY, '1');
       } catch { /* ignore storage errors */ }
@@ -1821,8 +1823,13 @@ export class GermanStreetScene {
     window.addEventListener('pointercancel', onPointerUp);
 
     const onKeyDown = (e) => {
+      if (
+        this._dialogueOpen ||
+        this.phase === 'modal' ||
+        document.querySelector('.ed-root') ||
+        isFullScreenUIOverlayOpen(this.root)
+      ) return;
       this._keys[e.code] = true;
-      if (this._dialogueOpen) return;
       if (e.code === 'KeyE') {
         if (this._currentInteract) this._triggerInteract(this._currentInteract);
         else if (this._currentTalkNpc) this._openRecurringDialogue(this._currentTalkNpc);
@@ -1831,8 +1838,13 @@ export class GermanStreetScene {
     const onKeyUp = (e) => {
       this._keys[e.code] = false;
     };
+    const onBlur = () => {
+      this._keys = {};
+      this._joyVec = { x: 0, y: 0 };
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
 
     const onResize = () => {
       if (!this._renderer || !this._camera) return;
@@ -1872,6 +1884,7 @@ export class GermanStreetScene {
       window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onResize);
     };
   }

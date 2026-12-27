@@ -7,6 +7,7 @@ import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubMod
 import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
 import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { formatEuro, isFullscreenActive, toggleFullscreen } from './HudUtils.js';
+import { isFullScreenUIOverlayOpen } from '../systems/SmartThermalOptimizer.js';
 
 export const DAY1_HINT_STORAGE_KEY = 'mwa_day1_hint_dismissed_v1';
 
@@ -147,14 +148,35 @@ export class HUD {
 
     this._onKeyDown = (e) => this._handleKey(e, true);
     this._onKeyUp = (e) => this._handleKey(e, false);
+    this._onBlur = () => {
+      this._keys = { w: false, a: false, s: false, d: false };
+      this._resetJoystick();
+    };
     this._onFsChange = () => {
       const fsBtn = this.container.querySelector('#hud-fullscreen');
       if (fsBtn) fsBtn.classList.toggle('active', isFullscreenActive());
     };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onBlur);
     document.addEventListener('fullscreenchange', this._onFsChange);
     document.addEventListener('webkitfullscreenchange', this._onFsChange);
+  }
+
+  _escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  _resetJoystick() {
+    if (!this._joyActive && this._joyPointerId === null) return;
+    this._joyActive = false;
+    this._joyPointerId = null;
+    eventBus.emit('input:move', { x: 0, y: 0 });
   }
 
   _getObjState() {
@@ -192,6 +214,9 @@ export class HUD {
   }
 
   render() {
+    // Detaching #joy-base during innerHTML replacement would otherwise drop pointerup/cancel
+    // and leave _joyActive stuck true, locking touch + WASD movement.
+    this._resetJoystick();
     const p = gameState.state.player;
     const needs = p.needs || {
       hunger: 80,
@@ -235,7 +260,7 @@ export class HUD {
           </div>
         `;
 
-    const playerName = String(p.name || 'Azubi');
+    const playerName = this._escapeHtml(p.name || 'Azubi');
     const roomLabel = String(i18n.t('hud.locationBedroom'));
     const formattedDate = String(timeSystem.getFormattedDate());
     const formattedTime = String(timeSystem.getFormattedTime());
@@ -248,6 +273,8 @@ export class HUD {
     const seasonIcon = isFeatureEnabled('seasonAndCalendarSystem')
       ? seasonAndCalendarSystem.getCalendarInfo().icon
       : '📅';
+    const fsLabel = tr('ملء الشاشة', 'Vollbild', 'Fullscreen');
+    const skipHintLabel = tr('تخطي التلميح', 'Hinweis überspringen', 'Skip hint');
     const obj = this._getObjState();
 
     this.container.innerHTML = `
@@ -268,7 +295,7 @@ export class HUD {
             <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
               ${formatEuro(p.money)}
             </div>
-            <button type="button" class="hud-mini-btn ${isFullscreenActive() ? 'active' : ''}" id="hud-fullscreen" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
+            <button type="button" class="hud-mini-btn ${isFullscreenActive() ? 'active' : ''}" id="hud-fullscreen" title="${fsLabel}" aria-label="${fsLabel}">⛶</button>
             <button type="button" class="hud-mini-btn" id="hud-save" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
             <button type="button" class="hud-mini-btn" id="hud-menu" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
           </div>
@@ -281,7 +308,7 @@ export class HUD {
           </div>
           <div id="hud-day1-hint" class="hud-day1-hint" style="display: ${obj.showDay1Hint ? 'flex' : 'none'};">
             <span>💡 ${obj.hintText}</span>
-            <button type="button" id="hud-day1-skip" class="hud-day1-skip" aria-label="Skip hint">✕</button>
+            <button type="button" id="hud-day1-skip" class="hud-day1-skip" aria-label="${skipHintLabel}">✕</button>
           </div>
         </div>
       </div>
@@ -470,10 +497,13 @@ export class HUD {
   }
 
   _handleKey(e, isDown) {
-    if (document.getElementById('pause-overlay')) return;
-    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
+    if (document.getElementById('pause-overlay') || isFullScreenUIOverlayOpen()) {
+      if (isDown) return;
+    }
+    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
     const k = e.key.toLowerCase();
     if (k === 'e' && isDown && this._currentTarget) {
+      if (isFullScreenUIOverlayOpen()) return;
       eventBus.emit('interaction:trigger', this._currentTarget);
       return;
     }
@@ -565,6 +595,7 @@ export class HUD {
     closeLaptopHubModal();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
+    window.removeEventListener('blur', this._onBlur);
     document.removeEventListener('fullscreenchange', this._onFsChange);
     document.removeEventListener('webkitfullscreenchange', this._onFsChange);
     eventBus.emit('input:move', { x: 0, y: 0 });

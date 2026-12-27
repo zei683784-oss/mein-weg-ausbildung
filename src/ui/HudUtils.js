@@ -1,6 +1,6 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from '../systems/TimeSystem.js';
+import { tr } from '../systems/I18nSystem.js';
 
 /**
  * Shared Euro formatting — consistent across Apartment, Street & HUD.
@@ -21,12 +21,7 @@ export function setTimeSpeed(nextSpeed) {
   const speed = nextSpeed === 2 || nextSpeed === 5 ? nextSpeed : 1;
   gameState.state.meta = gameState.state.meta || {};
   gameState.state.meta.timeSpeed = speed;
-  timeSystem._tickMs = Math.max(200, Math.round(1000 / speed));
-  if (timeSystem._timer) {
-    timeSystem.stop();
-    timeSystem.start();
-  }
-  eventBus.emit('ui:toast', `⏱️ سرعة الوقت ${speed}x`);
+  eventBus.emit('ui:toast', tr(`⏱️ سرعة الوقت ${speed}x`, `⏱️ Zeitgeschwindigkeit ${speed}x`, `⏱️ Time speed ${speed}x`));
   eventBus.emit('time:speedChanged', { speed });
   return speed;
 }
@@ -48,7 +43,11 @@ export function isFullscreenActive() {
 
 export async function toggleFullscreen() {
   if (!isFullscreenSupported()) {
-    eventBus.emit('ui:toast', '⚠️ هذا المتصفح لا يدعم ملء الشاشة تلقائياً');
+    eventBus.emit('ui:toast', tr(
+      '⚠️ هذا المتصفح لا يدعم ملء الشاشة تلقائياً',
+      '⚠️ Dieser Browser unterstützt keinen Vollbildmodus',
+      '⚠️ This browser does not support fullscreen'
+    ));
     return false;
   }
   try {
@@ -62,7 +61,11 @@ export async function toggleFullscreen() {
     await reqFn?.call(el, { navigationUI: 'hide' });
     return true;
   } catch {
-    eventBus.emit('ui:toast', '⚠️ تعذّر تبديل وضع ملء الشاشة حالياً');
+    eventBus.emit('ui:toast', tr(
+      '⚠️ تعذّر تبديل وضع ملء الشاشة حالياً',
+      '⚠️ Vollbildmodus konnte nicht umgeschaltet werden',
+      '⚠️ Could not toggle fullscreen mode'
+    ));
     return isFullscreenActive();
   }
 }

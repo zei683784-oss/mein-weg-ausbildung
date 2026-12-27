@@ -27,6 +27,7 @@ import { careerPathSystem, CAREER_PATHS } from '../systems/CareerPathSystem.js';
 import { lifeCompassSystem } from '../systems/LifeCompassSystem.js';
 import { mailboxSystem } from '../systems/MailboxSystem.js';
 import { isFeatureEnabled } from '../core/FeatureFlags.js';
+import { isFullScreenUIOverlayOpen } from '../systems/SmartThermalOptimizer.js';
 
 function _safeEscapeHtml(str) {
   return String(str || '')
@@ -662,15 +663,12 @@ export class BedroomScene {
     this._routineBox.querySelectorAll('[data-speed]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const nextSpeed = Number(btn.dataset.speed);
+        const speed = nextSpeed === 2 || nextSpeed === 5 ? nextSpeed : 1;
         gameState.state.meta = gameState.state.meta || {};
-        gameState.state.meta.timeSpeed = nextSpeed;
-        timeSystem._tickMs = Math.max(200, Math.round(1000 / nextSpeed));
-        if (timeSystem._timer) {
-          timeSystem.stop();
-          timeSystem.start();
-        }
+        gameState.state.meta.timeSpeed = speed;
         this._renderRoutineWidget();
-        eventBus.emit('ui:toast', `⏱️ سرعة الوقت ${nextSpeed}x`);
+        eventBus.emit('time:speedChanged', { speed });
+        eventBus.emit('ui:toast', `⏱️ سرعة الوقت ${speed}x`);
       });
     });
   }
@@ -1046,6 +1044,10 @@ export class BedroomScene {
   }
 
   _crossfadeSwap(fn) {
+    if (this._disposed) return;
+    clearTimeout(this._crossfadeTimer1);
+    clearTimeout(this._crossfadeTimer2);
+    this._crossfadeVeil?.remove();
     const veil = document.createElement('div');
     veil.style.cssText = `
       position: fixed; inset: 0; z-index: 9999;
@@ -1053,11 +1055,21 @@ export class BedroomScene {
       transition: opacity 0.28s ease;
     `;
     document.body.appendChild(veil);
-    requestAnimationFrame(() => { veil.style.opacity = '1'; });
-    setTimeout(() => {
+    this._crossfadeVeil = veil;
+    requestAnimationFrame(() => {
+      if (this._crossfadeVeil === veil) veil.style.opacity = '1';
+    });
+    this._crossfadeTimer1 = setTimeout(() => {
+      if (this._disposed) {
+        veil.remove();
+        return;
+      }
       try { fn(); } finally {
         veil.style.opacity = '0';
-        setTimeout(() => veil.remove(), 300);
+        this._crossfadeTimer2 = setTimeout(() => {
+          veil.remove();
+          if (this._crossfadeVeil === veil) this._crossfadeVeil = null;
+        }, 300);
       }
     }, 280);
   }
@@ -1126,9 +1138,12 @@ export class BedroomScene {
 
     const needs = gameState.state.player?.needs;
     const blurPx = this._active && (needs?.energy ?? 90) < 20 ? 1.8 : 0;
-    const canvasEl = this._getCanvasEl();
-    if (canvasEl) {
-      canvasEl.style.filter = blurPx ? `blur(${blurPx}px)` : 'none';
+    if (this._lastCanvasBlurPx !== blurPx) {
+      this._lastCanvasBlurPx = blurPx;
+      const canvasEl = this._getCanvasEl();
+      if (canvasEl) {
+        canvasEl.style.filter = blurPx ? `blur(${blurPx}px)` : 'none';
+      }
     }
 
     this.camera.position.set(cx, this._eyeHeight + bobOffset, cz);
@@ -1202,6 +1217,10 @@ export class BedroomScene {
     this._sleepSwapTimer = null;
     this._sleepAutoTimer = null;
     this._sleepFinishTimer = null;
+    if (this._sleepFadeEl) {
+      this._sleepFadeEl.remove();
+      this._sleepFadeEl = null;
+    }
     if (this._sleepCardEl) {
       this._sleepCardEl.remove();
       this._sleepCardEl = null;
@@ -1426,9 +1445,17 @@ export class BedroomScene {
       z-index: 90; pointer-events: none; transition: opacity 0.32s ease;
     `;
     document.body.appendChild(fade);
-    requestAnimationFrame(() => { fade.style.opacity = '1'; });
+    this._sleepFadeEl = fade;
+    requestAnimationFrame(() => {
+      if (this._sleepFadeEl === fade) fade.style.opacity = '1';
+    });
 
     this._sleepSwapTimer = setTimeout(() => {
+      if (this._disposed) {
+        fade.remove();
+        if (this._sleepFadeEl === fade) this._sleepFadeEl = null;
+        return;
+      }
       if (typeof timeSystem.advanceHours === 'function') {
         timeSystem.advanceHours(8);
       }
@@ -1474,6 +1501,7 @@ export class BedroomScene {
       eventBus.emit('sleep:completed', summary);
 
       fade.remove();
+      if (this._sleepFadeEl === fade) this._sleepFadeEl = null;
       this._showSleepReflectionCard(summary, () => {
         this._sleeping = false;
         this._setCrosshairVisible(true);
@@ -1494,7 +1522,10 @@ export class BedroomScene {
         this._camYaw = typeof ret.yaw === 'number' ? ret.yaw : 0;
         this._camPitch = typeof ret.pitch === 'number' ? ret.pitch : -0.05;
         this._apartment?.setFrontDoorOpen?.(true, true);
-        setTimeout(() => this._apartment?.setFrontDoorOpen?.(false), 180);
+        clearTimeout(this._frontDoorCloseTimer);
+        this._frontDoorCloseTimer = setTimeout(() => {
+          if (!this._disposed) this._apartment?.setFrontDoorOpen?.(false);
+        }, 180);
         this._props?.sync();
         this._updateCamera();
         this._setCrosshairVisible(true);
@@ -1522,6 +1553,10 @@ export class BedroomScene {
             } else {
               this._modalOpen = false;
               this._doorTransition = false;
+              if (this._playerRoot.position.z > 3.02) {
+                this._playerRoot.position.z = 3.02;
+                this._updateCamera();
+              }
               this._setCrosshairVisible(true);
             }
           }
@@ -1666,15 +1701,24 @@ export class BedroomScene {
     const joy = document.getElementById('joy-base');
     const dot = document.getElementById('fp-crosshair');
     const btn = document.getElementById('hud-interact-btn');
+    if (suppressed) {
+      if (joy) {
+        joy.style.display = 'none';
+        joy.style.pointerEvents = 'none';
+      }
+      if (dot) dot.style.display = 'none';
+      if (btn) {
+        btn.style.opacity = '0';
+        btn.style.pointerEvents = 'none';
+      }
+      return;
+    }
+    if (!this._active || this._modalOpen || this._sleeping || isFullScreenUIOverlayOpen()) return;
     if (joy) {
-      joy.style.display = suppressed ? 'none' : 'flex';
-      joy.style.pointerEvents = suppressed ? 'none' : 'auto';
+      joy.style.display = 'flex';
+      joy.style.pointerEvents = 'auto';
     }
-    if (dot) dot.style.display = suppressed ? 'none' : 'block';
-    if (btn && suppressed) {
-      btn.style.opacity = '0';
-      btn.style.pointerEvents = 'none';
-    }
+    if (dot) dot.style.display = 'block';
   }
 
   _removeFridgeUI() {
@@ -2112,6 +2156,7 @@ export class BedroomScene {
       : null;
 
     this._unsubHudRefresh = eventBus.on('hud:refresh', () => {
+      if (!this._active) return;
       this._props?.sync();
       this._syncLifeKeepsakes();
       const meals = this._fridgeCtrl?.sync?.();
@@ -2122,29 +2167,34 @@ export class BedroomScene {
     });
 
     this._unsubMove = eventBus.on('input:move', ({ x, y }) => {
-      if (this._modalOpen || this._sleeping || this._fridgeMode !== 'closed') return;
+      if (!this._active || this._modalOpen || this._sleeping || this._fridgeMode !== 'closed' || isFullScreenUIOverlayOpen()) return;
       this._moveInput.x = x || 0;
       this._moveInput.y = y || 0;
     });
 
     this._unsubTrigger = eventBus.on('interaction:trigger', (target) => {
-      if (!this._active || !target || this._modalOpen || this._sleeping || this._fridgeMode !== 'closed') return;
+      if (!this._active || !target || this._modalOpen || this._sleeping || this._fridgeMode !== 'closed' || isFullScreenUIOverlayOpen()) return;
       if (target.id === 'radiator') return;
       this._handleRoomAction(target.id);
     });
 
     this._unsubLaptopClose = eventBus.on('laptop:close', () => {
+      if (!this._active || this._fridgeMode !== 'closed') return;
+      if (document.querySelector('.gs-root, .st-root, .wi-root, .ed-root, .kc3d-root')) return;
       this._modalOpen = false;
-      this._setCrosshairVisible(true);
+      if (!isFullScreenUIOverlayOpen()) {
+        this._setCrosshairVisible(true);
+      }
       this._renderRoutineWidget();
     });
 
     this._onPointerDown = (e) => {
+      if (!this._active) return;
       if (this._fridgeMode === 'opening' || this._fridgeMode === 'inspecting') {
         this._fridgeTapStart = { x: e.clientX, y: e.clientY };
         return;
       }
-      if (this._modalOpen) return;
+      if (this._modalOpen || isFullScreenUIOverlayOpen()) return;
       if (e.target.closest('button, #joy-base, .hud-pill, #azubi-routine-box, #azubi-gta-phone')) return;
       if (this._isDragging) return;
       this._isDragging = true;
@@ -2153,7 +2203,7 @@ export class BedroomScene {
     };
 
     this._onPointerMove = (e) => {
-      if (this._modalOpen) return;
+      if (!this._active || this._modalOpen || isFullScreenUIOverlayOpen()) return;
       if (!this._isDragging || e.pointerId !== this._dragPointerId) return;
       const dx = e.clientX - this._lastPointer.x;
       const dy = e.clientY - this._lastPointer.y;
@@ -2250,11 +2300,17 @@ export class BedroomScene {
   }
 
   destroy() {
+    this._disposed = true;
+    this._active = false;
     clearTimeout(this._heldClearTimer);
+    clearTimeout(this._frontDoorCloseTimer);
+    clearTimeout(this._crossfadeTimer1);
+    clearTimeout(this._crossfadeTimer2);
+    this._crossfadeVeil?.remove();
+    this._crossfadeVeil = null;
     this._clearSleepUI();
     this._sleeping = false;
     this._removeFridgeUI();
-    this._setFridgeHudSuppressed(false);
     this._fridgeMode = 'closed';
     this._fridgeCtrl?.dispose?.();
     this._fridgeCtrl = null;

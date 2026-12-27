@@ -56,6 +56,24 @@ function injectCleanHudStyles() {
       align-items: center;
       justify-content: center;
     }
+    @media (max-width: 520px) {
+      .sch-dock {
+        left: auto;
+        right: calc(10px + env(safe-area-inset-right, 0px));
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+        transform: none;
+        gap: 4px;
+        padding: 4px 7px;
+      }
+      .sch-dock.sch-hidden {
+        transform: translateY(10px);
+      }
+      .sch-gauge,
+      .sch-gauge svg {
+        width: 30px;
+        height: 30px;
+      }
+    }
     .sch-gauge svg {
       width: 38px;
       height: 38px;
@@ -218,7 +236,7 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
   };
 
   const syncVisibility = () => {
-    if (disposed) return;
+    if (disposed || (typeof document !== 'undefined' && document.hidden)) return;
     hideLegacyNeedsBar();
     const blocked = isUIBlocking(preset, document.body, ownEls);
     dock.classList.toggle('sch-hidden', blocked);

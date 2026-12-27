@@ -48,7 +48,8 @@ function injectCompassStyles() {
       position: fixed;
       left: 50%;
       transform: translateX(-50%);
-      z-index: 9;
+      direction: ltr;
+      z-index: 12;
       height: 32px;
       border-radius: 999px;
       background: linear-gradient(180deg, rgba(15, 23, 42, 0.84) 0%, rgba(15, 23, 42, 0.62) 100%);
@@ -270,9 +271,12 @@ export function attachSimulatorCompass(scene, renderer = null, { preset = 'stree
     return list;
   };
 
+  const activeIds = new Set();
+
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
+    if (typeof document !== 'undefined' && document.hidden) return;
 
     scanDynamicTargets(now);
     if (!camera) return;
@@ -296,7 +300,7 @@ export function attachSimulatorCompass(scene, renderer = null, { preset = 'stree
 
     // 2. Update 3D waypoints with live meter distances
     const wps = collectWaypoints();
-    const activeIds = new Set();
+    activeIds.clear();
 
     for (let i = 0; i < wps.length; i++) {
       const wp = wps[i];

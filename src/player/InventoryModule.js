@@ -218,9 +218,10 @@ class InventoryModule {
     grid.querySelectorAll('.inv-item').forEach((el) => {
       el.addEventListener('click', () => {
         const id = el.dataset.id;
-        eventBus.emit('inventory:itemClicked', { id });
+        const wasSelected = el.classList.contains('selected');
         grid.querySelectorAll('.inv-item').forEach((e) => e.classList.remove('selected'));
-        el.classList.add('selected');
+        if (!wasSelected) el.classList.add('selected');
+        eventBus.emit('inventory:itemClicked', { id });
       });
     });
   }

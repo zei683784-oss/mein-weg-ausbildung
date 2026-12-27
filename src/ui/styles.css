@@ -149,6 +149,8 @@ body {
   background: rgba(15, 23, 42, 0.95);
   color: var(--text-main);
   font-size: 0.95rem;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .row {
@@ -205,9 +207,10 @@ body {
   position: relative;
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 10px;
+  gap: 8px;
   pointer-events: none;
 }
 
@@ -294,9 +297,9 @@ body {
 
 .hud-bottom {
   position: absolute;
-  bottom: 14px;
-  left: 12px;
-  right: 12px;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  right: calc(12px + env(safe-area-inset-right, 0px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -367,7 +370,7 @@ body {
 
 .fps-badge {
   position: fixed;
-  top: 4px;
+  top: calc(4px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   font-size: 0.72rem;
@@ -376,11 +379,12 @@ body {
   padding: 2px 8px;
   border-radius: 6px;
   z-index: 9910;
+  pointer-events: none;
 }
 
 .fps-selector {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
   direction: ltr;
 }

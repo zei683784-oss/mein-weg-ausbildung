@@ -11,6 +11,9 @@ class SaveSystem {
   }
 
   async save(slot = 1) {
+    if (gameState.state.meta) {
+      gameState.state.meta.saveSlot = slot;
+    }
     const data = gameState.serialize();
     data.meta.saveSlot = slot;
     const raw = JSON.stringify(data);
@@ -38,6 +41,8 @@ class SaveSystem {
     try {
       const parsed = JSON.parse(raw);
       gameState.loadFromObject(parsed);
+      gameState.state.meta = gameState.state.meta || {};
+      gameState.state.meta.saveSlot = slot;
       eventBus.emit('game:loaded', { slot });
       return true;
     } catch (err) {

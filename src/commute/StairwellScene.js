@@ -25,6 +25,7 @@ import {
 } from '../world/RecurringCharacters.js';
 import { buildCharacterDialogue } from '../world/RecurringDialogues.js';
 import { RecurringDialogueUI } from '../world/RecurringDialogueUI.js';
+import { mailboxSystem } from '../systems/MailboxSystem.js';
 
 /* ==================================================================== */
 /*  Dimensions (Treppenhaus: 1. OG -> EG, zwei Läufe + Zwischenpodest)   */
@@ -283,8 +284,8 @@ export class StairwellScene {
       }
 
       .st-action-wrap {
-        position: absolute; right: 18px;
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+        position: absolute; right: calc(18px + env(safe-area-inset-right, 0px));
+        bottom: calc(80px + env(safe-area-inset-bottom, 0px));
         z-index: 6; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
         pointer-events: none;
       }
@@ -345,10 +346,12 @@ export class StairwellScene {
       </div>
 
       <div class="st-action-wrap">
+        <button type="button" class="st-interact-btn" id="st-talk-btn" style="background:linear-gradient(135deg,#34d399,#059669);color:#022c22;"></button>
         <button type="button" class="st-interact-btn" id="st-interact-btn"></button>
       </div>
     `;
     document.body.appendChild(this.root);
+    this._dialogueUI = new RecurringDialogueUI(this.root);
 
     this._init3D();
     this._bindControls();
@@ -1283,8 +1286,8 @@ export class StairwellScene {
     window.addEventListener('pointercancel', onPointerUp);
 
     const onKeyDown = (e) => {
+      if (this._dialogueOpen || isFullScreenUIOverlayOpen(this.root)) return;
       this._keys[e.code] = true;
-      if (this._dialogueOpen) return;
       if (e.code === 'KeyE') {
         if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
         else if (this._currentTalkTarget) this._openNpcDialogue(this._currentTalkTarget);
@@ -1293,8 +1296,13 @@ export class StairwellScene {
     const onKeyUp = (e) => {
       this._keys[e.code] = false;
     };
+    const onBlur = () => {
+      this._keys = {};
+      this._joyVec = { x: 0, y: 0 };
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
 
     const onResize = () => {
       if (!this._renderer || !this._camera) return;
@@ -1321,6 +1329,7 @@ export class StairwellScene {
       window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onResize);
     };
   }
@@ -1339,7 +1348,7 @@ export class StairwellScene {
   }
 
   _checkInteractables() {
-    if (this._transitioning || this._dialogueOpen) {
+    if (this._transitioning || this._dialogueOpen || isFullScreenUIOverlayOpen(this.root)) {
       this._currentInteract = null;
       this._currentTalkTarget = null;
       this.root?.querySelector('#st-interact-btn')?.classList.remove('visible');
@@ -1356,6 +1365,13 @@ export class StairwellScene {
         label: this._aptDoorOpen
           ? this._tr('🚪 إغلاق باب الشقة (رقم 14)', '🚪 Wohnungstür schließen', '🚪 Close Apartment Door')
           : this._tr('🚪 افتح باب شقتك (رقم 14)', '🚪 Wohnung Nr. 14 öffnen', '🚪 Open Apartment Door Nr. 14')
+      };
+    } else if (Math.hypot(p.x - (-0.87), p.z - (CORRIDOR_END_Z + 0.12)) < 1.25 && Math.abs(p.y - GROUND_Y) < 0.9 && p.x < -0.25) {
+      const unread = mailboxSystem.getUnreadCount?.() || 0;
+      const badge = unread > 0 ? ` (${unread})` : '';
+      found = {
+        id: 'mailbox',
+        label: this._tr(`📬 صندوق البريد (Briefkasten)${badge}`, `📬 Briefkasten öffnen${badge}`, `📬 Open Mailbox${badge}`)
       };
     } else if (p.z < CORRIDOR_END_Z + 1.15 && Math.abs(p.x) < 0.95) {
       found = {
@@ -1443,6 +1459,9 @@ export class StairwellScene {
           ? this._tr('🚪 الباب مفتوح — امشِ للدخول إلى شقتك', '🚪 Tür offen — geh in deine Wohnung', '🚪 Door open — walk inside your apartment')
           : this._tr('🚪 أغلقت باب الشقة', '🚪 Wohnungstür geschlossen', '🚪 Closed apartment door')
       );
+    } else if (id === 'mailbox') {
+      this._joyVec = { x: 0, y: 0 };
+      mailboxSystem.openLetterViewerModal();
     } else if (id === 'streetDoor') {
       this._streetDoorOpen = !this._streetDoorOpen;
       this._streetDoorTarget = this._streetDoorOpen ? 1.32 : 0;
@@ -1647,6 +1666,10 @@ export class StairwellScene {
       this._unbind = null;
     }
     this._audioCtx = null;
+    if (this._dialogueUI) {
+      this._dialogueUI.destroy?.();
+      this._dialogueUI = null;
+    }
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {

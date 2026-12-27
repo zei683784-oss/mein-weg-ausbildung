@@ -1,22 +1,38 @@
 import { i18n, tr } from '../systems/I18nSystem.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { formatEuro } from './HudUtils.js';
+
+function _escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export class MainMenu {
   constructor(container) {
     this.container = container;
     this._mode = 'main'; // 'main' | 'load'
+    this._destroyed = false;
+    this._renderToken = 0;
     this._unsubLang = eventBus.on('i18n:changed', () => this.render());
   }
 
   async render() {
+    if (this._destroyed) return;
+    const token = ++this._renderToken;
     if (this._mode === 'load') {
-      await this._renderLoadMenu();
+      await this._renderLoadMenu(token);
       return;
     }
 
     const hasSave = await saveSystem.hasAnySave();
+    if (this._destroyed || token !== this._renderToken) return;
     const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
+    if (this._destroyed || token !== this._renderToken) return;
 
     this.container.innerHTML = `
       <div class="screen overlay-bg">
@@ -33,7 +49,7 @@ export class MainMenu {
             <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
             <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
           </div>
-          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+          <div id="menu-error" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
         </div>
       </div>
     `;
@@ -81,20 +97,27 @@ export class MainMenu {
     try {
       const ok = await saveSystem.load(slot);
       if (ok === false) {
-        this._showError(
-          `Load failed (slot ${slot}). Save is empty or incompatible. Start a new game and save again.`
-        );
+        this._showError(tr(
+          `فشل تحميل الحفظ (خانة ${slot}). الملف فارغ أو غير متوافق.`,
+          `Laden fehlgeschlagen (Slot ${slot}). Spielstand leer oder inkompatibel.`,
+          `Load failed (slot ${slot}). Save is empty or incompatible.`
+        ));
         return;
       }
       eventBus.emit('ui:navigate', { screen: 'gameplay' });
     } catch (err) {
       console.error('[MainMenu] load/navigate error:', err);
-      this._showError(`Error: ${err && err.message ? err.message : err}`);
+      this._showError(tr(
+        `خطأ: ${err && err.message ? err.message : err}`,
+        `Fehler: ${err && err.message ? err.message : err}`,
+        `Error: ${err && err.message ? err.message : err}`
+      ));
     }
   }
 
-  async _renderLoadMenu() {
+  async _renderLoadMenu(token = this._renderToken) {
     const slots = await saveSystem.listSlots();
+    if (this._destroyed || token !== this._renderToken) return;
 
     const slotsHtml = slots
       .map((s) => {
@@ -111,9 +134,9 @@ export class MainMenu {
         return `
           <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
             <div>
-              <strong>${s.playerName}</strong>
+              <strong><bdi>${_escapeHtml(s.playerName)}</bdi></strong>
               <div style="font-size: 0.8rem; color: var(--text-muted);">
-                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
+                ${i18n.t('menu.day', { day: s.day })} • <span dir="ltr" style="unicode-bidi:isolate;">${formatEuro(s.money)}</span>
               </div>
             </div>
             <div class="row">
@@ -131,7 +154,7 @@ export class MainMenu {
           <h2 class="title">${i18n.t('menu.loadGame')}</h2>
           <div style="margin: 14px 0 18px;">${slotsHtml}</div>
           <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
-          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+          <div id="menu-error" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
         </div>
       </div>
     `;
@@ -194,6 +217,8 @@ export class MainMenu {
   }
 
   destroy() {
+    this._destroyed = true;
+    this._renderToken++;
     if (this._unsubLang) this._unsubLang();
     this.container.innerHTML = '';
   }

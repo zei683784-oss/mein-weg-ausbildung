@@ -54,10 +54,19 @@ class AudioModule {
   _pollScene() {
     if (!this._initialized) return;
 
+    if (typeof document !== 'undefined' && document.hidden) {
+      if (this._currentScene !== 'none') {
+        this._stopAmbient();
+        this._currentScene = 'none';
+      }
+      return;
+    }
+
     let scene = 'none';
-    if (document.querySelector('.gs-root')) {
-      const busUI = document.querySelector('.gs-bus-ui.active');
-      scene = busUI ? 'bus' : 'street';
+    if (document.querySelector('#pause-overlay, .ed-root, .wi-root')) {
+      scene = 'none';
+    } else if (document.querySelector('.gs-root')) {
+      scene = 'street';
     } else if (document.querySelector('.st-root')) {
       scene = 'stairwell';
     } else if (document.querySelector('#hud-interact-btn')) {

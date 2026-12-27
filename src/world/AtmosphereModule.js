@@ -498,22 +498,18 @@ export class AtmosphereModule {
   }
 
   _updateStreetClock() {
-    const root = this._rootEl;
-    if (!root || !root.isConnected) return;
-    const gsClock = root.querySelector('#gs-clock');
-    if (!gsClock) return;
-    const txt = `🕒 ${timeSystem.getFormattedTime()}`;
-    if (txt !== this._lastClockText) {
-      this._lastClockText = txt;
-      gsClock.textContent = txt;
-    }
+    // Clock chip (#gs-clock) is owned by GermanStreetScene._updateHudStats()
+    // so weekday + time never flicker or lose the weekday label.
   }
 
   _tick() {
     if (this._disposed) return;
     this._rafId = requestAnimationFrame(this._tick);
 
-    if (document.hidden || document.querySelector('.ed-root')) return;
+    if (
+      document.hidden ||
+      document.querySelector('.ed-root, .wi-root, #pause-overlay')
+    ) return;
 
     if (!this._clutterTried) {
       this._clutterTried = true;

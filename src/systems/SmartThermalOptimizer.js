@@ -43,7 +43,11 @@ export const FULLSCREEN_MODAL_SELECTORS = [
   '.mt-overlay',
   '.pfand-overlay',
   '.vd-modal-bg',
-  '.vd-drive-root'
+  '.vd-drive-root',
+  '.gs-modal.open',
+  '.wi-modal.open',
+  '.rc-dialogue-backdrop.open',
+  '#fps-inv-panel.open'
 ];
 
 const FULLSCREEN_MODAL_QUERY = FULLSCREEN_MODAL_SELECTORS.join(', ');

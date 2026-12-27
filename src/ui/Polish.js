@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { getUiLang, tr } from '../systems/I18nSystem.js';
 
 // مكان المعيّن فوق كل غرض (x, y, z) حسب مجسمات الشقة
 const MARKERS = {
@@ -38,9 +39,9 @@ class Polish {
     eventBus.on('ui:navigate', () => {
       this._target = null;
     });
-    // بعد النوم بتطلع رسالة "نمت جيداً"، منستغلها لعرض بطاقة الصباح
-    eventBus.on('ui:toast', (msg) => {
-      if (typeof msg === 'string' && msg.includes('نمت جيداً')) this._showWake();
+    // عرض بطاقة الصباح عند اكتمال النوم الفعلي
+    eventBus.on('sleep:completed', () => {
+      this._showWake();
     });
   }
 
@@ -132,7 +133,7 @@ class Polish {
       .pl-wake {
         position: fixed; top: 38%; left: 50%;
         min-width: 220px; padding: 16px 26px; text-align: center;
-        border-radius: 18px; z-index: 120; pointer-events: none;
+        border-radius: 18px; z-index: 9850; pointer-events: none;
         color: #f8fafc;
         background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94));
         border: 1px solid rgba(251, 191, 36, 0.55);
@@ -149,23 +150,28 @@ class Polish {
     document.querySelectorAll('.pl-wake').forEach((n) => n.remove());
     clearTimeout(this._wakeTimer);
 
+    const lang = getUiLang();
+    const isRtl = lang === 'ar';
+    const locale = lang === 'de' ? 'de-DE' : lang === 'en' ? 'en-US' : 'ar';
+
     const dateStr = String(timeSystem.getFormattedDate());
-    let line = dateStr;
+    let line = `<span dir="ltr" style="unicode-bidi:isolate;">${dateStr}</span>`;
     const m = dateStr.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
     if (m) {
       try {
         const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-        const wd = d.toLocaleDateString('ar', { weekday: 'long' });
-        line = `${wd} • ${dateStr}`;
+        const wd = d.toLocaleDateString(locale, { weekday: 'long' });
+        line = `${wd} • <span dir="ltr" style="unicode-bidi:isolate;">${dateStr}</span>`;
       } catch {
-        line = dateStr;
+        // fallback to raw date string
       }
     }
 
+    const title = tr('☀️ صباح الخير', '☀️ Guten Morgen', '☀️ Good Morning');
     const el = document.createElement('div');
     el.className = 'pl-wake';
-    el.setAttribute('dir', 'rtl');
-    el.innerHTML = `<div class="t1">☀️ صباح الخير</div><div class="t2" dir="rtl">${line}</div>`;
+    el.setAttribute('dir', isRtl ? 'rtl' : 'ltr');
+    el.innerHTML = `<div class="t1">${title}</div><div class="t2">${line}</div>`;
     document.body.appendChild(el);
     this._wakeTimer = setTimeout(() => el.remove(), 2900);
   }

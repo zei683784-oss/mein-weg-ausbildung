@@ -56,17 +56,17 @@ export class SettingsScreen {
           </div>
 
           <div class="field">
-            <label>${i18n.t('settings.masterVolume')}: <span id="val-master">${Math.round((s.masterVolume ?? 0.8) * 100)}%</span></label>
+            <label>${i18n.t('settings.masterVolume')}: <span id="val-master" dir="ltr" style="unicode-bidi:isolate;">${Math.round((s.masterVolume ?? 0.8) * 100)}%</span></label>
             <input type="range" min="0" max="100" value="${Math.round((s.masterVolume ?? 0.8) * 100)}" id="set-master" style="width:100%;" />
           </div>
 
           <div class="field">
-            <label>${i18n.t('settings.musicVolume')}: <span id="val-music">${Math.round((s.musicVolume ?? 0.6) * 100)}%</span></label>
+            <label>${i18n.t('settings.musicVolume')}: <span id="val-music" dir="ltr" style="unicode-bidi:isolate;">${Math.round((s.musicVolume ?? 0.6) * 100)}%</span></label>
             <input type="range" min="0" max="100" value="${Math.round((s.musicVolume ?? 0.6) * 100)}" id="set-music" style="width:100%;" />
           </div>
 
           <div class="field">
-            <label>${i18n.t('settings.sfxVolume')}: <span id="val-sfx">${Math.round((s.sfxVolume ?? 0.8) * 100)}%</span></label>
+            <label>${i18n.t('settings.sfxVolume')}: <span id="val-sfx" dir="ltr" style="unicode-bidi:isolate;">${Math.round((s.sfxVolume ?? 0.8) * 100)}%</span></label>
             <input type="range" min="0" max="100" value="${Math.round((s.sfxVolume ?? 0.8) * 100)}" id="set-sfx" style="width:100%;" />
           </div>
 
@@ -150,9 +150,14 @@ export class SettingsScreen {
     });
 
     this.container.querySelector('#btn-reset').addEventListener('click', async () => {
+      const prevLang = i18n.language || 'ar';
       await settingsSystem.reset();
-      i18n.setLanguage((settingsSystem.settings || settingsSystem.all).language);
-      this.render();
+      const nextLang = (settingsSystem.settings || settingsSystem.all).language;
+      if (nextLang !== prevLang) {
+        i18n.setLanguage(nextLang);
+      } else {
+        this.render();
+      }
     });
 
     this.container.querySelector('#btn-save').addEventListener('click', () => {

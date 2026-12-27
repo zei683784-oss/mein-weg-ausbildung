@@ -749,7 +749,9 @@ class GermanDriveSession {
       );
     }
 
-    setTimeout(() => {
+    clearTimeout(this._endTimer);
+    this._endTimer = setTimeout(() => {
+      if (!this._active) return;
       const cb = this.onFinish;
       this.destroy();
       cb({ completed });
@@ -761,6 +763,9 @@ class GermanDriveSession {
     this._rafId = requestAnimationFrame(() => this._loop());
     const now = performance.now();
     if (document.hidden || isFullScreenUIOverlayOpen(this.root)) {
+      if (this._audioCtx && this._engGain) {
+        this._engGain.gain.setTargetAtTime(0, this._audioCtx.currentTime, 0.04);
+      }
       this._clock.getDelta();
       this._lastRenderTime = 0;
       return;
@@ -805,8 +810,10 @@ class GermanDriveSession {
           p.money = Math.round(((p.money || 0) - 25) * 100) / 100;
           ausbildungSystem.addTransaction('📸 مخالفة سرعة Blitzer (ألمانيا)', -25);
           eventBus.emit('hud:refresh');
+          this._toast(`📸 فلاش Blitzer! سرعتك ${kmh} km/h بمنطقة 50 (-25 € مخالفة)!`);
+        } else {
+          this._toast(`📸 فلاش Blitzer! سرعتك ${kmh} km/h بمنطقة 50 (رصيد غير كافٍ للغرامة الآن)!`);
         }
-        this._toast(`📸 فلاش Blitzer! سرعتك ${kmh} km/h بمنطقة 50 (-25 € مخالفة)!`);
       } else {
         this._toast('✅ مررت أمام الرادار Blitzer بسرعة نظامية — سائق ألماني محترف!');
       }
@@ -833,8 +840,11 @@ class GermanDriveSession {
     const roadVib = Math.sin(this._z * 2.2) * 0.008 * Math.min(1, this._speed / 18);
     this._camera.position.set(this._x, eyeY + roadVib, this._z);
     this._camera.rotation.set(0, -this._steer * 0.045, -this._steer * 0.032);
-    this._camera.fov = 66 + Math.min(14, (kmh / 130) * 14);
-    this._camera.updateProjectionMatrix();
+    const nextFov = 66 + Math.min(14, (kmh / 130) * 14);
+    if (Math.abs(this._camera.fov - nextFov) > 0.05) {
+      this._camera.fov = nextFov;
+      this._camera.updateProjectionMatrix();
+    }
 
     if (this._wheelRig) {
       if (this._isCar) this._wheelRig.rotation.z = -this._steer * 0.85;
@@ -848,17 +858,22 @@ class GermanDriveSession {
       this._engGain.gain.setTargetAtTime(vol, this._audioCtx.currentTime, 0.08);
     }
 
-    const spdEl = this.root.querySelector('#vd-spd');
-    const distEl = this.root.querySelector('#vd-dist');
-    const limEl = this.root.querySelector('#vd-limit');
-    if (spdEl) {
-      spdEl.textContent = String(kmh);
-      spdEl.style.color = !inAutobahn && kmh > 55 ? '#f87171' : '#38bdf8';
+    if (!this._spdEl) this._spdEl = this.root.querySelector('#vd-spd');
+    if (!this._distEl) this._distEl = this.root.querySelector('#vd-dist');
+    if (!this._limEl) this._limEl = this.root.querySelector('#vd-limit');
+    if (this._spdEl) {
+      const sTxt = String(kmh);
+      if (this._spdEl.textContent !== sTxt) this._spdEl.textContent = sTxt;
+      this._spdEl.style.color = !inAutobahn && kmh > 55 ? '#f87171' : '#38bdf8';
     }
-    if (distEl) distEl.textContent = `${Math.round(this._distDone)} / ${this._routeLen} m`;
-    if (limEl) {
-      limEl.textContent = inAutobahn ? '120' : this._isCar ? '50' : '25';
-      limEl.classList.toggle('autobahn', inAutobahn);
+    if (this._distEl) {
+      const dTxt = `${Math.round(this._distDone)} / ${this._routeLen} m`;
+      if (this._distEl.textContent !== dTxt) this._distEl.textContent = dTxt;
+    }
+    if (this._limEl) {
+      const lTxt = inAutobahn ? '120' : this._isCar ? '50' : '25';
+      if (this._limEl.textContent !== lTxt) this._limEl.textContent = lTxt;
+      this._limEl.classList.toggle('autobahn', inAutobahn);
     }
 
     if (this._distDone >= this._routeLen) {
@@ -874,8 +889,13 @@ class GermanDriveSession {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
     }
+    clearTimeout(this._endTimer);
+    this._endTimer = null;
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    this._spdEl = null;
+    this._distEl = null;
+    this._limEl = null;
     this._unbind?.();
     if (this._engOsc) {
       try { this._engOsc.stop(); } catch { /* ignore */ }

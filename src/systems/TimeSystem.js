@@ -1,5 +1,6 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 const BEAT_MS = 100;
 
@@ -25,13 +26,14 @@ class TimeSystem {
     }
   }
 
-  // الوقت بيمشي أثناء أي مشهد لعب: الشقة، الدرج، الشارع، الباص، أو الشركة/المدرسة
+  // الوقت بيمشي أثناء أي مشهد لعب: الشقة، الدرج، الشارع، EDEKA، الباص، أو الشركة/المدرسة
   _gameplayActive() {
     return Boolean(
       document.getElementById('hud-interact-btn') ||
       document.querySelector('.gs-root') ||
       document.querySelector('.st-root') ||
-      document.querySelector('.wi-root')
+      document.querySelector('.wi-root') ||
+      document.querySelector('.ed-root')
     );
   }
 
@@ -40,8 +42,10 @@ class TimeSystem {
     const dt = Math.min((now - this._last) / 1000, 1);
     this._last = now;
 
+    if (typeof document !== 'undefined' && document.hidden) return;
     if (!this._gameplayActive()) return;
     if (gameState.state.meta?.paused) return;
+    if (isFullScreenUIOverlayOpen()) return;
 
     const speed = Number(gameState.state.meta?.timeSpeed) || 1;
     this._acc += dt * speed;

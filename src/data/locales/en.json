@@ -69,6 +69,21 @@
     "save": "Save",
     "saved": "Saved!",
     "menu": "Menu",
-    "interact": "Interact"
+    "interact": "Interact",
+    "mood": "Mood"
+  },
+  "interact": {
+    "laptop": "Use Laptop",
+    "bed": "Sleep",
+    "radiator": "Heater",
+    "window": "Window",
+    "wardrobe": "Wardrobe",
+    "fridge": "Fridge / Cook",
+    "espresso": "Espresso Machine",
+    "trash": "Sort Trash",
+    "shower": "Shower",
+    "toilet": "Toilet",
+    "sink": "Brush Teeth",
+    "door": "Open Apartment Door"
   }
 }

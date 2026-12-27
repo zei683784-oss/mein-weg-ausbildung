@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createAltbauBuilding } from '../world/GermanBuildingsV2.js';
+import { safeDisposeGeo, safeDisposeMat, safeDisposeTex } from '../core/GraphicsCache.js';
 
 export class WindowBackdrop {
   constructor(scene) {
@@ -201,16 +202,16 @@ export class WindowBackdrop {
 
   dispose() {
     this.group.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
+      if (o.geometry) safeDisposeGeo(o.geometry);
       if (o.material) {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         mats.forEach((m) => {
-          if (m.map && !this._textures.includes(m.map)) m.map.dispose();
-          m.dispose();
+          if (m.map && !this._textures.includes(m.map)) safeDisposeTex(m.map);
+          safeDisposeMat(m);
         });
       }
     });
-    this._textures.forEach((t) => t.dispose());
+    this._textures.forEach((t) => safeDisposeTex(t));
     this._textures = [];
     this.scene.remove(this.group);
   }

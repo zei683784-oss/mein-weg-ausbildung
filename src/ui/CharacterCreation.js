@@ -130,20 +130,22 @@ export class CharacterCreation {
       .cc-stage-badge {
         position: absolute;
         top: calc(12px + env(safe-area-inset-top, 0px));
-        left: 14px;
+        left: calc(12px + env(safe-area-inset-left, 0px));
+        max-width: calc(52% - 14px);
         background: rgba(15, 23, 42, 0.78);
         border: 1px solid rgba(56, 189, 248, 0.35);
         backdrop-filter: blur(10px);
-        padding: 6px 12px;
+        padding: 5px 10px;
         border-radius: 999px;
         display: flex;
         align-items: center;
-        gap: 8px;
-        font-size: 0.78rem;
+        gap: 6px;
+        font-size: 0.74rem;
         pointer-events: none;
         z-index: 4;
       }
       .cc-stage-dot {
+        flex: 0 0 auto;
         width: 8px;
         height: 8px;
         border-radius: 50%;
@@ -153,23 +155,27 @@ export class CharacterCreation {
       .cc-stage-name {
         font-weight: 700;
         color: #f8fafc;
-        max-width: 130px;
+        max-width: 110px;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
       .cc-stage-sub {
         color: #94a3b8;
-        font-size: 0.72rem;
+        font-size: 0.68rem;
+        white-space: nowrap;
       }
 
       .cc-stage-controls {
         position: absolute;
         top: calc(12px + env(safe-area-inset-top, 0px));
-        right: 12px;
+        right: calc(10px + env(safe-area-inset-right, 0px));
         display: flex;
         align-items: center;
-        gap: 6px;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        max-width: calc(48% - 10px);
+        gap: 5px;
         z-index: 5;
         pointer-events: auto !important;
       }
@@ -178,14 +184,14 @@ export class CharacterCreation {
         border: 1px solid rgba(148, 163, 184, 0.34);
         color: #e2e8f0;
         backdrop-filter: blur(10px);
-        padding: 6px 11px;
+        padding: 5px 9px;
         border-radius: 999px;
-        font-size: 0.74rem;
+        font-size: 0.7rem;
         font-weight: 700;
         cursor: pointer;
         display: inline-flex;
         align-items: center;
-        gap: 5px;
+        gap: 4px;
         transition: all 0.16s ease;
         white-space: nowrap;
         pointer-events: auto !important;
@@ -222,7 +228,7 @@ export class CharacterCreation {
         background: linear-gradient(160deg, rgba(15, 23, 42, 0.92), rgba(8, 13, 26, 0.97));
         border-inline-start: 1px solid rgba(148, 163, 184, 0.18);
         backdrop-filter: blur(18px);
-        padding: calc(12px + env(safe-area-inset-top, 0px)) 16px calc(12px + env(safe-area-inset-bottom, 0px)) 16px;
+        padding: calc(12px + env(safe-area-inset-top, 0px)) calc(14px + env(safe-area-inset-right, 0px)) calc(12px + env(safe-area-inset-bottom, 0px)) calc(14px + env(safe-area-inset-left, 0px));
         min-width: 0;
         pointer-events: auto !important;
       }
@@ -511,8 +517,10 @@ export class CharacterCreation {
 
   _updateStaticTexts() {
     if (!this._rootEl) return;
+    const isRtl = this._lang() === 'ar';
+    this._rootEl.dir = isRtl ? 'rtl' : 'ltr';
     const panel = this._rootEl.querySelector('.cc-panel');
-    if (panel) panel.dir = this._lang() === 'ar' ? 'rtl' : 'ltr';
+    if (panel) panel.dir = isRtl ? 'rtl' : 'ltr';
     const set = (sel, txt) => {
       const el = this._rootEl.querySelector(sel);
       if (el) el.textContent = txt;
@@ -523,6 +531,7 @@ export class CharacterCreation {
     set('#cc-tab-id', this._tr('الهوية', 'Profil', 'Identity'));
     set('#cc-tab-look', this._tr('المظهر', 'Aussehen', 'Look'));
     set('#cc-tab-out', this._tr('الملابس', 'Outfit', 'Outfit'));
+    set('#cc-rand-lbl', this._tr('عشوائي', 'Zufällig', 'Random'));
     set('#cc-drag-hint', `↔ ${this._tr('اسحب لتدوير الشخصية', 'Ziehen zum Drehen', 'Drag to rotate')}`);
     this._setZoom(this._zoomFace);
     this._renderTabBody();

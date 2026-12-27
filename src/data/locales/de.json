@@ -69,6 +69,21 @@
     "save": "Speichern",
     "saved": "Gespeichert!",
     "menu": "Menü",
-    "interact": "Interagieren"
+    "interact": "Interagieren",
+    "mood": "Laune"
+  },
+  "interact": {
+    "laptop": "Laptop benutzen",
+    "bed": "Schlafen",
+    "radiator": "Heizung",
+    "window": "Fenster",
+    "wardrobe": "Kleiderschrank",
+    "fridge": "Kühlschrank / Kochen",
+    "espresso": "Espressomaschine",
+    "trash": "Müll trennen",
+    "shower": "Duschen",
+    "toilet": "Toilette",
+    "sink": "Zähne putzen",
+    "door": "Wohnungstür öffnen"
   }
 }
