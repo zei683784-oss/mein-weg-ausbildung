@@ -149,11 +149,24 @@ export class GermanStreetScene {
     this._ampelGreen = true;
     this._jaywalkWarned = false;
 
-    this._boughtCoffee = false;
-    this._boughtDoener = false;
-    this._boughtMed = false;
-    this._boughtCafe = false;
-    this._boughtEdeka = false;
+    const _today = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const _meta = (gameState.state.meta = gameState.state.meta || {});
+    if (!_meta.streetDailyPurchases || _meta.streetDailyPurchases.day !== _today) {
+      _meta.streetDailyPurchases = {
+        day: _today,
+        coffee: false,
+        doener: false,
+        med: false,
+        cafe: false,
+        edeka: false
+      };
+    }
+    const _daily = _meta.streetDailyPurchases;
+    this._boughtCoffee = Boolean(_daily.coffee);
+    this._boughtDoener = Boolean(_daily.doener);
+    this._boughtMed = Boolean(_daily.med);
+    this._boughtCafe = Boolean(_daily.cafe);
+    this._boughtEdeka = Boolean(_daily.edeka);
     this._checkedBank = false;
     this._checkedMail = false;
 
@@ -2710,6 +2723,7 @@ export class GermanStreetScene {
         return;
       }
       this._boughtCoffee = true;
+      if (gameState.state.meta?.streetDailyPurchases) gameState.state.meta.streetDailyPurchases.coffee = true;
       gameState.state.player.money = Math.round((Number(gameState.state.player.money || 0) - bakeryCost) * 100) / 100;
       if (n) {
         n.hunger = Math.min(100, (n.hunger || 50) + (isStammgast || nbRepBak >= 65 ? 25 : 22));
@@ -2764,6 +2778,7 @@ export class GermanStreetScene {
         return;
       }
       this._boughtMed = true;
+      if (gameState.state.meta?.streetDailyPurchases) gameState.state.meta.streetDailyPurchases.med = true;
       gameState.state.player.money -= 5;
       if (n) {
         n.stress = Math.max(0, (n.stress || 20) - 22);
@@ -2789,6 +2804,7 @@ export class GermanStreetScene {
         return;
       }
       this._boughtDoener = true;
+      if (gameState.state.meta?.streetDailyPurchases) gameState.state.meta.streetDailyPurchases.doener = true;
       gameState.state.player.money = Math.round((Number(gameState.state.player.money || 0) - doenerPrice) * 100) / 100;
       if (n) {
         n.hunger = Math.min(100, (n.hunger || 40) + (isVip || nbRepDon >= 65 ? 44 : 40));
@@ -2823,6 +2839,7 @@ export class GermanStreetScene {
         return;
       }
       this._boughtCafe = true;
+      if (gameState.state.meta?.streetDailyPurchases) gameState.state.meta.streetDailyPurchases.cafe = true;
       gameState.state.player.money = Math.round((gameState.state.player.money - 4.5) * 100) / 100;
       if (n) {
         n.energy = Math.min(100, (n.energy || 50) + 25);
@@ -2853,6 +2870,7 @@ export class GermanStreetScene {
         return;
       }
       this._boughtEdeka = true;
+      if (gameState.state.meta?.streetDailyPurchases) gameState.state.meta.streetDailyPurchases.edeka = true;
       gameState.state.player.money -= 7;
       if (n) {
         n.hunger = Math.min(100, (n.hunger || 40) + 42);

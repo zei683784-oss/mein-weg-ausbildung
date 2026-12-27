@@ -1038,16 +1038,18 @@ class ServerPatch3DSession {
       spawnFloatingPop(`+${earnedPay} € · +${earnedXp} XP`, { tone: 'cash', y: 108 });
       eventBus.emit('ui:toast', `🌐 عقد شبكة (${ct.code}) ناجح! +${earnedPay} € · +${earnedXp} XP`);
     } else {
-      c.xp += 10;
+      c.xp += 2;
       meta.ausbildungXp = c.xp;
+      if (p.needs) p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 5);
+      timeSystem.advanceMinutes(15);
       this._termLines = [
         `$ ping -c 3 ${ct.pingHost}`,
         `✓ 0% packet loss · UFW ACTIVE`,
-        `✓ LAB PRACTICE COMPLETE (+10 XP)`
+        `✓ LAB PRACTICE COMPLETE (+2 XP)`
       ];
-      this._setHint('✅ فحص الشبكة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!', 'ok');
-      spawnFloatingPop('🌐 +10 XP', { tone: 'ok', y: 108 });
-      eventBus.emit('ui:toast', '🌐 فحص الشبكة ناجح (+10 XP)');
+      this._setHint('✅ تدريب شبكة إضافي (+2 XP · -5 طاقة) — العقود المدفوعة تتجدد غداً!', 'ok');
+      spawnFloatingPop('🌐 +2 XP', { tone: 'ok', y: 108 });
+      eventBus.emit('ui:toast', '🌐 تدريب شبكة إضافي (+2 XP · -5 طاقة)');
     }
 
     this.root.querySelector('#sp3d-actions')?.classList.add('show');

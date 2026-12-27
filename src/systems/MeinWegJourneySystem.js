@@ -9,8 +9,8 @@ import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
  * The heart & motivation engine of your German IT Ausbildung simulator:
  *  1. "رحلتي بألمانيا (Mein Weg)" — 8 authentic German career milestones with
  *     claimable Euro & XP rewards (Anmeldung -> Probezeit -> Lehrjahre -> IHK)
- *  2. Authentic German "Gehaltsabrechnung" (DATEV-style Payslip) showing
- *     Brutto, Lohnsteuer, Renten-/Kranken-/Pflegeversicherung & Netto pay
+ *  2. German-style "Gehaltsabrechnung" showing your Ausbildung pay tier,
+ *     B2 bonus & direct-pay balance (1:1 ins Konto, no tax simulation yet)
  *     across your real progression from 1. Lehrjahr to Fachinformatiker!
  *  3. One-tap workshop shortcut to launch the hands-on PC Repair Bench.
  * Zero edits to existing scene files!

@@ -1561,7 +1561,7 @@ export class StairwellScene {
     if (len > 0.08 && !this._transitioning) {
       const nX = moveX / Math.max(1, len);
       const nZ = moveZ / Math.max(1, len);
-      const speed = 2.6 * dt;
+      const speed = 3.85 * dt;
 
       const sin = Math.sin(this._yaw);
       const cos = Math.cos(this._yaw);

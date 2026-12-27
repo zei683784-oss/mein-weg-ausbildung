@@ -3,6 +3,8 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { germanEconomySystem } from './GermanEconomySystem.js';
+import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
+import { settingsSystem } from './SettingsSystem.js';
 
 /**
  * ScooterRideSystem.js
@@ -517,12 +519,19 @@ export class ScooterRideSystem {
     }
   }
 
+  _getAudioGainScale() {
+    const s = settingsSystem?.settings || {};
+    const master = Number.isFinite(Number(s.masterVolume)) ? Number(s.masterVolume) : 0.8;
+    const sfx = Number.isFinite(Number(s.sfxVolume)) ? Number(s.sfxVolume) : 0.8;
+    return Math.max(0, Math.min(1, master * sfx));
+  }
+
   _ensureAudio() {
-    if (this._audioCtx) return this._audioCtx;
+    if (this._audioCtx && this._audioCtx.state !== 'closed') return this._audioCtx;
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      this._audioCtx = new AC();
+      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
+      if (!ctx) return null;
+      this._audioCtx = ctx;
     } catch {
       return null;
     }
@@ -530,7 +539,8 @@ export class ScooterRideSystem {
   }
 
   _setMotorSound(active, speedRatio) {
-    if (!active) {
+    const scale = this._getAudioGainScale();
+    if (!active || scale <= 0.001 || (typeof document !== 'undefined' && document.hidden)) {
       if (this._motorGain && this._audioCtx) {
         this._motorGain.gain.setTargetAtTime(0.0, this._audioCtx.currentTime, 0.08);
       }
@@ -553,15 +563,19 @@ export class ScooterRideSystem {
     }
     const r = Math.min(1, Math.max(0, speedRatio));
     this._motorOsc.frequency.setTargetAtTime(95 + r * 240, ctx.currentTime, 0.06);
-    this._motorGain.gain.setTargetAtTime(r > 0.04 ? 0.014 + r * 0.022 : 0.0, ctx.currentTime, 0.06);
+    this._motorGain.gain.setTargetAtTime(
+      r > 0.04 ? (0.014 + r * 0.022) * scale : 0.0,
+      ctx.currentTime,
+      0.06
+    );
   }
 
   ringBell(playerPos = null) {
     if (this._bellCooldown > 0) return;
     this._bellCooldown = 0.55;
 
-    // Crisp bike-bell double chime (harmonic sine pair)
-    const ctx = this._ensureAudio();
+    const scale = this._getAudioGainScale();
+    const ctx = scale > 0.001 ? this._ensureAudio() : null;
     if (ctx) {
       if (ctx.state === 'suspended') ctx.resume().catch(() => {});
       const now = ctx.currentTime;
@@ -574,7 +588,7 @@ export class ScooterRideSystem {
         osc.frequency.setValueAtTime(freq, now + offset);
         overtone.frequency.setValueAtTime(freq * 2.02, now + offset);
         g.gain.setValueAtTime(0.0001, now + offset);
-        g.gain.exponentialRampToValueAtTime(vol, now + offset + 0.008);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol * scale), now + offset + 0.008);
         g.gain.exponentialRampToValueAtTime(0.0001, now + offset + dur);
         osc.connect(g);
         overtone.connect(g);
@@ -846,10 +860,8 @@ export class ScooterRideSystem {
       try { this._motorGain.disconnect(); } catch {}
       this._motorGain = null;
     }
-    if (this._audioCtx) {
-      this._audioCtx.close().catch(() => {});
-      this._audioCtx = null;
-    }
+    // Shared AudioContext singleton must stay open for other scenes/SFX
+    this._audioCtx = null;
     if (this._btnsEl) {
       this._btnsEl.querySelector('#sc-btn-bell')?.removeEventListener('click', this._onBellClick);
       this._btnsEl.querySelector('#sc-btn-exit')?.removeEventListener('click', this._onExitClick);

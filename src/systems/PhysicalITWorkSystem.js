@@ -837,11 +837,25 @@ export class PhysicalITWorkSystem {
     this._panelEl = wrap;
     requestAnimationFrame(() => wrap.classList.add('show'));
 
+    const shuffleCopy = (arr) => {
+      const out = arr.slice();
+      for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = out[i];
+        out[i] = out[j];
+        out[j] = tmp;
+      }
+      return out;
+    };
+    const shuffledParts = shuffleCopy(flow.parts);
+    const shuffledFixes = shuffleCopy(flow.fixes);
+    let mistakes = 0;
+
     let step = 1; // 1 = Inspect, 2 = Fix, 3 = POST Verify
     let hintText = this._tr(
-      'اضغط على الجزء العطلان لتحديد السبب:',
-      'Tippe auf das defekte Teil:',
-      'Tap the faulty component:'
+      'اقرأ العَرَض أعلاه واختر الجزء الذي تشتبه بعطله:',
+      'Lies das Symptom und wähle das verdächtige Teil:',
+      'Read the symptom and pick the suspect component:'
     );
     let hintTone = '';
     let verifying = false;
@@ -863,10 +877,10 @@ export class PhysicalITWorkSystem {
         bodyHtml = `
           <div class="itx-term">${flow.symptomLine}</div>
           <div class="itx-grid">
-            ${flow.parts.map((p) => `
-              <button type="button" class="itx-btn ${p.fault ? 'fault' : ''}" data-itx-part="${p.id}">
+            ${shuffledParts.map((p) => `
+              <button type="button" class="itx-btn" data-itx-part="${p.id}">
                 <span>${p.label}</span>
-                <span style="font-size:0.66rem; color:${p.fault ? '#fca5a5' : '#86efac'}; direction:ltr;">${p.status}</span>
+                <span style="font-size:0.68rem; color:#94a3b8; direction:ltr;">${p.status}</span>
               </button>
             `).join('')}
           </div>
@@ -875,7 +889,7 @@ export class PhysicalITWorkSystem {
         bodyHtml = `
           <div style="font-size:0.8rem; font-weight:800; color:#e2e8f0; margin-bottom:8px;">${flow.fixPrompt}</div>
           <div style="display:flex; flex-direction:column; gap:7px;">
-            ${flow.fixes.map((fx) => `
+            ${shuffledFixes.map((fx) => `
               <button type="button" class="itx-btn" data-itx-fix="${fx.id}" style="width:100%; align-items:flex-start; text-align:right;">
                 ${fx.label}
               </button>
@@ -914,12 +928,18 @@ export class PhysicalITWorkSystem {
             this._sfx('click');
             step = 2;
             hintTone = 'ok';
-            hintText = `✅ تم تحديد العطل: ${picked.label}`;
+            hintText = `✅ تشخيص صحيح: ${picked.label}`;
             render();
           } else {
+            mistakes += 1;
+            const n = gameState.state.player?.needs;
+            if (n) {
+              n.stress = Math.min(100, (n.stress ?? 15) + 3);
+              n.focus = Math.max(5, (n.focus ?? 70) - 2);
+            }
             playAlert();
             hintTone = 'err';
-            hintText = flow.missHint;
+            hintText = `${flow.missHint} (محاولة خاطئة ${mistakes} · +3 توتر)`;
             render();
           }
         });

@@ -533,6 +533,8 @@ export class BedroomScene {
 
     this._crosshairHud?.destroy();
     this._crosshairHud = createCrosshairHUD({ parent: document.body, zIndex: 48 });
+    const legacyDot = document.getElementById('fp-crosshair');
+    if (legacyDot) legacyDot.style.display = 'none';
     this._setCrosshairVisible(true);
 
     this._props?.sync();
@@ -679,50 +681,50 @@ export class BedroomScene {
     const lampActive = this._apartment?.lampOn ?? true;
 
     if (hour >= 6 && hour < 10) {
-      this._sunLight.color.set('#fbfaf7');
+      this._sunLight.color.set('#ffe7c0');
+      this._sunLight.intensity = 1.16;
+      if (this._lighting?.hemiLight) {
+        this._lighting.hemiLight.color.set('#dbeafe');
+        this._lighting.hemiLight.groundColor.set('#d6c9b8');
+        this._lighting.hemiLight.intensity = 0.88;
+      }
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.3;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#ffe3bd');
+    } else if (hour >= 10 && hour < 17) {
+      this._sunLight.color.set('#fffaf0');
+      this._sunLight.intensity = 1.2;
+      if (this._lighting?.hemiLight) {
+        this._lighting.hemiLight.color.set('#e6f0ff');
+        this._lighting.hemiLight.groundColor.set('#d8cfc4');
+        this._lighting.hemiLight.intensity = 0.86;
+      }
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.28;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#fff1db');
+    } else if (hour >= 17 && hour < 20.5) {
+      this._sunLight.color.set('#ffb878');
       this._sunLight.intensity = 0.96;
       if (this._lighting?.hemiLight) {
-        this._lighting.hemiLight.color.set('#f8faff');
-        this._lighting.hemiLight.groundColor.set('#dde2e8');
-        this._lighting.hemiLight.intensity = 1.06;
+        this._lighting.hemiLight.color.set('#fde6cf');
+        this._lighting.hemiLight.groundColor.set('#b8a89a');
+        this._lighting.hemiLight.intensity = 0.68;
       }
-      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.4;
-      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#f6f8fc');
-    } else if (hour >= 10 && hour < 17) {
-      this._sunLight.color.set('#ffffff');
-      this._sunLight.intensity = 1.04;
-      if (this._lighting?.hemiLight) {
-        this._lighting.hemiLight.color.set('#ffffff');
-        this._lighting.hemiLight.groundColor.set('#dde2e8');
-        this._lighting.hemiLight.intensity = 1.1;
-      }
-      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.42;
-      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#f8faff');
-    } else if (hour >= 17 && hour < 20.5) {
-      this._sunLight.color.set('#ffd2a6');
-      this._sunLight.intensity = 0.82;
-      if (this._lighting?.hemiLight) {
-        this._lighting.hemiLight.color.set('#fff3e4');
-        this._lighting.hemiLight.groundColor.set('#cfc5ba');
-        this._lighting.hemiLight.intensity = 0.98;
-      }
-      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.38;
-      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#ffdfb8');
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = 0.24;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#ffd49e');
     } else {
-      this._sunLight.color.set('#93b4e0');
-      this._sunLight.intensity = lampActive ? 0.36 : 0.24;
+      this._sunLight.color.set('#7ea7e8');
+      this._sunLight.intensity = lampActive ? 0.3 : 0.2;
       if (this._lighting?.hemiLight) {
-        this._lighting.hemiLight.color.set('#dce6f5');
-        this._lighting.hemiLight.groundColor.set('#b8bec7');
-        this._lighting.hemiLight.intensity = lampActive ? 0.92 : 0.72;
+        this._lighting.hemiLight.color.set('#9ab3db');
+        this._lighting.hemiLight.groundColor.set('#5a6270');
+        this._lighting.hemiLight.intensity = lampActive ? 0.46 : 0.32;
       }
-      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = lampActive ? 0.38 : 0.32;
-      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#ffe0b8');
+      if (this._lighting?.ambientLight) this._lighting.ambientLight.intensity = lampActive ? 0.2 : 0.14;
+      if (this._lighting?.lampLight) this._lighting.lampLight.color.set('#ffd093');
     }
     if (this._lighting?.lampLight) {
       this._lighting.lampLight.intensity = lampActive
-        ? (hour >= 6 && hour < 19 ? 0.34 : 0.8)
-        : 0.2;
+        ? (hour >= 6 && hour < 17.5 ? 0.32 : 1.25)
+        : 0.12;
     }
 
     // Subtly shift room light warmth/intensity based on cognitiveDebt & housingTier when enabled
@@ -1417,8 +1419,11 @@ export class BedroomScene {
     const hour = timeSystem.getNormalizedDayTime() * 24;
     const isDaytime = hour >= 7 && hour < 21;
 
-    if ((needs.energy ?? 90) > 85 && isDaytime) {
-      eventBus.emit('ui:toast', '😌 لست متعباً الآن');
+    const today = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const workedToday = Number(gameState.state.meta?.workedDay) === today || this._dailyTasks?.work;
+
+    if ((needs.energy ?? 90) > 85 && isDaytime && !workedToday) {
+      eventBus.emit('ui:toast', '😌 لست متعباً الآن — أنجز دوامك أو استرح مساءً');
       return;
     }
 
@@ -1590,11 +1595,12 @@ export class BedroomScene {
       needs.energy = Math.min(100, (needs.energy ?? 75) + 24);
       needs.focus = Math.min(100, (needs.focus ?? 70) + 15);
       needs.mood = Math.min(100, (needs.mood ?? 75) + 6);
+      timeSystem.advanceMinutes(5);
       this._holdTempCoffee();
       this._renderRoutineWidget();
       audioAndPhone.playTone('cash');
       eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '☕ إسبريسو طازج! (+24 طاقة · +15 تركيز · +12% سرعة)');
+      eventBus.emit('ui:toast', '☕ إسبريسو طازج! (+24 طاقة · +15 تركيز · +12% سرعة · 5 د)');
       return;
     }
 
@@ -1638,10 +1644,11 @@ export class BedroomScene {
       needs.energy = Math.min(100, (needs.energy ?? 80) + 15);
       needs.stress = Math.max(0, (needs.stress ?? 15) - 15);
       needs.mood = Math.min(100, (needs.mood ?? 75) + 10);
+      timeSystem.advanceMinutes(10);
       this._dailyTasks.shower = true;
       this._renderRoutineWidget();
       eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🚿 استحمام منعش! (+15 طاقة · +10 مزاج · -15 توتر)');
+      eventBus.emit('ui:toast', '🚿 استحمام منعش! (+15 طاقة · +10 مزاج · -15 توتر · 10 د)');
       return;
     }
 
@@ -1718,7 +1725,7 @@ export class BedroomScene {
       joy.style.display = 'flex';
       joy.style.pointerEvents = 'auto';
     }
-    if (dot) dot.style.display = 'block';
+    if (dot) dot.style.display = this._crosshairHud ? 'none' : 'block';
   }
 
   _removeFridgeUI() {
@@ -2317,6 +2324,8 @@ export class BedroomScene {
     closeKitchenCook3D();
     this._crosshairHud?.destroy();
     this._crosshairHud = null;
+    const legacyDot = document.getElementById('fp-crosshair');
+    if (legacyDot) legacyDot.style.display = 'block';
     closeLaptopHubModal();
     closeLifeEconomyModals();
     destroyStairwell();

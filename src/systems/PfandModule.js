@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
+import { germanEconomySystem } from './GermanEconomySystem.js';
 
 const PFAND_VALUE = 0.25;
 const AUTOMAT_POS = { x: -1, y: 0.14, z: 5.5 };
@@ -318,10 +319,12 @@ class PfandModule {
       if (count === 0) return;
       const total = count * PFAND_VALUE;
       gameState.state.player.money = Math.round(((gameState.state.player.money || 0) + total) * 100) / 100;
+      germanEconomySystem.addTransaction(`♻️ Pfandbon (${count}×0,25 €)`, total);
       this._removeBottles(count);
       eventBus.emit('ui:toast', `♻️ +${total.toFixed(2).replace('.', ',')} € (${count} × 0,25 €)`);
       const needs = gameState.state.player.needs;
       if (needs) needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+      eventBus.emit('hud:refresh');
       this._closeOverlay();
     });
   }

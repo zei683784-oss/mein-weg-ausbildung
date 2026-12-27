@@ -1,5 +1,6 @@
 import { timeSystem } from '../systems/TimeSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
+import { settingsSystem } from '../systems/SettingsSystem.js';
 
 class AudioModule {
   constructor() {
@@ -13,6 +14,13 @@ class AudioModule {
     this._pollTimer = null;
   }
 
+  _getEffectiveGain() {
+    const s = settingsSystem?.settings || {};
+    const master = Number.isFinite(Number(s.masterVolume)) ? Number(s.masterVolume) : 0.8;
+    const sfx = Number.isFinite(Number(s.sfxVolume)) ? Number(s.sfxVolume) : 0.8;
+    return Math.max(0, Math.min(1, master * sfx * 0.65));
+  }
+
   init() {
     if (this._initialized) return;
     this._initialized = true;
@@ -20,14 +28,17 @@ class AudioModule {
   }
 
   _ensureCtx() {
-    if (this.ctx && this.ctx.state !== 'closed' && this.masterGain) return this.ctx;
+    if (this.ctx && this.ctx.state !== 'closed' && this.masterGain) {
+      this.masterGain.gain.value = this._getEffectiveGain();
+      return this.ctx;
+    }
     try {
       const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
       if (!ctx) return null;
       this.ctx = ctx;
       if (!this.masterGain) {
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = 0.55;
+        this.masterGain.gain.value = this._getEffectiveGain();
         this.masterGain.connect(this.ctx.destination);
       }
     } catch (e) {

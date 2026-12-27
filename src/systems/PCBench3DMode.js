@@ -872,10 +872,12 @@ class PCBench3DSession {
       spawnFloatingPop(`+${earnedPay} € · +${earnedXp} XP`, { tone: 'cash', y: 108 });
       eventBus.emit('ui:toast', `🔧 صيانة ناجحة (${ct.code})! +${earnedPay} € · +${earnedXp} XP · +${ct.trust}% ثقة`);
     } else {
-      c.xp += 10;
+      c.xp += 2;
       meta.ausbildungXp = c.xp;
-      spawnFloatingPop('🔧 +10 XP', { tone: 'ok', y: 108 });
-      eventBus.emit('ui:toast', '🔧 تدريب صيانة ناجح (+10 XP) — العقود المدفوعة تتجدد غداً!');
+      if (p.needs) p.needs.energy = Math.max(5, (p.needs.energy ?? 80) - 5);
+      timeSystem.advanceMinutes(15);
+      spawnFloatingPop('🔧 +2 XP', { tone: 'ok', y: 108 });
+      eventBus.emit('ui:toast', '🔧 تدريب صيانة إضافي (+2 XP · -5 طاقة) — العقود المدفوعة تتجدد غداً!');
     }
 
     eventBus.emit('hud:refresh');

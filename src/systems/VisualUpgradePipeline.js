@@ -11,7 +11,6 @@ import { attachLivingWorld } from './LivingWorldEnhancer.js';
 import { attachRoomLifestyle } from './RoomLifestyleSystem.js';
 import { attachVehicleDrive } from './VehicleDriveSystem.js';
 import { attachGermanSoundscape } from './GermanSoundscapeSystem.js';
-import { attachGermanNightAtmosphere } from './GermanNightAtmosphere.js';
 import { attachSimulatorEffects } from './SimulatorEffectsSystem.js';
 import { attachWorldStations } from './WorldStationsSystem.js';
 import { attachSimulatorCleanHUD } from './SimulatorCleanHUD.js';
@@ -302,7 +301,8 @@ export function applyVisualUpgrade(
   let vehicleDrive = null;
   if (preset === 'street') {
     weather = safeAttach(() => attachGermanWeather(scene, renderer, { postFX }));
-    nightAtmo = safeAttach(() => attachGermanNightAtmosphere(scene, renderer, { preset, weather }));
+    // AtmosphereModule already manages the street sky dome, moon, stars, and lamps;
+    // skipping duplicate GermanNightAtmosphere stops the 180ms color/light fight.
     vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
 

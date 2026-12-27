@@ -4,8 +4,8 @@ import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
 
-export const IHK_REQ_MONTH = 7;
-export const IHK_REQ_XP = 400;
+export const IHK_REQ_MONTH = 4;
+export const IHK_REQ_XP = 300;
 
 let activeExamEl = null;
 let examTimerId = null;

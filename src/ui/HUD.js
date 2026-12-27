@@ -136,7 +136,7 @@ export class HUD {
         }
       });
     });
-    this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
+    this._unsubRefresh = eventBus.on('hud:refresh', () => this._updateHudInPlace());
     this._unsubPose = eventBus.on('hud:objectivePose', (pose) => {
       if (pose && pose.scene === 'apartment') {
         this._lastPose.x = pose.x;
@@ -292,7 +292,7 @@ export class HUD {
           </div>
 
           <div class="row" style="pointer-events: auto; gap: 6px; align-items: center;">
-            <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
+            <div id="hud-money" class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
               ${formatEuro(p.money)}
             </div>
             <button type="button" class="hud-mini-btn ${isFullscreenActive() ? 'active' : ''}" id="hud-fullscreen" title="${fsLabel}" aria-label="${fsLabel}">⛶</button>
@@ -314,6 +314,7 @@ export class HUD {
       </div>
 
       <div id="fp-crosshair" style="
+        display: ${document.querySelector('.aim-reticle') ? 'none' : 'block'};
         position: fixed;
         top: 50%;
         left: 50%;
@@ -567,6 +568,19 @@ export class HUD {
       const hudPill = el.closest('.hud-pill');
       if (hudPill) hudPill.dir = uiLang === 'ar' ? 'rtl' : 'ltr';
     }
+  }
+
+  _updateHudInPlace() {
+    if (!this.container.querySelector('#hud-top-stack')) {
+      this.render();
+      return;
+    }
+    const moneyEl = this.container.querySelector('#hud-money');
+    if (moneyEl) {
+      const nextMoney = formatEuro(gameState.state.player?.money);
+      if (moneyEl.textContent !== nextMoney) moneyEl.textContent = nextMoney;
+    }
+    this._updateClock();
   }
 
   _showToast(message) {

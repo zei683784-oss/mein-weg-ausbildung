@@ -470,6 +470,17 @@ export function openLaptopHubModal({
   document.body.appendChild(backdrop);
   activeLaptopEl = backdrop;
 
+  const shuffleOpts = (opts) => {
+    const out = opts.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = out[i];
+      out[i] = out[j];
+      out[j] = tmp;
+    }
+    return out;
+  };
+
   const startStudyDrill = (track) => {
     const study = getStudyStateToday();
     if (study.count >= study.max) {
@@ -488,7 +499,10 @@ export function openLaptopHubModal({
 
     const pool = track === 'german' ? GERMAN_IT_DRILLS : IT_TECH_DRILLS;
     const offset = ((study.today - 1) * 3 + study.count * 2) % pool.length;
-    const items = [0, 1, 2].map((i) => pool[(offset + i) % pool.length]);
+    const items = [0, 1, 2].map((i) => {
+      const raw = pool[(offset + i) % pool.length];
+      return { ...raw, opts: shuffleOpts(raw.opts) };
+    });
     activeQuiz = { mode: track, items, idx: 0, score: 0, locked: false };
     noteMsg = '';
     playLapSfx('click');
@@ -515,7 +529,7 @@ export function openLaptopHubModal({
     activeQuiz = {
       mode: 'freelance',
       contract,
-      items: [{ q: contract.question, opts: contract.opts }],
+      items: [{ q: contract.question, opts: shuffleOpts(contract.opts) }],
       idx: 0,
       score: 0,
       locked: false
@@ -536,29 +550,31 @@ export function openLaptopHubModal({
     if (qz.mode === 'freelance') {
       const ct = qz.contract;
       const perfect = qz.score >= 1;
-      const pay = perfect ? ct.pay : Math.round(ct.pay * 0.6);
-      const xpGain = Math.round((perfect ? ct.xp : Math.round(ct.xp * 0.5)) * mult);
+      const pay = perfect ? ct.pay : 0;
+      const xpGain = Math.round((perfect ? ct.xp : 6) * mult);
 
       c.lastFreelanceDay = Number(gameState.state.time?.day) || 1;
       c.xp += xpGain;
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-      p.money = Math.round(((p.money || 0) + pay) * 100) / 100;
-      ausbildungSystem.addTransaction(`💻 Freelance: ${ct.title.split('(')[0].trim()}`, pay);
+      if (pay > 0) {
+        p.money = Math.round(((p.money || 0) + pay) * 100) / 100;
+        ausbildungSystem.addTransaction(`💻 Freelance: ${ct.title.split('(')[0].trim()}`, pay);
+      }
 
       if (needs) {
         needs.energy = Math.max(5, (needs.energy ?? 80) - ct.energy);
         needs.focus = Math.max(10, (needs.focus ?? 70) - 14);
-        needs.stress = Math.min(100, (needs.stress ?? 15) + 7);
-        needs.mood = Math.min(100, (needs.mood ?? 75) + (perfect ? 8 : 2));
+        needs.stress = Math.min(100, (needs.stress ?? 15) + (perfect ? 5 : 11));
+        needs.mood = Math.max(0, Math.min(100, (needs.mood ?? 75) + (perfect ? 8 : -5)));
       }
       timeSystem.advanceMinutes(ct.mins);
       onTaskCompleted();
       eventBus.emit('hud:refresh');
       eventBus.emit('phone:badge');
-      playLapSfx('cash');
+      playLapSfx(perfect ? 'cash' : 'wrong');
       noteMsg = perfect
         ? `🎉 العميل مبسوط! سلّمت المشروع وحوّل لك +${pay} € (+${xpGain} XP)`
-        : `✅ سلّمت المشروع مع تعديل بسيط (+${pay} € · +${xpGain} XP)`;
+        : `❌ رفض العميل التسليم لوجود خطأ تقني (0 € · +${xpGain} XP تعلّم) — حاول مجدداً غداً!`;
       eventBus.emit('ui:toast', noteMsg);
       render();
       return;

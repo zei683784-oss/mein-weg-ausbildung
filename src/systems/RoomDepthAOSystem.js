@@ -26,12 +26,12 @@ function createCornerAOTexture() {
   c.height = 64;
   const g = c.getContext('2d');
 
-  // Strongest shadow right at the wall seam (y=0), fading smoothly to transparent
+  // Subtle soft contact shadow right at the wall seam (y=0), fading smoothly to transparent
   const grad = g.createLinearGradient(0, 0, 0, 64);
-  grad.addColorStop(0.0,  'rgba(10, 15, 28, 0.56)');
-  grad.addColorStop(0.28, 'rgba(10, 15, 28, 0.26)');
-  grad.addColorStop(0.65, 'rgba(10, 15, 28, 0.08)');
-  grad.addColorStop(1.0,  'rgba(10, 15, 28, 0.0)');
+  grad.addColorStop(0.0,  'rgba(20, 24, 34, 0.24)');
+  grad.addColorStop(0.32, 'rgba(20, 24, 34, 0.11)');
+  grad.addColorStop(0.7,  'rgba(20, 24, 34, 0.03)');
+  grad.addColorStop(1.0,  'rgba(20, 24, 34, 0.0)');
   g.fillStyle = grad;
   g.fillRect(0, 0, 64, 64);
 
@@ -80,13 +80,13 @@ function buildPerimeterAO(scene, bounds) {
   const floorMat = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
-    opacity: 0.72,
+    opacity: 0.38,
     depthWrite: false
   });
   const ceilMat = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
-    opacity: 0.44,
+    opacity: 0.26,
     depthWrite: false
   });
 
@@ -95,7 +95,7 @@ function buildPerimeterAO(scene, bounds) {
   const D = bounds.maxZ - bounds.minZ;
   const cx = (bounds.minX + bounds.maxX) * 0.5;
   const cz = (bounds.minZ + bounds.maxZ) * 0.5;
-  const stripDepth = 0.58;
+  const stripDepth = 0.30;
 
   const addFloorStrip = (len, x, z, rotY) => {
     const geo = new THREE.PlaneGeometry(len, stripDepth);

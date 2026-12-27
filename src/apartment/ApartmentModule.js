@@ -268,10 +268,10 @@ export class ApartmentModule {
       trim: S({ color: '#f2f1ed', roughness: 0.58 }),
       oak: S({ map: oakTex, color: 0xffffff, roughness: 0.72 }),
       oakDark: S({ color: '#6b4c35', roughness: 0.76 }),
-      darkMetal: S({ color: '#1f2937', roughness: 0.4, metalness: 0.55 }),
+      darkMetal: S({ color: '#334155', roughness: 0.42, metalness: 0.48 }),
       chrome: S({ color: '#cbd5e1', roughness: 0.22, metalness: 0.8 }),
-      black: S({ color: '#111827', roughness: 0.5 }),
-      plastic: S({ color: '#1e293b', roughness: 0.55 }),
+      black: S({ color: '#262d38', roughness: 0.54 }),
+      plastic: S({ color: '#2f3a4a', roughness: 0.58 }),
       rugLight: S({ map: rugTex, roughness: 0.95 }),
       rugInner: S({ color: '#e7e2d9', roughness: 0.95 }),
       rugBorder: S({ color: '#94a3b8', roughness: 0.95 }),
@@ -296,7 +296,7 @@ export class ApartmentModule {
       cabinetDark: S({ color: '#c9c4be', roughness: 0.6 }),
       worktop: S({ color: '#4b4b54', roughness: 0.38 }),
       appliance: S({ color: '#dcdde0', roughness: 0.32, metalness: 0.15 }),
-      ovenGlass: S({ color: '#0b1020', roughness: 0.1, metalness: 0.3 }),
+      ovenGlass: S({ color: '#1b2638', roughness: 0.14, metalness: 0.32 }),
       hobRing: S({ color: '#71717a', roughness: 0.4, metalness: 0.4 }),
       fridgeInside: S({ color: '#f1f5f9', roughness: 0.6 }),
       mirror: S({ color: '#dbeafe', roughness: 0.04, metalness: 0.9 }),
@@ -304,12 +304,12 @@ export class ApartmentModule {
       towelBlue: S({ color: '#38bdf8', roughness: 0.95 }),
       bathMat: S({ color: '#94a3b8', roughness: 0.95 }),
       basket: S({ color: '#a8a29e', roughness: 0.9 }),
-      jacket: S({ color: '#334155', roughness: 0.85 }),
+      jacket: S({ color: '#3f5168', roughness: 0.85 }),
       sneakerWhite: S({ color: '#f8fafc', roughness: 0.6 }),
       sneakerRed: S({ color: '#dc2626', roughness: 0.6 }),
       sneakerBlue: S({ color: '#2563eb', roughness: 0.6 }),
-      backpack: S({ color: '#1f2937', roughness: 0.85 }),
-      backpack2: S({ color: '#374151', roughness: 0.85 }),
+      backpack: S({ color: '#334155', roughness: 0.84 }),
+      backpack2: S({ color: '#475569', roughness: 0.84 }),
       bottleBlue: S({ color: '#38bdf8', roughness: 0.4 }),
       bottleGreen: S({ color: '#22c55e', roughness: 0.4 }),
       fruitRed: S({ color: '#dc2626', roughness: 0.5 }),
@@ -755,11 +755,10 @@ export class ApartmentModule {
           const mat = orig.clone();
           const name = (mat.name || child.name || '').toLowerCase();
           const isFrame = /metal|frame|leg|wheel|caster|base|chrome|steel|plastic|arm/.test(name) || (mat.metalness ?? 0) > 0.2;
-          if (mat.color) {
-            mat.color.set(isFrame ? '#4a5058' : '#242830');
+          if (!mat.map && mat.color) {
+            mat.color.set(isFrame ? '#5a6472' : '#3a4250');
           }
-          mat.map = null;
-          mat.roughness = isFrame ? 0.55 : 0.86;
+          mat.roughness = isFrame ? 0.5 : 0.84;
           mat.metalness = isFrame ? 0.25 : 0.04;
           mat.needsUpdate = true;
           return mat;
@@ -777,12 +776,36 @@ export class ApartmentModule {
     this._put(cyl(0.03, 0.03, 0.05, 12), M.trim, 0.52, 0.34, 0, rad);
     [-0.48, 0.48].forEach((x) => this._put(cyl(0.012, 0.012, 0.2, 8), M.chrome, x, -0.33, 0.03, rad));
 
-    this._put(cyl(0.012, 0.012, 2.6, 10), M.darkMetal, 0, 2.45, -3.2, this.group, [0, 0, PI / 2]);
-    [-1.3, 1.3].forEach((x) => this._put(sph(0.025, 8, 6), M.darkMetal, x, 2.45, -3.2));
+    // Curtain rod + wall brackets + full-height pleated fabric drapes hanging from the rod with rings
+    this._put(cyl(0.013, 0.013, 2.7, 10), M.darkMetal, 0, 2.45, -3.18, this.group, [0, 0, PI / 2]);
+    [-1.35, 1.35].forEach((x) => this._put(sph(0.026, 8, 6), M.darkMetal, x, 2.45, -3.18));
+    [-1.2, 0, 1.2].forEach((x) => this._put(box(0.02, 0.02, 0.16), M.darkMetal, x, 2.45, -3.28));
     [-1, 1].forEach((side) => {
       for (let k = 0; k < 6; k++) {
-        const x = side * (0.55 + (k + 0.5) * 0.108);
-        this._put(rbox(0.108, 1.45, 0.03, 0.012), M.curtain, x, 1.69, -3.215 + (k % 2) * 0.025);
+        const x = side * (0.62 + k * 0.105);
+        const zOff = (k % 2 === 0 ? 0.028 : -0.022);
+        this._put(
+          cyl(0.024, 0.024, 0.012, 10),
+          M.chrome,
+          x,
+          2.45,
+          -3.18,
+          this.group,
+          [0, 0, PI / 2],
+          false,
+          false
+        );
+        this._put(
+          cyl(0.058, 0.068, 2.34, 8),
+          M.curtain,
+          x,
+          1.26,
+          -3.19 + zOff,
+          this.group,
+          null,
+          false,
+          true
+        );
       }
     });
 
