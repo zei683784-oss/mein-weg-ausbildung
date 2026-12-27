@@ -1,4 +1,4 @@
-import { gameState } from '../core/GameState.js';
+import { gameState, createDefaultLaptopState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 
@@ -7,72 +7,33 @@ export class LaptopUI {
     this._el = null;
     this._activeTab = 'mail';
     this._heaterLevel = 3;
-    this._emails = [
-      {
-        id: 1,
-        from: 'Herr Weber (Ausbilder)',
-        subject: 'Willkommen im Team! – الأسبوع الأول',
-        body: 'أهلاً بك في التدريب المهني (Fachinformatiker). لا تنسَ كتابة تقريرك الأسبوعي في تطبيق Berichtsheft وإنجاز مهمة البرمجة اليومية.',
-        read: false
-      },
-      {
-        id: 2,
-        from: 'Berufsschule IT',
-        subject: 'جدول الدوام المدرسي',
-        body: 'الدوام المدرسي يبدأ قريباً. راجع أساسيات الشبكات (IP/Subnetting) و C++ لتكون جاهزاً.',
-        read: false
-      },
-      {
-        id: 3,
-        from: 'Hausverwaltung',
-        subject: 'تأكيد استلام إيجار الغرفة',
-        body: 'تم استلام إيجار الشهر الأول بنجاح (420 €). التدفئة والإنترنت مشمولان بالعقد.',
-        read: true
-      }
-    ];
-    this._tasks = [
-      {
-        id: 't1',
-        title: 'إصلاح خطأ حلقة C++',
-        question: 'ما ناتج: for(int i=0; i<3; i++) sum += i; (إذا sum=0)؟',
-        options: ['3', '6', '2'],
-        answer: 0,
-        reward: 25,
-        done: false
-      },
-      {
-        id: 't2',
-        title: 'أساسيات الشبكات (IP)',
-        question: 'أي بورت يُستخدم افتراضياً لبروتوكول HTTPS؟',
-        options: ['80', '443', '22'],
-        answer: 1,
-        reward: 30,
-        done: false
-      },
-      {
-        id: 't3',
-        title: 'أوامر Linux',
-        question: 'أي أمر يُظهر المسار الحالي في الطرفية (Terminal)؟',
-        options: ['ls', 'cd', 'pwd'],
-        answer: 2,
-        reward: 20,
-        done: false
-      }
-    ];
-    this._reportSubmittedToday = false;
+    if (window.__azubiRoomUnsub) {
+      window.__azubiRoomUnsub();
+      delete window.__azubiRoomUnsub;
+    }
+  }
 
-    // Listen directly for radiator & bed without touching other files
-    if (window.__azubiRoomUnsub) window.__azubiRoomUnsub();
-    window.__azubiRoomUnsub = eventBus.on('interaction:trigger', (target) => {
-      if (!target || this._el) return;
-      if (target.id === 'radiator') {
-        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
-        this.openRadiator();
-      } else if (target.id === 'bed') {
-        setTimeout(() => document.querySelector('.toast')?.remove(), 0);
-        this.openSleep();
-      }
-    });
+  _getLaptopState() {
+    if (!gameState.state.laptop || typeof gameState.state.laptop !== 'object') {
+      gameState.state.laptop = createDefaultLaptopState();
+    }
+    const laptop = gameState.state.laptop;
+    const defaults = createDefaultLaptopState();
+    if (!Array.isArray(laptop.emails) || laptop.emails.length === 0) {
+      laptop.emails = defaults.emails;
+    }
+    if (!Array.isArray(laptop.tasks) || laptop.tasks.length === 0) {
+      laptop.tasks = defaults.tasks;
+    }
+    if (!Number.isFinite(Number(laptop.reportSubmittedDay))) {
+      laptop.reportSubmittedDay = 0;
+    }
+    return laptop;
+  }
+
+  _isReportSubmittedToday() {
+    const today = Number(gameState.state.time?.day) || 1;
+    return this._getLaptopState().reportSubmittedDay === today;
   }
 
   _createOverlay() {
@@ -193,7 +154,7 @@ export class LaptopUI {
         gameState.state.time.hour = 7;
         gameState.state.time.minute = 0;
       }
-      this._reportSubmittedToday = false;
+      this._getLaptopState().reportSubmittedDay = 0;
       this.close();
       eventBus.emit('time:tick');
       eventBus.emit('hud:refresh');
@@ -212,7 +173,7 @@ export class LaptopUI {
   _render() {
     if (!this._el) return;
     const p = gameState.state.player;
-    const unread = this._emails.filter((e) => !e.read).length;
+    const unread = this._getLaptopState().emails.filter((e) => !e.read).length;
 
     const tabs = [
       { id: 'mail', icon: '📧', label: `البريد${unread ? ` (${unread})` : ''}` },
@@ -282,8 +243,9 @@ export class LaptopUI {
   }
 
   _renderTabContent() {
+    const laptop = this._getLaptopState();
     if (this._activeTab === 'mail') {
-      return this._emails.map((m) => `
+      return laptop.emails.map((m) => `
         <div data-mail="${m.id}" style="
           padding: 12px; margin-bottom: 10px; border-radius: 10px; cursor: pointer;
           background: ${m.read ? '#1e293b' : '#172554'};
@@ -300,7 +262,7 @@ export class LaptopUI {
     }
 
     if (this._activeTab === 'report') {
-      if (this._reportSubmittedToday) {
+      if (this._isReportSubmittedToday()) {
         return `
           <div style="padding:20px; text-align:center; background:#14532d55; border:1px solid #22c55e; border-radius:12px;">
             <div style="font-size:1.8rem;">✅</div>
@@ -326,7 +288,7 @@ export class LaptopUI {
     }
 
     if (this._activeTab === 'code') {
-      return this._tasks.map((t) => `
+      return laptop.tasks.map((t) => `
         <div style="
           padding: 12px; margin-bottom: 10px; border-radius: 10px;
           background: #1e293b; border: 1px solid ${t.done ? '#22c55e' : '#334155'};
@@ -374,7 +336,7 @@ export class LaptopUI {
   _bindTabActions() {
     this._el.querySelectorAll('[data-mail]').forEach((card) => {
       card.addEventListener('click', () => {
-        const m = this._emails.find((x) => x.id === Number(card.dataset.mail));
+        const m = this._getLaptopState().emails.find((x) => x.id === Number(card.dataset.mail));
         if (m && !m.read) {
           m.read = true;
           this._render();
@@ -390,7 +352,7 @@ export class LaptopUI {
           eventBus.emit('ui:toast', 'اكتب بضع كلمات في التقرير أولاً');
           return;
         }
-        this._reportSubmittedToday = true;
+        this._getLaptopState().reportSubmittedDay = Number(gameState.state.time?.day) || 1;
         const needs = gameState.state.player.needs;
         if (needs) {
           needs.focus = Math.min(100, (needs.focus ?? 75) + 10);
@@ -404,7 +366,7 @@ export class LaptopUI {
 
     this._el.querySelectorAll('[data-task]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const task = this._tasks.find((t) => t.id === btn.dataset.task);
+        const task = this._getLaptopState().tasks.find((t) => t.id === btn.dataset.task);
         const opt = Number(btn.dataset.opt);
         if (!task || task.done) return;
 

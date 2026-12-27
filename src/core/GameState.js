@@ -210,6 +210,100 @@ function sanitizeEncounterMemory(raw) {
   return out;
 }
 
+export function createDefaultLaptopState() {
+  return {
+    emails: [
+      {
+        id: 1,
+        from: 'Herr Weber (Ausbilder)',
+        subject: 'Willkommen im Team! – الأسبوع الأول',
+        body: 'أهلاً بك في التدريب المهني (Fachinformatiker). لا تنسَ كتابة تقريرك الأسبوعي في تطبيق Berichtsheft وإنجاز مهمة البرمجة اليومية.',
+        read: false
+      },
+      {
+        id: 2,
+        from: 'Berufsschule IT',
+        subject: 'جدول الدوام المدرسي',
+        body: 'الدوام المدرسي يبدأ قريباً. راجع أساسيات الشبكات (IP/Subnetting) و C++ لتكون جاهزاً.',
+        read: false
+      },
+      {
+        id: 3,
+        from: 'Hausverwaltung',
+        subject: 'تأكيد استلام إيجار الغرفة',
+        body: 'تم استلام إيجار الشهر الأول بنجاح (420 €). التدفئة والإنترنت مشمولان بالعقد.',
+        read: true
+      }
+    ],
+    tasks: [
+      {
+        id: 't1',
+        title: 'إصلاح خطأ حلقة C++',
+        question: 'ما ناتج: for(int i=0; i<3; i++) sum += i; (إذا sum=0)؟',
+        options: ['3', '6', '2'],
+        answer: 0,
+        reward: 25,
+        done: false
+      },
+      {
+        id: 't2',
+        title: 'أساسيات الشبكات (IP)',
+        question: 'أي بورت يُستخدم افتراضياً لبروتوكول HTTPS؟',
+        options: ['80', '443', '22'],
+        answer: 1,
+        reward: 30,
+        done: false
+      },
+      {
+        id: 't3',
+        title: 'أوامر Linux',
+        question: 'أي أمر يُظهر المسار الحالي في الطرفية (Terminal)؟',
+        options: ['ls', 'cd', 'pwd'],
+        answer: 2,
+        reward: 20,
+        done: false
+      }
+    ],
+    reportSubmittedDay: 0
+  };
+}
+
+function sanitizeLaptopState(raw) {
+  const base = createDefaultLaptopState();
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const emails = Array.isArray(src.emails) && src.emails.length > 0
+    ? src.emails
+        .filter((m) => m && typeof m === 'object' && m.id !== undefined)
+        .map((m) => ({
+          id: Number(m.id),
+          from: String(m.from ?? ''),
+          subject: String(m.subject ?? ''),
+          body: String(m.body ?? ''),
+          read: Boolean(m.read)
+        }))
+    : base.emails;
+  const tasks = Array.isArray(src.tasks) && src.tasks.length > 0
+    ? src.tasks
+        .filter((t) => t && typeof t === 'object' && typeof t.id === 'string' && Array.isArray(t.options))
+        .map((t) => ({
+          id: String(t.id),
+          title: String(t.title ?? ''),
+          question: String(t.question ?? ''),
+          options: t.options.map((o) => String(o)),
+          answer: Number.isFinite(Number(t.answer)) ? Math.floor(Number(t.answer)) : 0,
+          reward: Number.isFinite(Number(t.reward)) ? Number(t.reward) : 0,
+          done: Boolean(t.done)
+        }))
+    : base.tasks;
+  return {
+    emails: emails.length > 0 ? emails : base.emails,
+    tasks: tasks.length > 0 ? tasks : base.tasks,
+    reportSubmittedDay: Number.isFinite(Number(src.reportSubmittedDay))
+      ? Math.max(0, Math.floor(Number(src.reportSubmittedDay)))
+      : 0
+  };
+}
+
 function createDefaultState() {
   return {
     meta: {
@@ -230,7 +324,9 @@ function createDefaultState() {
       deliveriesTodayDay: 0,
       deliveriesTodayCount: 0,
       lastLateNightWarnDay: 0,
-      lastSleepBonus: null
+      lastSleepBonus: null,
+      laptopStudyDay: 0,
+      laptopStudyCount: 0
     },
     settings: {
       language: 'de',
@@ -281,7 +377,8 @@ function createDefaultState() {
     seasonCalendar: createDefaultSeasonCalendarState(),
     opportunities: createDefaultOpportunitiesState(),
     dynamicEconomy: createDefaultDynamicEconomyState(),
-    careerPath: createDefaultCareerPathState()
+    careerPath: createDefaultCareerPathState(),
+    laptop: createDefaultLaptopState()
   };
 }
 
@@ -354,7 +451,9 @@ class GameState {
         lastLateNightWarnDay: Number.isFinite(Number(data.meta?.lastLateNightWarnDay)) ? Math.max(0, Math.floor(Number(data.meta.lastLateNightWarnDay))) : 0,
         lastSleepBonus: data.meta?.lastSleepBonus && typeof data.meta.lastSleepBonus === 'object'
           ? { ...data.meta.lastSleepBonus }
-          : null
+          : null,
+        laptopStudyDay: Number.isFinite(Number(data.meta?.laptopStudyDay)) ? Math.max(0, Math.floor(Number(data.meta.laptopStudyDay))) : 0,
+        laptopStudyCount: Number.isFinite(Number(data.meta?.laptopStudyCount)) ? Math.max(0, Math.floor(Number(data.meta.laptopStudyCount))) : 0
       },
       settings: { ...base.settings, ...currentSettings },
       time: { ...base.time, ...stripNullish(data.time) },
@@ -592,7 +691,8 @@ class GameState {
             ? raw.history
             : [{ pathId: activePath, day: Math.max(1, Math.floor(Number(data.time?.day) || 1)) }]
         };
-      })()
+      })(),
+      laptop: sanitizeLaptopState(data.laptop)
     };
     eventBus.emit('state:loaded', this.state);
     return true;

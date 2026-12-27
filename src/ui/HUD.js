@@ -3,7 +3,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
-import { LaptopUI } from './LaptopUI.js';
+import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
 import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
 import { isFeatureEnabled } from '../core/FeatureFlags.js';
 
@@ -112,7 +112,6 @@ export class HUD {
     this._joyActive = false;
     this._joyPointerId = null;
     this._currentTarget = null;
-    this._laptop = new LaptopUI();
     this._lastPose = { x: 0, z: 1.15, yaw: -0.25 };
 
     this._unsubTime = eventBus.on('time:tick', () => this._updateClock());
@@ -121,7 +120,14 @@ export class HUD {
       this._updateInteractButton(target);
     });
     this._unsubToast = eventBus.on('ui:toast', (msg) => this._showToast(msg));
-    this._unsubLaptopOpen = eventBus.on('laptop:open', () => this._laptop.open());
+    this._unsubLaptopOpen = eventBus.on('laptop:open', () => {
+      openLaptopHubModal({
+        onClose: () => {
+          eventBus.emit('laptop:close');
+          eventBus.emit('hud:refresh');
+        }
+      });
+    });
     this._unsubRefresh = eventBus.on('hud:refresh', () => this.render());
     this._unsubPose = eventBus.on('hud:objectivePose', (pose) => {
       if (pose && pose.scene === 'apartment') {
@@ -536,7 +542,7 @@ export class HUD {
     if (this._unsubLaptopOpen) this._unsubLaptopOpen();
     if (this._unsubRefresh) this._unsubRefresh();
     if (this._unsubPose) this._unsubPose();
-    this._laptop.close();
+    closeLaptopHubModal();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
     eventBus.emit('input:move', { x: 0, y: 0 });
