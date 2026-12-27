@@ -1,7 +1,7 @@
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
-import { ausbildungSystem } from './AusbildungSystem.js';
+import { ausbildungSystem, SALARY_TIERS } from './AusbildungSystem.js';
 import { openPCBenchModal, closePCBenchModal } from './PCBenchMiniGame.js';
 
 /* ============================================================================
@@ -53,7 +53,7 @@ const MILESTONES = [
     descAr: 'التزمت بدفتر تقارير الأوسبيلدونغ الأسبوعي ووقّعه Herr Schneider.',
     rewardEuro: 40,
     rewardXp: 25,
-    check: ({ career }) => (career.lastBerichtsheftWeek || 0) > 0
+    check: ({ career }) => (career.berichtsheftWeek || 0) > 0
   },
   {
     id: 'first_upgrade',
@@ -107,41 +107,36 @@ export function getUnclaimedMilestoneCount() {
 }
 
 /**
- * Computes realistic German DATEV-style payslip breakdown (Steuerklasse I, illustrative).
+ * Builds payslip breakdown matching the exact monthly salary paid by AusbildungSystem.
+ * In-game payouts are transferred 1:1 into player.money with zero tax/insurance deduction.
  */
 function buildGermanPayslip(career, rank) {
-  let stageLabel = '1. Ausbildungsjahr (Azubi)';
-  let brutto = 1080;
-
-  if (career.ihkPassed) {
-    stageLabel = 'Fachinformatiker (Festvertrag · Einstieg)';
-    brutto = 2980;
-  } else if (rank.monthCount >= 7 || rank.xp >= 400) {
-    stageLabel = '3. Ausbildungsjahr (Azubi · IHK-Vorbereitung)';
-    brutto = 1320;
-  } else if (rank.monthCount >= 4 || rank.xp >= 250) {
-    stageLabel = '2. Ausbildungsjahr (Azubi)';
-    brutto = 1190;
-  }
-
-  // Approximate German social security employee shares (illustrative ~20%) + Lohnsteuer (StKl I)
-  const lohnsteuer = brutto > 1350 ? Math.round((brutto - 1250) * 0.145) : 0;
-  const renten = Math.round(brutto * 0.093);
-  const kranken = Math.round(brutto * 0.081);
-  const pflege = Math.round(brutto * 0.023);
-  const arbeitslosen = Math.round(brutto * 0.013);
-  const totalDeduct = lohnsteuer + renten + kranken + pflege + arbeitslosen;
-  const netto = Math.max(0, brutto - totalDeduct);
+  const stageLabels = {
+    probezeit: 'Probezeit (Azubi)',
+    year1: '1. Ausbildungsjahr (Azubi)',
+    year2: '2. Ausbildungsjahr (Azubi)',
+    year3: '3. Ausbildungsjahr (Azubi · IHK-Vorbereitung)',
+    ihk: 'Fachinformatiker (Festvertrag · IHK)'
+  };
+  const stageKey = career.ihkPassed ? 'ihk' : (rank.stageKey || 'probezeit');
+  const stageLabel = stageLabels[stageKey] || stageLabels.probezeit;
+  const baseSalary = Number.isFinite(Number(rank.baseSalary))
+    ? Number(rank.baseSalary)
+    : (SALARY_TIERS[stageKey] ?? SALARY_TIERS.probezeit);
+  const hasB2Bonus = Boolean(rank.hasB2Bonus);
+  const netto = Number.isFinite(Number(rank.monthlySalary))
+    ? Number(rank.monthlySalary)
+    : (hasB2Bonus ? Math.round(baseSalary * 1.1) : baseSalary);
+  const b2BonusAmount = Math.max(0, netto - baseSalary);
 
   return {
+    stageKey,
     stageLabel,
-    brutto,
-    lohnsteuer,
-    renten,
-    kranken,
-    pflege,
-    arbeitslosen,
-    totalDeduct,
+    baseSalary,
+    hasB2Bonus,
+    b2BonusAmount,
+    brutto: netto,
+    totalDeduct: 0,
     netto
   };
 }
@@ -360,10 +355,11 @@ export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () =>
       const slip = buildGermanPayslip(career, rank);
       const pName = gameState.state.player?.name || 'Azubi IT';
       const ladder = [
-        { lbl: '1. Lehrjahr', val: '1.080 €', active: slip.brutto === 1080 },
-        { lbl: '2. Lehrjahr', val: '1.190 €', active: slip.brutto === 1190 },
-        { lbl: '3. Lehrjahr', val: '1.320 €', active: slip.brutto === 1320 },
-        { lbl: 'Fachinformatiker (IHK)', val: '2.980 €', active: slip.brutto >= 2900 }
+        { key: 'probezeit', lbl: 'Probezeit', val: `${SALARY_TIERS.probezeit.toLocaleString('de-DE')} €`, active: slip.stageKey === 'probezeit' },
+        { key: 'year1', lbl: '1. Lehrjahr', val: `${SALARY_TIERS.year1.toLocaleString('de-DE')} €`, active: slip.stageKey === 'year1' },
+        { key: 'year2', lbl: '2. Lehrjahr', val: `${SALARY_TIERS.year2.toLocaleString('de-DE')} €`, active: slip.stageKey === 'year2' },
+        { key: 'year3', lbl: '3. Lehrjahr', val: `${SALARY_TIERS.year3.toLocaleString('de-DE')} €`, active: slip.stageKey === 'year3' },
+        { key: 'ihk', lbl: 'IHK (Fachinf.)', val: `${SALARY_TIERS.ihk.toLocaleString('de-DE')} €`, active: slip.stageKey === 'ihk' }
       ];
 
       contentHtml = `
@@ -371,7 +367,7 @@ export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () =>
           <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #1e3a8a; padding-bottom:6px; margin-bottom:7px;">
             <div>
               <div style="font-weight:900; color:#1e3a8a; font-size:0.86rem;">ENTGELTABRECHNUNG (GEHALTSZETTEL)</div>
-              <div style="font-size:0.68rem; color:#475569;">Arbeitgeber: TechNova IT GmbH · Steuerklasse I · Krankenkasse: TK</div>
+              <div style="font-size:0.68rem; color:#475569;">Arbeitgeber: TechNova IT GmbH · Direktzahlung (1:1 ins Konto)</div>
             </div>
             <div style="text-align:right; font-size:0.68rem; color:#334155;">
               <strong>${pName}</strong><br>${timeSystem.getFormattedDate()}
@@ -379,35 +375,31 @@ export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () =>
           </div>
 
           <div class="mw-slip-row">
-            <span><strong>${slip.stageLabel}</strong> (Gesamt-Brutto)</span>
-            <strong>${slip.brutto.toLocaleString('de-DE')},00 €</strong>
+            <span><strong>${slip.stageLabel}</strong> (Grundgehalt / الأساسي)</span>
+            <strong>${slip.baseSalary.toLocaleString('de-DE')},00 €</strong>
           </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Lohnsteuer (ضريبة الدخل — فئة 1)</span>
-            <span>-${slip.lohnsteuer},00 €</span>
-          </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Rentenversicherung (التقاعد ~9,3%)</span>
-            <span>-${slip.renten},00 €</span>
-          </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Krankenversicherung TK (التأمين الصحي ~8,1%)</span>
-            <span>-${slip.kranken},00 €</span>
-          </div>
-          <div class="mw-slip-row" style="color:#991b1b;">
-            <span>Pflege- & Arbeitslosenversicherung (~3,6%)</span>
-            <span>-${slip.pflege + slip.arbeitslosen},00 €</span>
+          ${slip.hasB2Bonus ? `
+          <div class="mw-slip-row" style="color:#15803d;">
+            <span>Sprachbonus Deutschkurs B2 (+10%)</span>
+            <strong>+${slip.b2BonusAmount.toLocaleString('de-DE')},00 €</strong>
+          </div>` : ''}
+          <div class="mw-slip-row" style="color:#475569;">
+            <span>Steuern & Sozialabgaben (غير مقتطعة داخل اللعبة — مبسّط)</span>
+            <span>0,00 €</span>
           </div>
           <div class="mw-slip-row total">
-            <span>Auszahlungsbetrag (صافي الراتب Netto)</span>
+            <span>Auszahlungsbetrag (صافي الراتب Netto — المحوّل فعلياً)</span>
             <span>${slip.netto.toLocaleString('de-DE')},00 €</span>
+          </div>
+          <div style="font-size:0.66rem; color:#475569; margin-top:6px; text-align:right;" dir="rtl">
+            ℹ️ يطابق هذا الرقم المبلغ الذي يُحوَّل فعلياً إلى رصيدك البنكي في يوم الراتب (كل 7 أيام).
           </div>
         </div>
 
         <div style="font-size:0.74rem; font-weight:800; color:#cbd5e1; margin-bottom:6px;">
-          🚀 مسار تطوّر راتبك الإجمالي (Brutto) بألمانيا (تقدير تعليمي):
+          🚀 مسار تطوّر راتبك الشهري الفعلي (الأساسي قبل علاوة B2 +10%):
         </div>
-        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center;">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(84px, 1fr)); gap:6px; text-align:center;">
           ${ladder
             .map(
               (l) => `

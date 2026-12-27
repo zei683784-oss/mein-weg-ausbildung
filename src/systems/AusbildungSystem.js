@@ -10,6 +10,14 @@ import { playSuccess, playAlert, spawnFloatingPop } from './JuiceFeedbackSystem.
 
 export const CYCLE_DAYS = 7; // 1 full German week = 1 Ausbildung month
 
+export const SALARY_TIERS = Object.freeze({
+  probezeit: 920,
+  year1: 950,
+  year2: 1040,
+  year3: 1180,
+  ihk: 2400
+});
+
 export const UPGRADES_CATALOG = [
   {
     id: 'espresso',
@@ -280,37 +288,38 @@ class AusbildungSystem {
   getRankInfo() {
     const c = this.ensure();
     const m = c.monthCount;
-    const b2Bonus = this.hasUpgrade('deutsch_b2') ? 1.1 : 1.0;
+    const hasB2Bonus = this.hasUpgrade('deutsch_b2');
+    const b2Bonus = hasB2Bonus ? 1.1 : 1.0;
 
     let stageKey = 'probezeit';
     let titleAr = 'فترة التجربة (Probezeit)';
     let titleDe = 'Probezeit';
-    let baseSalary = 920;
+    let baseSalary = SALARY_TIERS.probezeit;
     let nextMonthTarget = 3;
 
     if (m >= 10 && c.xp >= 600) {
       stageKey = 'ihk';
       titleAr = 'خريج IHK معتمد (Fachinformatiker)';
       titleDe = 'IHK-Abschluss (Ausgelernt)';
-      baseSalary = 2400;
+      baseSalary = SALARY_TIERS.ihk;
       nextMonthTarget = null;
     } else if (m >= 7) {
       stageKey = 'year3';
       titleAr = 'السنة الثالثة (3. Lehrjahr)';
       titleDe = '3. Lehrjahr';
-      baseSalary = 1180;
+      baseSalary = SALARY_TIERS.year3;
       nextMonthTarget = 10;
     } else if (m >= 4) {
       stageKey = 'year2';
       titleAr = 'السنة الثانية (2. Lehrjahr)';
       titleDe = '2. Lehrjahr';
-      baseSalary = 1040;
+      baseSalary = SALARY_TIERS.year2;
       nextMonthTarget = 7;
     } else if (m >= 2) {
       stageKey = 'year1';
       titleAr = 'السنة الأولى (1. Lehrjahr)';
       titleDe = '1. Lehrjahr';
-      baseSalary = 950;
+      baseSalary = SALARY_TIERS.year1;
       nextMonthTarget = 4;
     }
 
@@ -320,6 +329,8 @@ class AusbildungSystem {
       titleAr,
       titleDe,
       monthCount: m,
+      baseSalary,
+      hasB2Bonus,
       monthlySalary,
       nextMonthTarget,
       trust: c.trust,
