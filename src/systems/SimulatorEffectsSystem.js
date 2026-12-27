@@ -187,7 +187,7 @@ export function openDaySummaryModal({ titleAr = '📊 ملخص يومك في أ�
   activeSummaryEl = bg;
 }
 
-export function attachSimulatorEffects(scene, renderer = null, { preset = 'interior' } = {}) {
+export function attachSimulatorEffects(scene, renderer = null, { preset = 'interior', showDayButton = false } = {}) {
   if (!scene) return { dispose() {} };
   injectFxStyles();
 
@@ -259,7 +259,7 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
   const unsubHud = eventBus.on('hud:refresh', onRefresh);
 
   let dayBtn = null;
-  if (preset === 'interior') {
+  if (showDayButton && preset === 'interior') {
     const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
     dayBtn = document.createElement('button');
     dayBtn.type = 'button';

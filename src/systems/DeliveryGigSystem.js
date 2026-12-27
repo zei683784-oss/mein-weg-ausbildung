@@ -345,9 +345,9 @@ export class DeliveryGigSystem {
     this._pillEl?.classList.remove('dropoff', 'late');
 
     this._toast(this._tr(
-      `🛵 طلب جديد! استلم من ${shop.icon} ${shop.nameAr} → ${drop.nameAr} (€${basePay}+${marketNoteAr})`,
-      `🛵 Neuer Auftrag: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`,
-      `🛵 New Order: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (€${basePay}+)`
+      `🛵 طلب جديد! استلم من ${shop.icon} ${shop.nameAr} → ${drop.nameAr} (${basePay} €+${marketNoteAr})`,
+      `🛵 Neuer Auftrag: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (${basePay} €+)`,
+      `🛵 New Order: ${shop.icon} ${shop.nameDe} → ${drop.nameDe} (${basePay} €+)`
     ));
   }
 

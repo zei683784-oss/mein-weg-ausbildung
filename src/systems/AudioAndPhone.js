@@ -57,11 +57,11 @@ function injectGtaPhoneStyles() {
   s.textContent = `
     .gtap-shell {
       position: fixed;
-      left: 12px;
-      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
-      z-index: 82;
-      width: min(312px, 42vw);
-      height: min(510px, calc(100dvh - 112px));
+      right: calc(12px + env(safe-area-inset-right, 0px));
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+      z-index: 9595;
+      width: min(312px, 46vw);
+      height: min(500px, calc(100dvh - 104px));
       display: flex;
       flex-direction: column;
       background: linear-gradient(175deg, rgba(11, 18, 32, 0.96) 0%, rgba(17, 28, 51, 0.96) 100%);
@@ -81,6 +81,42 @@ function injectGtaPhoneStyles() {
       opacity: 1;
     }
     .gtap-shell * { box-sizing: border-box; }
+    #azubi-phone-btn {
+      position: fixed;
+      top: calc(64px + env(safe-area-inset-top, 0px));
+      right: calc(14px + env(safe-area-inset-right, 0px));
+      z-index: 9590;
+      padding: 7px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.58);
+      background: rgba(15, 23, 42, 0.88);
+      color: #f8fafc;
+      font-weight: 700;
+      font-size: 0.78rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      pointer-events: auto;
+      touch-action: manipulation;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+    }
+    body.azubi-menu-open #azubi-phone-btn,
+    body.azubi-menu-open #azubi-gta-phone {
+      display: none !important;
+    }
+    @media (max-height: 500px) {
+      #azubi-phone-btn {
+        top: calc(56px + env(safe-area-inset-top, 0px));
+        right: calc(12px + env(safe-area-inset-right, 0px));
+        padding: 5px 10px;
+        font-size: 0.72rem;
+      }
+      .gtap-shell {
+        width: min(300px, 44vw);
+        height: calc(100dvh - 76px);
+      }
+    }
     .gtap-status {
       display: flex;
       justify-content: space-between;
@@ -490,26 +526,11 @@ class AudioAndPhoneSystem {
   }
 
   _mountButton() {
+    injectGtaPhoneStyles();
     const btn = document.createElement('button');
     btn.id = 'azubi-phone-btn';
-    btn.style.cssText = `
-      position: fixed;
-      top: 72px;
-      left: 14px;
-      z-index: 42;
-      padding: 8px 12px;
-      border-radius: 999px;
-      border: 1px solid rgba(56, 189, 248, 0.55);
-      background: rgba(15, 23, 42, 0.88);
-      color: #f8fafc;
-      font-weight: 700;
-      font-size: 0.78rem;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      backdrop-filter: blur(8px);
-    `;
+    btn.type = 'button';
+    btn.dir = 'rtl';
     btn.innerHTML = `
       <span>📱 الهاتف</span>
       <span id="azubi-phone-badge" style="
@@ -518,7 +539,9 @@ class AudioAndPhoneSystem {
         font-size: 0.68rem; font-weight: 800; align-items: center; justify-content: center;
       ">0</span>
     `;
-    btn.addEventListener('click', () => {
+    btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       this.playTone('click');
       if (this._phoneShell) this.closeModal();
       else this.openModal();

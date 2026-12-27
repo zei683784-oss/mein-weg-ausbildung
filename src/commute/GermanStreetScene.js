@@ -4,6 +4,14 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { getUiLang, tr } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { saveSystem } from '../systems/SaveSystem.js';
+import {
+  formatEuro,
+  getTimeSpeed,
+  setTimeSpeed,
+  isFullscreenActive,
+  toggleFullscreen
+} from '../ui/HudUtils.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { buildGermanStreetBuildingsV2, buildGermanBoulevardBuildingsV2 } from '../world/GermanBuildingsV2.js';
 import { AtmosphereModule } from '../world/AtmosphereModule.js';
@@ -429,13 +437,13 @@ export class GermanStreetScene {
 
       .gs-joy-zone {
         position: absolute;
-        left: 18px;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        width: 118px;
-        height: 118px;
+        left: calc(20px + env(safe-area-inset-left, 0px));
+        bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+        width: 112px;
+        height: 112px;
         border-radius: 50%;
-        background: rgba(15, 23, 42, 0.42);
-        border: 2px solid rgba(255, 255, 255, 0.2);
+        background: rgba(15, 23, 42, 0.36);
+        border: 2px solid rgba(255, 255, 255, 0.28);
         z-index: 6;
         display: flex;
         align-items: center;
@@ -444,20 +452,32 @@ export class GermanStreetScene {
         touch-action: none;
       }
       .gs-joy-knob {
-        width: 48px;
-        height: 48px;
+        width: 46px;
+        height: 46px;
         border-radius: 50%;
-        background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
-        border: 2px solid rgba(255, 255, 255, 0.7);
-        box-shadow: 0 4px 14px rgba(2, 132, 199, 0.45);
+        background: rgba(255, 255, 255, 0.88);
+        border: 1.5px solid rgba(255, 255, 255, 0.95);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
         pointer-events: none;
         transform: translate(0, 0);
+      }
+      @media (max-height: 500px) {
+        .gs-joy-zone {
+          width: 96px;
+          height: 96px;
+          bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+          left: calc(16px + env(safe-area-inset-left, 0px));
+        }
+        .gs-joy-knob {
+          width: 40px;
+          height: 40px;
+        }
       }
 
       .gs-action-wrap {
         position: absolute;
-        right: 18px;
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+        right: calc(18px + env(safe-area-inset-right, 0px));
+        bottom: calc(76px + env(safe-area-inset-bottom, 0px));
         z-index: 8;
         display: flex;
         flex-direction: column;
@@ -634,9 +654,17 @@ export class GermanStreetScene {
           <div class="gs-chip">
             <span id="gs-clock">🕒 ${timeSystem.getWeekdayInfo().nameAr} ${timeSystem.getFormattedTime()}</span>
             <span>·</span>
-            <span id="gs-money" dir="ltr" style="unicode-bidi:isolate;">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
+            <span id="gs-money" dir="ltr" style="unicode-bidi:isolate;">${formatEuro(gameState.state.player.money)}</span>
           </div>
           <div class="gs-objective" id="gs-objective" dir="${isRtl ? 'rtl' : 'ltr'}" style="display:none; unicode-bidi:plaintext;">${objText}</div>
+          <div style="display:flex; align-items:center; gap:5px; pointer-events:auto; flex-wrap:wrap; justify-content:flex-end;">
+            <div class="hud-speed-group" id="gs-speed-group">
+              ${[1, 2, 5].map((s) => `<button type="button" class="hud-speed-btn ${getTimeSpeed() === s ? 'active' : ''}" data-gs-speed="${s}">${s}x</button>`).join('')}
+            </div>
+            <button type="button" class="hud-mini-btn ${isFullscreenActive() ? 'active' : ''}" id="gs-fullscreen" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
+            <button type="button" class="hud-mini-btn" id="gs-save">${this._tr('حفظ', 'Speichern', 'Save')}</button>
+            <button type="button" class="hud-mini-btn" id="gs-menu">${this._tr('القائمة', 'Menü', 'Menu')}</button>
+          </div>
         </div>
         <div id="gs-obj-bar" class="hud-obj-bar work" dir="${isRtl ? 'rtl' : 'ltr'}">
           <div class="hud-obj-row">
@@ -683,6 +711,50 @@ export class GermanStreetScene {
 
     this._init3D();
     this._bindControls();
+
+    const syncGsSpeed = () => {
+      const cur = getTimeSpeed();
+      this.root?.querySelectorAll('[data-gs-speed]').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.gsSpeed) === cur);
+      });
+    };
+    this.root.querySelectorAll('[data-gs-speed]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setTimeSpeed(Number(btn.dataset.gsSpeed));
+        syncGsSpeed();
+      });
+    });
+    this._unsubSpeed = eventBus.on('time:speedChanged', syncGsSpeed);
+
+    const fsBtn = this.root.querySelector('#gs-fullscreen');
+    this._onGsFsChange = () => {
+      if (fsBtn) fsBtn.classList.toggle('active', isFullscreenActive());
+    };
+    fsBtn?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    fsBtn?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const active = await toggleFullscreen();
+      if (fsBtn) fsBtn.classList.toggle('active', active);
+    });
+    document.addEventListener('fullscreenchange', this._onGsFsChange);
+    document.addEventListener('webkitfullscreenchange', this._onGsFsChange);
+
+    this.root.querySelector('#gs-save')?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.querySelector('#gs-save')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const slot = gameState.state.meta?.saveSlot || 1;
+      await saveSystem.save(slot);
+      this._toast(this._tr('تم الحفظ!', 'Gespeichert!', 'Saved!'));
+    });
+
+    this.root.querySelector('#gs-menu')?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    this.root.querySelector('#gs-menu')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      eventBus.emit('ui:pause');
+    });
+
     this.root.querySelector('#gs-day1-skip')?.addEventListener('click', () => {
       try {
         localStorage.setItem(DAY1_HINT_STORAGE_KEY, '1');
@@ -733,12 +805,11 @@ export class GermanStreetScene {
     const m = this.root?.querySelector('#gs-money');
     if (c) {
       const wInfo = timeSystem.getWeekdayInfo();
-      const wLabel = (this.lang === 'de') ? wInfo.nameDeShort : wInfo.nameAr;
+      const wLabel = this._lang() === 'de' ? wInfo.nameDeShort : wInfo.nameAr;
       c.textContent = `🕒 ${wLabel} ${timeSystem.getFormattedTime()}`;
     }
     if (m) {
-      const val = Number(gameState.state.player.money || 0);
-      m.textContent = `💶 ${val.toFixed(2).replace('.00', '')} €`;
+      m.textContent = formatEuro(gameState.state.player.money);
     }
   }
 
@@ -3385,6 +3456,13 @@ export class GermanStreetScene {
         // Ignore if WebGL context is already lost on Android WebView
       }
       this._renderer = null;
+    }
+    this._unsubSpeed?.();
+    this._unsubSpeed = null;
+    if (this._onGsFsChange) {
+      document.removeEventListener('fullscreenchange', this._onGsFsChange);
+      document.removeEventListener('webkitfullscreenchange', this._onGsFsChange);
+      this._onGsFsChange = null;
     }
     this.root?.remove();
     document.getElementById('gs-commute-styles')?.remove();

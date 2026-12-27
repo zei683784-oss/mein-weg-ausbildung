@@ -362,7 +362,7 @@ body {
   border-radius: 999px;
   font-weight: 700;
   font-size: 0.88rem;
-  z-index: 50;
+  z-index: 9900;
 }
 
 .fps-badge {
@@ -375,7 +375,7 @@ body {
   background: rgba(0, 0, 0, 0.55);
   padding: 2px 8px;
   border-radius: 6px;
-  z-index: 60;
+  z-index: 9910;
 }
 
 .fps-selector {
@@ -406,7 +406,117 @@ body {
 .pause-overlay {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 9880;
+}
+
+/* Unified Joystick (Apartment & Street identical) */
+.hud-joy-base {
+  position: fixed;
+  bottom: calc(22px + env(safe-area-inset-bottom, 0px));
+  left: calc(20px + env(safe-area-inset-left, 0px));
+  width: 112px;
+  height: 112px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.36);
+  border: 2px solid rgba(255, 255, 255, 0.28);
+  touch-action: none;
+  pointer-events: auto;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.hud-joy-knob {
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  transform: translate3d(0px, 0px, 0px);
+  transition: transform 0.08s ease-out;
+  pointer-events: none;
+}
+
+.hud-mini-btn {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.86);
+  color: #f8fafc;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.hud-mini-btn:active {
+  transform: scale(0.94);
+}
+
+.hud-mini-btn.active {
+  background: #0284c7;
+  border-color: #7dd3fc;
+  color: #ffffff;
+}
+
+.hud-speed-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  pointer-events: auto;
+  direction: ltr;
+}
+
+.hud-speed-btn {
+  min-width: 28px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.hud-speed-btn.active {
+  background: #0284c7;
+  color: #ffffff;
+}
+
+@media (max-height: 500px) {
+  .hud-joy-base {
+    width: 96px;
+    height: 96px;
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    left: calc(16px + env(safe-area-inset-left, 0px));
+  }
+  .hud-joy-knob {
+    width: 40px;
+    height: 40px;
+  }
+  .hud-mini-btn {
+    min-height: 28px;
+    padding: 4px 8px;
+    font-size: 0.72rem;
+  }
 }
 .inner-life-vignette {
   position: fixed;

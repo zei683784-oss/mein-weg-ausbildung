@@ -289,13 +289,13 @@ export function applyVisualUpgrade(
 
   // 2. Core atmosphere & 3D systems
   const roomDepth = safeAttach(() => attachRoomDepthAndDetails(scene, { preset }));
-  const roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset }));
+  const roomLifestyle = safeAttach(() => attachRoomLifestyle(scene, renderer, { preset, showLaunchButton: false }));
   const livingWorld = safeAttach(() => attachLivingWorld(scene, { preset }));
   const postFX = safeAttach(() => attachCinematicPostFX(scene, renderer, { preset }));
-  const camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset }));
+  const camFeel = safeAttach(() => attachSimulatorCameraFeel(scene, renderer, { preset, showDock: false }));
   const compass = safeAttach(() => attachSimulatorCompass(scene, renderer, { preset }));
   const soundscape = safeAttach(() => attachGermanSoundscape(scene, renderer, { preset }));
-  const simFx = safeAttach(() => attachSimulatorEffects(scene, renderer, { preset }));
+  const simFx = safeAttach(() => attachSimulatorEffects(scene, renderer, { preset, showDayButton: false }));
 
   let weather = null;
   let nightAtmo = null;

@@ -10,6 +10,7 @@ import { openMeinWegModal, closeMeinWegModal, getUnclaimedMilestoneCount } from 
 import { openDaySummaryModal, closeDaySummaryModal } from './SimulatorEffectsSystem.js';
 import { launchDirectVehicleDrive, ownsPersonalScooter, buyPersonalScooter } from './VehicleDriveSystem.js';
 import { createEuropeanCarRig, EUROPEAN_PAINT_PALETTE } from '../world/StreetLivingTraffic.js';
+import { eventBus } from '../core/EventBus.js';
 
 const _camPos = new THREE.Vector3();
 const _camDir = new THREE.Vector3();
@@ -19,26 +20,6 @@ function injectStationStyles() {
   const s = document.createElement('style');
   s.id = 'azubi-worldstations-styles';
   s.textContent = `
-    .cf-dock,
-    .mw-dock,
-    .spb-launch-btn,
-    .rd-launch-btn,
-    .mb-btn,
-    .kc-btn,
-    .sfx-day-btn,
-    .vd-street-btn,
-    .sdc-toggle,
-    .sdc-drawer-bg {
-      position: fixed !important;
-      left: -9999px !important;
-      top: -9999px !important;
-      width: 1px !important;
-      height: 1px !important;
-      opacity: 0 !important;
-      overflow: hidden !important;
-      pointer-events: none !important;
-    }
-
     .sim-compass.ws-compass-shift {
       top: calc(50px + env(safe-area-inset-top, 0px)) !important;
       height: 25px !important;
@@ -323,8 +304,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
       hideRing: true,
       label: () => '🛋️ تعديل ديكور الاستوديو',
       onInteract: () => {
-        const hiddenBtn = hostParent.querySelector('.rd-launch-btn') || document.querySelector('.rd-launch-btn');
-        hiddenBtn?.click();
+        eventBus.emit('roomDecor:open');
       }
     });
   } else if (preset === 'office') {

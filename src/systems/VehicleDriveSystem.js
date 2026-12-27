@@ -44,29 +44,6 @@ function injectDriveStyles() {
   const s = document.createElement('style');
   s.id = 'azubi-drive-styles';
   s.textContent = `
-    .vd-street-btn {
-      position: fixed;
-      left: 232px;
-      bottom: calc(20px + env(safe-area-inset-bottom, 0px));
-      z-index: 44;
-      height: 36px;
-      padding: 0 12px;
-      border-radius: 11px;
-      border: 1px solid rgba(250, 204, 21, 0.58);
-      background: rgba(15, 23, 42, 0.84);
-      color: #fef08a;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      font-size: 0.74rem;
-      font-weight: 800;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      cursor: pointer;
-      pointer-events: auto !important;
-      touch-action: manipulation;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.42);
-    }
-
     .vd-btn {
       border: none; border-radius: 10px; padding: 8px 12px;
       font-weight: 800; font-size: 0.78rem; cursor: pointer;

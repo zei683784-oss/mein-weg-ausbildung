@@ -154,7 +154,6 @@ export function isUIBlocking(preset = 'interior', hostParent = null, ownEls = nu
       if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'CANVAS' || tag === 'LINK') continue;
       if (
         child.classList?.contains('sim-compass') ||
-        child.classList?.contains('sfx-layer') ||
         child.classList?.contains('cf-zoom-veil') ||
         child.classList?.contains('toast') ||
         (child.id && child.id.startsWith('azubi-cinematic-vig-'))

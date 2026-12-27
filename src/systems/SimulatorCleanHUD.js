@@ -28,7 +28,7 @@ function injectCleanHudStyles() {
       left: 50%;
       bottom: calc(10px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%);
-      z-index: 16;
+      z-index: 9520;
       display: inline-flex;
       align-items: center;
       gap: 7px;
@@ -141,7 +141,7 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
   };
   const unsubReticle = eventBus.on('reticle:mode', onReticleMode);
 
-  if (preset !== 'interior') {
+  if (preset !== 'interior' && preset !== 'street') {
     return {
       dispose() {
         disposed = true;
@@ -220,7 +220,7 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
   const syncVisibility = () => {
     if (disposed) return;
     hideLegacyNeedsBar();
-    const blocked = isUIBlocking('interior', document.body, ownEls);
+    const blocked = isUIBlocking(preset, document.body, ownEls);
     dock.classList.toggle('sch-hidden', blocked);
     if (blocked) reticleRing.classList.remove('grab', 'place');
     else syncGauges();

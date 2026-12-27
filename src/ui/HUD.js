@@ -6,6 +6,7 @@ import { eventBus } from '../core/EventBus.js';
 import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
 import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
 import { isFeatureEnabled } from '../core/FeatureFlags.js';
+import { formatEuro, isFullscreenActive, toggleFullscreen } from './HudUtils.js';
 
 export const DAY1_HINT_STORAGE_KEY = 'mwa_day1_hint_dismissed_v1';
 
@@ -146,8 +147,14 @@ export class HUD {
 
     this._onKeyDown = (e) => this._handleKey(e, true);
     this._onKeyUp = (e) => this._handleKey(e, false);
+    this._onFsChange = () => {
+      const fsBtn = this.container.querySelector('#hud-fullscreen');
+      if (fsBtn) fsBtn.classList.toggle('active', isFullscreenActive());
+    };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
+    document.addEventListener('fullscreenchange', this._onFsChange);
+    document.addEventListener('webkitfullscreenchange', this._onFsChange);
   }
 
   _getObjState() {
@@ -257,12 +264,13 @@ export class HUD {
             </div>
           </div>
 
-          <div class="row" style="pointer-events: auto;">
+          <div class="row" style="pointer-events: auto; gap: 6px; align-items: center;">
             <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
-              ${String(i18n.t('hud.money', { amount: p.money ?? 0 }))}
+              ${formatEuro(p.money)}
             </div>
-            <button class="btn btn-sm" id="hud-save" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
-            <button class="btn btn-sm" id="hud-menu" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
+            <button type="button" class="hud-mini-btn ${isFullscreenActive() ? 'active' : ''}" id="hud-fullscreen" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
+            <button type="button" class="hud-mini-btn" id="hud-save" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
+            <button type="button" class="hud-mini-btn" id="hud-menu" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
           </div>
         </div>
 
@@ -293,41 +301,14 @@ export class HUD {
         transition: transform 0.15s ease, background 0.15s ease;
       "></div>
 
-      <div id="joy-base" style="
-        position: fixed;
-        bottom: 84px;
-        left: 26px;
-        width: 112px;
-        height: 112px;
-        border-radius: 50%;
-        background: rgba(15, 23, 42, 0.35);
-        border: 2px solid rgba(255, 255, 255, 0.25);
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
-        touch-action: none;
-        pointer-events: auto;
-        z-index: 40;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        user-select: none;
-      ">
-        <div id="joy-knob" style="
-          width: 46px;
-          height: 46px;
-          border-radius: 50%;
-          background: rgba(255, 255, 255, 0.88);
-          box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-          transform: translate3d(0px, 0px, 0px);
-          transition: transform 0.08s ease-out;
-          pointer-events: none;
-        "></div>
+      <div id="joy-base" class="hud-joy-base">
+        <div id="joy-knob" class="hud-joy-knob"></div>
       </div>
 
       <button id="hud-interact-btn" dir="${textDir}" style="
         position: fixed;
-        bottom: 96px;
-        right: 28px;
+        bottom: calc(82px + env(safe-area-inset-bottom, 0px));
+        right: calc(18px + env(safe-area-inset-right, 0px));
         display: flex;
         align-items: center;
         gap: 10px;
@@ -340,8 +321,6 @@ export class HUD {
         font-size: 0.95rem;
         letter-spacing: 0.2px;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 14px rgba(56, 189, 248, 0.25);
-        backdrop-filter: blur(10px);
-        -webkit-backdrop-filter: blur(10px);
         pointer-events: none;
         opacity: 0;
         transform: translateY(14px) scale(0.92);
@@ -358,6 +337,12 @@ export class HUD {
         <div class="needs-grid">${needsHtml}</div>
       </div>
     `;
+
+    this.container.querySelector('#hud-fullscreen')?.addEventListener('click', async () => {
+      const active = await toggleFullscreen();
+      const fsBtn = this.container.querySelector('#hud-fullscreen');
+      if (fsBtn) fsBtn.classList.toggle('active', active);
+    });
 
     this.container.querySelector('#hud-save').addEventListener('click', async () => {
       const slot = gameState.state.meta?.saveSlot || 1;
@@ -580,6 +565,8 @@ export class HUD {
     closeLaptopHubModal();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
+    document.removeEventListener('fullscreenchange', this._onFsChange);
+    document.removeEventListener('webkitfullscreenchange', this._onFsChange);
     eventBus.emit('input:move', { x: 0, y: 0 });
     clearTimeout(this._toastTimer);
     this.container.innerHTML = '';

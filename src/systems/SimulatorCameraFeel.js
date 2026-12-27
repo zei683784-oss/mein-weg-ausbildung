@@ -93,7 +93,7 @@ function injectCameraFeelStyles() {
   document.head.appendChild(s);
 }
 
-export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'interior' } = {}) {
+export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'interior', showDock = false } = {}) {
   if (!scene) return { dispose() {} };
 
   injectCameraFeelStyles();
@@ -127,18 +127,16 @@ export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'in
     return camera;
   };
 
-  // Mount unobtrusive simulator utility buttons (Inspect Zoom + Clean HUD)
+  // Mount simulator utility buttons only when explicitly requested
   const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
   const dock = document.createElement('div');
   dock.className = 'cf-dock';
   dock.id = `cf-dock-${preset}`;
 
   if (preset === 'interior') {
-    // Sits cleanly right beneath the top-left Phone button in Apartment
     dock.style.left = 'calc(14px + env(safe-area-inset-left, 0px))';
     dock.style.top = '116px';
   } else {
-    // Sits neatly beside the left joystick with zero overlap
     dock.style.left = 'calc(146px + env(safe-area-inset-left, 0px))';
     dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
   }
@@ -155,8 +153,10 @@ export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'in
   hudBtn.title = 'إخفاء/إظهار الواجهة';
   hudBtn.textContent = '👁️';
 
-  dock.append(zoomBtn, hudBtn);
-  hostParent.appendChild(dock);
+  if (showDock) {
+    dock.append(zoomBtn, hudBtn);
+    hostParent.appendChild(dock);
+  }
 
   const zoomVeil = document.createElement('div');
   zoomVeil.className = 'cf-zoom-veil';
