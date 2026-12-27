@@ -1010,6 +1010,7 @@ import {
 } from '../core/GraphicsCache.js';
 import { settingsSystem } from './SettingsSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 const _camPos = new THREE.Vector3();
 const _prevCamPos = new THREE.Vector3();
@@ -1355,9 +1356,13 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
 
   const tick = (now) => {
     if (disposed) return;
+    if (document.hidden) {
+      rafId = null;
+      lastNow = now;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
-
-    if (document.hidden || isFullscreen3DOverlayOpen()) {
+    if (isFullScreenUIOverlayOpen() || isFullscreen3DOverlayOpen()) {
       lastNow = now;
       return;
     }
@@ -1408,12 +1413,27 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
     updateStreetRealism(dt);
   };
 
-  rafId = requestAnimationFrame(tick);
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (document.hidden) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else if (!rafId) {
+      lastNow = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  if (!document.hidden) rafId = requestAnimationFrame(tick);
 
   return {
     dispose() {
       if (disposed) return;
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = null;

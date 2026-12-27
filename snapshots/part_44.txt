@@ -1,1770 +1,1665 @@
 ==========================================
-=== FILE: src/world/GermanStreetModule.js ===
+=== FILE: src/world/RecurringCharacters.js ===
 ==========================================
-import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
-import { getUiLang, tr } from '../systems/I18nSystem.js';
-import { eventBus } from '../core/EventBus.js';
-import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
-import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { buildGermanStreetBuildingsV2 } from '../world/GermanBuildingsV2.js';
-import { AtmosphereModule } from '../world/AtmosphereModule.js';
-import {
-  createAsphaltTexture,
-  createSidewalkTexture,
-  createBikeLaneTexture,
-  createCurbTexture
-} from '../world/GermanWorldTextures.js';
+import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
 
-export class GermanStreetScene {
-  constructor(options = {}) {
-    this.mode = options.mode || 'morning';
-    this.destination = options.destination || 'school';
-    this.onArrive = options.onArrive || (() => {});
-    this.onReturnHome = options.onReturnHome || (() => {});
+/* ============================================================================
+ * RecurringCharacters.js
+ * Phase 2A — Lightweight Human Layer Registry
+ *  - Single deterministic source of truth for the 5 recognizable recurring NPCs.
+ *  - Zero new WebGLRenderers, zero polling loops, zero per-frame allocations.
+ *  - Does NOT import or activate any frozen FEATURE_FLAGS system.
+ *  - Reuses existing lore, StylizedNPCBuilder options, ped_*.glb tints,
+ *    TimeSystem weekday/clock, and GermanEconomySystem opening hours.
+ *  - Currency references (if any) strictly use Euro (€).
+ * ============================================================================ */
 
-    const nearHome = Boolean(options.spawnNearHome);
-    this._spawnNearHome = nearHome;
+export const RECURRING_CHARACTERS = Object.freeze({
+  herr_becker: Object.freeze({
+    id: 'herr_becker',
+    name: 'Herr Becker',
+    gender: 'male',
+    roleAr: 'جار البناية · Haus Nr. 14',
+    roleDe: 'Nachbar · Hausgemeinschaft Nr. 14',
+    roleEn: 'Neighbor · Building 14',
+    personalityTag: 'orderly',
+    backgroundAr: 'جار منظّم في Lindenstraße 14؛ يحب الالتزام بساعات الهدوء (Ruhezeit) والنظافة ويقدّر الجيران الملتزمين.',
+    backgroundDe: 'Ordnungsliebender Nachbar in Nr. 14. Achtet auf Ruhezeit und Mülltrennung.',
+    backgroundEn: 'Tidy neighbor in Building 14 who values quiet hours (Ruhezeit) and clear hallways.',
+    primaryLocation: 'stairwell / street (Nr. 14)',
+    appearance: Object.freeze({
+      idx: 11,
+      shirtCol: '#374151',
+      pantsCol: '#1e293b',
+      skinCol: '#ebc3a1',
+      hairCol: '#64748b',
+      collarCol: '#cbd5e1',
+      hairStyle: 1,
+      glasses: true,
+      hasBackpack: false,
+      hasLaptopBag: false,
+      glbTint: '#424852'
+    })
+  }),
 
-    this.phase = 'street';
-    this._active = true;
-    this._textures = [];
-    this._lampGlowMats = [];
-    this._scrollGroup = null;
-    this._bus = null;
-    this._busDoors = [];
-    this._busWheels = [];
-    this._busState = 'hidden';
-    this._busX = -46;
+  tobias: Object.freeze({
+    id: 'tobias',
+    name: 'Tobias',
+    gender: 'male',
+    roleAr: 'عامل الكاشير · EDEKA Kasse 1',
+    roleDe: 'Kassierer · EDEKA Kasse 1',
+    roleEn: 'Cashier · EDEKA Checkout 1',
+    personalityTag: 'practical',
+    backgroundAr: 'يعمل في سوبرماركت EDEKA طوال أيام الإثنين–السبت؛ عملي وسريع ويذكّر الزبائن بقناني Pfand وعطلة الأحد.',
+    backgroundDe: 'Freundlicher, flotter Kassierer bei EDEKA (Mo–Sa). Sonntags ist geschlossen.',
+    backgroundEn: 'Practical, upbeat cashier at EDEKA (Mon–Sat). Closed on Sundays.',
+    primaryLocation: 'edeka (Kasse 1)',
+    appearance: Object.freeze({
+      idx: 17,
+      shirtCol: '#1d4ed8',
+      pantsCol: '#1e293b',
+      skinCol: '#f1c7a6',
+      hairCol: '#5c3a21',
+      capCol: '#1d4ed8',
+      collarCol: '#facc15',
+      hairStyle: 3,
+      glasses: false,
+      hasBackpack: false,
+      hasLaptopBag: false,
+      glbTint: '#2f4159'
+    })
+  }),
 
-    // Ground materials for dynamic rain wetness
-    this._asphaltMat = null;
-    this._sidewalkMat = null;
-    this._radMat = null;
-    this._wetColorDry = new THREE.Color('#ffffff');
-    this._wetColorRoad = new THREE.Color('#8a95a6');
-    this._wetColorWalk = new THREE.Color('#aeb6c2');
+  lukas: Object.freeze({
+    id: 'lukas',
+    name: 'Lukas',
+    gender: 'male',
+    roleAr: 'زميل التدريب Azubi · TechNova IT',
+    roleDe: 'Azubi-Kollege · TechNova IT',
+    roleEn: 'Apprentice Colleague · TechNova IT',
+    personalityTag: 'helpful',
+    backgroundAr: 'زميلك في الأوسبيلدونغ؛ يمر بنفس ضغط الدراسة والعمل، ويركب الباص 42 صباحاً ومساءً.',
+    backgroundDe: 'Dein Azubi-Kollege bei TechNova IT und in der Berufsschule. Pendelt mit Linie 42.',
+    backgroundEn: 'Your fellow IT apprentice at TechNova IT and vocational school. Takes Bus 42.',
+    primaryLocation: 'work / school / street (Bus 42 & Café)',
+    appearance: Object.freeze({
+      idx: 5,
+      shirtCol: '#0369a1',
+      pantsCol: '#1e293b',
+      skinCol: '#e3b28e',
+      hairCol: '#78350f',
+      collarCol: '#e2e8f0',
+      hairStyle: 0,
+      glasses: false,
+      hasBackpack: true,
+      hasLaptopBag: false,
+      glbTint: '#4f6780'
+    })
+  }),
 
-    this._ampelGreen = true;
-    this._ampelTimer = 0;
-    this._jaywalkWarned = false;
-    this._boughtCoffee = false;
-    this._boughtDoener = false;
-    this._boughtMed = false;
-    this._checkedMail = false;
+  anna: Object.freeze({
+    id: 'anna',
+    name: 'Anna',
+    gender: 'female',
+    roleAr: 'جارة الحي ومرتادة موقف الباص 42',
+    roleDe: 'Nachbarin · Haltestelle 42',
+    roleEn: 'Neighborhood Regular · Bus Stop 42',
+    personalityTag: 'calm',
+    backgroundAr: 'جارة هادئة تدرس التصميم في الحي؛ تلتقيها غالباً عند موقف الباص 42 أو أمام مقهى Café am Markt.',
+    backgroundDe: 'Ruhige Nachbarin und Designstudentin. Häufig an Haltestelle 42 oder beim Café.',
+    backgroundEn: 'Calm design student living nearby. Often seen waiting for Bus 42 or near the café.',
+    primaryLocation: 'street (Bus 42 & Café)',
+    appearance: Object.freeze({
+      idx: 2,
+      shirtCol: '#1f4d3a',
+      pantsCol: '#111827',
+      skinCol: '#f1c7a6',
+      hairCol: '#3b2416',
+      collarCol: '#e2e8f0',
+      hairStyle: 1,
+      glasses: false,
+      hasPhone: true,
+      hasBackpack: false,
+      glbTint: '#5c6e58'
+    })
+  }),
 
-    this._rideElapsed = 0;
-    this._rideDuration = 13;
-    this._stopPressed = false;
-    this._rideDone = false;
+  frau_mueller: Object.freeze({
+    id: 'frau_mueller',
+    name: 'Frau Müller',
+    gender: 'female',
+    roleAr: 'صاحبة المخبز · Bäckerei Müller · 3. OG',
+    roleDe: 'Inhaberin · Bäckerei Müller · 3. OG',
+    roleEn: 'Bakery Owner · Bäckerei Müller',
+    personalityTag: 'warm',
+    backgroundAr: 'تسكن في الطابق الثالث من البناية 14 وتفتح مخبزها باكراً؛ الأحد صباحاً فقط (07:00–12:00).',
+    backgroundDe: 'Wohnt im 3. OG von Nr. 14 und führt die Bäckerei (Sonntags nur 07:00–12:00).',
+    backgroundEn: 'Lives on the 3rd floor of Building 14 and runs the bakery (Sundays 07:00–12:00 only).',
+    primaryLocation: 'street (Bäckerei Müller)',
+    appearance: Object.freeze({
+      idx: 4,
+      shirtCol: '#7f1d1d',
+      pantsCol: '#292524',
+      skinCol: '#ebc3a1',
+      hairCol: '#5c4033',
+      collarCol: '#fef3c7',
+      hairStyle: 2,
+      glasses: false,
+      hasBag: true,
+      hasBackpack: false,
+      glbTint: '#6e3440'
+    })
+  })
+});
 
-    this._playerPos =
-      this.mode === 'return'
-        ? (nearHome
-            ? new THREE.Vector3(-12.6, 1.65, 4.1)
-            : new THREE.Vector3(11.5, 1.65, 3.85))
-        : new THREE.Vector3(-15.5, 1.65, 3.85);
-    this._yaw = this.mode === 'return'
-      ? (nearHome ? Math.PI * 0.64 : Math.PI * 0.5)
-      : -Math.PI * 0.5;
-    this._pitch = -0.04;
-    this._walkBob = 0;
+export const RECURRING_CHARACTER_LIST = Object.freeze(Object.values(RECURRING_CHARACTERS));
 
-    this._homeDoorPivot = null;
-    this._homeDoorAngle = 0;
-    this._homeDoorTarget = 0;
-    this._homeDoorOpening = false;
+export const RECURRING_CHARACTER_NAMES = new Set(
+  RECURRING_CHARACTER_LIST.flatMap((c) => [c.name, `${c.name} (Azubi)`])
+);
 
-    this._joyPointerId = null;
-    this._lookPointerId = null;
-    this._joyOrigin = { x: 0, y: 0 };
-    this._joyVec = { x: 0, y: 0 };
-    this._lastLook = { x: 0, y: 0 };
-    this._keys = {};
-    this._currentInteract = null;
+export const STREET_RECURRING_IDS = Object.freeze([
+  'herr_becker',
+  'frau_mueller',
+  'lukas',
+  'anna'
+]);
 
-    this._audioCtx = null;
-    this._clock = new THREE.Clock();
-    this._rafId = null;
-    this._unsubHud = null;
+/**
+ * Reads the current deterministic game clock snapshot without allocating heavy objects.
+ */
+export function getScheduleClockSnapshot(overrides = null) {
+  const dow = Number.isFinite(overrides?.dow)
+    ? overrides.dow
+    : timeSystem.getWeekdayInfo().index;
+  const hour = Number.isFinite(overrides?.hour)
+    ? overrides.hour
+    : timeSystem.getNormalizedDayTime() * 24;
+  return { dow, hour, isSunday: dow === 0, isWeekend: dow === 0 || dow === 6 };
+}
 
-    this._mount();
-  }
+/**
+ * Returns the deterministic physical presence slot for a recurring character
+ * in a specific scene (`street` | `stairwell` | `edeka` | `work` | `school`),
+ * or `null` if the character is believably absent (home, off-shift, break, Ruhezeit).
+ */
+export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null) {
+  const { dow, hour, isSunday, isWeekend } = getScheduleClockSnapshot(clockOverrides);
 
-  _lang() {
-    return getUiLang();
-  }
-
-  _tr(ar, de, en) {
-    return tr(ar, de, en);
-  }
-
-  _dayPhase() {
-    if (this.mode === 'return') return 'sunset';
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    if (h >= 6 && h < 10) return 'morning';
-    if (h >= 10 && h < 17) return 'noon';
-    if (h >= 17 && h < 20) return 'sunset';
-    return 'night';
-  }
-
-  _sfx(type) {
-    try {
-      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
-      if (!ctx) return;
-      this._audioCtx = ctx;
-      const now = ctx.currentTime;
-
-      const tone = (freq, dur, gainVal = 0.08, wave = 'sine', delay = 0) => {
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = wave;
-        osc.frequency.setValueAtTime(freq, now + delay);
-        g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(gainVal, now + delay + 0.015);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-        osc.connect(g).connect(ctx.destination);
-        osc.start(now + delay);
-        osc.stop(now + delay + dur + 0.02);
+  if (charId === 'herr_becker') {
+    if (sceneId === 'stairwell' && !isSunday && hour >= 8.5 && hour < 10.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'stairwell_eg',
+        role: 'stand',
+        x: -0.78,
+        y: -2.8,
+        z: -3.95,
+        yaw: Math.PI / 2 - 0.25,
+        hasBag: false,
+        hasPhone: false,
+        hasBackpack: false,
+        boardsBus: false
       };
-
-      if (type === 'scan') {
-        tone(1046, 0.09, 0.11, 'sine', 0);
-        tone(1568, 0.16, 0.11, 'sine', 0.09);
-      } else if (type === 'stop') {
-        tone(880, 0.14, 0.12, 'triangle', 0);
-        tone(660, 0.24, 0.11, 'triangle', 0.14);
-      } else if (type === 'buy') {
-        tone(740, 0.08, 0.08, 'sine', 0);
-        tone(988, 0.14, 0.09, 'sine', 0.08);
-      } else if (type === 'warn') {
-        tone(320, 0.16, 0.09, 'sawtooth', 0);
-        tone(250, 0.2, 0.09, 'sawtooth', 0.15);
-      } else if (type === 'door') {
-        const len = Math.floor(ctx.sampleRate * 0.45);
-        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-        const data = buf.getChannelData(0);
-        for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len);
-        const src = ctx.createBufferSource();
-        src.buffer = buf;
-        const filt = ctx.createBiquadFilter();
-        filt.type = 'bandpass';
-        filt.frequency.value = 1800;
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0.07, now);
-        g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-        src.connect(filt).connect(g).connect(ctx.destination);
-        src.start(now);
-      }
-    } catch {
-      // Ignore audio errors
     }
+    if (sceneId === 'street') {
+      if (!isSunday && hour >= 10.5 && hour < 12.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'nr14_weekday',
+          role: 'recurringWait',
+          x: -12.8,
+          y: 0.14,
+          z: 4.55,
+          yaw: Math.PI + 0.35,
+          hasBag: true,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+      if (isSunday && hour >= 10.0 && hour < 11.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'nr14_sunday',
+          role: 'recurringWait',
+          x: -12.8,
+          y: 0.14,
+          z: 4.55,
+          yaw: Math.PI + 0.28,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    }
+    return null;
   }
 
-  _injectStyles() {
-    document.getElementById('gs-commute-styles')?.remove();
-    const s = document.createElement('style');
-    s.id = 'gs-commute-styles';
-    s.textContent = `
-      .gs-root {
-        position: fixed;
-        inset: 0;
-        z-index: 9500;
-        background: #0b1220;
-        overflow: hidden;
-        pointer-events: auto !important;
-        user-select: none;
-        -webkit-user-select: none;
-        touch-action: none;
-        font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-        color: #f8fafc;
+  if (charId === 'tobias') {
+    if (sceneId === 'edeka') {
+      const open = Number.isFinite(clockOverrides?.dow)
+        ? (!isSunday && hour >= 7.0 && hour < 22.0)
+        : germanEconomySystem.isEdekaOpen(null, hour);
+      if (open) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'kasse_1',
+          role: 'cashier',
+          // Local coordinates inside Kasse 1 group at (3.55, 0, 2.55)
+          x: 0.68,
+          y: 0,
+          z: 0.75,
+          yaw: -Math.PI / 2,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
       }
-      .gs-root * { box-sizing: border-box; }
-      .gs-canvas-wrap { position: absolute; inset: 0; z-index: 1; }
-      .gs-canvas-wrap canvas { width: 100% !important; height: 100% !important; display: block; }
+    }
+    return null;
+  }
 
-      .gs-hud-top {
-        position: absolute;
-        top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px;
-        right: 12px;
-        z-index: 5;
-        display: flex;
-        justify-content: space-between;
-        align-items: flex-start;
-        gap: 10px;
-        pointer-events: none;
+  if (charId === 'lukas') {
+    if (!isWeekend) {
+      if (sceneId === 'street' && hour >= 7.25 && hour < 8.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'bus_morning',
+          role: 'busWait',
+          x: 12.1,
+          y: 0.14,
+          z: 4.45,
+          yaw: Math.PI - 0.22,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: true,
+          boardsBus: true
+        };
       }
-      .gs-chip {
-        background: rgba(15, 23, 42, 0.8);
-        border: 1px solid rgba(148, 163, 184, 0.28);
-        backdrop-filter: blur(10px);
-        padding: 7px 12px;
-        border-radius: 12px;
-        font-size: 0.78rem;
-        font-weight: 700;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        pointer-events: auto;
+      if (sceneId === 'street' && hour >= 16.5 && hour < 18.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'bus_evening',
+          role: 'busWait',
+          x: 12.1,
+          y: 0.14,
+          z: 4.45,
+          yaw: Math.PI - 0.22,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: true,
+          boardsBus: true
+        };
       }
-      .gs-objective {
-        background: rgba(15, 23, 42, 0.84);
-        border: 1px solid rgba(56, 189, 248, 0.4);
-        backdrop-filter: blur(10px);
-        padding: 7px 14px;
-        border-radius: 999px;
-        font-size: 0.8rem;
-        font-weight: 700;
-        color: #e0f2fe;
-        text-align: center;
-        max-width: 58%;
+      if (sceneId === 'work' && hour >= 8.5 && hour < 16.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'technova_coffee',
+          role: 'stand',
+          x: 4.95,
+          y: 0,
+          z: 4.05,
+          yaw: -Math.PI * 0.72,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
       }
+      if (sceneId === 'school' && hour >= 8.5 && hour < 16.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'room204_desk',
+          role: 'seated',
+          x: 3.45,
+          y: 0,
+          z: -1.86,
+          yaw: Math.PI,
+          seated: true,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    } else if (sceneId === 'street' && hour >= 13.0 && hour < 18.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'cafe_weekend',
+        role: 'recurringWait',
+        x: 3.55,
+        y: 0.14,
+        z: -8.65,
+        yaw: 0.35,
+        hasBag: false,
+        hasPhone: false,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    return null;
+  }
 
-      .gs-crosshair {
-        position: absolute;
-        top: 50%;
-        left: 50%;
-        width: 7px;
-        height: 7px;
-        margin: -3.5px 0 0 -3.5px;
-        border-radius: 50%;
-        background: rgba(255, 255, 255, 0.8);
-        box-shadow: 0 0 6px rgba(0, 0, 0, 0.6);
-        z-index: 4;
-        pointer-events: none;
+  if (charId === 'anna') {
+    if (sceneId !== 'street') return null;
+    if (!isSunday) {
+      if ((hour >= 7.5 && hour < 9.5) || (hour >= 17.0 && hour < 19.5)) {
+        return {
+          charId,
+          sceneId,
+          slotKey: hour < 12 ? 'bus_morning' : 'bus_evening',
+          role: 'busWait',
+          x: 10.2,
+          y: 0.14,
+          z: 4.55,
+          yaw: Math.PI,
+          hasBag: false,
+          hasPhone: true,
+          hasBackpack: false,
+          boardsBus: false
+        };
       }
+      if (hour >= 14.5 && hour < 17.0) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'cafe_afternoon',
+          role: 'recurringWait',
+          x: -2.35,
+          y: 0.14,
+          z: -8.65,
+          yaw: 0.25,
+          hasBag: false,
+          hasPhone: true,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    } else if (hour >= 11.0 && hour < 14.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'cafe_sunday',
+        role: 'recurringWait',
+        x: -2.35,
+        y: 0.14,
+        z: -8.65,
+        yaw: 0.22,
+        hasBag: false,
+        hasPhone: true,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    return null;
+  }
 
-      .gs-toast {
-        position: absolute;
-        top: calc(58px + env(safe-area-inset-top, 0px));
-        left: 50%;
-        transform: translateX(-50%);
-        z-index: 9;
-        background: rgba(15, 23, 42, 0.92);
-        border: 1px solid rgba(56, 189, 248, 0.5);
-        color: #f8fafc;
-        padding: 8px 16px;
-        border-radius: 999px;
+  if (charId === 'frau_mueller') {
+    if (sceneId !== 'street') return null;
+    const bakeryOpen = Number.isFinite(clockOverrides?.dow)
+      ? (isSunday ? (hour >= 7.0 && hour < 12.0) : (hour >= 6.5 && hour < 18.5))
+      : germanEconomySystem.isBakeryOpen(null, hour);
+    if (!bakeryOpen) return null;
+
+    // Short believable lunch break on Mon–Sat (13:00–14:00)
+    if (!isSunday && hour >= 13.0 && hour < 14.0) return null;
+
+    return {
+      charId,
+      sceneId,
+      slotKey: isSunday ? 'bakery_sunday' : 'bakery_shift',
+      role: 'recurringWait',
+      x: -2.2,
+      y: 0.14,
+      z: 4.75,
+      yaw: Math.PI + 0.42,
+      hasBag: true,
+      hasPhone: false,
+      hasBackpack: false,
+      boardsBus: false
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Brief single-line greeting (no full dialogue trees — Phase 2A scope).
+ */
+export function getRecurringGreeting(charId, { dow = 1, hour = 9, rain = 0, lang = 'ar' } = {}) {
+  const isSunday = dow === 0;
+  const pick = (ar, de, en) => (lang === 'de' ? de : lang === 'en' ? en : ar);
+
+  if (charId === 'herr_becker') {
+    if (isSunday) {
+      return pick(
+        'Herr Becker: "Sonntag ist Ruhetag! يوم أحد هادئ للجميع."',
+        'Herr Becker: "Schönen ruhigen Sonntag!"',
+        'Herr Becker: "Have a quiet Sunday!"'
+      );
+    }
+    if (hour < 10.5) {
+      return pick(
+        'Herr Becker: "Guten Morgen! انتبه للهدوء بعد 22:00 وفرز النفايات تمام؟"',
+        'Herr Becker: "Guten Morgen! Alles ordentlich im Hausflur?"',
+        'Herr Becker: "Good morning! Hallway looks tidy today."'
+      );
+    }
+    return pick(
+      'Herr Becker: "Hallo Nachbar! طقس لطيف اليوم أمام Nr. 14."',
+      'Herr Becker: "Hallo Nachbar! Alles gut in Nr. 14?"',
+      'Herr Becker: "Hello neighbor! Everything good in Nr. 14?"'
+    );
+  }
+
+  if (charId === 'tobias') {
+    return pick(
+      'Tobias: "Hallo! تفضل عند Kasse 1 — لا تنسَ قناني Pfand (0,25 € لكل وحدة)."',
+      'Tobias: "Hallo! Bei Fragen einfach an Kasse 1 melden."',
+      'Tobias: "Hi! Drop by Checkout 1 — don’t forget Pfand (€0.25 each)."'
+    );
+  }
+
+  if (charId === 'lukas') {
+    if (dow === 0 || dow === 6) {
+      return pick(
+        'Lukas: "هلا! استراحة أسبوعية أخيراً بعيداً عن التذاكر والسيرفرات."',
+        'Lukas: "Endlich Wochenende — raus aus dem Serverraum!"',
+        'Lukas: "Weekend at last — break from the server room!"'
+      );
+    }
+    if (hour >= 8.5 && hour < 16.5) {
+      return pick(
+        'Lukas: "هلا! قهوة سريعة قبل ما نكمّل تذاكر اليوم؟"',
+        'Lukas: "Hey! Kurzer Kaffee bevor wir die Tickets machen?"',
+        'Lukas: "Hey! Quick coffee before tackling today’s tickets?"'
+      );
+    }
+    return pick(
+      'Lukas: "Guten Morgen! الباص 42 قرب يوصل — جاهز لدوام TechNova؟"',
+      'Lukas: "Bus 42 kommt gleich — bereit für TechNova?"',
+      'Lukas: "Bus 42 is almost here — ready for TechNova?"'
+    );
+  }
+
+  if (charId === 'anna') {
+    if (rain > 0.3) {
+      return pick(
+        'Anna: "مطر خفيف اليوم… الباص 42 أكيد بيتأخر دقيقتين!"',
+        'Anna: "Typischer Regen — Bus 42 hat bestimmt 2 Min. Verspätung!"',
+        'Anna: "Light rain today — Bus 42 is surely 2 mins late!"'
+      );
+    }
+    if (hour >= 14.5 && hour < 17.0 || (isSunday && hour >= 11.0)) {
+      return pick(
+        'Anna: "Hallo! القهوة هون عند Café am Markt ممتازة جداً."',
+        'Anna: "Hallo! Der Kaffee hier am Markt ist super."',
+        'Anna: "Hi! The coffee here at Café am Markt is great."'
+      );
+    }
+    return pick(
+      'Anna: "Hallo! أنتظر الباص 42 — يوم موفق!"',
+      'Anna: "Hallo! Ich warte auf Linie 42 — schönen Tag!"',
+      'Anna: "Hi! Waiting for Bus 42 — have a good day!"'
+    );
+  }
+
+  if (charId === 'frau_mueller') {
+    if (isSunday) {
+      return pick(
+        'Frau Müller: "Guten Morgen! نفتح الأحد فقط من 07:00 إلى 12:00 — بريتزل طازج!"',
+        'Frau Müller: "Sonntags nur 07:00–12:00 geöffnet — frische Brötchen!"',
+        'Frau Müller: "Sundays 07:00–12:00 only — fresh rolls while they last!"'
+      );
+    }
+    return pick(
+      'Frau Müller: "Guten Morgen يا جار! بريتزل طازج وقهوة دافية بـ 4 €."',
+      'Frau Müller: "Guten Morgen! Frische Brezel & Kaffee für 4 €."',
+      'Frau Müller: "Good morning! Fresh pretzel & coffee for €4."'
+    );
+  }
+
+  return pick('Hallo!', 'Hallo!', 'Hello!');
+}
+
+/* ============================================================================
+ * Phase 2B — Persistent Encounter Memory Helpers (outside frozen FEATURE_FLAGS)
+ * ============================================================================ */
+
+function _ensureEncounterBucket() {
+  const root = gameState.state || (gameState.state = {});
+  if (!root.encounterMemory || typeof root.encounterMemory !== 'object') {
+    root.encounterMemory = {};
+  }
+  return root.encounterMemory;
+}
+
+export function getEncounterRecord(charId) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) {
+    return { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+  }
+  const bucket = _ensureEncounterBucket();
+  const raw = bucket[charId];
+  if (!raw || typeof raw !== 'object') {
+    const clean = { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+    bucket[charId] = clean;
+    return { ...clean };
+  }
+  const count = Number.isFinite(Number(raw.encounterCount)) ? Math.max(0, Math.floor(Number(raw.encounterCount))) : 0;
+  return {
+    met: Boolean(raw.met || count > 0),
+    encounterCount: count,
+    lastMetDay: Number.isFinite(Number(raw.lastMetDay)) ? Math.max(0, Math.floor(Number(raw.lastMetDay))) : 0,
+    lastTopic: typeof raw.lastTopic === 'string' ? raw.lastTopic : '',
+    lastOpeningId: typeof raw.lastOpeningId === 'string' ? raw.lastOpeningId : ''
+  };
+}
+
+export function recordEncounterOpen(charId, { day = null, openingId = '' } = {}) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const resolvedDay = Number.isFinite(Number(day)) && Number(day) >= 1
+    ? Math.floor(Number(day))
+    : Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+  const next = {
+    met: true,
+    encounterCount: prev.encounterCount + 1,
+    lastMetDay: resolvedDay,
+    lastTopic: prev.lastTopic,
+    lastOpeningId: typeof openingId === 'string' ? openingId.slice(0, 64) : prev.lastOpeningId
+  };
+  bucket[charId] = next;
+  return { ...next };
+}
+
+export function recordEncounterTopic(charId, topicKey) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const next = {
+    ...prev,
+    met: true,
+    lastTopic: typeof topicKey === 'string' ? topicKey.slice(0, 64) : prev.lastTopic
+  };
+  bucket[charId] = next;
+  return { ...next };
+}
+
+==========================================
+=== FILE: src/world/RecurringDialogueUI.js ===
+==========================================
+/* ============================================================================
+ * RecurringDialogueUI.js
+ * Phase 2B — Lightweight Mobile-First Dialogue Card
+ *  - Zero WebGLRenderers, zero setInterval loops, zero backdrop-filter blur.
+ *  - Positioned at lower-center so it NEVER overlaps #gs-top-stack or any
+ *    scene objective bar / top HUD chip.
+ *  - Not registered in FULLSCREEN_MODAL_SELECTORS, so the 3D scene keeps
+ *    rendering smoothly behind the dialogue while the NPC stays locked facing
+ *    the player.
+ *  - Smooth open/close transition (opacity + translateY), NO forced auto-close
+ *    timer while reading, clean Escape/scrim/button dismissal, full destroy().
+ * ============================================================================ */
+
+const STYLE_ID = 'rc-dialogue-ui-styles';
+const EXIT_MS = 190;
+
+function ensureStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById(STYLE_ID)) return;
+  const s = document.createElement('style');
+  s.id = STYLE_ID;
+  s.textContent = `
+    .rc-dialogue-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 22;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+      background: rgba(2, 6, 23, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity ${EXIT_MS}ms ease;
+    }
+    .rc-dialogue-backdrop.open {
+      opacity: 1;
+      pointer-events: auto !important;
+    }
+    .rc-dialogue-card {
+      width: min(460px, calc(100vw - 24px));
+      max-height: 54dvh;
+      overflow-y: auto;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1.5px solid rgba(56, 189, 248, 0.58);
+      border-radius: 18px;
+      padding: 14px 16px;
+      color: #f8fafc;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+      transform: translateY(14px);
+      transition: transform ${EXIT_MS}ms ease;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      pointer-events: auto !important;
+      touch-action: pan-y;
+    }
+    .rc-dialogue-backdrop.open .rc-dialogue-card {
+      transform: translateY(0);
+    }
+    .rc-dlg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+    }
+    .rc-dlg-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .rc-dlg-name-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rc-dlg-name {
+      font-size: 0.98rem;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+    .rc-dlg-badge {
+      font-size: 0.68rem;
+      font-weight: 800;
+      color: #bae6fd;
+      background: rgba(2, 132, 199, 0.28);
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      border-radius: 999px;
+      padding: 2px 8px;
+      white-space: nowrap;
+    }
+    .rc-dlg-role {
+      font-size: 0.72rem;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .rc-dlg-x {
+      min-width: 38px;
+      min-height: 38px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(30, 41, 59, 0.9);
+      color: #e2e8f0;
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .rc-dlg-text {
+      font-size: 0.9rem;
+      line-height: 1.55;
+      color: #f1f5f9;
+      margin: 0 0 12px 0;
+      unicode-bidi: plaintext;
+    }
+    .rc-dlg-choices {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .rc-dlg-choice {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(30, 41, 59, 0.92);
+      color: #e0f2fe;
+      font-size: 0.84rem;
+      font-weight: 700;
+      text-align: start;
+      cursor: pointer;
+      transition: background 120ms ease, transform 120ms ease;
+    }
+    .rc-dlg-choice:active {
+      background: rgba(2, 132, 199, 0.42);
+      transform: scale(0.99);
+    }
+    .rc-dlg-close {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      background: rgba(14, 165, 233, 0.2);
+      color: #e0f2fe;
+      font-size: 0.86rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .rc-dlg-close:active {
+      background: rgba(14, 165, 233, 0.36);
+    }
+    /* Secondary compact talk button inside scene action stacks */
+    .rc-talk-btn {
+      display: none;
+      align-items: center;
+      gap: 7px;
+      min-height: 44px;
+      padding: 10px 15px;
+      border-radius: 14px;
+      border: 2px solid rgba(186, 230, 253, 0.8);
+      background: linear-gradient(135deg, #0ea5e9, #0369a1);
+      color: #f8fafc;
+      font-size: 0.84rem;
+      font-weight: 800;
+      box-shadow: 0 6px 18px rgba(2, 132, 199, 0.42);
+      cursor: pointer;
+      pointer-events: auto !important;
+      white-space: nowrap;
+    }
+    .rc-talk-btn.visible {
+      display: inline-flex;
+    }
+    @media (max-height: 500px) {
+      .rc-dialogue-card {
+        max-height: 68dvh;
+        padding: 10px 12px;
+      }
+      .rc-dlg-text {
         font-size: 0.82rem;
-        font-weight: 700;
-        opacity: 0;
-        transition: opacity 0.25s ease;
-        pointer-events: none;
-        white-space: nowrap;
+        margin-bottom: 8px;
       }
-      .gs-toast.show { opacity: 1; }
-
-      .gs-joy-zone {
-        position: absolute;
-        left: 18px;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        width: 118px;
-        height: 118px;
-        border-radius: 50%;
-        background: rgba(15, 23, 42, 0.42);
-        border: 2px solid rgba(255, 255, 255, 0.2);
-        z-index: 6;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: auto !important;
-        touch-action: none;
+      .rc-dlg-choice, .rc-dlg-close {
+        min-height: 40px;
+        padding: 8px 12px;
+        font-size: 0.78rem;
       }
-      .gs-joy-knob {
-        width: 48px;
-        height: 48px;
-        border-radius: 50%;
-        background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
-        border: 2px solid rgba(255, 255, 255, 0.7);
-        box-shadow: 0 4px 14px rgba(2, 132, 199, 0.45);
-        pointer-events: none;
-        transform: translate(0, 0);
+      .rc-talk-btn {
+        min-height: 40px;
+        padding: 8px 12px;
+        font-size: 0.78rem;
       }
-
-      .gs-action-wrap {
-        position: absolute;
-        right: 18px;
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
-        z-index: 6;
-        display: flex;
-        flex-direction: column;
-        align-items: flex-end;
-        gap: 8px;
-        pointer-events: none;
-      }
-      .gs-interact-btn {
-        display: none;
-        background: linear-gradient(135deg, #38bdf8, #0284c7);
-        color: #020617;
-        border: 2px solid rgba(255, 255, 255, 0.65);
-        padding: 12px 18px;
-        border-radius: 14px;
-        font-size: 0.88rem;
-        font-weight: 800;
-        box-shadow: 0 8px 24px rgba(14, 165, 233, 0.45);
-        cursor: pointer;
-        pointer-events: auto !important;
-        animation: gsPulse 1.4s infinite;
-      }
-      .gs-interact-btn.visible { display: inline-flex; align-items: center; gap: 7px; }
-      @keyframes gsPulse {
-        0%, 100% { transform: scale(1); }
-        50% { transform: scale(1.04); }
-      }
-
-      .gs-modal {
-        position: absolute;
-        inset: 0;
-        z-index: 12;
-        background: rgba(2, 6, 23, 0.72);
-        backdrop-filter: blur(8px);
-        display: none;
-        align-items: center;
-        justify-content: center;
-        padding: 16px;
-        pointer-events: auto !important;
-      }
-      .gs-modal.open { display: flex; }
-      .gs-ticket-card {
-        width: min(390px, 94vw);
-        background: linear-gradient(145deg, #0f172a, #1e293b);
-        border: 1px solid rgba(56, 189, 248, 0.45);
-        border-radius: 20px;
-        padding: 18px;
-        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-        text-align: center;
-      }
-      .gs-dticket {
-        background: linear-gradient(135deg, #111827 0%, #1e3a8a 60%, #dc2626 100%);
-        border-radius: 14px;
-        padding: 14px 16px;
-        margin: 12px 0;
-        border: 1px solid rgba(255, 255, 255, 0.22);
-        text-align: start;
-        position: relative;
-        overflow: hidden;
-      }
-      .gs-dticket-top {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 0.72rem;
-        font-weight: 800;
-        letter-spacing: 0.05em;
-        color: #fde047;
-      }
-      .gs-dticket-title {
-        font-size: 1.05rem;
-        font-weight: 900;
-        margin: 6px 0 4px;
-        color: #fff;
-      }
-      .gs-dticket-meta {
-        display: flex;
-        justify-content: space-between;
-        font-size: 0.74rem;
-        color: #e2e8f0;
-        margin-top: 8px;
-      }
-      .gs-scan-btn {
-        width: 100%;
-        padding: 12px;
-        border-radius: 12px;
-        border: none;
-        background: linear-gradient(135deg, #22c55e, #16a34a);
-        color: #022c22;
-        font-size: 0.92rem;
-        font-weight: 900;
-        cursor: pointer;
-        box-shadow: 0 6px 20px rgba(34, 197, 94, 0.4);
-      }
-      .gs-scan-btn.scanned {
-        background: #38bdf8;
-        color: #020617;
-      }
-
-      .gs-bus-ui {
-        position: absolute;
-        inset: 0;
-        z-index: 10;
-        display: none;
-        pointer-events: none;
-      }
-      .gs-bus-ui.active { display: block; }
-      .gs-bus-banner {
-        position: absolute;
-        top: calc(14px + env(safe-area-inset-top, 0px));
-        left: 50%;
-        transform: translateX(-50%);
-        background: rgba(2, 6, 23, 0.88);
-        border: 2px solid #f59e0b;
-        color: #fbbf24;
-        padding: 8px 18px;
-        border-radius: 10px;
-        font-family: monospace;
-        font-size: 0.88rem;
-        font-weight: 800;
-        letter-spacing: 0.03em;
-        box-shadow: 0 0 18px rgba(245, 158, 11, 0.3);
-        white-space: nowrap;
-      }
-      .gs-bus-bottom {
-        position: absolute;
-        bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-        left: 16px;
-        right: 16px;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        gap: 12px;
-      }
-      .gs-stop-btn {
-        background: linear-gradient(145deg, #ef4444, #b91c1c);
-        color: #fff;
-        border: 3px solid #fecaca;
-        width: 82px;
-        height: 82px;
-        border-radius: 50%;
-        font-size: 0.95rem;
-        font-weight: 900;
-        box-shadow: 0 0 24px rgba(239, 68, 68, 0.6);
-        cursor: pointer;
-        pointer-events: auto !important;
-        transition: transform 0.14s ease;
-      }
-      .gs-stop-btn:active { transform: scale(0.92); }
-      .gs-stop-btn.pressed {
-        background: #22c55e;
-        border-color: #bbf7d0;
-        box-shadow: 0 0 24px rgba(34, 197, 94, 0.7);
-      }
-      .gs-skip-btn {
-        background: rgba(15, 23, 42, 0.82);
-        border: 1px solid rgba(148, 163, 184, 0.35);
-        color: #e2e8f0;
-        padding: 9px 15px;
-        border-radius: 10px;
-        font-size: 0.8rem;
-        font-weight: 700;
-        cursor: pointer;
-        pointer-events: auto !important;
-      }
-    `;
-    document.head.appendChild(s);
-  }
-
-  _mount() {
-    this._injectStyles();
-    const isRtl = this._lang() === 'ar';
-    const destLabel =
-      this.destination === 'work'
-        ? this._tr('شركة IT (TechNova GmbH)', 'IT-Firma (TechNova GmbH)', 'IT Company (TechNova GmbH)')
-        : this._tr('المدرسة المهنية (Berufsschule)', 'Berufsschule IT', 'Vocational School');
-
-    const objText =
-      this.mode === 'return'
-        ? this._tr('🏠 ارجع لمدخل بنايتك (رقم 14)', '🏠 Geh zurück zu Haus Nr. 14', '🏠 Walk back to Building Nr. 14')
-        : this._tr(`🚌 امشِ لموقف الباص (H) — وجهتك: ${destLabel}`, `🚌 Geh zur Haltestelle (H) — Ziel: ${destLabel}`, `🚌 Walk to Bus Stop (H) — ${destLabel}`);
-
-    this.root = document.createElement('div');
-    this.root.className = 'gs-root';
-    this.root.innerHTML = `
-      <div class="gs-canvas-wrap" id="gs-canvas-wrap"></div>
-      <div class="gs-crosshair" id="gs-crosshair"></div>
-
-      <div class="gs-hud-top" dir="${isRtl ? 'rtl' : 'ltr'}" id="gs-hud-top">
-        <div class="gs-chip">
-          <span id="gs-clock">🕒 ${timeSystem.getFormattedTime()}</span>
-          <span>·</span>
-          <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
-        </div>
-        <div class="gs-objective" id="gs-objective">${objText}</div>
-      </div>
-
-      <div class="gs-toast" id="gs-toast"></div>
-
-      <div class="gs-joy-zone" id="gs-joy-zone">
-        <div class="gs-joy-knob" id="gs-joy-knob"></div>
-      </div>
-
-      <div class="gs-action-wrap">
-        <button type="button" class="gs-interact-btn" id="gs-interact-btn"></button>
-      </div>
-
-      <div class="gs-modal" id="gs-ticket-modal" dir="${isRtl ? 'rtl' : 'ltr'}">
-        <div class="gs-ticket-card">
-          <div style="font-size:0.82rem; color:#94a3b8; font-weight:700;">
-            🚌 ${this._tr('الباص 42 — السائق: "Guten Morgen!"', 'Bus 42 — Fahrer: "Guten Morgen!"', 'Bus 42 — Driver: "Guten Morgen!"')}
-          </div>
-          <div class="gs-dticket">
-            <div class="gs-dticket-top">
-              <span>DEUTSCHLANDTICKET · AZUBI</span>
-              <span>DB / VBB</span>
-            </div>
-            <div class="gs-dticket-title">${gameState.state.player.name || 'Azubi'}</div>
-            <div style="font-size:0.72rem; color:#cbd5e1;">Fachinformatiker · ${this._tr('ساري المفعول', 'Gültig', 'Valid')}</div>
-            <div class="gs-dticket-meta">
-              <span>📱 NFC / QR READY</span>
-              <span>2026 / 2027</span>
-            </div>
-          </div>
-          <button type="button" class="gs-scan-btn" id="gs-scan-btn">
-            📲 ${this._tr('مسح البطاقة والصعود للباص', 'Ticket scannen & Einsteigen', 'Scan Ticket & Board')}
-          </button>
-        </div>
-      </div>
-
-      <div class="gs-bus-ui" id="gs-bus-ui">
-        <div class="gs-bus-banner" id="gs-bus-banner">
-          LINIE 42 ▸ ${this.destination === 'work' ? 'TECHNOVA IT-PARK' : 'BERUFSSCHULE IT'}
-        </div>
-        <div class="gs-bus-bottom">
-          <button type="button" class="gs-skip-btn" id="gs-skip-ride">
-            ⏭ ${this._tr('تخطي الرحلة', 'Fahrt überspringen', 'Skip Ride')}
-          </button>
-          <button type="button" class="gs-stop-btn" id="gs-stop-btn">STOP</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(this.root);
-
-    this._init3D();
-    this._bindControls();
-
-    // Sync HUD money whenever Pfand or other systems update player state
-    this._unsubHud = eventBus.on('hud:refresh', () => this._updateHudStats());
-
-    if (this.mode === 'morning') {
-      this._busState = 'approaching';
-      this._busX = -46;
-      this._bus.position.x = this._busX;
-    } else {
-      this._busState = 'departing';
-      this._busX = 11;
-      this._bus.position.x = this._busX;
     }
+  `;
+  document.head.appendChild(s);
+}
 
-    this._clock.start();
-    this._loop();
+export class RecurringDialogueUI {
+  constructor(parentEl) {
+    this._parent = parentEl;
+    this._root = null;
+    this._isOpen = false;
+    this._onClose = null;
+    this._exitTimer = null;
+    this._keyHandler = null;
+    ensureStyles();
   }
 
-  _toast(msg) {
-    const el = this.root?.querySelector('#gs-toast');
-    if (!el) return;
-    el.textContent = msg;
-    el.classList.add('show');
-    clearTimeout(this._toastTimer);
-    this._toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  isOpen() {
+    return this._isOpen;
   }
 
-  _updateHudStats() {
-    const c = this.root?.querySelector('#gs-clock');
-    const m = this.root?.querySelector('#gs-money');
-    if (c) c.textContent = `🕒 ${timeSystem.getFormattedTime()}`;
-    if (m) {
-      const val = Number(gameState.state.player.money || 0);
-      m.textContent = `💶 ${val.toFixed(2).replace('.00', '')} €`;
-    }
-  }
+  open(dialogue, { onChoice = null, onClose = null } = {}) {
+    if (!dialogue || !this._parent) return false;
+    this._clearExitTimer();
+    this._removeDomOnly();
 
-  _addEmptyPfandBottle(qty = 1) {
-    if (!gameState.state.player.inventory) gameState.state.player.inventory = [];
-    const inv = gameState.state.player.inventory;
-    const existing = inv.find((it) => it.id === 'bottle' || it.id === 'pfand_bottle');
-    if (existing) {
-      existing.qty += qty;
-    } else {
-      inv.push({ id: 'bottle', icon: '🍾', name: 'قنينة فارغة', nameDe: 'Leergut', qty });
-    }
-    eventBus.emit('hud:refresh');
-  }
+    this._isOpen = true;
+    this._onClose = typeof onClose === 'function' ? onClose : null;
 
-  _canvasTex(w, h, draw, repeatX = 1, repeatY = 1) {
-    const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    draw(c.getContext('2d'), w, h);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    if (repeatX > 1 || repeatY > 1) {
-      t.wrapS = t.wrapT = THREE.RepeatWrapping;
-      t.repeat.set(repeatX, repeatY);
-    }
-    this._textures.push(t);
-    return t;
-  }
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rc-dialogue-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('dir', dialogue.isRtl ? 'rtl' : 'ltr');
 
-  _init3D() {
-    const wrap = this.root.querySelector('#gs-canvas-wrap');
-    const w = Math.max(window.innerWidth, 320);
-    const h = Math.max(window.innerHeight, 240);
+    const card = document.createElement('div');
+    card.className = 'rc-dialogue-card';
 
-    this._scene = new THREE.Scene();
-    const dp = this._dayPhase();
-    const skyColors = {
-      morning: '#c7e2f7',
-      noon: '#93c5fd',
-      sunset: '#f5b07c',
-      night: '#0b1124'
-    };
-    const skyCol = new THREE.Color(skyColors[dp]);
-    this._scene.background = skyCol;
-    this._scene.fog = new THREE.Fog(skyCol, 24, 72);
+    const head = document.createElement('div');
+    head.className = 'rc-dlg-head';
 
-    this._camera = new THREE.PerspectiveCamera(62, w / h, 0.1, 100);
-    this._camera.rotation.order = 'YXZ';
-    // Add camera to scene so WeatherModule & PfandModule always locate it reliably
-    this._scene.add(this._camera);
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'rc-dlg-title-wrap';
 
-    this._renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this._renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
-    this._renderer.setSize(w, h);
-    this._renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this._renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this._renderer.toneMappingExposure = dp === 'night' ? 0.92 : 1.08;
-    wrap.appendChild(this._renderer.domElement);
+    const nameRow = document.createElement('div');
+    nameRow.className = 'rc-dlg-name-row';
 
-    this._hands = new FPSHandsModule(this._camera, this._scene);
+    const nameEl = document.createElement('span');
+    nameEl.className = 'rc-dlg-name';
+    nameEl.textContent = dialogue.name;
 
-    const isNight = dp === 'night';
-    const isSunset = dp === 'sunset';
-    const hemi = new THREE.HemisphereLight(
-      isNight ? '#334155' : isSunset ? '#fed7aa' : '#e0f2fe',
-      '#334155',
-      isNight ? 0.55 : 0.95
-    );
-    this._scene.add(hemi);
+    const badgeEl = document.createElement('span');
+    badgeEl.className = 'rc-dlg-badge';
+    badgeEl.textContent = dialogue.badge;
 
-    const sun = new THREE.DirectionalLight(
-      isNight ? '#93c5fd' : isSunset ? '#fb923c' : '#fffbeb',
-      isNight ? 0.45 : 1.35
-    );
-    sun.position.set(16, 22, 12);
-    this._scene.add(sun);
+    nameRow.append(nameEl, badgeEl);
 
-    this._streetGroup = new THREE.Group();
-    this._scene.add(this._streetGroup);
+    const roleEl = document.createElement('div');
+    roleEl.className = 'rc-dlg-role';
+    roleEl.textContent = dialogue.role;
 
-    this._buildRoadAndSidewalks();
-    this._buildGermanBuildings(true); // Always build lit window material so AtmosphereModule drives day/night smoothly
-    this._buildBriefkastenAndHomeDoor();
-    this._buildBaeckerei();
-    this._buildTrafficLight();
-    this._buildBusStop();
-    this._buildStreetFurniture(isNight || isSunset);
-    this._build3DBus();
-    this._buildBusCabinScene(isNight || isSunset);
+    titleWrap.append(nameRow, roleEl);
 
-    // Attach AtmosphereModule LAST so it collects all buildings, windows, lamps, clutter & weather in one pass
-    AtmosphereModule.tryAttach(this._scene);
-  }
-
-  _buildRoadAndSidewalks() {
-    const asphaltTex = createAsphaltTexture(18, 2);
-    const paveTex = createSidewalkTexture(26, 2);
-    const bikeTex = createBikeLaneTexture(1, 26);
-    const curbTex = createCurbTexture(32, 1);
-    this._textures.push(asphaltTex, paveTex, bikeTex, curbTex);
-
-    this._asphaltMat = new THREE.MeshStandardMaterial({
-      map: asphaltTex,
-      roughness: 0.9,
-      metalness: 0.02
-    });
-    const road = new THREE.Mesh(new THREE.PlaneGeometry(96, 8.2), this._asphaltMat);
-    road.rotation.x = -Math.PI / 2;
-    road.position.set(0, 0, -2.1);
-    this._streetGroup.add(road);
-
-    // Dashed white road centerline along X
-    const dashMat = new THREE.MeshStandardMaterial({ color: '#e5e7eb', roughness: 0.72 });
-    const dashGeo = new THREE.PlaneGeometry(2.4, 0.14);
-    const dashCount = 15;
-    const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashCount);
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < dashCount; i++) {
-      dummy.position.set(-42 + i * 6.0, 0.008, -2.1);
-      dummy.rotation.set(-Math.PI / 2, 0, 0);
-      dummy.updateMatrix();
-      dashes.setMatrixAt(i, dummy.matrix);
-    }
-    dashes.instanceMatrix.needsUpdate = true;
-    this._streetGroup.add(dashes);
-
-    // Sidewalks + Granite Curbs (Bordstein)
-    this._sidewalkMat = new THREE.MeshStandardMaterial({
-      map: paveTex,
-      roughness: 0.86,
-      metalness: 0.02
-    });
-    const curbMat = new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.8 });
-
-    const nearWalk = new THREE.Mesh(new THREE.BoxGeometry(96, 0.14, 4.4), this._sidewalkMat);
-    nearWalk.position.set(0, 0.07, 4.2);
-    const nearCurb = new THREE.Mesh(new THREE.BoxGeometry(96, 0.16, 0.18), curbMat);
-    nearCurb.position.set(0, 0.08, 2.02);
-
-    const farWalk = new THREE.Mesh(new THREE.BoxGeometry(96, 0.14, 4.4), this._sidewalkMat);
-    farWalk.position.set(0, 0.07, -8.4);
-    const farCurb = new THREE.Mesh(new THREE.BoxGeometry(96, 0.16, 0.18), curbMat);
-    farCurb.position.set(0, 0.08, -6.22);
-
-    this._streetGroup.add(nearWalk, nearCurb, farWalk, farCurb);
-
-    // Red German bike lane (Radweg) rotated so edge stripes run along X
-    this._radMat = new THREE.MeshStandardMaterial({
-      map: bikeTex,
-      roughness: 0.84,
-      metalness: 0.02
-    });
-    const radweg = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 96), this._radMat);
-    radweg.rotation.set(-Math.PI / 2, 0, Math.PI / 2);
-    radweg.position.set(0, 0.146, 2.58);
-    this._streetGroup.add(radweg);
-
-    // Zebrastreifen (crosswalk)
-    const stripeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.7 });
-    for (let i = -3; i <= 3; i++) {
-      const stripe = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.52), stripeMat);
-      stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(2.0, 0.015, -2.1 + i * 1.02);
-      this._streetGroup.add(stripe);
-    }
-  }
-
-  _buildGermanBuildings(litWindows) {
-    // Use optimized V2 Altbau architecture with PBR textures & German storefronts
-    buildGermanStreetBuildingsV2(this._streetGroup, litWindows, this._textures, {
-      autoAttachAtmosphere: false
-    });
-  }
-
-  _buildBriefkastenAndHomeDoor() {
-    const g = new THREE.Group();
-    g.position.set(-15.5, 0.14, 6.35);
-
-    const doorFrame = new THREE.Mesh(
-      new THREE.BoxGeometry(1.5, 2.55, 0.22),
-      new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.5 })
-    );
-    doorFrame.position.set(0, 1.275, 0);
-
-    this._homeDoorPivot = new THREE.Group();
-    this._homeDoorPivot.position.set(-0.575, 1.25, 0);
-    const homeGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 2.25, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.2, metalness: 0.3 })
-    );
-    homeGlass.position.set(0.575, 0, 0);
-    const homeHandle = new THREE.Mesh(
-      new THREE.BoxGeometry(0.05, 0.42, 0.06),
-      new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.85, roughness: 0.2 })
-    );
-    homeHandle.position.set(1.02, -0.05, -0.09);
-    const homeBar = new THREE.Mesh(
-      new THREE.BoxGeometry(1.0, 0.06, 0.08),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.7, roughness: 0.3 })
-    );
-    homeBar.position.set(0.575, -0.88, -0.06);
-    this._homeDoorPivot.add(homeGlass, homeHandle, homeBar);
-
-    const nrTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#1d4ed8';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 8;
-      ctx.strokeRect(8, 8, w - 16, h - 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 64px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('14', w / 2, h / 2 + 4);
-    });
-    const nrPlate = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.38, 0.38),
-      new THREE.MeshBasicMaterial({ map: nrTex })
-    );
-    nrPlate.rotation.y = Math.PI;
-    nrPlate.position.set(1.15, 2.2, -0.12);
-
-    const mailBox = new THREE.Mesh(
-      new THREE.BoxGeometry(1.05, 0.85, 0.18),
-      new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.65, roughness: 0.35 })
-    );
-    mailBox.position.set(-1.35, 1.35, -0.05);
-
-    const mailTex = this._canvasTex(256, 192, (ctx, w, h) => {
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(0, 0, w, h);
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 2; c++) {
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillRect(10 + c * 120, 10 + r * 58, 112, 50);
-          ctx.fillStyle = '#1e293b';
-          ctx.fillRect(20 + c * 120, 20 + r * 58, 92, 6);
-          ctx.fillStyle = '#f8fafc';
-          ctx.fillRect(24 + c * 120, 34 + r * 58, 60, 16);
-        }
-      }
-    });
-    const mailFace = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.0, 0.8),
-      new THREE.MeshBasicMaterial({ map: mailTex })
-    );
-    mailFace.rotation.y = Math.PI;
-    mailFace.position.set(-1.35, 1.35, -0.15);
-
-    g.add(doorFrame, this._homeDoorPivot, nrPlate, mailBox, mailFace);
-    this._streetGroup.add(g);
-  }
-
-  _buildBaeckerei() {
-    const g = new THREE.Group();
-    g.position.set(-5.2, 0.14, 6.32);
-
-    const shopWin = new THREE.Mesh(
-      new THREE.BoxGeometry(4.2, 2.2, 0.16),
-      new THREE.MeshStandardMaterial({
-        color: '#fef3c7',
-        emissive: '#f59e0b',
-        emissiveIntensity: 0.45,
-        roughness: 0.25
-      })
-    );
-    shopWin.position.set(0, 1.25, 0);
-
-    const awningTex = this._canvasTex(256, 64, (ctx, w, h) => {
-      for (let i = 0; i < 8; i++) {
-        ctx.fillStyle = i % 2 === 0 ? '#b91c1c' : '#fef3c7';
-        ctx.fillRect(i * 32, 0, 32, h);
-      }
-    });
-    const awning = new THREE.Mesh(
-      new THREE.BoxGeometry(4.6, 0.14, 1.15),
-      new THREE.MeshStandardMaterial({ map: awningTex, roughness: 0.85 })
-    );
-    awning.position.set(0, 2.55, -0.52);
-    awning.rotation.x = 0.24;
-
-    const signTex = this._canvasTex(512, 96, (ctx, w, h) => {
-      ctx.fillStyle = '#451a03';
-      ctx.fillRect(0, 0, w, h);
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 6;
-      ctx.strokeRect(6, 6, w - 12, h - 12);
-      ctx.fillStyle = '#fef3c7';
-      ctx.font = 'bold 44px serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('🥨 BÄCKEREI MÜLLER', w / 2, h / 2 + 2);
-    });
-    const sign = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.4, 0.72),
-      new THREE.MeshBasicMaterial({ map: signTex })
-    );
-    sign.rotation.y = Math.PI;
-    sign.position.set(0, 3.1, -0.14);
-
-    g.add(shopWin, awning, sign);
-    this._streetGroup.add(g);
-  }
-
-  _buildTrafficLight() {
-    const g = new THREE.Group();
-    g.position.set(3.6, 0.14, 2.05);
-
-    const pole = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.06, 0.07, 3.3, 12),
-      new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.4, roughness: 0.45 })
-    );
-    pole.position.y = 1.65;
-    const box = new THREE.Mesh(
-      new THREE.BoxGeometry(0.28, 0.68, 0.26),
-      new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.5 })
-    );
-    box.position.y = 2.85;
-
-    this._ampelRedMat = new THREE.MeshStandardMaterial({
-      color: '#ef4444',
-      emissive: '#ef4444',
-      emissiveIntensity: 0.1
-    });
-    this._ampelGreenMat = new THREE.MeshStandardMaterial({
-      color: '#22c55e',
-      emissive: '#22c55e',
-      emissiveIntensity: 1.5
-    });
-
-    const redLamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), this._ampelRedMat);
-    redLamp.position.set(-0.14, 3.0, 0);
-    const greenLamp = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 10), this._ampelGreenMat);
-    greenLamp.position.set(-0.14, 2.7, 0);
-
-    const pushBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.22, 0.12),
-      new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.45 })
-    );
-    pushBox.position.set(0, 1.15, 0.08);
-
-    g.add(pole, box, redLamp, greenLamp, pushBox);
-    this._streetGroup.add(g);
-  }
-
-  _buildBusStop() {
-    const g = new THREE.Group();
-    g.position.set(11.2, 0.14, 4.95);
-
-    const metal = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.45 });
-    const glass = new THREE.MeshStandardMaterial({ color: '#bae6fd', transparent: true, opacity: 0.28, roughness: 0.1 });
-
-    [-1.7, 1.7].forEach((px) => {
-      const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.45, 0.1), metal);
-      post.position.set(px, 1.225, 0.5);
-      g.add(post);
-    });
-    const backGlass = new THREE.Mesh(new THREE.BoxGeometry(3.4, 2.1, 0.06), glass);
-    backGlass.position.set(0, 1.25, 0.5);
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 1.65), metal);
-    roof.position.set(0, 2.48, -0.1);
-    const bench = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2, 0.08, 0.42),
-      new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.75 })
-    );
-    bench.position.set(0, 0.52, 0.18);
-
-    const hPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 12), metal);
-    hPole.position.set(-2.3, 1.6, -1.6);
-
-    const hTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      ctx.fillStyle = '#facc15';
-      ctx.beginPath();
-      ctx.arc(64, 64, 60, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#15803d';
-      ctx.lineWidth = 10;
-      ctx.stroke();
-      ctx.fillStyle = '#15803d';
-      ctx.font = 'bold 74px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('H', 64, 68);
-    });
-    const hSign = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.32, 0.06, 24),
-      [
-        metal,
-        new THREE.MeshBasicMaterial({ map: hTex }),
-        new THREE.MeshBasicMaterial({ map: hTex })
-      ]
-    );
-    hSign.rotation.x = Math.PI / 2;
-    hSign.position.set(-2.3, 3.05, -1.6);
-
-    this._boardCanvas = document.createElement('canvas');
-    this._boardCanvas.width = 512;
-    this._boardCanvas.height = 128;
-    this._boardCtx = this._boardCanvas.getContext('2d');
-    this._boardTex = new THREE.CanvasTexture(this._boardCanvas);
-    this._boardTex.colorSpace = THREE.SRGBColorSpace;
-    this._textures.push(this._boardTex);
-    this._drawDepartureBoard(1);
-
-    const boardFrame = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.48, 0.12), metal);
-    boardFrame.position.set(-2.3, 2.32, -1.6);
-    const boardScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.64, 0.38),
-      new THREE.MeshBasicMaterial({ map: this._boardTex })
-    );
-    boardScreen.rotation.y = Math.PI;
-    boardScreen.position.set(-2.3, 2.32, -1.67);
-    const boardScreenFront = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.64, 0.38),
-      new THREE.MeshBasicMaterial({ map: this._boardTex })
-    );
-    boardScreenFront.position.set(-2.3, 2.32, -1.53);
-
-    g.add(backGlass, roof, bench, hPole, hSign, boardFrame, boardScreen, boardScreenFront);
-    this._streetGroup.add(g);
-  }
-
-  _drawDepartureBoard(mins) {
-    const ctx = this._boardCtx;
-    if (!ctx) return;
-    ctx.fillStyle = '#090d16';
-    ctx.fillRect(0, 0, 512, 128);
-    ctx.fillStyle = '#f59e0b';
-    ctx.font = 'bold 28px monospace';
-    const dest = this.destination === 'work' ? 'TechNova IT-Park' : 'Berufsschule IT';
-    ctx.fillText(`42  ${dest}`, 18, 48);
-    ctx.fillStyle = mins <= 0 ? '#4ade80' : '#fbbf24';
-    ctx.fillText(mins <= 0 ? 'SOFORT' : `${mins} Min`, 390, 48);
-    ctx.fillStyle = '#fb923c';
-    ctx.font = '22px monospace';
-    ctx.fillText('18  Hauptbahnhof (+2)', 18, 96);
-    ctx.fillText('7 Min', 415, 96);
-    this._boardTex.needsUpdate = true;
-  }
-
-  _buildStreetFurniture(lampsOn) {
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#334155', metalness: 0.35, roughness: 0.45 });
-    // Exact emissive '#fde047' so AtmosphereModule animates streetlamp bulbs automatically
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: '#fef9c3',
-      emissive: '#fde047',
-      emissiveIntensity: lampsOn ? 1.8 : 0.1
-    });
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 });
-    const leafMat = new THREE.MeshStandardMaterial({ color: '#2f6f3e', roughness: 0.85 });
-
-    // Soft radial warm glow pool for streetlamps on wet/night asphalt
-    const glowTex = this._canvasTex(128, 128, (ctx, w, h) => {
-      const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-      g.addColorStop(0, 'rgba(255, 224, 150, 0.85)');
-      g.addColorStop(0.45, 'rgba(255, 200, 110, 0.32)');
-      g.addColorStop(1, 'rgba(255, 190, 90, 0)');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-    });
-
-    [-20, -9, 1, 14, 24].forEach((x) => {
-      const lamp = new THREE.Group();
-      lamp.position.set(x, 0.14, 2.15);
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 4.6, 10), poleMat);
-      pole.position.y = 2.3;
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.9), poleMat);
-      arm.position.set(0, 4.55, -0.42);
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.1, 0.42), bulbMat);
-      head.position.set(0, 4.48, -0.82);
-      lamp.add(pole, arm, head);
-      this._streetGroup.add(lamp);
-
-      // Pavement light pool under each streetlamp
-      const poolMat = new THREE.MeshBasicMaterial({
-        map: glowTex,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false
-      });
-      this._lampGlowMats.push(poolMat);
-      const pool = new THREE.Mesh(new THREE.PlaneGeometry(5.6, 5.6), poolMat);
-      pool.rotation.x = -Math.PI / 2;
-      pool.position.set(x, 0.018, 0.95);
-      this._streetGroup.add(pool);
-
-      // Placeholder tree group (auto-upgraded into proper Linden trees by StreetClutterModule)
-      const tree = new THREE.Group();
-      tree.position.set(x + 3.5, 0.14, -6.8);
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 2.2, 10), trunkMat);
-      trunk.position.y = 1.1;
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(1.35, 12, 10), leafMat);
-      crown.position.y = 2.8;
-      tree.add(trunk, crown);
-      this._streetGroup.add(tree);
-    });
-
-    const car = new THREE.Group();
-    car.position.set(-12, 0, -4.4);
-    const carMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.35, roughness: 0.42 });
-    const cBody = new THREE.Mesh(new RoundedBoxGeometry(3.8, 0.72, 1.65, 3, 0.12), carMat);
-    cBody.position.y = 0.62;
-    const cTop = new THREE.Mesh(new RoundedBoxGeometry(2.1, 0.58, 1.48, 3, 0.12), carMat);
-    cTop.position.set(-0.15, 1.18, 0);
-    const wMat = new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.85 });
-    [[-1.15, 0.82], [1.15, 0.82], [-1.15, -0.82], [1.15, -0.82]].forEach(([wx, wz]) => {
-      const wh = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.2, 14), wMat);
-      wh.rotation.x = Math.PI / 2;
-      wh.position.set(wx, 0.32, wz);
-      car.add(wh);
-    });
-    car.add(cBody, cTop);
-    this._streetGroup.add(car);
-  }
-
-  _build3DBus() {
-    const bus = new THREE.Group();
-    bus.position.set(-46, 0, -0.35);
-
-    const yellow = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.38, metalness: 0.15 });
-    const dark = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.45 });
-    const winMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.15, metalness: 0.4 });
-    const headLight = new THREE.MeshStandardMaterial({ color: '#fffbeb', emissive: '#fef08a', emissiveIntensity: 1.8 });
-    const tailLight = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#ef4444', emissiveIntensity: 1.4 });
-
-    const body = new THREE.Mesh(new RoundedBoxGeometry(9.6, 2.55, 2.35, 3, 0.16), yellow);
-    body.position.y = 1.62;
-    bus.add(body);
-
-    const sideWin = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.05, 2.38), winMat);
-    sideWin.position.set(-0.55, 2.02, 0);
-    const windShield = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.35, 2.1), winMat);
-    windShield.position.set(4.78, 1.95, 0);
-    bus.add(sideWin, windShield);
-
-    const ledTex = this._canvasTex(256, 48, (ctx, w, h) => {
-      ctx.fillStyle = '#090d16';
-      ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = '#f59e0b';
-      ctx.font = 'bold 24px monospace';
-      ctx.fillText(this.destination === 'work' ? '42 TECHNOVA IT' : '42 BERUFSSCHULE', 10, 32);
-    });
-    const led = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 0.34), new THREE.MeshBasicMaterial({ map: ledTex }));
-    led.rotation.y = Math.PI / 2;
-    led.position.set(4.82, 2.66, 0);
-    bus.add(led);
-
-    [-0.78, 0.78].forEach((lz) => {
-      const hl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.2, 0.34), headLight);
-      hl.position.set(4.8, 0.85, lz);
-      const tl = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.24, 0.28), tailLight);
-      tl.position.set(-4.8, 1.0, lz);
-      bus.add(hl, tl);
-    });
-
-    const doorL = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.95, 0.08), winMat);
-    doorL.position.set(3.45, 1.45, 1.18);
-    const doorR = new THREE.Mesh(new THREE.BoxGeometry(0.56, 1.95, 0.08), winMat);
-    doorR.position.set(4.05, 1.45, 1.18);
-    this._busDoors = [doorL, doorR];
-    bus.add(doorL, doorR);
-
-    [[-3.0, 1.12], [-3.0, -1.12], [2.8, 1.12], [2.8, -1.12]].forEach(([wx, wz]) => {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.28, 18), dark);
-      wheel.rotation.x = Math.PI / 2;
-      wheel.position.set(wx, 0.46, wz);
-      this._busWheels.push(wheel);
-      bus.add(wheel);
-    });
-
-    this._bus = bus;
-    this._streetGroup.add(bus);
-  }
-
-  _buildBusCabinScene(isDark) {
-    this._cabinGroup = new THREE.Group();
-    this._cabinGroup.visible = false;
-    this._scene.add(this._cabinGroup);
-
-    const floorMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.9 });
-    const wallMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.65 });
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.35, metalness: 0.3 });
-    const seatMat = new THREE.MeshStandardMaterial({ color: '#1d4ed8', roughness: 0.85 });
-
-    const floor = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 7.5), floorMat);
-    floor.position.set(0, 0, 0);
-    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.1, 7.5), wallMat);
-    ceiling.position.set(0, 2.35, 0);
-    const lowerR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 7.5), wallMat);
-    lowerR.position.set(1.22, 0.48, 0);
-    const lowerL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.95, 7.5), wallMat);
-    lowerL.position.set(-1.22, 0.48, 0);
-    this._cabinGroup.add(floor, ceiling, lowerR, lowerL);
-
-    [-2.4, -0.8, 0.8, 2.4].forEach((z) => {
-      [-1.2, 1.2].forEach((x) => {
-        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.09, 1.4, 0.14), wallMat);
-        pillar.position.set(x, 1.65, z);
-        this._cabinGroup.add(pillar);
-      });
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 2.3, 10), poleMat);
-      pole.position.set(-0.35, 1.15, z);
-      this._cabinGroup.add(pole);
-    });
-
-    const stopBox = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.14, 0.07),
-      new THREE.MeshStandardMaterial({ color: '#dc2626', emissive: '#ef4444', emissiveIntensity: 0.6 })
-    );
-    stopBox.position.set(-0.35, 1.32, -0.8);
-    this._cabinGroup.add(stopBox);
-
-    [-1.4, -2.5].forEach((sz) => {
-      const seat = new THREE.Mesh(new RoundedBoxGeometry(0.95, 0.72, 0.14, 2, 0.04), seatMat);
-      seat.position.set(0.68, 0.88, sz);
-      this._cabinGroup.add(seat);
-    });
-
-    const cabLight = new THREE.PointLight('#fff7ed', 1.2, 8);
-    cabLight.position.set(0, 2.15, -0.6);
-    this._cabinGroup.add(cabLight);
-
-    this._scrollGroup = new THREE.Group();
-    this._cabinGroup.add(this._scrollGroup);
-    const cols = ['#e6ccb2', '#d6ccc2', '#cbd5e1', '#e9d8a6', '#d9c5b2'];
-    for (let i = 0; i < 12; i++) {
-      const b = new THREE.Mesh(
-        new THREE.BoxGeometry(4.5, 9 + (i % 3) * 2, 6.2),
-        new THREE.MeshStandardMaterial({ color: isDark ? '#1e293b' : cols[i % cols.length], roughness: 0.9 })
-      );
-      b.position.set(7.2, 3.8, -36 + i * 7.5);
-      this._scrollGroup.add(b);
-
-      const tree = new THREE.Mesh(
-        new THREE.SphereGeometry(1.15, 10, 8),
-        new THREE.MeshStandardMaterial({ color: isDark ? '#14532d' : '#3f7d3a', roughness: 0.9 })
-      );
-      tree.position.set(3.8, 2.1, -34 + i * 7.5);
-      this._scrollGroup.add(tree);
-    }
-  }
-
-  _bindControls() {
-    const joyZone = this.root.querySelector('#gs-joy-zone');
-    const joyKnob = this.root.querySelector('#gs-joy-knob');
-    const canvasWrap = this.root.querySelector('#gs-canvas-wrap');
-
-    const onJoyDown = (e) => {
-      if (this.phase !== 'street' || this._homeDoorOpening) return;
+    const xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.className = 'rc-dlg-x';
+    xBtn.setAttribute('aria-label', dialogue.closeLabel || 'Close');
+    xBtn.textContent = '✕';
+    xBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      this._joyPointerId = e.pointerId;
-      const r = joyZone.getBoundingClientRect();
-      this._joyOrigin = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-      this._updateJoy(e.clientX, e.clientY, joyKnob);
-    };
-    const onPointerMove = (e) => {
-      if (this.phase !== 'street') return;
-      if (e.pointerId === this._joyPointerId) {
-        this._updateJoy(e.clientX, e.clientY, joyKnob);
-      } else if (e.pointerId === this._lookPointerId) {
-        const dx = e.clientX - this._lastLook.x;
-        const dy = e.clientY - this._lastLook.y;
-        this._lastLook = { x: e.clientX, y: e.clientY };
-        this._yaw -= dx * 0.0045;
-        this._pitch = Math.max(-0.55, Math.min(0.45, this._pitch - dy * 0.0038));
-      }
-    };
-    const onPointerUp = (e) => {
-      if (e.pointerId === this._joyPointerId) {
-        this._joyPointerId = null;
-        this._joyVec = { x: 0, y: 0 };
-        joyKnob.style.transform = 'translate(0px, 0px)';
-      }
-      if (e.pointerId === this._lookPointerId) {
-        this._lookPointerId = null;
-      }
-    };
-    const onLookDown = (e) => {
-      if (this.phase !== 'street') return;
-      if (e.target.closest('button') || e.target.closest('#gs-joy-zone')) return;
-      this._lookPointerId = e.pointerId;
-      this._lastLook = { x: e.clientX, y: e.clientY };
-    };
-
-    joyZone.addEventListener('pointerdown', onJoyDown);
-    canvasWrap.addEventListener('pointerdown', onLookDown);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-    window.addEventListener('pointercancel', onPointerUp);
-
-    const onKeyDown = (e) => {
-      this._keys[e.code] = true;
-      if (e.code === 'KeyE' && this._currentInteract && this.phase === 'street') {
-        this._triggerInteract(this._currentInteract.id);
-      }
-    };
-    const onKeyUp = (e) => {
-      this._keys[e.code] = false;
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-
-    const onResize = () => {
-      if (!this._renderer || !this._camera) return;
-      this._camera.aspect = window.innerWidth / window.innerHeight;
-      this._camera.updateProjectionMatrix();
-      this._renderer.setSize(window.innerWidth, window.innerHeight);
-    };
-    window.addEventListener('resize', onResize);
-
-    this.root.querySelector('#gs-interact-btn').addEventListener('click', () => {
-      if (this._currentInteract) this._triggerInteract(this._currentInteract.id);
+      this.close();
     });
 
-    const scanBtn = this.root.querySelector('#gs-scan-btn');
-    scanBtn.addEventListener('click', () => {
-      if (scanBtn.classList.contains('scanned')) return;
-      scanBtn.classList.add('scanned');
-      this._sfx('scan');
-      scanBtn.textContent = `✅ ${this._tr('تم المسح! رحلة موفقة', 'Gültig! Gute Fahrt!', 'Valid! Have a nice ride!')}`;
-      setTimeout(() => {
-        this._startBusRide();
-      }, 650);
-    });
+    head.append(titleWrap, xBtn);
 
-    const stopBtn = this.root.querySelector('#gs-stop-btn');
-    stopBtn.addEventListener('click', () => {
-      if (this._stopPressed) return;
-      this._stopPressed = true;
-      stopBtn.classList.add('pressed');
-      stopBtn.textContent = '✓ STOP';
-      this._sfx('stop');
-      this._toast(this._tr('🔔 تم طلب التوقف عند المحطة القادمة', '🔔 Wagen hält an der nächsten Haltestelle', '🔔 Stop requested!'));
-      this._rideElapsed = Math.max(this._rideElapsed, this._rideDuration - 2.2);
-    });
+    const textEl = document.createElement('p');
+    textEl.className = 'rc-dlg-text';
+    textEl.textContent = dialogue.text;
 
-    this.root.querySelector('#gs-skip-ride').addEventListener('click', () => {
-      this._finishBusRide();
-    });
+    const choicesWrap = document.createElement('div');
+    choicesWrap.className = 'rc-dlg-choices';
 
-    this._unbind = () => {
-      joyZone.removeEventListener('pointerdown', onJoyDown);
-      canvasWrap.removeEventListener('pointerdown', onLookDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerUp);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('resize', onResize);
-    };
-  }
-
-  _updateJoy(cx, cy, knob) {
-    const maxR = 38;
-    let dx = cx - this._joyOrigin.x;
-    let dy = cy - this._joyOrigin.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist > maxR) {
-      dx = (dx / dist) * maxR;
-      dy = (dy / dist) * maxR;
-    }
-    this._joyVec = { x: dx / maxR, y: dy / maxR };
-    knob.style.transform = `translate(${dx}px, ${dy}px)`;
-  }
-
-  _checkInteractables() {
-    if (this._homeDoorOpening) {
-      this._currentInteract = null;
-      this.root?.querySelector('#gs-interact-btn')?.classList.remove('visible');
-      return;
-    }
-
-    const p = this._playerPos;
-    const spots = [
-      {
-        id: 'homeDoor',
-        x: -15.5,
-        z: 5.5,
-        r: 2.3,
-        label: this._tr('🚪 افتح باب العمارة (رقم 14)', '🚪 Haustür Nr. 14 öffnen', '🚪 Open Building Door Nr. 14')
-      },
-      {
-        id: 'mailbox',
-        x: -16.8,
-        z: 5.5,
-        r: 1.9,
-        label: this._tr('📬 تفقد صندوق البريد', '📬 Briefkasten prüfen', '📬 Check Mailbox')
-      },
-      {
-        id: 'bakery',
-        x: -5.2,
-        z: 5.4,
-        r: 2.6,
-        label: this._tr('🥨 قهوة + بريتزل (-4 €)', '🥨 Kaffee + Brezel (-4 €)', '🥨 Coffee + Pretzel (-4 €)')
-      },
-      {
-        id: 'spaeti',
-        x: -25.5,
-        z: 5.4,
-        r: 2.6,
-        label: this._tr('🥤 Späti: مشروب بارد (-2 € + قنينة Pfand)', '🥤 Späti: Getränk (-2 € + Pfandflasche)', '🥤 Späti: Cold Drink (-2 € + Pfand)')
-      },
-      {
-        id: 'apotheke',
-        x: 7.5,
-        z: 5.4,
-        r: 2.3,
-        label: this._tr('💊 صيدلية Apotheke: فيتامينات (-5 €)', '💊 Apotheke: Vitamine (-5 €)', '💊 Pharmacy: Vitamins (-5 €)')
-      },
-      {
-        id: 'doener',
-        x: 19.2,
-        z: 5.4,
-        r: 2.6,
-        label: this._tr('🥙 دونر كباب Döner (-6 €)', '🥙 Döner Kebab (-6 €)', '🥙 Döner Kebab (-6 €)')
-      }
-    ];
-
-    if (this.mode === 'morning') {
-      spots.push({
-        id: 'bus',
-        x: 11.2,
-        z: 3.6,
-        r: 3.4,
-        label:
-          this._busState === 'boarding'
-            ? this._tr('🚌 الصعود للباص 42', '🚌 In Bus 42 einsteigen', '🚌 Board Bus 42')
-            : this._tr('⏳ انتظار الباص 42...', '⏳ Auf Bus 42 warten...', '⏳ Waiting for Bus 42...')
+    const renderCloseButton = () => {
+      choicesWrap.innerHTML = '';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'rc-dlg-close';
+      closeBtn.textContent = dialogue.closeLabel || 'Close';
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.close();
       });
-    }
+      choicesWrap.appendChild(closeBtn);
+    };
 
-    let found = null;
-    for (const sp of spots) {
-      if (Math.hypot(p.x - sp.x, p.z - sp.z) <= sp.r) {
-        found = sp;
-        break;
+    const list = Array.isArray(dialogue.choices) ? dialogue.choices : [];
+    if (list.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rc-dlg-choice';
+        btn.textContent = ch.label;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (typeof onChoice === 'function') onChoice(ch);
+          textEl.textContent = ch.reply;
+          renderCloseButton();
+        });
+        choicesWrap.appendChild(btn);
       }
-    }
-
-    this._currentInteract = found;
-    const btn = this.root?.querySelector('#gs-interact-btn');
-    if (btn) {
-      if (found) {
-        btn.textContent = found.label;
-        btn.classList.add('visible');
-      } else {
-        btn.classList.remove('visible');
-      }
-    }
-  }
-
-  _triggerInteract(id) {
-    if (this._homeDoorOpening) return;
-
-    if (id === 'homeDoor') {
-      this._homeDoorOpening = true;
-      this._homeDoorTarget = 1.25;
-      this._sfx('door');
-      this._toast(this._tr('🚪 جاري فتح باب العمارة (Nr. 14)...', '🚪 Haustür Nr. 14 wird geöffnet...', '🚪 Opening Building Nr. 14 door...'));
-      setTimeout(() => {
-        if (!this._active) return;
-        this.destroy();
-        this.onReturnHome();
-      }, 700);
-      return;
-    }
-
-    const n = gameState.state.player.needs;
-
-    if (id === 'mailbox') {
-      if (this._checkedMail) {
-        this._toast(this._tr('📬 صندوق البريد فارغ اليوم', '📬 Heute keine neue Post', '📬 No new mail today'));
-      } else {
-        this._checkedMail = true;
-        this._sfx('buy');
-        this._toast(this._tr('✉️ رسالة من الشركة: "لا تنسَ دفتر التقارير Berichtsheft!"', '✉️ Brief von der Firma: "Berichtsheft nicht vergessen!"', '✉️ Mail: "Don\'t forget your Berichtsheft!"'));
-      }
-    } else if (id === 'bakery') {
-      if (this._boughtCoffee) {
-        this._toast(this._tr('☕ اشتريت فطورك الصباحي بالفعل!', '☕ Du hast schon gefrühstückt!', '☕ Already grabbed breakfast!'));
-        return;
-      }
-      if (gameState.state.player.money < 4) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 4 €)', '💸 Nicht genug Geld (4 €)', '💸 Not enough money (4 €)'));
-        return;
-      }
-      this._boughtCoffee = true;
-      gameState.state.player.money -= 4;
-      n.hunger = Math.min(100, (n.hunger || 50) + 22);
-      n.energy = Math.min(100, (n.energy || 50) + 15);
-      n.mood = Math.min(100, (n.mood || 60) + 10);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥨☕ صحة! (+طاقة +شبع · -4 €)', '🥨☕ Guten Appetit! (+Energie -4 €)', '🥨☕ Enjoy! (+Energy -4 €)'));
-    } else if (id === 'spaeti') {
-      if (gameState.state.player.money < 2) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 2 €)', '💸 Nicht genug Geld (2 €)', '💸 Not enough money (2 €)'));
-        return;
-      }
-      gameState.state.player.money -= 2;
-      n.energy = Math.min(100, (n.energy || 50) + 12);
-      n.mood = Math.min(100, (n.mood || 60) + 6);
-      this._addEmptyPfandBottle(1);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥤 انتعاش! حصلت على قنينة فارغة للـ Pfand (+0,25€)', '🥤 Erfrischend! +1 Pfandflasche im Inventar', '🥤 Refreshing! +1 Pfand bottle added'));
-    } else if (id === 'apotheke') {
-      if (this._boughtMed) {
-        this._toast(this._tr('💊 اشتريت فيتاميناتك اليوم بالفعل', '💊 Du hast heute schon Vitamine geholt', '💊 Already bought vitamins today'));
-        return;
-      }
-      if (gameState.state.player.money < 5) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 5 €)', '💸 Nicht genug Geld (5 €)', '💸 Not enough money (5 €)'));
-        return;
-      }
-      this._boughtMed = true;
-      gameState.state.player.money -= 5;
-      n.stress = Math.max(0, (n.stress || 20) - 22);
-      n.energy = Math.min(100, (n.energy || 50) + 18);
-      n.focus = Math.min(100, (n.focus || 60) + 15);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('💊 صحة وعافية! (-توتر +تركيز · -5 €)', '💊 Gute Besserung! (-Stress +Fokus)', '💊 Feeling better! (-Stress +Focus)'));
-    } else if (id === 'doener') {
-      if (this._boughtDoener) {
-        this._toast(this._tr('🥙 أكلت دونر اليوم — صحتين!', '🥙 Du hast heute schon Döner gegessen!', '🥙 Already had Döner today!'));
-        return;
-      }
-      if (gameState.state.player.money < 6) {
-        this._sfx('warn');
-        this._toast(this._tr('💸 رصيدك لا يكفي (تحتاج 6 €)', '💸 Nicht genug Geld (6 €)', '💸 Not enough money (6 €)'));
-        return;
-      }
-      this._boughtDoener = true;
-      gameState.state.player.money -= 6;
-      n.hunger = Math.min(100, (n.hunger || 40) + 38);
-      n.mood = Math.min(100, (n.mood || 60) + 14);
-      n.stress = Math.max(0, (n.stress || 20) - 8);
-      this._sfx('buy');
-      this._updateHudStats();
-      this._toast(this._tr('🥙 أطيب دونر بألمانيا! (+شبع +مزاج · -6 €)', '🥙 Lecker Döner! (+Satt +Laune · -6 €)', '🥙 Best Döner in town! (+Hunger +Mood)'));
-    } else if (id === 'bus') {
-      if (this._busState !== 'boarding') {
-        this._busX = Math.max(this._busX, 3);
-        this._toast(this._tr('🚌 الباص 42 عم يقرب عالموقف!', '🚌 Bus 42 kommt gleich!', '🚌 Bus 42 is pulling in!'));
-        return;
-      }
-      this.phase = 'ticket';
-      this._joyVec = { x: 0, y: 0 };
-      this.root.querySelector('#gs-ticket-modal')?.classList.add('open');
-    }
-  }
-
-  _startBusRide() {
-    this.phase = 'busRide';
-    this._rideElapsed = 0;
-    this._stopPressed = false;
-
-    this.root.querySelector('#gs-ticket-modal')?.classList.remove('open');
-    this.root.querySelector('#gs-joy-zone').style.display = 'none';
-    this.root.querySelector('#gs-hud-top').style.display = 'none';
-    this.root.querySelector('#gs-crosshair').style.display = 'none';
-    this.root.querySelector('#gs-interact-btn').classList.remove('visible');
-    this.root.querySelector('#gs-bus-ui')?.classList.add('active');
-
-    this._sfx('door');
-    this._streetGroup.visible = false;
-    this._cabinGroup.visible = true;
-
-    this._camera.position.set(0.62, 1.42, 0.35);
-    this._camera.rotation.set(-0.04, -0.58, 0);
-  }
-
-  _finishBusRide() {
-    if (this._rideDone) return;
-    this._rideDone = true;
-    this._sfx('door');
-    timeSystem.advanceMinutes(22);
-    const dest = this.destination;
-    this.destroy();
-    this.onArrive(dest);
-  }
-
-  _updateWetnessAndGlow() {
-    const rain = this._scene?.userData?._weatherParams?.rain || 0;
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const isNight = hour < 6.2 || hour > 18.8 ? 1 : 0;
-    const duskFactor = hour >= 17.5 && hour <= 19.5 ? (hour - 17.5) / 2 : isNight;
-
-    // Wet road & sidewalk sheen during rain
-    if (this._asphaltMat) {
-      this._asphaltMat.roughness = THREE.MathUtils.lerp(0.9, 0.22, rain);
-      this._asphaltMat.metalness = THREE.MathUtils.lerp(0.02, 0.28, rain);
-      this._asphaltMat.color.copy(this._wetColorDry).lerp(this._wetColorRoad, rain * 0.85);
-    }
-    if (this._sidewalkMat) {
-      this._sidewalkMat.roughness = THREE.MathUtils.lerp(0.86, 0.36, rain);
-      this._sidewalkMat.color.copy(this._wetColorDry).lerp(this._wetColorWalk, rain * 0.65);
-    }
-    if (this._radMat) {
-      this._radMat.roughness = THREE.MathUtils.lerp(0.84, 0.32, rain);
-    }
-
-    // Streetlamp pavement glow intensifies at night + on wet asphalt
-    const poolOpacity = duskFactor * (0.24 + rain * 0.22);
-    for (const m of this._lampGlowMats) {
-      m.opacity = poolOpacity;
-    }
-  }
-
-  _loop() {
-    if (!this._active) return;
-    this._rafId = requestAnimationFrame(() => this._loop());
-    const dt = Math.min(this._clock.getDelta(), 0.05);
-
-    if (this.phase === 'street') {
-      this._updateStreet(dt);
-      this._updateWetnessAndGlow();
-    } else if (this.phase === 'busRide') {
-      this._updateBusRide(dt);
-    }
-
-    this._renderer.render(this._scene, this._camera);
-  }
-
-  _updateStreet(dt) {
-    if (this._homeDoorPivot) {
-      const k = Math.min(1, dt * 6.5);
-      this._homeDoorAngle += (this._homeDoorTarget - this._homeDoorAngle) * k;
-      this._homeDoorPivot.rotation.y = this._homeDoorAngle;
-    }
-
-    let moveZ = this._homeDoorOpening ? 0 : this._joyVec.y;
-    let moveX = this._homeDoorOpening ? 0 : this._joyVec.x;
-    if (!this._homeDoorOpening) {
-      if (this._keys.KeyW || this._keys.ArrowUp) moveZ -= 1;
-      if (this._keys.KeyS || this._keys.ArrowDown) moveZ += 1;
-      if (this._keys.KeyA || this._keys.ArrowLeft) moveX -= 1;
-      if (this._keys.KeyD || this._keys.ArrowRight) moveX += 1;
-    }
-
-    const len = Math.hypot(moveX, moveZ);
-    if (len > 0.08 && !this._homeDoorOpening) {
-      const normX = moveX / Math.max(1, len);
-      const normZ = moveZ / Math.max(1, len);
-      const speed = 4.4 * dt;
-
-      const sin = Math.sin(this._yaw);
-      const cos = Math.cos(this._yaw);
-      const dx = (-sin * -normZ + cos * normX) * speed;
-      const dz = (-cos * -normZ - sin * normX) * speed;
-
-      // Extended walk bounds so player can reach Späti (-25.5) and Döner (19.2)
-      const nextX = Math.max(-27.5, Math.min(21.5, this._playerPos.x + dx));
-      const nextZ = Math.max(-5.8, Math.min(5.6, this._playerPos.z + dz));
-      this._playerPos.x = nextX;
-      this._playerPos.z = nextZ;
-
-      this._walkBob += dt * 9.5;
     } else {
-      this._walkBob = 0;
+      renderCloseButton();
     }
 
-    this._ampelTimer += dt;
-    if (this._ampelTimer > 7) {
-      this._ampelTimer = 0;
-      this._ampelGreen = !this._ampelGreen;
-      this._ampelRedMat.emissiveIntensity = this._ampelGreen ? 0.1 : 1.8;
-      this._ampelGreenMat.emissiveIntensity = this._ampelGreen ? 1.8 : 0.1;
-    }
-
-    if (!this._ampelGreen && this._playerPos.z < 1.5 && !this._jaywalkWarned) {
-      this._jaywalkWarned = true;
-      this._sfx('warn');
-      this._toast(this._tr('🚦 بألمانيا ما منقطع الإشارة عالأحمر! (Bei Rot stehen!)', '🚦 Bei Rot stehen, bei Grün gehen!', '🚦 Red light! Don\'t jaywalk in Germany!'));
-      setTimeout(() => { this._jaywalkWarned = false; }, 5000);
-    }
-
-    if (this._busState === 'approaching') {
-      const targetX = 11.2;
-      const dist = targetX - this._busX;
-      const speed = Math.max(1.8, Math.min(10.5, dist * 0.7));
-      this._busX += speed * dt;
-      this._bus.position.x = this._busX;
-      this._busWheels.forEach((w) => { w.rotation.z -= speed * dt * 1.4; });
-
-      if (this._busX >= targetX - 0.1) {
-        this._busX = targetX;
-        this._bus.position.x = targetX;
-        this._busState = 'boarding';
-        this._drawDepartureBoard(0);
-        this._sfx('door');
-        this._busDoors[0].position.x = 2.95;
-        this._busDoors[1].position.x = 4.55;
-        this._toast(this._tr('🚌 وصل الباص 42! اطلع امسح البطاقة', '🚌 Bus 42 ist da! Einsteigen!', '🚌 Bus 42 has arrived!'));
-      }
-    } else if (this._busState === 'departing') {
-      this._busX += 7.5 * dt;
-      this._bus.position.x = this._busX;
-      this._busWheels.forEach((w) => { w.rotation.z -= 7.5 * dt * 1.4; });
-      if (this._busX > 48) {
-        this._busState = 'hidden';
-        this._bus.visible = false;
-      }
-    }
-
-    const bobY = len > 0.08 && !this._homeDoorOpening ? Math.sin(this._walkBob) * 0.045 : 0;
-    this._camera.position.set(this._playerPos.x, this._playerPos.y + bobY, this._playerPos.z);
-    this._camera.rotation.y = this._yaw;
-    this._camera.rotation.x = this._pitch;
-
-    this._checkInteractables();
-
-    this._hands?.update(dt, {
-      moving: len > 0.08 && !this._homeDoorOpening,
-      speed: len * 4.4,
-      bobTime: this._walkBob
+    card.append(head, textEl, choicesWrap);
+    card.addEventListener('pointerdown', (e) => e.stopPropagation());
+    backdrop.appendChild(card);
+    backdrop.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.target === backdrop) this.close();
     });
+
+    this._keyHandler = (e) => {
+      if (e.code === 'Escape' && this._isOpen) {
+        e.preventDefault();
+        this.close();
+      }
+    };
+    window.addEventListener('keydown', this._keyHandler);
+
+    this._parent.appendChild(backdrop);
+    this._root = backdrop;
+    // Trigger smooth CSS open transition on next frame
+    requestAnimationFrame(() => {
+      if (this._root === backdrop && this._isOpen) {
+        backdrop.classList.add('open');
+      }
+    });
+    return true;
   }
 
-  _updateBusRide(dt) {
-    this._rideElapsed += dt;
+  close() {
+    if (!this._isOpen) return;
+    this._isOpen = false;
+    this._detachKey();
 
-    this._camera.position.y = 1.42 + Math.sin(this._rideElapsed * 14) * 0.008;
-    this._camera.position.x = 0.62 + Math.sin(this._rideElapsed * 2.2) * 0.015;
+    const cb = this._onClose;
+    this._onClose = null;
 
-    const speed = this._rideElapsed > this._rideDuration - 2.5 ? 6.5 : 18.0;
-    this._scrollGroup.children.forEach((obj) => {
-      obj.position.z += speed * dt;
-      if (obj.position.z > 28) obj.position.z -= 90;
-    });
-
-    if (this._rideElapsed >= this._rideDuration - 3 && !this._stopPressed) {
-      const banner = this.root?.querySelector('#gs-bus-banner');
-      if (banner) {
-        banner.textContent =
-          this.destination === 'work'
-            ? 'NÄCHSTE HALTESTELLE: TECHNOVA IT ▸ STOP!'
-            : 'NÄCHSTE HALTESTELLE: BERUFSSCHULE ▸ STOP!';
-      }
+    const el = this._root;
+    this._root = null;
+    if (el) {
+      el.classList.remove('open');
+      this._clearExitTimer();
+      this._exitTimer = setTimeout(() => {
+        el.remove();
+        this._exitTimer = null;
+      }, EXIT_MS + 20);
     }
 
-    if (this._rideElapsed >= this._rideDuration) {
-      this._finishBusRide();
+    if (typeof cb === 'function') cb();
+  }
+
+  _clearExitTimer() {
+    if (this._exitTimer) {
+      clearTimeout(this._exitTimer);
+      this._exitTimer = null;
+    }
+  }
+
+  _detachKey() {
+    if (this._keyHandler) {
+      window.removeEventListener('keydown', this._keyHandler);
+      this._keyHandler = null;
+    }
+  }
+
+  _removeDomOnly() {
+    this._detachKey();
+    if (this._root) {
+      this._root.remove();
+      this._root = null;
     }
   }
 
   destroy() {
-    this._active = false;
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-    if (this._unsubHud) {
-      this._unsubHud();
-      this._unsubHud = null;
-    }
-    if (this._unbind) {
-      this._unbind();
-      this._unbind = null;
-    }
-    this._audioCtx = null;
-    // Cleanly dispose Atmosphere & Weather immediately before destroying scene
-    if (this._scene?.userData?._weather) {
-      try { this._scene.userData._weather.dispose(); } catch {}
-    }
-    if (this._scene?.userData?._atmosphere) {
-      try { this._scene.userData._atmosphere.dispose(); } catch {}
-    }
-    this._hands?.dispose();
-    if (this._scene) {
-      this._scene.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          mats.forEach((m) => {
-            if (m.map) m.map.dispose();
-            m.dispose();
-          });
-        }
-      });
-      this._scene = null;
-    }
-    this._textures.forEach((t) => t?.dispose());
-    this._textures = [];
-    this._lampGlowMats = [];
-    if (this._renderer) {
-      this._renderer.dispose();
-      this._renderer.forceContextLoss();
-      this._renderer = null;
-    }
-    this.root?.remove();
-    document.getElementById('gs-commute-styles')?.remove();
+    const cb = this._onClose;
+    this._onClose = null;
+    this._isOpen = false;
+    this._clearExitTimer();
+    this._removeDomOnly();
+    if (typeof cb === 'function') cb();
   }
+}
+
+==========================================
+=== FILE: src/world/RecurringDialogues.js ===
+==========================================
+/* ============================================================================
+ * RecurringDialogues.js
+ * Phase 2B — Contextual, Non-Repetitive Short Dialogues for the 5 Recurring NPCs
+ *  - Pure data + deterministic selection (zero WebGL, zero timers, zero loops).
+ *  - Natural Arabic woven with authentic everyday German expressions (default),
+ *    plus German (`de`) and English (`en`) matching existing scene `_lang()`.
+ *  - Aware of: first meeting vs returning encounter, count/day, time-of-day,
+ *    weekday vs weekend/Sunday, scene/location, light rain, and lastOpeningId
+ *    so the exact same opening line is never repeated consecutively.
+ *  - Currency strictly in Euros (€). No romance trees, no artificial rewards.
+ * ============================================================================ */
+
+import { RECURRING_CHARACTERS } from './RecurringCharacters.js';
+
+function loc(lang, ar, de, en) {
+  if (lang === 'de') return de;
+  if (lang === 'en') return en;
+  return ar;
+}
+
+function getTimeBucket(hour) {
+  if (hour < 11.5) return 'morning';
+  if (hour < 14.5) return 'midday';
+  if (hour < 18.0) return 'afternoon';
+  return 'evening';
+}
+
+function getReturnHint(lang, memory, currentDay) {
+  if (!memory?.met) return '';
+  if (memory.lastMetDay > 0 && memory.lastMetDay === currentDay) {
+    return loc(
+      lang,
+      'نلتقي مجدداً اليوم!',
+      'Wir sehen uns heute ja wieder!',
+      'Running into each other again today!'
+    );
+  }
+  if (memory.lastMetDay > 0 && currentDay - memory.lastMetDay === 1) {
+    return loc(
+      lang,
+      'شفتك أمس أيضاً — Alles klar?',
+      'Gestern haben wir uns schon gesehen — alles klar?',
+      'Saw you yesterday too — all good?'
+    );
+  }
+  return loc(
+    lang,
+    'أهلاً بعودتك، أعرف وجهك جيداً!',
+    'Schön, dich wiederzusehen!',
+    'Good to see you again!'
+  );
+}
+
+function pickNonRepeating(candidates, lastOpeningId, seed) {
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const filtered = candidates.filter((c) => c.id !== lastOpeningId);
+  const pool = filtered.length ? filtered : candidates;
+  const idx = Math.abs(Math.floor(seed)) % pool.length;
+  return pool[idx];
+}
+
+function buildHerrBecker({ sceneId, dow, hour, rain, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'becker_first',
+      text: loc(
+        lang,
+        'Guten Morgen يا جار جديد! أنا Herr Becker من الطابق الأرضي في Nr. 14. النظام والهدوء (Ruhezeit) أساس راحة الجميع هنا.',
+        'Guten Tag, neuer Nachbar! Ich bin Herr Becker aus dem EG in Nr. 14. Ruhezeit und Ordnung liegen mir am Herzen.',
+        'Good day, new neighbor! I’m Herr Becker from the ground floor in Nr. 14. Quiet hours (Ruhezeit) keep everyone happy.'
+      )
+    });
+  } else {
+    if (sceneId === 'stairwell') {
+      openings.push({
+        id: 'becker_stair_1',
+        text: loc(
+          lang,
+          `${ret} الدرج نظيف اليوم، لكن تذكّر الهدوء بعد 22:00 في Hausflur.`,
+          `${ret} Das Treppenhaus ist ordentlich — ab 22:00 gilt wie immer Ruhezeit.`,
+          `${ret} Stairwell looks clean today — just remember quiet hours after 22:00.`
+        )
+      });
+      openings.push({
+        id: 'becker_stair_2',
+        text: loc(
+          lang,
+          `${ret} فرز النفايات (Mülltrennung) في الفناء واضح؛ إذا احترت أسألني ولا تتردد.`,
+          `${ret} Denken Sie an die Mülltrennung im Hof — Papier, Gelber Sack und Restmüll.`,
+          `${ret} Don’t forget waste sorting (Mülltrennung) in the courtyard if you’re unsure.`
+        )
+      });
+    } else if (isSunday) {
+      openings.push({
+        id: 'becker_sun_1',
+        text: loc(
+          lang,
+          `${ret} Sonntag ist Ruhetag! يوم أحد هادئ تماماً أمام Nr. 14، بلا ضجيج أو مثقاب.`,
+          `${ret} Sonntag ist Ruhetag! Schön ruhig heute vor Haus Nr. 14.`,
+          `${ret} Sonntag ist Ruhetag! Nice and peaceful outside Nr. 14 today.`
+        )
+      });
+      openings.push({
+        id: 'becker_sun_2',
+        text: loc(
+          lang,
+          `${ret} الأحد أفضل وقت لمراجعة بريدك في Briefkasten بهدوء على مهل.`,
+          `${ret} Sonntags hat man endlich Ruhe für Post und Papierkram.`,
+          `${ret} Sunday is the calmest time to sort out mail and plans.`
+        )
+      });
+    } else {
+      openings.push({
+        id: 'becker_street_1',
+        text: loc(
+          lang,
+          rain > 0.3
+            ? `${ret} المطر اليوم شديد — امسح حذاءك جيداً عند مدخل Nr. 14 حتى لا تنزلق.`
+            : `${ret} Alles klar أمام البناية اليوم؟ ${tb === 'morning' ? 'صباح لطيف للانطلاق.' : 'طقس مناسب قبل الظهر.'}`,
+          rain > 0.3
+            ? `${ret} Bei dem Regen bitte im Hausflur gut abtreten.`
+            : `${ret} Alles klar vor Nr. 14? Angenehmer Tag heute.`,
+          rain > 0.3
+            ? `${ret} Heavy rain today — please wipe your shoes inside Nr. 14.`
+            : `${ret} Everything in order outside Nr. 14? Nice day today.`
+        )
+      });
+      openings.push({
+        id: 'becker_street_2',
+        text: loc(
+          lang,
+          `${ret} هل تفقّدت صندوق البريد (Briefkasten)؟ الأوراق الرسمية في ألمانيا لا تحب التأخير.`,
+          `${ret} Schon in den Briefkasten geschaut? Behördenpost duldet keinen Aufschub.`,
+          `${ret} Checked your mailbox (Briefkasten) yet? Official letters don’t like waiting.`
+        )
+      });
+    }
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'stairwell' ? 1 : 0));
+
+  const choices = [
+    {
+      topicKey: 'ruhezeit',
+      label: loc(lang, 'أكيد، ملتزم بـ Ruhezeit', 'Klar, ich achte auf die Ruhezeit', 'Sure, I respect quiet hours'),
+      reply: loc(
+        lang,
+        'Sehr gut! هكذا نعيش جميعاً بارتياح في Lindenstraße 14. Schönen Tag noch!',
+        'Sehr gut! So klappt das Nachbarschaftsleben in Nr. 14. Schönen Tag!',
+        'Very good! That makes Building 14 pleasant for everyone. Have a good day!'
+      )
+    },
+    {
+      topicKey: 'mail_sorting',
+      label: loc(lang, 'شكراً، سأتفقد البريد وفرز النفايات', 'Danke, ich prüfe Post & Mülltrennung', 'Thanks, I’ll check mail & sorting'),
+      reply: loc(
+        lang,
+        'ممتاز! النظام يوفر عليك وجع رأس كبير هنا. Alles Gute في الأوسبيلدونغ!',
+        'Ausgezeichnet! Ordnung spart viel Ärger. Viel Erfolg in der Ausbildung!',
+        'Excellent! Staying organized saves a lot of trouble. Best of luck with your Ausbildung!'
+      )
+    },
+    {
+      topicKey: 'quick_greet',
+      label: loc(lang, 'يومك سعيد Herr Becker!', 'Schönen Tag, Herr Becker!', 'Have a nice day, Herr Becker!'),
+      reply: loc(
+        lang,
+        'Gleichfalls! نراك قريباً في البناية.',
+        'Gleichfalls! Bis bald im Hausflur.',
+        'Likewise! See you around the building.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildTobias({ hour, day, lang, memory }) {
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'tobias_first',
+      text: loc(
+        lang,
+        'Hallo! أنا Tobias على Kasse 1. خذ راحتك بالتسوق، وعندما تكون جاهزاً تعال هنا — لا تنسَ ماكينة Pfand!',
+        'Hallo! Ich bin Tobias an Kasse 1. Schau dich in Ruhe um — und denk an die Pfandflaschen!',
+        'Hi! I’m Tobias at Checkout 1. Take your time shopping — and don’t forget Pfand bottles!'
+      )
+    });
+  } else {
+    if (tb === 'morning') {
+      openings.push({
+        id: 'tobias_morn',
+        text: loc(
+          lang,
+          `${ret} Guten Morgen! الرفوف ممتلئة الآن وطازجة، والمخبز داخل المحل للتو أخرج خبز الصباح.`,
+          `${ret} Guten Morgen! Frisch eingeräumt, und der Backshop ist noch warm.`,
+          `${ret} Guten Morgen! Shelves are freshly stocked and the bakery corner is warm.`
+        )
+      });
+    }
+    if (tb === 'evening') {
+      openings.push({
+        id: 'tobias_eve',
+        text: loc(
+          lang,
+          `${ret} اقترب وقت الإغلاق (22:00) — Feierabend قريب! هل تحتاج شيئاً سريعاً قبل الدفع؟`,
+          `${ret} Bald ist Feierabend um 22:00! Brauchst du noch was Schnelles?`,
+          `${ret} Almost closing time (22:00) — Feierabend is near! Need anything quick?`
+        )
+      });
+    }
+    openings.push({
+      id: 'tobias_pfand',
+      text: loc(
+        lang,
+        `${ret} Alles klar؟ تذكّر أن كل قنينة بلاستيك أو علبة هنا ترجع لك 0,25 € في ماكينة Pfand.`,
+        `${ret} Alles klar? Jede Pfandflasche bringt dir 0,25 € am Automaten.`,
+        `${ret} All good? Every returnable bottle gives you €0.25 back at the Pfand machine.`
+      )
+    });
+    openings.push({
+      id: 'tobias_sunday',
+      text: loc(
+        lang,
+        `${ret} نصيحة سريعة: الأحد عطلة Sonntagsruhe وEDEKA مغلق، فاشترِ حاجتك قبل المساء.`,
+        `${ret} Kleiner Tipp: Sonntags ist wegen Sonntagsruhe zu — lieber vorher eindecken.`,
+        `${ret} Quick tip: EDEKA is closed Sundays (Sonntagsruhe), so stock up beforehand.`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'pfand_tip',
+      label: loc(lang, 'كيف أسترجع قناني Pfand؟', 'Wie funktioniert das Pfand?', 'How does Pfand return work?'),
+      reply: loc(
+        lang,
+        'سهلة! خذ القناني الفارغة إلى Pfandautomat الأخضر باليسار؛ كل وحدة تضيف 0,25 € مباشرة لرصيدك.',
+        'Ganz einfach: Leere Flaschen links in den Automaten — 0,25 € pro Stück!',
+        'Easy! Put empty bottles into the green machine on the left — €0.25 each!'
+      )
+    },
+    {
+      topicKey: 'checkout_rush',
+      label: loc(lang, 'أنهي تسوقي وأدفع عندك الآن', 'Ich zahle gleich hier an Kasse 1', 'I’ll pay at Checkout 1 right away'),
+      reply: loc(
+        lang,
+        'تمام! Kasse 1 مفتوحة دائماً — فقط اضغط زر الدفع عندما تنتهي من السلة.',
+        'Super! Kasse 1 ist frei — einfach bezahlen, sobald dein Korb voll ist.',
+        'Great! Checkout 1 is open — just hit pay whenever your basket is ready.'
+      )
+    },
+    {
+      topicKey: 'shift_chat',
+      label: loc(lang, 'كيف الشفت اليوم؟', 'Wie läuft die Schicht heute?', 'How’s the shift going?'),
+      reply: loc(
+        lang,
+        'ماشي حاله، الزبائن هادئين اليوم! بالتوفيق في الأوسبيلدونغ يا بطل.',
+        'Läuft entspannt heute! Dir noch viel Erfolg bei der Ausbildung.',
+        'Pretty smooth today! Good luck with your Ausbildung.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildLukas({ sceneId, dow, hour, day, lang, memory }) {
+  const isWeekend = dow === 0 || dow === 6;
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'lukas_first',
+      text: loc(
+        lang,
+        'هلا! أنا Lukas، زميلك في الـ Ausbildung بشركة TechNova IT وRaum 204. إذا ضغطتك التذاكر أو الباص 42، نكمّلها سوى!',
+        'Hey! Ich bin Lukas, dein Azubi-Kollege bei TechNova und in Raum 204. Wir rocken das zusammen!',
+        'Hey! I’m Lukas, your fellow IT apprentice at TechNova and Room 204. We’ve got this!'
+      )
+    });
+  } else if (sceneId === 'work') {
+    openings.push({
+      id: 'lukas_work_1',
+      text: loc(
+        lang,
+        `${ret} تذاكر السيرفر اليوم تحتاج تركيز! أخذت فنجان قهوة قبل ما ندخل بالمعمعة؟`,
+        `${ret} Die Server-Tickets heute haben’s in sich — erst mal einen Kaffee?`,
+        `${ret} Today’s server tickets need focus! Grabbed a coffee yet?`
+      )
+    });
+    openings.push({
+      id: 'lukas_work_2',
+      text: loc(
+        lang,
+        `${ret} Herr Schneider يقدّر لما نصلّح الأعطال بهدوء وبدون استعجال. بعدين Feierabend مريح!`,
+        `${ret} Herr Schneider mag saubere Arbeit ohne Hektik. Danach wartet der Feierabend!`,
+        `${ret} Herr Schneider appreciates clean troubleshooting without rushing. Then Feierabend!`
+      )
+    });
+  } else if (sceneId === 'school') {
+    openings.push({
+      id: 'lukas_school_1',
+      text: loc(
+        lang,
+        `${ret} في Raum 204 اليوم تركيز Herr Bergmann على الأساسيات: DNS وLinux وGit.`,
+        `${ret} In Raum 204 stehen heute wieder Grundlagen an: DNS, Linux und Git.`,
+        `${ret} In Room 204 today it’s fundamentals again: DNS, Linux, and Git.`
+      )
+    });
+    openings.push({
+      id: 'lukas_school_2',
+      text: loc(
+        lang,
+        `${ret} كل ما تحل تمريناً بهدوء يصير اختبار IHK أسهل بكتير. بالتوفيق!`,
+        `${ret} Jede gelöste Übung macht die IHK-Prüfung später entspannter.`,
+        `${ret} Every lab task we finish makes the IHK exam feel way easier.`
+      )
+    });
+  } else if (isWeekend) {
+    openings.push({
+      id: 'lukas_wknd_1',
+      text: loc(
+        lang,
+        `${ret} أخيراً Wochenende! بدون تذاكر وبدون شاشات أخطاء حمراء أمام Café am Markt.`,
+        `${ret} Endlich Wochenende — keine Tickets, keine roten Fehlermeldungen!`,
+        `${ret} Weekend at last — no tickets, no red error logs outside the café!`
+      )
+    });
+    openings.push({
+      id: 'lukas_wknd_2',
+      text: loc(
+        lang,
+        `${ret} القهوة هنا مريحة جداً! نسترجع طاقتنا قبل دوام الاثنين.`,
+        `${ret} Ein ruhiger Kaffee hier tut gut, bevor Montag wieder losgeht.`,
+        `${ret} Relaxing coffee here before Monday kicks off again.`
+      )
+    });
+  } else {
+    openings.push({
+      id: 'lukas_bus_1',
+      text: loc(
+        lang,
+        hour < 12
+          ? `${ret} Guten Morgen! الباص 42 قرب يوصل — لا تنسَ مسح بطاقة Deutschlandticket عند الصعود.`
+          : `${ret} Feierabend أخيراً! طريق الرجعة بالباص 42 أروق من الصبح.`,
+        hour < 12
+          ? `${ret} Guten Morgen! Linie 42 kommt gleich — Ticket nicht vergessen.`
+          : `${ret} Endlich Feierabend! Die Rückfahrt mit Bus 42 ist viel entspannter.`,
+        hour < 12
+          ? `${ret} Guten Morgen! Bus 42 is almost here — don’t forget to scan your ticket.`
+          : `${ret} Feierabend at last! The ride back on Bus 42 is much calmer.`
+      )
+    });
+    openings.push({
+      id: 'lukas_bus_2',
+      text: loc(
+        lang,
+        `${ret} Alles klar؟ كيف ماشية معك أمور التدريب والأوسبيلدونغ هذا الأسبوع؟`,
+        `${ret} Alles klar? Wie läuft die Ausbildung diese Woche so bei dir?`,
+        `${ret} Everything good? How’s your Ausbildung going this week?`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'school' ? 2 : 0));
+
+  const choices = [
+    {
+      topicKey: 'it_progress',
+      label: loc(lang, 'الأمور تمام وأتعلّم كل يوم', 'Läuft gut, ich lerne jeden Tag dazu', 'Going well, learning every day'),
+      reply: loc(
+        lang,
+        'كفو! الأهم الاستمرارية — خطوة بخطوة نخلّص الأوسبيلدونغ بثقة.',
+        'Stark! Dranbleiben ist alles — Schritt für Schritt klappt das.',
+        'Nice! Consistency is everything — step by step we’ll nail it.'
+      )
+    },
+    {
+      topicKey: 'tired_break',
+      label: loc(lang, 'اليوم متعب شوي، محتاج قهوة', 'Etwas müde, ein Kaffee hilft', 'A bit tired, need coffee'),
+      reply: loc(
+        lang,
+        'فاهمك تماماً! استراحة قصيرة ومشروب دافئ تعيد التركيز بسرعة. Mach langsam!',
+        'Versteh ich total! Kurze Pause, tief durchatmen und weiter geht’s.',
+        'Totally get it! A short break and warm drink reset your focus fast.'
+      )
+    },
+    {
+      topicKey: 'bus_timing',
+      label: loc(lang, 'شو وضع الباص 42؟', 'Kommt Bus 42 pünktlich?', 'Is Bus 42 on time?'),
+      reply: loc(
+        lang,
+        'كالعادة متأخر دقيقة أو دقيقتين — لكنه أحسن من المشي وقت المطر! Bis gleich!',
+        'Wie immer 1–2 Minuten zu spät — Hauptsache er kommt! Bis gleich!',
+        'Usually 1–2 minutes late — still beats walking in the rain!'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildAnna({ dow, hour, rain, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const isCafe = (hour >= 14.5 && hour < 17.0) || (isSunday && hour >= 11.0);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'anna_first',
+      text: loc(
+        lang,
+        'Hallo! أنا Anna، أسكن قريباً من هنا وأدرس التصميم. أراك دائماً بين موقف الباص 42 وCafé am Markt.',
+        'Hallo! Ich bin Anna, ich studiere Design hier im Viertel. Man sieht sich sicher öfter an Haltestelle 42.',
+        'Hi! I’m Anna, a design student living nearby. I’m often at Bus Stop 42 or the café.'
+      )
+    });
+  } else if (rain > 0.3) {
+    openings.push({
+      id: 'anna_rain_1',
+      text: loc(
+        lang,
+        `${ret} هذا الطقس الألماني الكلاسيكي! صوت المطر هادئ، لكن الباص 42 أكيد يتأخر دقيقتين.`,
+        `${ret} Typischer Regen heute — der Bus 42 hat bestimmt zwei Minuten Verspätung.`,
+        `${ret} Classic rain today — Bus 42 is definitely two minutes late.`
+      )
+    });
+  }
+
+  if (!isFirst) {
+    if (isCafe) {
+      openings.push({
+        id: 'anna_cafe_1',
+        text: loc(
+          lang,
+          `${ret} أجواء Café am Markt هادئة اليوم. أرسم ملاحظات بسيطة مع فنجان قهوة.`,
+          `${ret} Schön ruhig hier beim Café am Markt — perfekt für eine kleine Pause.`,
+          `${ret} Calm atmosphere by Café am Markt today — nice for a quiet break.`
+        )
+      });
+      openings.push({
+        id: 'anna_cafe_2',
+        text: loc(
+          lang,
+          `${ret} ${isSunday ? 'أحد هادئ ومثالي لشرب قهوة بلا استعجال.' : 'بعد الظهر هو أحسن وقت تبتعد فيه قليلاً عن ضغط اليوم.'}`,
+          `${ret} ${isSunday ? 'Sonntags schmeckt der Kaffee irgendwie am besten.' : 'Nachmittags durchzuatmen tut richtig gut.'}`,
+          `${ret} ${isSunday ? 'Coffee somehow always tastes better on Sundays.' : 'Stepping back for a breather in the afternoon feels great.'}`
+        )
+      });
+    } else {
+      openings.push({
+        id: 'anna_bus_1',
+        text: loc(
+          lang,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'مساء الخير!'} أنتظر الباص 42 — إن شاء الله يومك خفيف ومنظّم.`,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Guten Abend!'} Ich warte auf Linie 42 — dir einen ruhigen Tag.`,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Good evening!'} Waiting for Bus 42 — hope your day stays calm.`
+        )
+      });
+      openings.push({
+        id: 'anna_bus_2',
+        text: loc(
+          lang,
+          `${ret} أحب هذا الشارع في هذه الساعة قبل ما يزدحم. Alles klar معك؟`,
+          `${ret} Ich mag die Straße um diese Uhrzeit, wenn es noch ruhiger ist. Alles klar?`,
+          `${ret} I like this street at this hour before it gets busy. All good?`
+        )
+      });
+    }
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'weather_mood',
+      label: loc(lang, 'الأجواء فعلاً لطيفة هنا اليوم', 'Ja, die Stimmung ist heute angenehm', 'Yes, nice atmosphere today'),
+      reply: loc(
+        lang,
+        'صحيح! تفاصيل صغيرة مثل قهوة دافئة أو تحية سريعة تغيّر مزاج اليوم كله.',
+        'Stimmt! Kleine Dinge wie ein Kaffee oder ein kurzes Hallo machen den Tag besser.',
+        'True! Little moments like warm coffee or a quick hello make the whole day better.'
+      )
+    },
+    {
+      topicKey: 'cafe_note',
+      label: loc(lang, 'تنصحينني بأخذ استراحة في المقهى؟', 'Lohnt sich eine Pause beim Café?', 'Worth a break at the café?'),
+      reply: loc(
+        lang,
+        'أكيد، إسبريسو وكيك هنا بـ 4,50 € فقط — يستحق الاستراحة بعد الدوام!',
+        'Auf jeden Fall — Espresso & Kuchen für 4,50 € lohnen sich echt.',
+        'Definitely — espresso and cake are €4.50, well worth it after work!'
+      )
+    },
+    {
+      topicKey: 'polite_bye',
+      label: loc(lang, 'يوم موفق Anna!', 'Schönen Tag noch, Anna!', 'Have a good day, Anna!'),
+      reply: loc(
+        lang,
+        'شكراً، وأنت أيضاً! نلتقي عند الموقف أو المقهى.',
+        'Danke, dir auch! Bis demnächst an der Haltestelle.',
+        'Thanks, you too! See you around the stop or the café.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildFrauMueller({ dow, hour, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'mueller_first',
+      text: loc(
+        lang,
+        'Guten Morgen يا عزيزي! أنا Frau Müller، أسكن في 3. OG بالبناية 14 وأفتح المخبز باكراً. البريتزل والقهوة عندي بـ 4 € فقط!',
+        'Guten Morgen! Ich bin Frau Müller aus dem 3. OG von Nr. 14. Frische Brezel und Kaffee gibt’s bei mir für 4 €!',
+        'Guten Morgen! I’m Frau Müller from the 3rd floor of Nr. 14. Fresh pretzel and coffee are just €4!'
+      )
+    });
+  } else if (isSunday) {
+    openings.push({
+      id: 'mueller_sun_1',
+      text: loc(
+        lang,
+        `${ret} يوم أحد مبارك! نفتح اليوم فقط من 07:00 إلى 12:00 — لحّق على الخبز الطازج قبل ما يخلص.`,
+        `${ret} Schönen Sonntag! Heute nur von 07:00 bis 12:00 geöffnet — die Brötchen sind noch warm!`,
+        `${ret} Happy Sunday! Open 07:00–12:00 only today — rolls are still warm!`
+      )
+    });
+    openings.push({
+      id: 'mueller_sun_2',
+      text: loc(
+        lang,
+        `${ret} ريحة المخبز صباح الأحد أحلى شيء بالحي. Alles klar معك اليوم؟`,
+        `${ret} Der Duft am Sonntagmorgen macht das ganze Viertel gemütlich. Alles klar?`,
+        `${ret} The Sunday morning bakery smell warms up the whole block. All good?`
+      )
+    });
+  } else {
+    openings.push({
+      id: 'mueller_wk_1',
+      text: loc(
+        lang,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen يا جار!' : 'أهلاً يا جار!'} الفرن طالع منه بريتزل طازج وقهوة دافية بـ 4 € عند الشباك.`,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hallo!'} Frische Brezel und Kaffee für 4 € direkt am Schalter.`,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hello!'} Fresh pretzel and warm coffee for €4 right at the counter.`
+      )
+    });
+    openings.push({
+      id: 'mueller_wk_2',
+      text: loc(
+        lang,
+        `${ret} الجو برّا يخليك تحتاج فطور سريع! أنا آخذ استراحة قصيرة بين 13:00 و14:00 ثم نكمّل حتى 18:30.`,
+        `${ret} Zwischen 13:00 und 14:00 mache ich kurz Pause, danach sind wir bis 18:30 wieder da.`,
+        `${ret} I take a short break 13:00–14:00, then we’re open again until 18:30.`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'bakery_hours',
+      label: loc(lang, 'شكراً على المعلومة حول المواعيد', 'Danke für die Öffnungszeiten!', 'Thanks for the hours!'),
+      reply: loc(
+        lang,
+        'أهلاً وسهلاً بأي وقت! لا تنسَ إننا نفتح الأحد صباحاً فقط 07:00–12:00.',
+        'Immer gerne! Denken Sie dran: Sonntags nur 07:00–12:00.',
+        'Anytime! Just remember Sundays are 07:00–12:00 only.'
+      )
+    },
+    {
+      topicKey: 'warm_pretzel',
+      label: loc(lang, 'ريحة البريتزل تفتح النفس (4 €)!', 'Die Brezeln riechen super (4 €)!', 'The pretzels smell great (€4)!'),
+      reply: loc(
+        lang,
+        'بالعافية مقدماً! اضغط على شباك المخبز متى ما حبيت تطلب فطورك.',
+        'Lass es dir schmecken! Einfach am Schalter zugreifen.',
+        'Enjoy! Just step up to the bakery counter whenever you want breakfast.'
+      )
+    },
+    {
+      topicKey: 'neighbor_wish',
+      label: loc(lang, 'يومك سعيد Frau Müller!', 'Schönen Tag, Frau Müller!', 'Have a lovely day, Frau Müller!'),
+      reply: loc(
+        lang,
+        'تسلم يا جارنا العزيز! بالتوفيق في يومك وSchönen Tag!',
+        'Danke sehr, lieber Nachbar! Einen wunderschönen Tag!',
+        'Thank you, dear neighbor! Wishing you a wonderful day!'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+/**
+ * Builds a contextual short dialogue payload for any of the 5 recurring characters.
+ */
+export function buildCharacterDialogue(charId, context = {}) {
+  const def = RECURRING_CHARACTERS[charId];
+  if (!def) return null;
+
+  const lang = context.lang === 'de' ? 'de' : context.lang === 'en' ? 'en' : 'ar';
+  const dow = Number.isFinite(context.dow) ? context.dow : 1;
+  const hour = Number.isFinite(context.hour) ? context.hour : 9;
+  const rain = Number.isFinite(context.rain) ? context.rain : 0;
+  const day = Number.isFinite(context.day) && context.day >= 1 ? Math.floor(context.day) : 1;
+  const sceneId = context.sceneId || 'street';
+  const memory = context.memory || { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+
+  const args = { sceneId, dow, hour, rain, day, lang, memory };
+  let payload = null;
+  if (charId === 'herr_becker') payload = buildHerrBecker(args);
+  else if (charId === 'tobias') payload = buildTobias(args);
+  else if (charId === 'lukas') payload = buildLukas(args);
+  else if (charId === 'anna') payload = buildAnna(args);
+  else if (charId === 'frau_mueller') payload = buildFrauMueller(args);
+  if (!payload) return null;
+
+  const role = lang === 'de' ? def.roleDe : lang === 'en' ? def.roleEn : def.roleAr;
+  const badge = memory.met
+    ? loc(lang, `لقاء #${memory.encounterCount + 1}`, `Begegnung #${memory.encounterCount + 1}`, `Meet #${memory.encounterCount + 1}`)
+    : loc(lang, 'أول لقاء', 'Erstes Treffen', 'First meeting');
+
+  return {
+    charId,
+    name: def.name,
+    role,
+    badge,
+    lang,
+    isRtl: lang === 'ar',
+    openingId: payload.openingId,
+    text: payload.text,
+    choices: payload.choices,
+    closeLabel: loc(lang, 'إغلاق', 'Schließen', 'Close')
+  };
 }
 

@@ -293,13 +293,13 @@ export function loadCachedTexture(file, { srgb = false, repeatX = 1, repeatY = 1
 
 /**
  * Loads a cached CC0 1K PBR texture set (diffuse + OpenGL normal + roughness)
- * from `public/textures/${prefix}_{diff,nor,rough}.jpg`.
+ * from `public/textures/${prefix}_{diff,nor,rough}.webp`.
  */
 export function loadPBRSet(prefix, { repeatX = 1, repeatY = 1, anisotropy = 4 } = {}) {
   return {
-    map: loadCachedTexture(`${prefix}_diff.jpg`, { srgb: true, repeatX, repeatY, anisotropy }),
-    normalMap: loadCachedTexture(`${prefix}_nor.jpg`, { srgb: false, repeatX, repeatY, anisotropy }),
-    roughnessMap: loadCachedTexture(`${prefix}_rough.jpg`, { srgb: false, repeatX, repeatY, anisotropy })
+    map: loadCachedTexture(`${prefix}_diff.webp`, { srgb: true, repeatX, repeatY, anisotropy }),
+    normalMap: loadCachedTexture(`${prefix}_nor.webp`, { srgb: false, repeatX, repeatY, anisotropy }),
+    roughnessMap: loadCachedTexture(`${prefix}_rough.webp`, { srgb: false, repeatX, repeatY, anisotropy })
   };
 }
 
@@ -544,7 +544,6 @@ import { i18n } from './systems/I18nSystem.js';
 import { saveSystem } from './systems/SaveSystem.js';
 import { gameState } from './core/GameState.js';
 import { BedroomScene } from './scenes/BedroomScene.js';
-import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
 import { MainMenu } from './ui/MainMenu.js';
 import { SettingsScreen } from './ui/SettingsScreen.js';
 import { CharacterCreation } from './ui/CharacterCreation.js';
@@ -882,7 +881,7 @@ class App {
       this.activeUI.render();
     } else if (screen === 'creation') {
       this.activeUI = new CharacterCreation(this.uiRoot);
-      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
+      this.activeScene = null;
       this.activeUI.render();
     } else if (screen === 'gameplay') {
       this.activeScene = new BedroomScene(this.renderer);

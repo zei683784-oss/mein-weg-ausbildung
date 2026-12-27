@@ -402,6 +402,7 @@ export const worldMemorySystem = new WorldMemorySystem();
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { isUIBlocking, getActionStack } from '../core/SceneRegistry.js';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
 import { openServerPatch3D, closeServerPatch3D } from './ServerPatch3DMode.js';
 import { openKitchenCook3D, closeKitchenCook3D } from './KitchenCook3DMode.js';
@@ -878,7 +879,17 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
 
   const tick = (now) => {
     if (disposed) return;
+    if (document.hidden) {
+      rafId = null;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
+    if (isFullScreenUIOverlayOpen()) {
+      activeStation = null;
+      promptWrap.classList.remove('show');
+      lastOverlayCheck = 0;
+      return;
+    }
 
     if (now - lastOverlayCheck >= 160) {
       lastOverlayCheck = now;
@@ -982,12 +993,27 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     promptWrap.classList.add('show');
   };
 
-  rafId = requestAnimationFrame(tick);
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (document.hidden) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else if (!rafId) {
+      lastOverlayCheck = 0;
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  if (!document.hidden) rafId = requestAnimationFrame(tick);
 
   return {
     dispose() {
       if (disposed) return;
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = null;
