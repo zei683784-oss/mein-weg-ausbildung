@@ -190,7 +190,7 @@ function getSharedArchMaterials() {
   const plasterSet = loadPBRSet('arch/plaster', { repeatX: 2.2, repeatY: 2.2, anisotropy: 4 });
   const plinthSet = loadPBRSet('arch/plinth', { repeatX: 3.5, repeatY: 0.9, anisotropy: 4 });
   const roofClaySet = loadPBRSet('arch/roof', { repeatX: 4.0, repeatY: 2.2, anisotropy: 4 });
-  const slateDiff = loadCachedTexture('arch/roof_slate_diff.jpg', { srgb: true, repeatX: 4.0, repeatY: 2.2, anisotropy: 4 });
+  const slateDiff = loadCachedTexture('arch/roof_slate_diff.webp', { srgb: true, repeatX: 4.0, repeatY: 2.2, anisotropy: 4 });
 
   const mkMat = (opts) => markShared(new THREE.MeshStandardMaterial(opts));
 

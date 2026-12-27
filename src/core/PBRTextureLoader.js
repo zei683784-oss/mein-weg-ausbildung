@@ -32,13 +32,13 @@ export function loadCachedTexture(file, { srgb = false, repeatX = 1, repeatY = 1
 
 /**
  * Loads a cached CC0 1K PBR texture set (diffuse + OpenGL normal + roughness)
- * from `public/textures/${prefix}_{diff,nor,rough}.jpg`.
+ * from `public/textures/${prefix}_{diff,nor,rough}.webp`.
  */
 export function loadPBRSet(prefix, { repeatX = 1, repeatY = 1, anisotropy = 4 } = {}) {
   return {
-    map: loadCachedTexture(`${prefix}_diff.jpg`, { srgb: true, repeatX, repeatY, anisotropy }),
-    normalMap: loadCachedTexture(`${prefix}_nor.jpg`, { srgb: false, repeatX, repeatY, anisotropy }),
-    roughnessMap: loadCachedTexture(`${prefix}_rough.jpg`, { srgb: false, repeatX, repeatY, anisotropy })
+    map: loadCachedTexture(`${prefix}_diff.webp`, { srgb: true, repeatX, repeatY, anisotropy }),
+    normalMap: loadCachedTexture(`${prefix}_nor.webp`, { srgb: false, repeatX, repeatY, anisotropy }),
+    roughnessMap: loadCachedTexture(`${prefix}_rough.webp`, { srgb: false, repeatX, repeatY, anisotropy })
   };
 }
 
