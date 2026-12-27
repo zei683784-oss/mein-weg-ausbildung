@@ -1,1928 +1,1665 @@
 ==========================================
-=== FILE: src/ui/SettingsScreen.js ===
+=== FILE: src/world/RecurringCharacters.js ===
 ==========================================
-import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from '../systems/SettingsSystem.js';
-import { i18n } from '../systems/I18nSystem.js';
-import { eventBus } from '../core/EventBus.js';
-
-export class SettingsScreen {
-  constructor(container, returnTo = 'menu', options = {}) {
-    this.container = container;
-    this.returnTo = returnTo;
-    this._onClose = typeof options.onClose === 'function' ? options.onClose : null;
-    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
-    this.render();
-  }
-
-  render() {
-    const s = settingsSystem.settings || settingsSystem.all || {
-      language: 'ar',
-      graphicsQuality: 'medium',
-      fpsLimit: 60,
-      showFps: false,
-      masterVolume: 0.8,
-      musicVolume: 0.6,
-      sfxVolume: 0.8,
-      vibration: true
-    };
-    const activeFps = normalizeFpsLimit(s.fpsLimit);
-    const fpsButtonsHtml = FPS_OPTIONS.map(
-      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
-    ).join('');
-
-    this.container.innerHTML = `
-      <div class="screen overlay-bg">
-        <div class="card">
-          <h2 class="title">${i18n.t('settings.title')}</h2>
-
-          <div class="field">
-            <label>${i18n.t('settings.language')}</label>
-            <select class="select" id="set-lang">
-              <option value="ar" ${s.language === 'ar' ? 'selected' : ''}>العربية</option>
-              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
-              <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.graphics')}</label>
-            <select class="select" id="set-graphics">
-              <option value="low" ${s.graphicsQuality === 'low' ? 'selected' : ''}>${i18n.t('settings.graphicsLow')}</option>
-              <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>${i18n.t('settings.graphicsMedium')}</option>
-              <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>${i18n.t('settings.graphicsHigh')}</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.fpsLimit')}</label>
-            <div class="fps-selector" id="set-fps-limit">${fpsButtonsHtml}</div>
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.masterVolume')}: <span id="val-master" dir="ltr" style="unicode-bidi:isolate;">${Math.round((s.masterVolume ?? 0.8) * 100)}%</span></label>
-            <input type="range" min="0" max="100" value="${Math.round((s.masterVolume ?? 0.8) * 100)}" id="set-master" style="width:100%;" />
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.musicVolume')}: <span id="val-music" dir="ltr" style="unicode-bidi:isolate;">${Math.round((s.musicVolume ?? 0.6) * 100)}%</span></label>
-            <input type="range" min="0" max="100" value="${Math.round((s.musicVolume ?? 0.6) * 100)}" id="set-music" style="width:100%;" />
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.sfxVolume')}: <span id="val-sfx" dir="ltr" style="unicode-bidi:isolate;">${Math.round((s.sfxVolume ?? 0.8) * 100)}%</span></label>
-            <input type="range" min="0" max="100" value="${Math.round((s.sfxVolume ?? 0.8) * 100)}" id="set-sfx" style="width:100%;" />
-          </div>
-
-          <div class="field row">
-            <label style="margin:0;">${i18n.t('settings.showFps')}</label>
-            <input type="checkbox" id="set-fps" ${s.showFps ? 'checked' : ''} />
-          </div>
-
-          <div class="field row">
-            <label style="margin:0;">${i18n.t('settings.vibration')}</label>
-            <input type="checkbox" id="set-vib" ${s.vibration !== false ? 'checked' : ''} />
-          </div>
-
-          <div class="btn-stack" style="margin-top: 18px;">
-            <button class="btn btn-primary" id="btn-save">${i18n.t('settings.save')}</button>
-            <button class="btn btn-danger" id="btn-reset">${i18n.t('settings.reset')}</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    this._bindEvents();
-  }
-
-  _bindEvents() {
-    const langEl = this.container.querySelector('#set-lang');
-    const gfxEl = this.container.querySelector('#set-graphics');
-    const masterEl = this.container.querySelector('#set-master');
-    const musicEl = this.container.querySelector('#set-music');
-    const sfxEl = this.container.querySelector('#set-sfx');
-    const fpsEl = this.container.querySelector('#set-fps');
-    const vibEl = this.container.querySelector('#set-vib');
-
-    langEl.addEventListener('change', async () => {
-      const lang = langEl.value;
-      await settingsSystem.update({ language: lang });
-      i18n.setLanguage(lang);
-    });
-
-    gfxEl.addEventListener('change', async () => {
-      await settingsSystem.update({ graphicsQuality: gfxEl.value });
-    });
-
-    this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const fps = Number(btn.getAttribute('data-fps'));
-        this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((b) => {
-          b.classList.toggle('active', b === btn);
-        });
-        await settingsSystem.update({ fpsLimit: fps });
-      });
-    });
-
-    masterEl.addEventListener('input', () => {
-      this.container.querySelector('#val-master').textContent = `${masterEl.value}%`;
-    });
-    masterEl.addEventListener('change', async () => {
-      await settingsSystem.update({ masterVolume: Number(masterEl.value) / 100 });
-    });
-
-    musicEl.addEventListener('input', () => {
-      this.container.querySelector('#val-music').textContent = `${musicEl.value}%`;
-    });
-    musicEl.addEventListener('change', async () => {
-      await settingsSystem.update({ musicVolume: Number(musicEl.value) / 100 });
-    });
-
-    sfxEl.addEventListener('input', () => {
-      this.container.querySelector('#val-sfx').textContent = `${sfxEl.value}%`;
-    });
-    sfxEl.addEventListener('change', async () => {
-      await settingsSystem.update({ sfxVolume: Number(sfxEl.value) / 100 });
-    });
-
-    fpsEl.addEventListener('change', async () => {
-      await settingsSystem.update({ showFps: fpsEl.checked });
-    });
-
-    vibEl.addEventListener('change', async () => {
-      await settingsSystem.update({ vibration: vibEl.checked });
-    });
-
-    this.container.querySelector('#btn-reset').addEventListener('click', async () => {
-      const prevLang = i18n.language || 'ar';
-      await settingsSystem.reset();
-      const nextLang = (settingsSystem.settings || settingsSystem.all).language;
-      if (nextLang !== prevLang) {
-        i18n.setLanguage(nextLang);
-      } else {
-        this.render();
-      }
-    });
-
-    this.container.querySelector('#btn-save').addEventListener('click', () => {
-      if (this._onClose) {
-        this._onClose();
-        return;
-      }
-      eventBus.emit('ui:navigate', { screen: this.returnTo });
-    });
-  }
-
-  destroy() {
-    if (this._unsubLang) this._unsubLang();
-    this.container.innerHTML = '';
-  }
-}
-
-==========================================
-=== FILE: src/ui/styles.css ===
-==========================================
-:root {
-  --bg-dark: #0b1220;
-  --panel-bg: rgba(15, 23, 42, 0.86);
-  --panel-border: rgba(148, 163, 184, 0.22);
-  --primary: #38bdf8;
-  --primary-hover: #0ea5e9;
-  --danger: #ef4444;
-  --success: #22c55e;
-  --text-main: #f8fafc;
-  --text-muted: #94a3b8;
-  --radius: 14px;
-}
-
-* {
-  box-sizing: border-box;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-}
-
-html,
-body {
-  margin: 0;
-  padding: 0;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--bg-dark);
-  color: var(--text-main);
-  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-}
-
-#game-canvas {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  touch-action: none;
-}
-
-#ui-root {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 10;
-}
-
-.screen {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  pointer-events: auto;
-}
-
-.overlay-bg {
-  background: radial-gradient(circle at top, rgba(30, 58, 138, 0.45), rgba(11, 18, 32, 0.92));
-  backdrop-filter: blur(6px);
-}
-
-.card {
-  width: 100%;
-  max-width: 420px;
-  max-height: 88vh;
-  overflow-y: auto;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: var(--radius);
-  padding: 22px;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
-}
-
-.title {
-  margin: 0 0 6px;
-  font-size: 1.55rem;
-  font-weight: 800;
-  text-align: center;
-  color: var(--text-main);
-}
-
-.subtitle {
-  margin: 0 0 22px;
-  font-size: 0.92rem;
-  text-align: center;
-  color: var(--text-muted);
-}
-
-.btn-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.btn {
-  width: 100%;
-  padding: 13px 16px;
-  border: 1px solid var(--panel-border);
-  border-radius: 10px;
-  background: rgba(30, 41, 59, 0.9);
-  color: var(--text-main);
-  font-size: 1rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.1s ease, background 0.15s ease;
-}
-
-.btn:active {
-  transform: scale(0.98);
-}
-
-.btn-primary {
-  background: var(--primary);
-  color: #082f49;
-  border-color: transparent;
-}
-
-.btn-danger {
-  background: rgba(239, 68, 68, 0.18);
-  color: #fca5a5;
-  border-color: rgba(239, 68, 68, 0.4);
-}
-
-.btn-sm {
-  width: auto;
-  padding: 8px 12px;
-  font-size: 0.85rem;
-}
-
-.field {
-  margin-bottom: 14px;
-}
-
-.field label {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 0.88rem;
-  color: var(--text-muted);
-}
-
-.input,
-.select {
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--panel-border);
-  background: rgba(15, 23, 42, 0.95);
-  color: var(--text-main);
-  font-size: 0.95rem;
-  user-select: text;
-  -webkit-user-select: text;
-}
-
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.swatch-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.swatch {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  cursor: pointer;
-}
-
-.swatch.active {
-  border-color: #ffffff;
-  box-shadow: 0 0 0 2px var(--primary);
-}
-
-/* Character Creation split layout */
-.creation-screen {
-  justify-content: flex-end;
-  background: linear-gradient(to top, rgba(11, 18, 32, 0.96) 35%, transparent 65%);
-}
-
-.creation-card {
-  max-height: 56vh;
-}
-
-/* HUD */
-#hud-top-stack {
-  position: absolute;
-  top: calc(10px + env(safe-area-inset-top, 0px));
-  left: calc(12px + env(safe-area-inset-left, 0px));
-  right: calc(12px + env(safe-area-inset-right, 0px));
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  pointer-events: none;
-  z-index: 25;
-}
-
-.hud-top {
-  position: relative;
-  width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: flex-start;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.hud-obj-bar {
-  align-self: center;
-  max-width: min(520px, 100%);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  background: rgba(15, 23, 42, 0.84);
-  border: 1px solid rgba(56, 189, 248, 0.45);
-  border-radius: 12px;
-  padding: 6px 11px;
-  font-size: 0.76rem;
-  font-weight: 700;
-  color: #e0f2fe;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
-  pointer-events: none;
-}
-
-.hud-obj-bar.optional { border-color: rgba(251, 191, 36, 0.55); color: #fef3c7; }
-.hud-obj-bar.home { border-color: rgba(74, 222, 128, 0.55); color: #dcfce7; }
-
-.hud-obj-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  line-height: 1.25;
-}
-
-.hud-obj-dist {
-  direction: ltr;
-  font-variant-numeric: tabular-nums;
-  font-size: 0.72rem;
-  font-weight: 900;
-  color: #38bdf8;
-  background: rgba(2, 6, 23, 0.55);
-  padding: 1px 6px;
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
-.hud-day1-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.69rem;
-  font-weight: 700;
-  color: #fde68a;
-  background: rgba(120, 53, 15, 0.32);
-  border-top: 1px solid rgba(251, 191, 36, 0.28);
-  padding-top: 4px;
-  pointer-events: auto;
-}
-
-.hud-day1-skip {
-  flex: 0 0 auto;
-  min-width: 28px;
-  min-height: 28px;
-  border: 1px solid rgba(251, 191, 36, 0.45);
-  background: rgba(15, 23, 42, 0.8);
-  color: #fde68a;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 900;
-  cursor: pointer;
-  touch-action: manipulation;
-  pointer-events: auto;
-}
-
-.hud-pill {
-  pointer-events: auto;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  padding: 8px 12px;
-  font-size: 0.85rem;
-  backdrop-filter: blur(6px);
-}
-
-.hud-bottom {
-  position: absolute;
-  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
-  left: calc(12px + env(safe-area-inset-left, 0px));
-  right: calc(12px + env(safe-area-inset-right, 0px));
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.needs-grid {
-  pointer-events: auto;
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 5px;
-  background: var(--panel-bg);
-  border: 1px solid var(--panel-border);
-  border-radius: 12px;
-  padding: 7px 6px;
-}
-
-.need-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.66rem;
-  text-align: center;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.need-label-row {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  white-space: nowrap;
-}
-
-.need-bar {
-  width: 100%;
-  height: 6px;
-  border-radius: 99px;
-  background: rgba(148, 163, 184, 0.2);
-  overflow: hidden;
-}
-
-.need-fill {
-  height: 100%;
-  background: var(--primary);
-  border-radius: 99px;
-  transition: width 0.25s ease;
-}
-
-.toast {
-  position: fixed;
-  top: calc(122px + env(safe-area-inset-top, 0px));
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: 92vw;
-  text-align: center;
-  background: var(--success);
-  color: #052e16;
-  padding: 8px 16px;
-  border-radius: 999px;
-  font-weight: 700;
-  font-size: 0.88rem;
-  z-index: 9900;
-}
-
-.fps-badge {
-  position: fixed;
-  top: calc(4px + env(safe-area-inset-top, 0px));
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 0.72rem;
-  color: #38bdf8;
-  background: rgba(0, 0, 0, 0.55);
-  padding: 2px 8px;
-  border-radius: 6px;
-  z-index: 9910;
-  pointer-events: none;
-}
-
-.fps-selector {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
-  direction: ltr;
-}
-
-.fps-opt {
-  padding: 8px 6px;
-  border-radius: 9px;
-  border: 1px solid var(--panel-border);
-  background: rgba(15, 23, 42, 0.9);
-  color: var(--text-muted);
-  font-size: 0.85rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-}
-
-.fps-opt.active {
-  background: var(--primary);
-  color: #082f49;
-  border-color: transparent;
-}
-
-.pause-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 9880;
-}
-
-/* Unified Joystick (Apartment & Street identical) */
-.hud-joy-base {
-  position: fixed;
-  bottom: calc(22px + env(safe-area-inset-bottom, 0px));
-  left: calc(20px + env(safe-area-inset-left, 0px));
-  width: 112px;
-  height: 112px;
-  border-radius: 50%;
-  background: rgba(15, 23, 42, 0.36);
-  border: 2px solid rgba(255, 255, 255, 0.28);
-  touch-action: none;
-  pointer-events: auto;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.hud-joy-knob {
-  width: 46px;
-  height: 46px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1.5px solid rgba(255, 255, 255, 0.95);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
-  transform: translate3d(0px, 0px, 0px);
-  transition: transform 0.08s ease-out;
-  pointer-events: none;
-}
-
-.hud-mini-btn {
-  min-height: 32px;
-  padding: 5px 10px;
-  border-radius: 10px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  background: rgba(15, 23, 42, 0.86);
-  color: #f8fafc;
-  font-size: 0.78rem;
-  font-weight: 700;
-  cursor: pointer;
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  white-space: nowrap;
-  touch-action: manipulation;
-}
-
-.hud-mini-btn:active {
-  transform: scale(0.94);
-}
-
-.hud-mini-btn.active {
-  background: #0284c7;
-  border-color: #7dd3fc;
-  color: #ffffff;
-}
-
-.hud-speed-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.82);
-  border: 1px solid rgba(148, 163, 184, 0.28);
-  pointer-events: auto;
-  direction: ltr;
-}
-
-.hud-speed-btn {
-  min-width: 28px;
-  height: 24px;
-  padding: 0 6px;
-  border-radius: 999px;
-  border: none;
-  background: transparent;
-  color: #cbd5e1;
-  font-size: 0.68rem;
-  font-weight: 800;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-
-.hud-speed-btn.active {
-  background: #0284c7;
-  color: #ffffff;
-}
-
-@media (max-height: 760px) {
-  .card {
-    padding: 16px 18px;
-    max-height: 92dvh;
-  }
-  .title {
-    font-size: 1.3rem;
-  }
-  .subtitle {
-    margin-bottom: 14px;
-  }
-  .field {
-    margin-bottom: 9px;
-  }
-}
-
-@media (max-height: 520px) {
-  #hud-top-stack {
-    top: calc(6px + env(safe-area-inset-top, 0px));
-    left: calc(10px + env(safe-area-inset-left, 0px));
-    right: calc(10px + env(safe-area-inset-right, 0px));
-    gap: 4px;
-  }
-  .hud-pill {
-    padding: 4px 9px;
-    font-size: 0.72rem;
-    border-radius: 10px;
-  }
-  #hud-clock {
-    font-size: 0.65rem !important;
-  }
-  /* Pin objective bar cleanly on the TOP-CENTER band so the center crosshair is 100% clear */
-  #hud-objective-bar {
-    position: fixed;
-    top: calc(6px + env(safe-area-inset-top, 0px));
-    left: 50%;
-    transform: translateX(-50%);
-    width: max-content;
-    max-width: min(40vw, 320px);
-    padding: 3px 9px;
-    border-radius: 10px;
-    font-size: 0.63rem;
-    gap: 2px;
-    z-index: 28;
-  }
-  .hud-obj-row {
-    gap: 5px;
-    line-height: 1.15;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  #hud-obj-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .hud-obj-dist {
-    font-size: 0.6rem;
-    padding: 1px 5px;
-  }
-  .hud-day1-hint {
-    font-size: 0.57rem;
-    gap: 5px;
-    padding-top: 2px;
-    line-height: 1.1;
-  }
-  .hud-day1-hint span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .hud-day1-skip {
-    min-width: 19px;
-    min-height: 19px;
-    font-size: 0.6rem;
-    line-height: 1;
-    padding: 0;
-  }
-  #azubi-routine-box {
-    top: calc(44px + env(safe-area-inset-top, 0px)) !important;
-    left: calc(10px + env(safe-area-inset-left, 0px)) !important;
-    padding: 2px 5px !important;
-    gap: 4px !important;
-  }
-  #azubi-routine-box button {
-    min-width: 24px !important;
-    min-height: 22px !important;
-    padding: 1px 5px !important;
-    font-size: 0.62rem !important;
-  }
-  #hud-interact-btn {
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
-    right: calc(12px + env(safe-area-inset-right, 0px)) !important;
-    padding: 9px 14px !important;
-    font-size: 0.8rem !important;
-    gap: 7px !important;
-  }
-  .hud-joy-base {
-    width: 92px;
-    height: 92px;
-    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-    left: calc(14px + env(safe-area-inset-left, 0px));
-  }
-  .hud-joy-knob {
-    width: 38px;
-    height: 38px;
-  }
-  .hud-mini-btn {
-    min-height: 28px;
-    padding: 3px 8px;
-    font-size: 0.7rem;
-  }
-  .sch-dock {
-    bottom: calc(6px + env(safe-area-inset-bottom, 0px)) !important;
-    padding: 3px 8px !important;
-    gap: 5px !important;
-  }
-  .sch-gauge,
-  .sch-gauge svg {
-    width: 32px !important;
-    height: 32px !important;
-  }
-}
-.inner-life-vignette {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 2;
-  opacity: 0;
-  transition: opacity 0.9s ease;
-  background: radial-gradient(circle at center, rgba(15, 23, 42, 0) 48%, rgba(30, 27, 24, 0.52) 100%);
-}
-
-==========================================
-=== FILE: src/world/AtmosphereModule.js ===
-==========================================
-import * as THREE from 'three';
+import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
-import { eventBus } from '../core/EventBus.js';
-import { StreetClutterModule } from './StreetClutterModule.js';
-import { WeatherModule } from './WeatherModule.js';
+import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
 
-const HOUR_KEYS = [
-  { h: 0,    top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 1.00 },
-  { h: 4.5,  top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 1.00 },
-  { h: 5.6,  top: '#1f2e54', hor: '#8c5a62', sun: '#e0a57c', sunI: 0.55, hs: '#686b86', hg: '#282530', hi: 0.48, fogN: 20, fogF: 64, fogD: 0.016, night: 0.80 },
-  { h: 6.8,  top: '#446aa4', hor: '#f2b886', sun: '#ffc788', sunI: 0.92, hs: '#afc0d8', hg: '#49423c', hi: 0.72, fogN: 24, fogF: 74, fogD: 0.012, night: 0.30 },
-  { h: 8.5,  top: '#4b86cc', hor: '#d9ecfb', sun: '#fff1cc', sunI: 1.22, hs: '#cfe1f5', hg: '#5b564d', hi: 0.90, fogN: 30, fogF: 88, fogD: 0.0085, night: 0.02 },
-  { h: 12.5, top: '#3574c9', hor: '#cce3f8', sun: '#fffaf0', sunI: 1.38, hs: '#deecfc', hg: '#6c685d', hi: 1.02, fogN: 34, fogF: 94, fogD: 0.0072, night: 0.00 },
-  { h: 16.2, top: '#4a7cbd', hor: '#edd9bc', sun: '#ffe3b0', sunI: 1.22, hs: '#d3dceb', hg: '#625a50', hi: 0.92, fogN: 30, fogF: 88, fogD: 0.0088, night: 0.02 },
-  { h: 18.4, top: '#5a4d84', hor: '#f59c5b', sun: '#ff9e4a', sunI: 0.96, hs: '#c9b0ba', hg: '#4f403b', hi: 0.74, fogN: 24, fogF: 76, fogD: 0.0115, night: 0.24 },
-  { h: 19.8, top: '#2f275a', hor: '#c96f5d', sun: '#e58a5e', sunI: 0.62, hs: '#7d6e8c', hg: '#372e30', hi: 0.50, fogN: 20, fogF: 68, fogD: 0.0135, night: 0.62 },
-  { h: 21.0, top: '#0a0f22', hor: '#1a1e3d', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 0.95 },
-  { h: 24.0, top: '#050914', hor: '#0e1a33', sun: '#93b0e0', sunI: 0.35, hs: '#2e3c5c', hg: '#14161d', hi: 0.35, fogN: 24, fogF: 72, fogD: 0.014, night: 1.00 }
-];
+/* ============================================================================
+ * RecurringCharacters.js
+ * Phase 2A — Lightweight Human Layer Registry
+ *  - Single deterministic source of truth for the 5 recognizable recurring NPCs.
+ *  - Zero new WebGLRenderers, zero polling loops, zero per-frame allocations.
+ *  - Does NOT import or activate any frozen FEATURE_FLAGS system.
+ *  - Reuses existing lore, StylizedNPCBuilder options, ped_*.glb tints,
+ *    TimeSystem weekday/clock, and GermanEconomySystem opening hours.
+ *  - Currency references (if any) strictly use Euro (€).
+ * ============================================================================ */
 
-// Reusable scratch colors/vectors — zero per-frame allocations!
-const _tmpA = new THREE.Color();
-const _tmpB = new THREE.Color();
-const _kTop = new THREE.Color();
-const _kHor = new THREE.Color();
-const _kSun = new THREE.Color();
-const _kHs = new THREE.Color();
-const _kHg = new THREE.Color();
-const _kOutTop = new THREE.Color();
-const _kOutHor = new THREE.Color();
-const _cloudCol = new THREE.Color('#8895a8');
-const _tmpDir = new THREE.Vector3();
-const _tmpK = {
-  top: _kTop,
-  hor: _kHor,
-  sunCol: _kSun,
-  sunI: 1,
-  hemiSky: _kHs,
-  hemiGround: _kHg,
-  hemiI: 1,
-  fogNear: 28,
-  fogFar: 86,
-  fogDensity: 0.008,
-  night: 0
-};
+export const RECURRING_CHARACTERS = Object.freeze({
+  herr_becker: Object.freeze({
+    id: 'herr_becker',
+    name: 'Herr Becker',
+    gender: 'male',
+    roleAr: 'جار البناية · Haus Nr. 14',
+    roleDe: 'Nachbar · Hausgemeinschaft Nr. 14',
+    roleEn: 'Neighbor · Building 14',
+    personalityTag: 'orderly',
+    backgroundAr: 'جار منظّم في Lindenstraße 14؛ يحب الالتزام بساعات الهدوء (Ruhezeit) والنظافة ويقدّر الجيران الملتزمين.',
+    backgroundDe: 'Ordnungsliebender Nachbar in Nr. 14. Achtet auf Ruhezeit und Mülltrennung.',
+    backgroundEn: 'Tidy neighbor in Building 14 who values quiet hours (Ruhezeit) and clear hallways.',
+    primaryLocation: 'stairwell / street (Nr. 14)',
+    appearance: Object.freeze({
+      idx: 11,
+      shirtCol: '#374151',
+      pantsCol: '#1e293b',
+      skinCol: '#ebc3a1',
+      hairCol: '#64748b',
+      collarCol: '#cbd5e1',
+      hairStyle: 1,
+      glasses: true,
+      hasBackpack: false,
+      hasLaptopBag: false,
+      glbTint: '#424852'
+    })
+  }),
 
-function makeRng(seed) {
-  let s = seed;
-  return () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
+  tobias: Object.freeze({
+    id: 'tobias',
+    name: 'Tobias',
+    gender: 'male',
+    roleAr: 'عامل الكاشير · EDEKA Kasse 1',
+    roleDe: 'Kassierer · EDEKA Kasse 1',
+    roleEn: 'Cashier · EDEKA Checkout 1',
+    personalityTag: 'practical',
+    backgroundAr: 'يعمل في سوبرماركت EDEKA طوال أيام الإثنين–السبت؛ عملي وسريع ويذكّر الزبائن بقناني Pfand وعطلة الأحد.',
+    backgroundDe: 'Freundlicher, flotter Kassierer bei EDEKA (Mo–Sa). Sonntags ist geschlossen.',
+    backgroundEn: 'Practical, upbeat cashier at EDEKA (Mon–Sat). Closed on Sundays.',
+    primaryLocation: 'edeka (Kasse 1)',
+    appearance: Object.freeze({
+      idx: 17,
+      shirtCol: '#1d4ed8',
+      pantsCol: '#1e293b',
+      skinCol: '#f1c7a6',
+      hairCol: '#5c3a21',
+      capCol: '#1d4ed8',
+      collarCol: '#facc15',
+      hairStyle: 3,
+      glasses: false,
+      hasBackpack: false,
+      hasLaptopBag: false,
+      glbTint: '#2f4159'
+    })
+  }),
+
+  lukas: Object.freeze({
+    id: 'lukas',
+    name: 'Lukas',
+    gender: 'male',
+    roleAr: 'زميل التدريب Azubi · TechNova IT',
+    roleDe: 'Azubi-Kollege · TechNova IT',
+    roleEn: 'Apprentice Colleague · TechNova IT',
+    personalityTag: 'helpful',
+    backgroundAr: 'زميلك في الأوسبيلدونغ؛ يمر بنفس ضغط الدراسة والعمل، ويركب الباص 42 صباحاً ومساءً.',
+    backgroundDe: 'Dein Azubi-Kollege bei TechNova IT und in der Berufsschule. Pendelt mit Linie 42.',
+    backgroundEn: 'Your fellow IT apprentice at TechNova IT and vocational school. Takes Bus 42.',
+    primaryLocation: 'work / school / street (Bus 42 & Café)',
+    appearance: Object.freeze({
+      idx: 5,
+      shirtCol: '#0369a1',
+      pantsCol: '#1e293b',
+      skinCol: '#e3b28e',
+      hairCol: '#78350f',
+      collarCol: '#e2e8f0',
+      hairStyle: 0,
+      glasses: false,
+      hasBackpack: true,
+      hasLaptopBag: false,
+      glbTint: '#4f6780'
+    })
+  }),
+
+  anna: Object.freeze({
+    id: 'anna',
+    name: 'Anna',
+    gender: 'female',
+    roleAr: 'جارة الحي ومرتادة موقف الباص 42',
+    roleDe: 'Nachbarin · Haltestelle 42',
+    roleEn: 'Neighborhood Regular · Bus Stop 42',
+    personalityTag: 'calm',
+    backgroundAr: 'جارة هادئة تدرس التصميم في الحي؛ تلتقيها غالباً عند موقف الباص 42 أو أمام مقهى Café am Markt.',
+    backgroundDe: 'Ruhige Nachbarin und Designstudentin. Häufig an Haltestelle 42 oder beim Café.',
+    backgroundEn: 'Calm design student living nearby. Often seen waiting for Bus 42 or near the café.',
+    primaryLocation: 'street (Bus 42 & Café)',
+    appearance: Object.freeze({
+      idx: 2,
+      shirtCol: '#1f4d3a',
+      pantsCol: '#111827',
+      skinCol: '#f1c7a6',
+      hairCol: '#3b2416',
+      collarCol: '#e2e8f0',
+      hairStyle: 1,
+      glasses: false,
+      hasPhone: true,
+      hasBackpack: false,
+      glbTint: '#5c6e58'
+    })
+  }),
+
+  frau_mueller: Object.freeze({
+    id: 'frau_mueller',
+    name: 'Frau Müller',
+    gender: 'female',
+    roleAr: 'صاحبة المخبز · Bäckerei Müller · 3. OG',
+    roleDe: 'Inhaberin · Bäckerei Müller · 3. OG',
+    roleEn: 'Bakery Owner · Bäckerei Müller',
+    personalityTag: 'warm',
+    backgroundAr: 'تسكن في الطابق الثالث من البناية 14 وتفتح مخبزها باكراً؛ الأحد صباحاً فقط (07:00–12:00).',
+    backgroundDe: 'Wohnt im 3. OG von Nr. 14 und führt die Bäckerei (Sonntags nur 07:00–12:00).',
+    backgroundEn: 'Lives on the 3rd floor of Building 14 and runs the bakery (Sundays 07:00–12:00 only).',
+    primaryLocation: 'street (Bäckerei Müller)',
+    appearance: Object.freeze({
+      idx: 4,
+      shirtCol: '#7f1d1d',
+      pantsCol: '#292524',
+      skinCol: '#ebc3a1',
+      hairCol: '#5c4033',
+      collarCol: '#fef3c7',
+      hairStyle: 2,
+      glasses: false,
+      hasBag: true,
+      hasBackpack: false,
+      glbTint: '#6e3440'
+    })
+  })
+});
+
+export const RECURRING_CHARACTER_LIST = Object.freeze(Object.values(RECURRING_CHARACTERS));
+
+export const RECURRING_CHARACTER_NAMES = new Set(
+  RECURRING_CHARACTER_LIST.flatMap((c) => [c.name, `${c.name} (Azubi)`])
+);
+
+export const STREET_RECURRING_IDS = Object.freeze([
+  'herr_becker',
+  'frau_mueller',
+  'lukas',
+  'anna'
+]);
+
+/**
+ * Reads the current deterministic game clock snapshot without allocating heavy objects.
+ */
+export function getScheduleClockSnapshot(overrides = null) {
+  const dow = Number.isFinite(overrides?.dow)
+    ? overrides.dow
+    : timeSystem.getWeekdayInfo().index;
+  const hour = Number.isFinite(overrides?.hour)
+    ? overrides.hour
+    : timeSystem.getNormalizedDayTime() * 24;
+  return { dow, hour, isSunday: dow === 0, isWeekend: dow === 0 || dow === 6 };
+}
+
+/**
+ * Returns the deterministic physical presence slot for a recurring character
+ * in a specific scene (`street` | `stairwell` | `edeka` | `work` | `school`),
+ * or `null` if the character is believably absent (home, off-shift, break, Ruhezeit).
+ */
+export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null) {
+  const { dow, hour, isSunday, isWeekend } = getScheduleClockSnapshot(clockOverrides);
+
+  if (charId === 'herr_becker') {
+    if (sceneId === 'stairwell' && !isSunday && hour >= 8.5 && hour < 10.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'stairwell_eg',
+        role: 'stand',
+        x: -0.78,
+        y: -2.8,
+        z: -3.95,
+        yaw: Math.PI / 2 - 0.25,
+        hasBag: false,
+        hasPhone: false,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    if (sceneId === 'street') {
+      if (!isSunday && hour >= 10.5 && hour < 12.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'nr14_weekday',
+          role: 'recurringWait',
+          x: -12.8,
+          y: 0.14,
+          z: 4.55,
+          yaw: Math.PI + 0.35,
+          hasBag: true,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+      if (isSunday && hour >= 10.0 && hour < 11.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'nr14_sunday',
+          role: 'recurringWait',
+          x: -12.8,
+          y: 0.14,
+          z: 4.55,
+          yaw: Math.PI + 0.28,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    }
+    return null;
+  }
+
+  if (charId === 'tobias') {
+    if (sceneId === 'edeka') {
+      const open = Number.isFinite(clockOverrides?.dow)
+        ? (!isSunday && hour >= 7.0 && hour < 22.0)
+        : germanEconomySystem.isEdekaOpen(null, hour);
+      if (open) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'kasse_1',
+          role: 'cashier',
+          // Local coordinates inside Kasse 1 group at (3.55, 0, 2.55)
+          x: 0.68,
+          y: 0,
+          z: 0.75,
+          yaw: -Math.PI / 2,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    }
+    return null;
+  }
+
+  if (charId === 'lukas') {
+    if (!isWeekend) {
+      if (sceneId === 'street' && hour >= 7.25 && hour < 8.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'bus_morning',
+          role: 'busWait',
+          x: 12.1,
+          y: 0.14,
+          z: 4.45,
+          yaw: Math.PI - 0.22,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: true,
+          boardsBus: true
+        };
+      }
+      if (sceneId === 'street' && hour >= 16.5 && hour < 18.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'bus_evening',
+          role: 'busWait',
+          x: 12.1,
+          y: 0.14,
+          z: 4.45,
+          yaw: Math.PI - 0.22,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: true,
+          boardsBus: true
+        };
+      }
+      if (sceneId === 'work' && hour >= 8.5 && hour < 16.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'technova_coffee',
+          role: 'stand',
+          x: 4.95,
+          y: 0,
+          z: 4.05,
+          yaw: -Math.PI * 0.72,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+      if (sceneId === 'school' && hour >= 8.5 && hour < 16.5) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'room204_desk',
+          role: 'seated',
+          x: 3.45,
+          y: 0,
+          z: -1.86,
+          yaw: Math.PI,
+          seated: true,
+          hasBag: false,
+          hasPhone: false,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    } else if (sceneId === 'street' && hour >= 13.0 && hour < 18.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'cafe_weekend',
+        role: 'recurringWait',
+        x: 3.55,
+        y: 0.14,
+        z: -8.65,
+        yaw: 0.35,
+        hasBag: false,
+        hasPhone: false,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    return null;
+  }
+
+  if (charId === 'anna') {
+    if (sceneId !== 'street') return null;
+    if (!isSunday) {
+      if ((hour >= 7.5 && hour < 9.5) || (hour >= 17.0 && hour < 19.5)) {
+        return {
+          charId,
+          sceneId,
+          slotKey: hour < 12 ? 'bus_morning' : 'bus_evening',
+          role: 'busWait',
+          x: 10.2,
+          y: 0.14,
+          z: 4.55,
+          yaw: Math.PI,
+          hasBag: false,
+          hasPhone: true,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+      if (hour >= 14.5 && hour < 17.0) {
+        return {
+          charId,
+          sceneId,
+          slotKey: 'cafe_afternoon',
+          role: 'recurringWait',
+          x: -2.35,
+          y: 0.14,
+          z: -8.65,
+          yaw: 0.25,
+          hasBag: false,
+          hasPhone: true,
+          hasBackpack: false,
+          boardsBus: false
+        };
+      }
+    } else if (hour >= 11.0 && hour < 14.5) {
+      return {
+        charId,
+        sceneId,
+        slotKey: 'cafe_sunday',
+        role: 'recurringWait',
+        x: -2.35,
+        y: 0.14,
+        z: -8.65,
+        yaw: 0.22,
+        hasBag: false,
+        hasPhone: true,
+        hasBackpack: false,
+        boardsBus: false
+      };
+    }
+    return null;
+  }
+
+  if (charId === 'frau_mueller') {
+    if (sceneId !== 'street') return null;
+    const bakeryOpen = Number.isFinite(clockOverrides?.dow)
+      ? (isSunday ? (hour >= 7.0 && hour < 12.0) : (hour >= 6.5 && hour < 18.5))
+      : germanEconomySystem.isBakeryOpen(null, hour);
+    if (!bakeryOpen) return null;
+
+    // Short believable lunch break on Mon–Sat (13:00–14:00)
+    if (!isSunday && hour >= 13.0 && hour < 14.0) return null;
+
+    return {
+      charId,
+      sceneId,
+      slotKey: isSunday ? 'bakery_sunday' : 'bakery_shift',
+      role: 'recurringWait',
+      x: -2.2,
+      y: 0.14,
+      z: 4.75,
+      yaw: Math.PI + 0.42,
+      hasBag: true,
+      hasPhone: false,
+      hasBackpack: false,
+      boardsBus: false
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Brief single-line greeting (no full dialogue trees — Phase 2A scope).
+ */
+export function getRecurringGreeting(charId, { dow = 1, hour = 9, rain = 0, lang = 'ar' } = {}) {
+  const isSunday = dow === 0;
+  const pick = (ar, de, en) => (lang === 'de' ? de : lang === 'en' ? en : ar);
+
+  if (charId === 'herr_becker') {
+    if (isSunday) {
+      return pick(
+        'Herr Becker: "Sonntag ist Ruhetag! يوم أحد هادئ للجميع."',
+        'Herr Becker: "Schönen ruhigen Sonntag!"',
+        'Herr Becker: "Have a quiet Sunday!"'
+      );
+    }
+    if (hour < 10.5) {
+      return pick(
+        'Herr Becker: "Guten Morgen! انتبه للهدوء بعد 22:00 وفرز النفايات تمام؟"',
+        'Herr Becker: "Guten Morgen! Alles ordentlich im Hausflur?"',
+        'Herr Becker: "Good morning! Hallway looks tidy today."'
+      );
+    }
+    return pick(
+      'Herr Becker: "Hallo Nachbar! طقس لطيف اليوم أمام Nr. 14."',
+      'Herr Becker: "Hallo Nachbar! Alles gut in Nr. 14?"',
+      'Herr Becker: "Hello neighbor! Everything good in Nr. 14?"'
+    );
+  }
+
+  if (charId === 'tobias') {
+    return pick(
+      'Tobias: "Hallo! تفضل عند Kasse 1 — لا تنسَ قناني Pfand (0,25 € لكل وحدة)."',
+      'Tobias: "Hallo! Bei Fragen einfach an Kasse 1 melden."',
+      'Tobias: "Hi! Drop by Checkout 1 — don’t forget Pfand (€0.25 each)."'
+    );
+  }
+
+  if (charId === 'lukas') {
+    if (dow === 0 || dow === 6) {
+      return pick(
+        'Lukas: "هلا! استراحة أسبوعية أخيراً بعيداً عن التذاكر والسيرفرات."',
+        'Lukas: "Endlich Wochenende — raus aus dem Serverraum!"',
+        'Lukas: "Weekend at last — break from the server room!"'
+      );
+    }
+    if (hour >= 8.5 && hour < 16.5) {
+      return pick(
+        'Lukas: "هلا! قهوة سريعة قبل ما نكمّل تذاكر اليوم؟"',
+        'Lukas: "Hey! Kurzer Kaffee bevor wir die Tickets machen?"',
+        'Lukas: "Hey! Quick coffee before tackling today’s tickets?"'
+      );
+    }
+    return pick(
+      'Lukas: "Guten Morgen! الباص 42 قرب يوصل — جاهز لدوام TechNova؟"',
+      'Lukas: "Bus 42 kommt gleich — bereit für TechNova?"',
+      'Lukas: "Bus 42 is almost here — ready for TechNova?"'
+    );
+  }
+
+  if (charId === 'anna') {
+    if (rain > 0.3) {
+      return pick(
+        'Anna: "مطر خفيف اليوم… الباص 42 أكيد بيتأخر دقيقتين!"',
+        'Anna: "Typischer Regen — Bus 42 hat bestimmt 2 Min. Verspätung!"',
+        'Anna: "Light rain today — Bus 42 is surely 2 mins late!"'
+      );
+    }
+    if (hour >= 14.5 && hour < 17.0 || (isSunday && hour >= 11.0)) {
+      return pick(
+        'Anna: "Hallo! القهوة هون عند Café am Markt ممتازة جداً."',
+        'Anna: "Hallo! Der Kaffee hier am Markt ist super."',
+        'Anna: "Hi! The coffee here at Café am Markt is great."'
+      );
+    }
+    return pick(
+      'Anna: "Hallo! أنتظر الباص 42 — يوم موفق!"',
+      'Anna: "Hallo! Ich warte auf Linie 42 — schönen Tag!"',
+      'Anna: "Hi! Waiting for Bus 42 — have a good day!"'
+    );
+  }
+
+  if (charId === 'frau_mueller') {
+    if (isSunday) {
+      return pick(
+        'Frau Müller: "Guten Morgen! نفتح الأحد فقط من 07:00 إلى 12:00 — بريتزل طازج!"',
+        'Frau Müller: "Sonntags nur 07:00–12:00 geöffnet — frische Brötchen!"',
+        'Frau Müller: "Sundays 07:00–12:00 only — fresh rolls while they last!"'
+      );
+    }
+    return pick(
+      'Frau Müller: "Guten Morgen يا جار! بريتزل طازج وقهوة دافية بـ 4 €."',
+      'Frau Müller: "Guten Morgen! Frische Brezel & Kaffee für 4 €."',
+      'Frau Müller: "Good morning! Fresh pretzel & coffee for €4."'
+    );
+  }
+
+  return pick('Hallo!', 'Hallo!', 'Hello!');
+}
+
+/* ============================================================================
+ * Phase 2B — Persistent Encounter Memory Helpers (outside frozen FEATURE_FLAGS)
+ * ============================================================================ */
+
+function _ensureEncounterBucket() {
+  const root = gameState.state || (gameState.state = {});
+  if (!root.encounterMemory || typeof root.encounterMemory !== 'object') {
+    root.encounterMemory = {};
+  }
+  return root.encounterMemory;
+}
+
+export function getEncounterRecord(charId) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) {
+    return { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+  }
+  const bucket = _ensureEncounterBucket();
+  const raw = bucket[charId];
+  if (!raw || typeof raw !== 'object') {
+    const clean = { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+    bucket[charId] = clean;
+    return { ...clean };
+  }
+  const count = Number.isFinite(Number(raw.encounterCount)) ? Math.max(0, Math.floor(Number(raw.encounterCount))) : 0;
+  return {
+    met: Boolean(raw.met || count > 0),
+    encounterCount: count,
+    lastMetDay: Number.isFinite(Number(raw.lastMetDay)) ? Math.max(0, Math.floor(Number(raw.lastMetDay))) : 0,
+    lastTopic: typeof raw.lastTopic === 'string' ? raw.lastTopic : '',
+    lastOpeningId: typeof raw.lastOpeningId === 'string' ? raw.lastOpeningId : ''
   };
 }
 
-function lerpColorInto(out, hexA, hexB, t) {
-  _tmpA.set(hexA);
-  _tmpB.set(hexB);
-  return out.copy(_tmpA).lerp(_tmpB, t);
+export function recordEncounterOpen(charId, { day = null, openingId = '' } = {}) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const resolvedDay = Number.isFinite(Number(day)) && Number(day) >= 1
+    ? Math.floor(Number(day))
+    : Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
+  const next = {
+    met: true,
+    encounterCount: prev.encounterCount + 1,
+    lastMetDay: resolvedDay,
+    lastTopic: prev.lastTopic,
+    lastOpeningId: typeof openingId === 'string' ? openingId.slice(0, 64) : prev.lastOpeningId
+  };
+  bucket[charId] = next;
+  return { ...next };
 }
 
-function lerpKeysInto(hour, out) {
-  let a = HOUR_KEYS[0];
-  let b = HOUR_KEYS[HOUR_KEYS.length - 1];
-  for (let i = 0; i < HOUR_KEYS.length - 1; i++) {
-    if (hour >= HOUR_KEYS[i].h && hour <= HOUR_KEYS[i + 1].h) {
-      a = HOUR_KEYS[i];
-      b = HOUR_KEYS[i + 1];
-      break;
-    }
-  }
-  const span = Math.max(0.0001, b.h - a.h);
-  const t = THREE.MathUtils.clamp((hour - a.h) / span, 0, 1);
-
-  lerpColorInto(out.top, a.top, b.top, t);
-  lerpColorInto(out.hor, a.hor, b.hor, t);
-  lerpColorInto(out.sunCol, a.sun, b.sun, t);
-  lerpColorInto(out.hemiSky, a.hs, b.hs, t);
-  lerpColorInto(out.hemiGround, a.hg, b.hg, t);
-  out.sunI = THREE.MathUtils.lerp(a.sunI, b.sunI, t);
-  out.hemiI = THREE.MathUtils.lerp(a.hi, b.hi, t);
-  out.fogNear = THREE.MathUtils.lerp(a.fogN, b.fogN, t);
-  out.fogFar = THREE.MathUtils.lerp(a.fogF, b.fogF, t);
-  out.fogDensity = THREE.MathUtils.lerp(a.fogD, b.fogD, t);
-  out.night = THREE.MathUtils.lerp(a.night, b.night, t);
-  return out;
-}
-
-export class AtmosphereModule {
-  constructor(scene) {
-    this.scene = scene;
-    window.__atmosphere = this;
-
-    this._disposed = false;
-    this._lastUpdate = 0;
-    this._lastClockText = '';
-    this._clutterTried = false;
-    this._weatherTried = false;
-
-    this._rootEl = document.querySelector('.gs-root');
-    this._sunLight = null;
-    this._hemiLight = null;
-    this._windowMats = [];
-    this._lampBulbMats = [];
-    this._lampLights = [];
-
-    this._glassDay = new THREE.Color();
-    this._cGlassBase = new THREE.Color('#46607c');
-    this._cDayBody = new THREE.Color('#b6b2a8');
-    this._cNightBody = new THREE.Color('#0a0f1c');
-    this._cDayRoof = new THREE.Color('#9a5a45');
-    this._cNightRoof = new THREE.Color('#0d111b');
-    this._cCloudTint = new THREE.Color('#8c95a3');
-
-    this._collectLights();
-    this._collectMaterials();
-    this._buildSky();
-    this._buildSunMoon();
-    this._buildStars();
-    this._buildSkyline();
-    this._buildLampLights();
-
-    this.scene.background = null;
-    this._applyTime();
-
-    this._unsubTime = eventBus.on('time:tick', () => {
-      if (!this._disposed && !document.hidden) {
-        this._updateStreetClock();
-      }
-    });
-
-    this._tick = this._tick.bind(this);
-    this._rafId = requestAnimationFrame(this._tick);
-  }
-
-  static tryAttach(scene) {
-    if (!scene || !scene.isScene) return null;
-    const prev = scene.userData?._atmosphere;
-    if (prev && !prev._disposed) return prev;
-    const fog = scene.fog;
-    if (!fog || (!fog.isFogExp2 && fog.far < 50)) return null;
-    try {
-      const atm = new AtmosphereModule(scene);
-      scene.userData._atmosphere = atm;
-      return atm;
-    } catch (e) {
-      console.warn('[Atmosphere] init failed', e);
-      return null;
-    }
-  }
-
-  _collectLights() {
-    this.scene.traverse((o) => {
-      if (o.isDirectionalLight && !this._sunLight) this._sunLight = o;
-      if (o.isHemisphereLight && !this._hemiLight) this._hemiLight = o;
-    });
-  }
-
-  _collectMaterials() {
-    const winSet = new Set();
-    const bulbSet = new Set();
-    this.scene.traverse((o) => {
-      if (!o.isMesh || !o.material || !o.material.isMeshStandardMaterial) return;
-      const m = o.material;
-      const emHex = m.emissive ? m.emissive.getHex() : 0;
-      const ei = typeof m.emissiveIntensity === 'number' ? m.emissiveIntensity : 0;
-      const v2Win = emHex === 0xf59e0b && Math.abs(ei - 0.85) < 0.1;
-      const legacyWin = emHex === 0xfacc15 && ei > 0.5;
-      if (v2Win || legacyWin) winSet.add(m);
-      else if (emHex === 0xfde047) bulbSet.add(m);
-    });
-
-    this._windowMats = [...winSet].map((m) => {
-      if (!m.userData._nightColor) {
-        m.userData._nightColor = m.color.clone();
-      }
-      if (typeof m.userData._baseEmissiveI !== 'number') {
-        m.userData._baseEmissiveI = m.emissiveIntensity || 0.85;
-      }
-      return m;
-    });
-    this._lampBulbMats = [...bulbSet];
-  }
-
-  _buildSky() {
-    const geo = new THREE.SphereGeometry(88, 24, 16);
-    this._skyMat = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      fog: false,
-      uniforms: {
-        topColor: { value: new THREE.Color('#3574c9') },
-        horizonColor: { value: new THREE.Color('#cce3f8') },
-        bottomColor: { value: new THREE.Color('#7d8898') }
-      },
-      vertexShader: `
-        varying vec3 vPos;
-        void main() {
-          vPos = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 topColor;
-        uniform vec3 horizonColor;
-        uniform vec3 bottomColor;
-        varying vec3 vPos;
-        void main() {
-          float h = normalize(vPos).y;
-          vec3 col;
-          if (h >= 0.0) {
-            col = mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.55));
-          } else {
-            col = mix(horizonColor, bottomColor, pow(clamp(-h, 0.0, 1.0), 0.6));
-          }
-          gl_FragColor = vec4(col, 1.0);
-          #include <colorspace_fragment>
-        }
-      `
-    });
-    this._skyMesh = new THREE.Mesh(geo, this._skyMat);
-    this._skyMesh.renderOrder = -1000;
-    this._skyMesh.frustumCulled = false;
-    this.scene.add(this._skyMesh);
-  }
-
-  _makeGlowTexture(inner, outer) {
-    const c = document.createElement('canvas');
-    c.width = 128;
-    c.height = 128;
-    const ctx = c.getContext('2d');
-    const g = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
-    g.addColorStop(0, inner);
-    g.addColorStop(0.45, outer);
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, 128, 128);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
-  }
-
-  _buildSunMoon() {
-    const sunTex = this._makeGlowTexture('rgba(255,250,230,1)', 'rgba(255,210,130,0.75)');
-    const moonTex = this._makeGlowTexture('rgba(235,240,255,1)', 'rgba(170,195,235,0.55)');
-
-    this._sunSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: sunTex,
-        transparent: true,
-        depthWrite: false,
-        fog: false,
-        blending: THREE.AdditiveBlending,
-        opacity: 0.95
-      })
-    );
-    this._sunSprite.scale.set(16, 16, 1);
-    this._sunSprite.position.set(40, 40, 20);
-    this.scene.add(this._sunSprite);
-
-    this._moonSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: moonTex,
-        transparent: true,
-        depthWrite: false,
-        fog: false,
-        blending: THREE.AdditiveBlending,
-        opacity: 0
-      })
-    );
-    this._moonSprite.scale.set(9, 9, 1);
-    this._moonSprite.position.set(-30, 35, -20);
-    this.scene.add(this._moonSprite);
-  }
-
-  _buildStars() {
-    const count = 420;
-    const pos = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(0.08 + Math.random() * 0.88);
-      const r = 82;
-      pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      pos[i * 3 + 1] = r * Math.cos(phi);
-      pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({
-      color: '#e6ecf5',
-      size: 0.6,
-      sizeAttenuation: true,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      fog: false
-    });
-    this._stars = new THREE.Points(geo, mat);
-    this._stars.frustumCulled = false;
-    this._stars.visible = false;
-    this.scene.add(this._stars);
-  }
-
-  /* Distant German skyline ring pushed out to 68..80m so it never cuts across the road */
-  _buildSkyline() {
-    const rng = makeRng(77);
-    const candidates = [];
-    const totalAngles = 54;
-
-    for (let i = 0; i < totalAngles; i++) {
-      const a = (i / totalAngles) * Math.PI * 2 + (rng() - 0.5) * 0.06;
-      const r = 68 + rng() * 12;
-      const x = Math.cos(a) * r;
-      const z = Math.sin(a) * r;
-      if (Math.abs(z) < 16) continue;
-      candidates.push({
-        a, x, z,
-        w: 9 + rng() * 7,
-        d: 9 + rng() * 7,
-        h: 12 + rng() * 12,
-        roofH: 3 + rng() * 3,
-        hue: 0.09 + rng() * 0.05,
-        sat: 0.08 + rng() * 0.1,
-        lig: 0.78 + rng() * 0.2,
-        roofLig: 0.8 + rng() * 0.2
-      });
-    }
-
-    const N = candidates.length;
-    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const roofGeo = new THREE.ConeGeometry(1, 1, 4, 1);
-    roofGeo.rotateY(Math.PI / 4);
-
-    this._skyBodyMat = new THREE.MeshBasicMaterial({ color: '#b6b2a8' });
-    this._skyRoofMat = new THREE.MeshBasicMaterial({ color: '#9a5a45' });
-
-    const bodies = new THREE.InstancedMesh(boxGeo, this._skyBodyMat, N);
-    const roofs = new THREE.InstancedMesh(roofGeo, this._skyRoofMat, N);
-    const dummy = new THREE.Object3D();
-    const tint = new THREE.Color();
-    const bottom = -8;
-
-    candidates.forEach((b, i) => {
-      dummy.position.set(b.x, bottom + (b.h - bottom) / 2, b.z);
-      dummy.rotation.set(0, -b.a, 0);
-      dummy.scale.set(b.w, b.h - bottom, b.d);
-      dummy.updateMatrix();
-      bodies.setMatrixAt(i, dummy.matrix);
-      bodies.setColorAt(i, tint.setHSL(b.hue, b.sat, b.lig));
-
-      dummy.position.set(b.x, b.h + b.roofH / 2, b.z);
-      dummy.rotation.set(0, -b.a, 0);
-      dummy.scale.set((b.w * 1.04) / 1.4142, b.roofH, (b.d * 1.04) / 1.4142);
-      dummy.updateMatrix();
-      roofs.setMatrixAt(i, dummy.matrix);
-      roofs.setColorAt(i, tint.setHSL(0, 0, b.roofLig));
-    });
-
-    bodies.instanceMatrix.needsUpdate = true;
-    roofs.instanceMatrix.needsUpdate = true;
-    if (bodies.instanceColor) bodies.instanceColor.needsUpdate = true;
-    if (roofs.instanceColor) roofs.instanceColor.needsUpdate = true;
-    bodies.frustumCulled = false;
-    roofs.frustumCulled = false;
-
-    this._skyline = new THREE.Group();
-    this._skyline.name = 'distant-skyline';
-    this._skyline.add(bodies, roofs);
-    this.scene.add(this._skyline);
-  }
-
-  _buildLampLights() {
-    // Lean mobile light budget: max 2 warm accent PointLights (ground pools illuminate all poles)
-    const xs = [-9, 10.6];
-    for (const x of xs) {
-      const l = new THREE.PointLight('#ffdca0', 0, 20, 1.5);
-      l.position.set(x, 4.45, 1.35);
-      this.scene.add(l);
-      this._lampLights.push(l);
-    }
-  }
-
-  _applyTime() {
-    if (this._disposed) return;
-
-    const hour = timeSystem.getNormalizedDayTime() * 24;
-    const k = lerpKeysInto(hour, _tmpK);
-
-    const w = this.scene.userData?._weatherParams;
-    const wCloud = w?.cloud || 0;
-    const wSunRed = w?.sunRed || 0;
-    const wFog = w?.fog || 0;
-
-    _kOutTop.copy(k.top);
-    _kOutHor.copy(k.hor);
-    if (wCloud > 0.01) {
-      _kOutTop.lerp(_cloudCol, wCloud * 0.75);
-      _kOutHor.lerp(_cloudCol, wCloud * 0.5);
-    }
-
-    if (this._skyMat) {
-      this._skyMat.uniforms.topColor.value.copy(_kOutTop);
-      this._skyMat.uniforms.horizonColor.value.copy(_kOutHor);
-      this._skyMat.uniforms.bottomColor.value.copy(_kOutHor).multiplyScalar(0.55);
-    }
-
-    if (this.scene.fog) {
-      this.scene.fog.color.copy(_kOutHor);
-      if (this.scene.fog.isFogExp2) {
-        this.scene.fog.density = Math.min(0.042, k.fogDensity * (1 + wFog * 1.45));
-      } else {
-        const fogFar = k.fogFar * (1 - wFog * 0.68);
-        const fogNear = k.fogNear * (1 - wFog * 0.35);
-        this.scene.fog.near = Math.max(4, fogNear);
-        this.scene.fog.far = Math.max(24, fogFar);
-      }
-    }
-
-    const sunPhase = ((hour - 6) / 12) * Math.PI;
-    const elev = Math.sin(sunPhase);
-    const azim = Math.cos(sunPhase);
-
-    if (this._sunLight) {
-      this._sunLight.color.copy(k.sunCol);
-      this._sunLight.intensity = k.sunI * (1 - wSunRed * 0.8);
-
-      if (elev > 0.06) {
-        _tmpDir.set(azim * 0.8, Math.max(elev, 0.18), 0.42).normalize();
-      } else if (elev > -0.25) {
-        _tmpDir.set(azim * 0.8, 0.22, 0.42).normalize();
-      } else {
-        _tmpDir.set(-azim * 0.55, 0.75, 0.35).normalize();
-      }
-      this._sunLight.position.copy(_tmpDir).multiplyScalar(60);
-    }
-
-    if (this._hemiLight) {
-      this._hemiLight.color.copy(k.hemiSky);
-      this._hemiLight.groundColor.copy(k.hemiGround);
-      this._hemiLight.intensity = k.hemiI * (1 - wSunRed * 0.4);
-    }
-
-    if (this._sunSprite) {
-      _tmpDir.set(azim * 0.85, elev, 0.35).normalize();
-      this._sunSprite.position.copy(_tmpDir).multiplyScalar(78);
-      const dayVis = THREE.MathUtils.smoothstep(elev, -0.22, 0.02);
-      const wf = Math.max(0, 1 - wCloud * 0.9 - wSunRed * 0.5);
-      const op = 0.95 * dayVis * wf;
-      this._sunSprite.material.opacity = op;
-      this._sunSprite.visible = op > 0.02;
-    }
-
-    if (this._moonSprite) {
-      _tmpDir.set(-azim * 0.6, Math.max(0.35, -elev * 0.8), -0.4).normalize();
-      this._moonSprite.position.copy(_tmpDir).multiplyScalar(78);
-      const moonVis = THREE.MathUtils.smoothstep(k.night, 0.35, 0.85);
-      const wf = Math.max(0, 1 - wCloud * 0.85);
-      const op = 0.9 * moonVis * wf;
-      this._moonSprite.material.opacity = op;
-      this._moonSprite.visible = op > 0.02;
-    }
-
-    if (this._stars) {
-      const so = THREE.MathUtils.smoothstep(k.night, 0.45, 0.9) * 0.9;
-      const wf = Math.max(0, 1 - wCloud);
-      const op = so * wf;
-      this._stars.material.opacity = op;
-      this._stars.visible = op > 0.02;
-    }
-
-    const night = k.night;
-
-    this._glassDay.copy(_kOutHor).lerp(this._cGlassBase, 0.5);
-    for (let i = 0; i < this._windowMats.length; i++) {
-      const m = this._windowMats[i];
-      m.color.copy(this._glassDay).lerp(m.userData._nightColor, night);
-      m.emissiveIntensity = (m.userData._baseEmissiveI || 0.85) * night;
-    }
-
-    if (this._skyline) {
-      this._skyline.visible = !this.scene.userData?._insideBus;
-    }
-
-    if (this._skyBodyMat && this._skyRoofMat) {
-      this._skyBodyMat.color.copy(this._cDayBody).lerp(this._cNightBody, night);
-      this._skyRoofMat.color.copy(this._cDayRoof).lerp(this._cNightRoof, night);
-      if (wCloud > 0.01) {
-        this._skyBodyMat.color.lerp(this._cCloudTint, wCloud * 0.35 * (1 - night));
-        this._skyRoofMat.color.lerp(this._cCloudTint, wCloud * 0.25 * (1 - night));
-      }
-    }
-
-    for (let i = 0; i < this._lampBulbMats.length; i++) {
-      this._lampBulbMats[i].emissiveIntensity = 0.15 + 1.9 * night;
-    }
-    for (let i = 0; i < this._lampLights.length; i++) {
-      this._lampLights[i].intensity = 1.95 * night;
-    }
-  }
-
-  _updateStreetClock() {
-    // Clock chip (#gs-clock) is owned by GermanStreetScene._updateHudStats()
-    // so weekday + time never flicker or lose the weekday label.
-  }
-
-  _tick() {
-    if (this._disposed) return;
-    this._rafId = requestAnimationFrame(this._tick);
-
-    if (
-      document.hidden ||
-      document.querySelector('.ed-root, .wi-root, #pause-overlay')
-    ) return;
-
-    if (!this._clutterTried) {
-      this._clutterTried = true;
-      try {
-        StreetClutterModule.attach(this.scene);
-      } catch (e) {
-        console.warn('[Atmosphere] StreetClutter attach failed', e);
-      }
-    }
-
-    if (!this._weatherTried) {
-      this._weatherTried = true;
-      try {
-        WeatherModule.tryAttach(this.scene);
-      } catch (e) {
-        console.warn('[Atmosphere] Weather attach failed', e);
-      }
-    }
-
-    const now = performance.now();
-    if (now - this._lastUpdate > 120) {
-      this._lastUpdate = now;
-      if (this._rootEl && !this._rootEl.isConnected) {
-        this.dispose();
-        return;
-      }
-      this._applyTime();
-      this._updateStreetClock();
-    }
-  }
-
-  dispose() {
-    if (this._disposed) return;
-    this._disposed = true;
-    if (window.__atmosphere === this) window.__atmosphere = null;
-
-    if (this._rafId) {
-      cancelAnimationFrame(this._rafId);
-      this._rafId = null;
-    }
-    if (this._unsubTime) {
-      this._unsubTime();
-      this._unsubTime = null;
-    }
-
-    const disposeObj = (obj) => {
-      if (!obj) return;
-      this.scene.remove(obj);
-      if (obj.geometry) obj.geometry.dispose();
-      if (obj.material) {
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m.map) m.map.dispose();
-          m.dispose();
-        }
-      }
-    };
-
-    disposeObj(this._skyMesh);
-    disposeObj(this._sunSprite);
-    disposeObj(this._moonSprite);
-    disposeObj(this._stars);
-
-    if (this._skyline) {
-      this._skyline.children.forEach((c) => {
-        if (c.geometry) c.geometry.dispose();
-        if (c.material) c.material.dispose();
-        if (c.dispose) c.dispose();
-      });
-      this.scene.remove(this._skyline);
-      this._skyline = null;
-    }
-
-    for (const l of this._lampLights) this.scene.remove(l);
-    this._lampLights = [];
-    this._windowMats = [];
-    this._lampBulbMats = [];
-
-    if (this.scene.userData?._atmosphere === this) {
-      delete this.scene.userData._atmosphere;
-    }
-  }
+export function recordEncounterTopic(charId, topicKey) {
+  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
+  const bucket = _ensureEncounterBucket();
+  const prev = getEncounterRecord(charId);
+  const next = {
+    ...prev,
+    met: true,
+    lastTopic: typeof topicKey === 'string' ? topicKey.slice(0, 64) : prev.lastTopic
+  };
+  bucket[charId] = next;
+  return { ...next };
 }
 
 ==========================================
-=== FILE: src/world/AudioModule.js ===
+=== FILE: src/world/RecurringDialogueUI.js ===
 ==========================================
-import { timeSystem } from '../systems/TimeSystem.js';
-import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
+/* ============================================================================
+ * RecurringDialogueUI.js
+ * Phase 2B — Lightweight Mobile-First Dialogue Card
+ *  - Zero WebGLRenderers, zero setInterval loops, zero backdrop-filter blur.
+ *  - Positioned at lower-center so it NEVER overlaps #gs-top-stack or any
+ *    scene objective bar / top HUD chip.
+ *  - Not registered in FULLSCREEN_MODAL_SELECTORS, so the 3D scene keeps
+ *    rendering smoothly behind the dialogue while the NPC stays locked facing
+ *    the player.
+ *  - Smooth open/close transition (opacity + translateY), NO forced auto-close
+ *    timer while reading, clean Escape/scrim/button dismissal, full destroy().
+ * ============================================================================ */
 
-class AudioModule {
-  constructor() {
-    this.ctx = null;
-    this.masterGain = null;
-    this._initialized = false;
-    this._currentScene = null;
-    this._currentIsNight = false;
-    this._ambientNodes = [];
-    this._ambientTimers = [];
-    this._pollTimer = null;
-  }
+const STYLE_ID = 'rc-dialogue-ui-styles';
+const EXIT_MS = 190;
 
-  init() {
-    if (this._initialized) return;
-    this._initialized = true;
-    this._pollTimer = setInterval(() => this._pollScene(), 800);
-  }
-
-  _ensureCtx() {
-    if (this.ctx && this.ctx.state !== 'closed' && this.masterGain) return this.ctx;
-    try {
-      const ctx = resumeSharedAudioContext?.() || getSharedAudioContext?.();
-      if (!ctx) return null;
-      this.ctx = ctx;
-      if (!this.masterGain) {
-        this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = 0.55;
-        this.masterGain.connect(this.ctx.destination);
+function ensureStyles() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById(STYLE_ID)) return;
+  const s = document.createElement('style');
+  s.id = STYLE_ID;
+  s.textContent = `
+    .rc-dialogue-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 22;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      padding: 12px 12px calc(14px + env(safe-area-inset-bottom, 0px));
+      background: rgba(2, 6, 23, 0.22);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity ${EXIT_MS}ms ease;
+    }
+    .rc-dialogue-backdrop.open {
+      opacity: 1;
+      pointer-events: auto !important;
+    }
+    .rc-dialogue-card {
+      width: min(460px, calc(100vw - 24px));
+      max-height: 54dvh;
+      overflow-y: auto;
+      background: rgba(15, 23, 42, 0.96);
+      border: 1.5px solid rgba(56, 189, 248, 0.58);
+      border-radius: 18px;
+      padding: 14px 16px;
+      color: #f8fafc;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+      transform: translateY(14px);
+      transition: transform ${EXIT_MS}ms ease;
+      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+      pointer-events: auto !important;
+      touch-action: pan-y;
+    }
+    .rc-dialogue-backdrop.open .rc-dialogue-card {
+      transform: translateY(0);
+    }
+    .rc-dlg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+    }
+    .rc-dlg-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .rc-dlg-name-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rc-dlg-name {
+      font-size: 0.98rem;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+    .rc-dlg-badge {
+      font-size: 0.68rem;
+      font-weight: 800;
+      color: #bae6fd;
+      background: rgba(2, 132, 199, 0.28);
+      border: 1px solid rgba(56, 189, 248, 0.48);
+      border-radius: 999px;
+      padding: 2px 8px;
+      white-space: nowrap;
+    }
+    .rc-dlg-role {
+      font-size: 0.72rem;
+      color: #94a3b8;
+      font-weight: 600;
+    }
+    .rc-dlg-x {
+      min-width: 38px;
+      min-height: 38px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(30, 41, 59, 0.9);
+      color: #e2e8f0;
+      font-size: 0.95rem;
+      font-weight: 800;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .rc-dlg-text {
+      font-size: 0.9rem;
+      line-height: 1.55;
+      color: #f1f5f9;
+      margin: 0 0 12px 0;
+      unicode-bidi: plaintext;
+    }
+    .rc-dlg-choices {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .rc-dlg-choice {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(30, 41, 59, 0.92);
+      color: #e0f2fe;
+      font-size: 0.84rem;
+      font-weight: 700;
+      text-align: start;
+      cursor: pointer;
+      transition: background 120ms ease, transform 120ms ease;
+    }
+    .rc-dlg-choice:active {
+      background: rgba(2, 132, 199, 0.42);
+      transform: scale(0.99);
+    }
+    .rc-dlg-close {
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.42);
+      background: rgba(14, 165, 233, 0.2);
+      color: #e0f2fe;
+      font-size: 0.86rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .rc-dlg-close:active {
+      background: rgba(14, 165, 233, 0.36);
+    }
+    /* Secondary compact talk button inside scene action stacks */
+    .rc-talk-btn {
+      display: none;
+      align-items: center;
+      gap: 7px;
+      min-height: 44px;
+      padding: 10px 15px;
+      border-radius: 14px;
+      border: 2px solid rgba(186, 230, 253, 0.8);
+      background: linear-gradient(135deg, #0ea5e9, #0369a1);
+      color: #f8fafc;
+      font-size: 0.84rem;
+      font-weight: 800;
+      box-shadow: 0 6px 18px rgba(2, 132, 199, 0.42);
+      cursor: pointer;
+      pointer-events: auto !important;
+      white-space: nowrap;
+    }
+    .rc-talk-btn.visible {
+      display: inline-flex;
+    }
+    @media (max-height: 500px) {
+      .rc-dialogue-card {
+        max-height: 68dvh;
+        padding: 10px 12px;
       }
-    } catch (e) {
-      return null;
-    }
-    return this.ctx;
-  }
-
-  _resume() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      try {
-        ctx.resume().catch(() => {});
-      } catch (e) {}
-    }
-  }
-
-  _isNight() {
-    const h = timeSystem.getNormalizedDayTime() * 24;
-    return h < 5.5 || h >= 21;
-  }
-
-  _pollScene() {
-    if (!this._initialized) return;
-
-    if (typeof document !== 'undefined' && document.hidden) {
-      if (this._currentScene !== 'none') {
-        this._stopAmbient();
-        this._currentScene = 'none';
+      .rc-dlg-text {
+        font-size: 0.82rem;
+        margin-bottom: 8px;
       }
-      return;
-    }
-
-    let scene = 'none';
-    if (document.querySelector('#pause-overlay, .ed-root, .wi-root')) {
-      scene = 'none';
-    } else if (document.querySelector('.gs-root')) {
-      scene = 'street';
-    } else if (document.querySelector('.st-root')) {
-      scene = 'stairwell';
-    } else if (document.querySelector('#hud-interact-btn')) {
-      scene = 'apartment';
-    }
-
-    const nowNight = this._isNight();
-
-    if (scene !== this._currentScene) {
-      this._stopAmbient();
-      this._currentScene = scene;
-      this._currentIsNight = nowNight;
-      if (scene !== 'none') {
-        this._resume();
-        this._startAmbient(scene);
+      .rc-dlg-choice, .rc-dlg-close {
+        min-height: 40px;
+        padding: 8px 12px;
+        font-size: 0.78rem;
       }
-    } else if (scene === 'street' && nowNight !== this._currentIsNight) {
-      this._stopAmbient();
-      this._currentIsNight = nowNight;
-      this._startAmbient(scene);
+      .rc-talk-btn {
+        min-height: 40px;
+        padding: 8px 12px;
+        font-size: 0.78rem;
+      }
     }
+  `;
+  document.head.appendChild(s);
+}
+
+export class RecurringDialogueUI {
+  constructor(parentEl) {
+    this._parent = parentEl;
+    this._root = null;
+    this._isOpen = false;
+    this._onClose = null;
+    this._exitTimer = null;
+    this._keyHandler = null;
+    ensureStyles();
   }
 
-  _stopAmbient() {
-    this._ambientTimers.forEach((t) => clearTimeout(t));
-    this._ambientTimers = [];
-    this._ambientNodes.forEach((n) => {
-      try {
-        if (n.src && n.src.stop) n.src.stop();
-      } catch (e) {}
-      try {
-        if (n.src) n.src.disconnect();
-        if (n.gain) n.gain.disconnect();
-      } catch (e) {}
+  isOpen() {
+    return this._isOpen;
+  }
+
+  open(dialogue, { onChoice = null, onClose = null } = {}) {
+    if (!dialogue || !this._parent) return false;
+    this._clearExitTimer();
+    this._removeDomOnly();
+
+    this._isOpen = true;
+    this._onClose = typeof onClose === 'function' ? onClose : null;
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'rc-dialogue-backdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('dir', dialogue.isRtl ? 'rtl' : 'ltr');
+
+    const card = document.createElement('div');
+    card.className = 'rc-dialogue-card';
+
+    const head = document.createElement('div');
+    head.className = 'rc-dlg-head';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'rc-dlg-title-wrap';
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'rc-dlg-name-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'rc-dlg-name';
+    nameEl.textContent = dialogue.name;
+
+    const badgeEl = document.createElement('span');
+    badgeEl.className = 'rc-dlg-badge';
+    badgeEl.textContent = dialogue.badge;
+
+    nameRow.append(nameEl, badgeEl);
+
+    const roleEl = document.createElement('div');
+    roleEl.className = 'rc-dlg-role';
+    roleEl.textContent = dialogue.role;
+
+    titleWrap.append(nameRow, roleEl);
+
+    const xBtn = document.createElement('button');
+    xBtn.type = 'button';
+    xBtn.className = 'rc-dlg-x';
+    xBtn.setAttribute('aria-label', dialogue.closeLabel || 'Close');
+    xBtn.textContent = '✕';
+    xBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.close();
     });
-    this._ambientNodes = [];
-  }
 
-  _schedule(cb, minMs, maxMs) {
-    const run = () => {
-      if (!this._initialized) return;
-      cb();
-      const nextDelay = minMs + Math.random() * (maxMs - minMs);
-      const t = setTimeout(run, nextDelay);
-      this._ambientTimers.push(t);
+    head.append(titleWrap, xBtn);
+
+    const textEl = document.createElement('p');
+    textEl.className = 'rc-dlg-text';
+    textEl.textContent = dialogue.text;
+
+    const choicesWrap = document.createElement('div');
+    choicesWrap.className = 'rc-dlg-choices';
+
+    const renderCloseButton = () => {
+      choicesWrap.innerHTML = '';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'rc-dlg-close';
+      closeBtn.textContent = dialogue.closeLabel || 'Close';
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.close();
+      });
+      choicesWrap.appendChild(closeBtn);
     };
-    const firstDelay = minMs + Math.random() * (maxMs - minMs);
-    const t = setTimeout(run, firstDelay);
-    this._ambientTimers.push(t);
-  }
 
-  _startAmbient(scene) {
-    const isNight = this._currentIsNight;
-
-    if (scene === 'street') {
-      this._startTrafficHum(isNight ? 0.035 : 0.05);
-      if (!isNight) {
-        this._schedule(() => this._playBirdChirp(), 4000, 11000);
-      } else {
-        this._schedule(() => this._playCricket(), 3500, 9000);
+    const list = Array.isArray(dialogue.choices) ? dialogue.choices : [];
+    if (list.length > 0) {
+      for (let i = 0; i < list.length; i++) {
+        const ch = list[i];
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'rc-dlg-choice';
+        btn.textContent = ch.label;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (typeof onChoice === 'function') onChoice(ch);
+          textEl.textContent = ch.reply;
+          renderCloseButton();
+        });
+        choicesWrap.appendChild(btn);
       }
-      this._schedule(
-        () => this._playCarPass(),
-        isNight ? 22000 : 13000,
-        isNight ? 42000 : 26000
-      );
-    } else if (scene === 'bus') {
-      this._startBusEngine();
-      this._schedule(() => this._playBusBell(), 9000, 20000);
-    } else if (scene === 'apartment') {
-      this._startFridgeHum();
-      this._startTrafficHum(0.025);
-      this._schedule(() => this._playMuffledNeighbor(), 25000, 55000);
-    } else if (scene === 'stairwell') {
-      this._startTrafficHum(0.015);
-      this._schedule(() => this._playDistantFootsteps(), 15000, 35000);
-    }
-  }
-
-  /* ============ Footsteps ============ */
-
-  footstep(surface = 'wood') {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    this._resume();
-
-    const now = ctx.currentTime;
-    const duration =
-      surface === 'asphalt' ? 0.13 : surface === 'wood' ? 0.11 : 0.09;
-
-    const bufSize = Math.floor(ctx.sampleRate * duration);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      data[i] =
-        (Math.random() * 2 - 1) * Math.pow(1 - i / bufSize, 1.7);
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = 0.92 + Math.random() * 0.16;
-
-    const filter = ctx.createBiquadFilter();
-    const gain = ctx.createGain();
-    let peak = 0.09;
-
-    if (surface === 'wood') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 650;
-      filter.Q.value = 1.3;
-      peak = 0.11;
-    } else if (surface === 'tile') {
-      filter.type = 'bandpass';
-      filter.frequency.value = 2600;
-      filter.Q.value = 1.1;
-      peak = 0.085;
-    } else if (surface === 'asphalt') {
-      filter.type = 'lowpass';
-      filter.frequency.value = 1000;
-      filter.Q.value = 0.8;
-      peak = 0.14;
     } else {
-      filter.type = 'lowpass';
-      filter.frequency.value = 1400;
+      renderCloseButton();
     }
 
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(peak, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    card.append(head, textEl, choicesWrap);
+    card.addEventListener('pointerdown', (e) => e.stopPropagation());
+    backdrop.appendChild(card);
+    backdrop.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      if (e.target === backdrop) this.close();
+    });
 
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + duration + 0.02);
-  }
-
-  /* ============ One-shot SFX ============ */
-
-  sfx(type) {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    this._resume();
-
-    if (type === 'pickup') {
-      this._tone(660, 0.06, 0.06, 'sine', 0);
-      this._tone(880, 0.09, 0.06, 'sine', 0.05);
-    } else if (type === 'drop') {
-      this._tone(440, 0.09, 0.05, 'sine');
-    } else if (type === 'bell') {
-      this._tone(880, 0.5, 0.12, 'sine');
-      this._tone(1320, 0.6, 0.1, 'sine', 0.1);
-    } else if (type === 'alert') {
-      this._tone(660, 0.12, 0.09, 'sine');
-      this._tone(990, 0.12, 0.09, 'sine', 0.14);
-    } else if (type === 'door') {
-      this._playDoor();
-    }
-  }
-
-  _tone(freq, dur, gainVal = 0.08, wave = 'sine', delay = 0) {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = wave;
-    osc.frequency.setValueAtTime(freq, now + delay);
-    g.gain.setValueAtTime(0.0001, now + delay);
-    g.gain.exponentialRampToValueAtTime(gainVal, now + delay + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(now + delay);
-    osc.stop(now + delay + dur + 0.02);
-  }
-
-  _playDoor() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const now = ctx.currentTime;
-
-    this._tone(90, 0.13, 0.16, 'sine');
-
-    const bufSize = Math.floor(ctx.sampleRate * 0.35);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      data[i] =
-        (Math.random() * 2 - 1) * Math.pow(1 - i / bufSize, 1.3);
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = 1400;
-    filter.Q.value = 0.9;
-    const g = ctx.createGain();
-    g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.07, now + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.35);
-
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(now);
-    src.stop(now + 0.38);
-  }
-
-  /* ============ Ambient generators ============ */
-
-  _startTrafficHum(volume = 0.05) {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const bufSize = ctx.sampleRate * 2;
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < bufSize; i++) {
-      const white = Math.random() * 2 - 1;
-      data[i] = (lastOut + 0.02 * white) / 1.02;
-      lastOut = data[i];
-      data[i] *= 3.2;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 320;
-    const gain = ctx.createGain();
-    gain.gain.value = volume;
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start();
-    this._ambientNodes.push({ src, gain });
-  }
-
-  _startFridgeHum() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const osc = ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.value = 50;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 140;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.045;
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    osc.start();
-    this._ambientNodes.push({ src: osc, gain });
-  }
-
-  _startBusEngine() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const bufSize = ctx.sampleRate * 2;
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < bufSize; i++) {
-      const white = Math.random() * 2 - 1;
-      data[i] = (lastOut + 0.02 * white) / 1.02;
-      lastOut = data[i];
-      data[i] *= 3.5;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 180;
-    const gain = ctx.createGain();
-    gain.gain.value = 0.10;
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
-    src.start();
-    this._ambientNodes.push({ src, gain });
-  }
-
-  _playBirdChirp() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const chirps = 2 + Math.floor(Math.random() * 3);
-    let delay = 0;
-    for (let i = 0; i < chirps; i++) {
-      const osc = ctx.createOscillator();
-      const g = ctx.createGain();
-      osc.type = 'sine';
-      const baseFreq = 2000 + Math.random() * 1400;
-      const dur = 0.035 + Math.random() * 0.04;
-      const t0 = ctx.currentTime + delay;
-      osc.frequency.setValueAtTime(baseFreq, t0);
-      osc.frequency.exponentialRampToValueAtTime(
-        baseFreq * 1.45,
-        t0 + dur * 0.4
-      );
-      osc.frequency.exponentialRampToValueAtTime(
-        baseFreq * 0.88,
-        t0 + dur
-      );
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.055, t0 + 0.008);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-      osc.connect(g);
-      g.connect(this.masterGain);
-      osc.start(t0);
-      osc.stop(t0 + dur + 0.02);
-      delay += dur + 0.04 + Math.random() * 0.06;
-    }
-  }
-
-  _playCricket() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const osc = ctx.createOscillator();
-    const g = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.value = 3400;
-    const t0 = ctx.currentTime;
-    for (let i = 0; i < 8; i++) {
-      const t = t0 + i * 0.04;
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(0.03, t + 0.01);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
-    }
-    osc.connect(g);
-    g.connect(this.masterGain);
-    osc.start(t0);
-    osc.stop(t0 + 0.4);
-  }
-
-  _playCarPass() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const t0 = ctx.currentTime;
-    const dur = 2.5;
-    const bufSize = Math.floor(ctx.sampleRate * dur);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let lastOut = 0;
-    for (let i = 0; i < bufSize; i++) {
-      const white = Math.random() * 2 - 1;
-      data[i] = (lastOut + 0.02 * white) / 1.02;
-      lastOut = data[i];
-      const env = Math.sin((Math.PI * i) / bufSize);
-      data[i] *= 2.5 * env * env;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(350, t0);
-    filter.frequency.linearRampToValueAtTime(700, t0 + dur * 0.5);
-    filter.frequency.linearRampToValueAtTime(350, t0 + dur);
-    const g = ctx.createGain();
-    g.gain.value = 0.15;
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(t0);
-    src.stop(t0 + dur);
-  }
-
-  _playBusBell() {
-    this._tone(880, 0.18, 0.08, 'sine');
-    this._tone(660, 0.3, 0.07, 'sine', 0.2);
-  }
-
-  _playMuffledNeighbor() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const t0 = ctx.currentTime;
-    const dur = 0.6;
-    const bufSize = Math.floor(ctx.sampleRate * dur);
-    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < bufSize; i++) {
-      const env = Math.pow(1 - i / bufSize, 1.8);
-      data[i] = (Math.random() * 2 - 1) * env * 0.5;
-    }
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 280;
-    const g = ctx.createGain();
-    g.gain.value = 0.06;
-    src.connect(filter);
-    filter.connect(g);
-    g.connect(this.masterGain);
-    src.start(t0);
-    src.stop(t0 + dur);
-  }
-
-  _playDistantFootsteps() {
-    const ctx = this._ensureCtx();
-    if (!ctx) return;
-    const count = 3 + Math.floor(Math.random() * 3);
-    const stepGap = 0.55 + Math.random() * 0.15;
-    for (let i = 0; i < count; i++) {
-      const t0 = ctx.currentTime + i * stepGap;
-      const bufSize = Math.floor(ctx.sampleRate * 0.09);
-      const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let j = 0; j < bufSize; j++) {
-        data[j] =
-          (Math.random() * 2 - 1) * Math.pow(1 - j / bufSize, 1.6);
+    this._keyHandler = (e) => {
+      if (e.code === 'Escape' && this._isOpen) {
+        e.preventDefault();
+        this.close();
       }
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 350;
-      const g = ctx.createGain();
-      g.gain.value = 0.04;
-      src.connect(filter);
-      filter.connect(g);
-      g.connect(this.masterGain);
-      src.start(t0);
-      src.stop(t0 + 0.1);
+    };
+    window.addEventListener('keydown', this._keyHandler);
+
+    this._parent.appendChild(backdrop);
+    this._root = backdrop;
+    // Trigger smooth CSS open transition on next frame
+    requestAnimationFrame(() => {
+      if (this._root === backdrop && this._isOpen) {
+        backdrop.classList.add('open');
+      }
+    });
+    return true;
+  }
+
+  close() {
+    if (!this._isOpen) return;
+    this._isOpen = false;
+    this._detachKey();
+
+    const cb = this._onClose;
+    this._onClose = null;
+
+    const el = this._root;
+    this._root = null;
+    if (el) {
+      el.classList.remove('open');
+      this._clearExitTimer();
+      this._exitTimer = setTimeout(() => {
+        el.remove();
+        this._exitTimer = null;
+      }, EXIT_MS + 20);
     }
+
+    if (typeof cb === 'function') cb();
+  }
+
+  _clearExitTimer() {
+    if (this._exitTimer) {
+      clearTimeout(this._exitTimer);
+      this._exitTimer = null;
+    }
+  }
+
+  _detachKey() {
+    if (this._keyHandler) {
+      window.removeEventListener('keydown', this._keyHandler);
+      this._keyHandler = null;
+    }
+  }
+
+  _removeDomOnly() {
+    this._detachKey();
+    if (this._root) {
+      this._root.remove();
+      this._root = null;
+    }
+  }
+
+  destroy() {
+    const cb = this._onClose;
+    this._onClose = null;
+    this._isOpen = false;
+    this._clearExitTimer();
+    this._removeDomOnly();
+    if (typeof cb === 'function') cb();
   }
 }
 
-export const audioModule = new AudioModule();
+==========================================
+=== FILE: src/world/RecurringDialogues.js ===
+==========================================
+/* ============================================================================
+ * RecurringDialogues.js
+ * Phase 2B — Contextual, Non-Repetitive Short Dialogues for the 5 Recurring NPCs
+ *  - Pure data + deterministic selection (zero WebGL, zero timers, zero loops).
+ *  - Natural Arabic woven with authentic everyday German expressions (default),
+ *    plus German (`de`) and English (`en`) matching existing scene `_lang()`.
+ *  - Aware of: first meeting vs returning encounter, count/day, time-of-day,
+ *    weekday vs weekend/Sunday, scene/location, light rain, and lastOpeningId
+ *    so the exact same opening line is never repeated consecutively.
+ *  - Currency strictly in Euros (€). No romance trees, no artificial rewards.
+ * ============================================================================ */
+
+import { RECURRING_CHARACTERS } from './RecurringCharacters.js';
+
+function loc(lang, ar, de, en) {
+  if (lang === 'de') return de;
+  if (lang === 'en') return en;
+  return ar;
+}
+
+function getTimeBucket(hour) {
+  if (hour < 11.5) return 'morning';
+  if (hour < 14.5) return 'midday';
+  if (hour < 18.0) return 'afternoon';
+  return 'evening';
+}
+
+function getReturnHint(lang, memory, currentDay) {
+  if (!memory?.met) return '';
+  if (memory.lastMetDay > 0 && memory.lastMetDay === currentDay) {
+    return loc(
+      lang,
+      'نلتقي مجدداً اليوم!',
+      'Wir sehen uns heute ja wieder!',
+      'Running into each other again today!'
+    );
+  }
+  if (memory.lastMetDay > 0 && currentDay - memory.lastMetDay === 1) {
+    return loc(
+      lang,
+      'شفتك أمس أيضاً — Alles klar?',
+      'Gestern haben wir uns schon gesehen — alles klar?',
+      'Saw you yesterday too — all good?'
+    );
+  }
+  return loc(
+    lang,
+    'أهلاً بعودتك، أعرف وجهك جيداً!',
+    'Schön, dich wiederzusehen!',
+    'Good to see you again!'
+  );
+}
+
+function pickNonRepeating(candidates, lastOpeningId, seed) {
+  if (!candidates.length) return null;
+  if (candidates.length === 1) return candidates[0];
+  const filtered = candidates.filter((c) => c.id !== lastOpeningId);
+  const pool = filtered.length ? filtered : candidates;
+  const idx = Math.abs(Math.floor(seed)) % pool.length;
+  return pool[idx];
+}
+
+function buildHerrBecker({ sceneId, dow, hour, rain, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'becker_first',
+      text: loc(
+        lang,
+        'Guten Morgen يا جار جديد! أنا Herr Becker من الطابق الأرضي في Nr. 14. النظام والهدوء (Ruhezeit) أساس راحة الجميع هنا.',
+        'Guten Tag, neuer Nachbar! Ich bin Herr Becker aus dem EG in Nr. 14. Ruhezeit und Ordnung liegen mir am Herzen.',
+        'Good day, new neighbor! I’m Herr Becker from the ground floor in Nr. 14. Quiet hours (Ruhezeit) keep everyone happy.'
+      )
+    });
+  } else {
+    if (sceneId === 'stairwell') {
+      openings.push({
+        id: 'becker_stair_1',
+        text: loc(
+          lang,
+          `${ret} الدرج نظيف اليوم، لكن تذكّر الهدوء بعد 22:00 في Hausflur.`,
+          `${ret} Das Treppenhaus ist ordentlich — ab 22:00 gilt wie immer Ruhezeit.`,
+          `${ret} Stairwell looks clean today — just remember quiet hours after 22:00.`
+        )
+      });
+      openings.push({
+        id: 'becker_stair_2',
+        text: loc(
+          lang,
+          `${ret} فرز النفايات (Mülltrennung) في الفناء واضح؛ إذا احترت أسألني ولا تتردد.`,
+          `${ret} Denken Sie an die Mülltrennung im Hof — Papier, Gelber Sack und Restmüll.`,
+          `${ret} Don’t forget waste sorting (Mülltrennung) in the courtyard if you’re unsure.`
+        )
+      });
+    } else if (isSunday) {
+      openings.push({
+        id: 'becker_sun_1',
+        text: loc(
+          lang,
+          `${ret} Sonntag ist Ruhetag! يوم أحد هادئ تماماً أمام Nr. 14، بلا ضجيج أو مثقاب.`,
+          `${ret} Sonntag ist Ruhetag! Schön ruhig heute vor Haus Nr. 14.`,
+          `${ret} Sonntag ist Ruhetag! Nice and peaceful outside Nr. 14 today.`
+        )
+      });
+      openings.push({
+        id: 'becker_sun_2',
+        text: loc(
+          lang,
+          `${ret} الأحد أفضل وقت لمراجعة بريدك في Briefkasten بهدوء على مهل.`,
+          `${ret} Sonntags hat man endlich Ruhe für Post und Papierkram.`,
+          `${ret} Sunday is the calmest time to sort out mail and plans.`
+        )
+      });
+    } else {
+      openings.push({
+        id: 'becker_street_1',
+        text: loc(
+          lang,
+          rain > 0.3
+            ? `${ret} المطر اليوم شديد — امسح حذاءك جيداً عند مدخل Nr. 14 حتى لا تنزلق.`
+            : `${ret} Alles klar أمام البناية اليوم؟ ${tb === 'morning' ? 'صباح لطيف للانطلاق.' : 'طقس مناسب قبل الظهر.'}`,
+          rain > 0.3
+            ? `${ret} Bei dem Regen bitte im Hausflur gut abtreten.`
+            : `${ret} Alles klar vor Nr. 14? Angenehmer Tag heute.`,
+          rain > 0.3
+            ? `${ret} Heavy rain today — please wipe your shoes inside Nr. 14.`
+            : `${ret} Everything in order outside Nr. 14? Nice day today.`
+        )
+      });
+      openings.push({
+        id: 'becker_street_2',
+        text: loc(
+          lang,
+          `${ret} هل تفقّدت صندوق البريد (Briefkasten)؟ الأوراق الرسمية في ألمانيا لا تحب التأخير.`,
+          `${ret} Schon in den Briefkasten geschaut? Behördenpost duldet keinen Aufschub.`,
+          `${ret} Checked your mailbox (Briefkasten) yet? Official letters don’t like waiting.`
+        )
+      });
+    }
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'stairwell' ? 1 : 0));
+
+  const choices = [
+    {
+      topicKey: 'ruhezeit',
+      label: loc(lang, 'أكيد، ملتزم بـ Ruhezeit', 'Klar, ich achte auf die Ruhezeit', 'Sure, I respect quiet hours'),
+      reply: loc(
+        lang,
+        'Sehr gut! هكذا نعيش جميعاً بارتياح في Lindenstraße 14. Schönen Tag noch!',
+        'Sehr gut! So klappt das Nachbarschaftsleben in Nr. 14. Schönen Tag!',
+        'Very good! That makes Building 14 pleasant for everyone. Have a good day!'
+      )
+    },
+    {
+      topicKey: 'mail_sorting',
+      label: loc(lang, 'شكراً، سأتفقد البريد وفرز النفايات', 'Danke, ich prüfe Post & Mülltrennung', 'Thanks, I’ll check mail & sorting'),
+      reply: loc(
+        lang,
+        'ممتاز! النظام يوفر عليك وجع رأس كبير هنا. Alles Gute في الأوسبيلدونغ!',
+        'Ausgezeichnet! Ordnung spart viel Ärger. Viel Erfolg in der Ausbildung!',
+        'Excellent! Staying organized saves a lot of trouble. Best of luck with your Ausbildung!'
+      )
+    },
+    {
+      topicKey: 'quick_greet',
+      label: loc(lang, 'يومك سعيد Herr Becker!', 'Schönen Tag, Herr Becker!', 'Have a nice day, Herr Becker!'),
+      reply: loc(
+        lang,
+        'Gleichfalls! نراك قريباً في البناية.',
+        'Gleichfalls! Bis bald im Hausflur.',
+        'Likewise! See you around the building.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildTobias({ hour, day, lang, memory }) {
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'tobias_first',
+      text: loc(
+        lang,
+        'Hallo! أنا Tobias على Kasse 1. خذ راحتك بالتسوق، وعندما تكون جاهزاً تعال هنا — لا تنسَ ماكينة Pfand!',
+        'Hallo! Ich bin Tobias an Kasse 1. Schau dich in Ruhe um — und denk an die Pfandflaschen!',
+        'Hi! I’m Tobias at Checkout 1. Take your time shopping — and don’t forget Pfand bottles!'
+      )
+    });
+  } else {
+    if (tb === 'morning') {
+      openings.push({
+        id: 'tobias_morn',
+        text: loc(
+          lang,
+          `${ret} Guten Morgen! الرفوف ممتلئة الآن وطازجة، والمخبز داخل المحل للتو أخرج خبز الصباح.`,
+          `${ret} Guten Morgen! Frisch eingeräumt, und der Backshop ist noch warm.`,
+          `${ret} Guten Morgen! Shelves are freshly stocked and the bakery corner is warm.`
+        )
+      });
+    }
+    if (tb === 'evening') {
+      openings.push({
+        id: 'tobias_eve',
+        text: loc(
+          lang,
+          `${ret} اقترب وقت الإغلاق (22:00) — Feierabend قريب! هل تحتاج شيئاً سريعاً قبل الدفع؟`,
+          `${ret} Bald ist Feierabend um 22:00! Brauchst du noch was Schnelles?`,
+          `${ret} Almost closing time (22:00) — Feierabend is near! Need anything quick?`
+        )
+      });
+    }
+    openings.push({
+      id: 'tobias_pfand',
+      text: loc(
+        lang,
+        `${ret} Alles klar؟ تذكّر أن كل قنينة بلاستيك أو علبة هنا ترجع لك 0,25 € في ماكينة Pfand.`,
+        `${ret} Alles klar? Jede Pfandflasche bringt dir 0,25 € am Automaten.`,
+        `${ret} All good? Every returnable bottle gives you €0.25 back at the Pfand machine.`
+      )
+    });
+    openings.push({
+      id: 'tobias_sunday',
+      text: loc(
+        lang,
+        `${ret} نصيحة سريعة: الأحد عطلة Sonntagsruhe وEDEKA مغلق، فاشترِ حاجتك قبل المساء.`,
+        `${ret} Kleiner Tipp: Sonntags ist wegen Sonntagsruhe zu — lieber vorher eindecken.`,
+        `${ret} Quick tip: EDEKA is closed Sundays (Sonntagsruhe), so stock up beforehand.`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'pfand_tip',
+      label: loc(lang, 'كيف أسترجع قناني Pfand؟', 'Wie funktioniert das Pfand?', 'How does Pfand return work?'),
+      reply: loc(
+        lang,
+        'سهلة! خذ القناني الفارغة إلى Pfandautomat الأخضر باليسار؛ كل وحدة تضيف 0,25 € مباشرة لرصيدك.',
+        'Ganz einfach: Leere Flaschen links in den Automaten — 0,25 € pro Stück!',
+        'Easy! Put empty bottles into the green machine on the left — €0.25 each!'
+      )
+    },
+    {
+      topicKey: 'checkout_rush',
+      label: loc(lang, 'أنهي تسوقي وأدفع عندك الآن', 'Ich zahle gleich hier an Kasse 1', 'I’ll pay at Checkout 1 right away'),
+      reply: loc(
+        lang,
+        'تمام! Kasse 1 مفتوحة دائماً — فقط اضغط زر الدفع عندما تنتهي من السلة.',
+        'Super! Kasse 1 ist frei — einfach bezahlen, sobald dein Korb voll ist.',
+        'Great! Checkout 1 is open — just hit pay whenever your basket is ready.'
+      )
+    },
+    {
+      topicKey: 'shift_chat',
+      label: loc(lang, 'كيف الشفت اليوم؟', 'Wie läuft die Schicht heute?', 'How’s the shift going?'),
+      reply: loc(
+        lang,
+        'ماشي حاله، الزبائن هادئين اليوم! بالتوفيق في الأوسبيلدونغ يا بطل.',
+        'Läuft entspannt heute! Dir noch viel Erfolg bei der Ausbildung.',
+        'Pretty smooth today! Good luck with your Ausbildung.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildLukas({ sceneId, dow, hour, day, lang, memory }) {
+  const isWeekend = dow === 0 || dow === 6;
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'lukas_first',
+      text: loc(
+        lang,
+        'هلا! أنا Lukas، زميلك في الـ Ausbildung بشركة TechNova IT وRaum 204. إذا ضغطتك التذاكر أو الباص 42، نكمّلها سوى!',
+        'Hey! Ich bin Lukas, dein Azubi-Kollege bei TechNova und in Raum 204. Wir rocken das zusammen!',
+        'Hey! I’m Lukas, your fellow IT apprentice at TechNova and Room 204. We’ve got this!'
+      )
+    });
+  } else if (sceneId === 'work') {
+    openings.push({
+      id: 'lukas_work_1',
+      text: loc(
+        lang,
+        `${ret} تذاكر السيرفر اليوم تحتاج تركيز! أخذت فنجان قهوة قبل ما ندخل بالمعمعة؟`,
+        `${ret} Die Server-Tickets heute haben’s in sich — erst mal einen Kaffee?`,
+        `${ret} Today’s server tickets need focus! Grabbed a coffee yet?`
+      )
+    });
+    openings.push({
+      id: 'lukas_work_2',
+      text: loc(
+        lang,
+        `${ret} Herr Schneider يقدّر لما نصلّح الأعطال بهدوء وبدون استعجال. بعدين Feierabend مريح!`,
+        `${ret} Herr Schneider mag saubere Arbeit ohne Hektik. Danach wartet der Feierabend!`,
+        `${ret} Herr Schneider appreciates clean troubleshooting without rushing. Then Feierabend!`
+      )
+    });
+  } else if (sceneId === 'school') {
+    openings.push({
+      id: 'lukas_school_1',
+      text: loc(
+        lang,
+        `${ret} في Raum 204 اليوم تركيز Herr Bergmann على الأساسيات: DNS وLinux وGit.`,
+        `${ret} In Raum 204 stehen heute wieder Grundlagen an: DNS, Linux und Git.`,
+        `${ret} In Room 204 today it’s fundamentals again: DNS, Linux, and Git.`
+      )
+    });
+    openings.push({
+      id: 'lukas_school_2',
+      text: loc(
+        lang,
+        `${ret} كل ما تحل تمريناً بهدوء يصير اختبار IHK أسهل بكتير. بالتوفيق!`,
+        `${ret} Jede gelöste Übung macht die IHK-Prüfung später entspannter.`,
+        `${ret} Every lab task we finish makes the IHK exam feel way easier.`
+      )
+    });
+  } else if (isWeekend) {
+    openings.push({
+      id: 'lukas_wknd_1',
+      text: loc(
+        lang,
+        `${ret} أخيراً Wochenende! بدون تذاكر وبدون شاشات أخطاء حمراء أمام Café am Markt.`,
+        `${ret} Endlich Wochenende — keine Tickets, keine roten Fehlermeldungen!`,
+        `${ret} Weekend at last — no tickets, no red error logs outside the café!`
+      )
+    });
+    openings.push({
+      id: 'lukas_wknd_2',
+      text: loc(
+        lang,
+        `${ret} القهوة هنا مريحة جداً! نسترجع طاقتنا قبل دوام الاثنين.`,
+        `${ret} Ein ruhiger Kaffee hier tut gut, bevor Montag wieder losgeht.`,
+        `${ret} Relaxing coffee here before Monday kicks off again.`
+      )
+    });
+  } else {
+    openings.push({
+      id: 'lukas_bus_1',
+      text: loc(
+        lang,
+        hour < 12
+          ? `${ret} Guten Morgen! الباص 42 قرب يوصل — لا تنسَ مسح بطاقة Deutschlandticket عند الصعود.`
+          : `${ret} Feierabend أخيراً! طريق الرجعة بالباص 42 أروق من الصبح.`,
+        hour < 12
+          ? `${ret} Guten Morgen! Linie 42 kommt gleich — Ticket nicht vergessen.`
+          : `${ret} Endlich Feierabend! Die Rückfahrt mit Bus 42 ist viel entspannter.`,
+        hour < 12
+          ? `${ret} Guten Morgen! Bus 42 is almost here — don’t forget to scan your ticket.`
+          : `${ret} Feierabend at last! The ride back on Bus 42 is much calmer.`
+      )
+    });
+    openings.push({
+      id: 'lukas_bus_2',
+      text: loc(
+        lang,
+        `${ret} Alles klar؟ كيف ماشية معك أمور التدريب والأوسبيلدونغ هذا الأسبوع؟`,
+        `${ret} Alles klar? Wie läuft die Ausbildung diese Woche so bei dir?`,
+        `${ret} Everything good? How’s your Ausbildung going this week?`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'school' ? 2 : 0));
+
+  const choices = [
+    {
+      topicKey: 'it_progress',
+      label: loc(lang, 'الأمور تمام وأتعلّم كل يوم', 'Läuft gut, ich lerne jeden Tag dazu', 'Going well, learning every day'),
+      reply: loc(
+        lang,
+        'كفو! الأهم الاستمرارية — خطوة بخطوة نخلّص الأوسبيلدونغ بثقة.',
+        'Stark! Dranbleiben ist alles — Schritt für Schritt klappt das.',
+        'Nice! Consistency is everything — step by step we’ll nail it.'
+      )
+    },
+    {
+      topicKey: 'tired_break',
+      label: loc(lang, 'اليوم متعب شوي، محتاج قهوة', 'Etwas müde, ein Kaffee hilft', 'A bit tired, need coffee'),
+      reply: loc(
+        lang,
+        'فاهمك تماماً! استراحة قصيرة ومشروب دافئ تعيد التركيز بسرعة. Mach langsam!',
+        'Versteh ich total! Kurze Pause, tief durchatmen und weiter geht’s.',
+        'Totally get it! A short break and warm drink reset your focus fast.'
+      )
+    },
+    {
+      topicKey: 'bus_timing',
+      label: loc(lang, 'شو وضع الباص 42؟', 'Kommt Bus 42 pünktlich?', 'Is Bus 42 on time?'),
+      reply: loc(
+        lang,
+        'كالعادة متأخر دقيقة أو دقيقتين — لكنه أحسن من المشي وقت المطر! Bis gleich!',
+        'Wie immer 1–2 Minuten zu spät — Hauptsache er kommt! Bis gleich!',
+        'Usually 1–2 minutes late — still beats walking in the rain!'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildAnna({ dow, hour, rain, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const isCafe = (hour >= 14.5 && hour < 17.0) || (isSunday && hour >= 11.0);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'anna_first',
+      text: loc(
+        lang,
+        'Hallo! أنا Anna، أسكن قريباً من هنا وأدرس التصميم. أراك دائماً بين موقف الباص 42 وCafé am Markt.',
+        'Hallo! Ich bin Anna, ich studiere Design hier im Viertel. Man sieht sich sicher öfter an Haltestelle 42.',
+        'Hi! I’m Anna, a design student living nearby. I’m often at Bus Stop 42 or the café.'
+      )
+    });
+  } else if (rain > 0.3) {
+    openings.push({
+      id: 'anna_rain_1',
+      text: loc(
+        lang,
+        `${ret} هذا الطقس الألماني الكلاسيكي! صوت المطر هادئ، لكن الباص 42 أكيد يتأخر دقيقتين.`,
+        `${ret} Typischer Regen heute — der Bus 42 hat bestimmt zwei Minuten Verspätung.`,
+        `${ret} Classic rain today — Bus 42 is definitely two minutes late.`
+      )
+    });
+  }
+
+  if (!isFirst) {
+    if (isCafe) {
+      openings.push({
+        id: 'anna_cafe_1',
+        text: loc(
+          lang,
+          `${ret} أجواء Café am Markt هادئة اليوم. أرسم ملاحظات بسيطة مع فنجان قهوة.`,
+          `${ret} Schön ruhig hier beim Café am Markt — perfekt für eine kleine Pause.`,
+          `${ret} Calm atmosphere by Café am Markt today — nice for a quiet break.`
+        )
+      });
+      openings.push({
+        id: 'anna_cafe_2',
+        text: loc(
+          lang,
+          `${ret} ${isSunday ? 'أحد هادئ ومثالي لشرب قهوة بلا استعجال.' : 'بعد الظهر هو أحسن وقت تبتعد فيه قليلاً عن ضغط اليوم.'}`,
+          `${ret} ${isSunday ? 'Sonntags schmeckt der Kaffee irgendwie am besten.' : 'Nachmittags durchzuatmen tut richtig gut.'}`,
+          `${ret} ${isSunday ? 'Coffee somehow always tastes better on Sundays.' : 'Stepping back for a breather in the afternoon feels great.'}`
+        )
+      });
+    } else {
+      openings.push({
+        id: 'anna_bus_1',
+        text: loc(
+          lang,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'مساء الخير!'} أنتظر الباص 42 — إن شاء الله يومك خفيف ومنظّم.`,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Guten Abend!'} Ich warte auf Linie 42 — dir einen ruhigen Tag.`,
+          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Good evening!'} Waiting for Bus 42 — hope your day stays calm.`
+        )
+      });
+      openings.push({
+        id: 'anna_bus_2',
+        text: loc(
+          lang,
+          `${ret} أحب هذا الشارع في هذه الساعة قبل ما يزدحم. Alles klar معك؟`,
+          `${ret} Ich mag die Straße um diese Uhrzeit, wenn es noch ruhiger ist. Alles klar?`,
+          `${ret} I like this street at this hour before it gets busy. All good?`
+        )
+      });
+    }
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'weather_mood',
+      label: loc(lang, 'الأجواء فعلاً لطيفة هنا اليوم', 'Ja, die Stimmung ist heute angenehm', 'Yes, nice atmosphere today'),
+      reply: loc(
+        lang,
+        'صحيح! تفاصيل صغيرة مثل قهوة دافئة أو تحية سريعة تغيّر مزاج اليوم كله.',
+        'Stimmt! Kleine Dinge wie ein Kaffee oder ein kurzes Hallo machen den Tag besser.',
+        'True! Little moments like warm coffee or a quick hello make the whole day better.'
+      )
+    },
+    {
+      topicKey: 'cafe_note',
+      label: loc(lang, 'تنصحينني بأخذ استراحة في المقهى؟', 'Lohnt sich eine Pause beim Café?', 'Worth a break at the café?'),
+      reply: loc(
+        lang,
+        'أكيد، إسبريسو وكيك هنا بـ 4,50 € فقط — يستحق الاستراحة بعد الدوام!',
+        'Auf jeden Fall — Espresso & Kuchen für 4,50 € lohnen sich echt.',
+        'Definitely — espresso and cake are €4.50, well worth it after work!'
+      )
+    },
+    {
+      topicKey: 'polite_bye',
+      label: loc(lang, 'يوم موفق Anna!', 'Schönen Tag noch, Anna!', 'Have a good day, Anna!'),
+      reply: loc(
+        lang,
+        'شكراً، وأنت أيضاً! نلتقي عند الموقف أو المقهى.',
+        'Danke, dir auch! Bis demnächst an der Haltestelle.',
+        'Thanks, you too! See you around the stop or the café.'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+function buildFrauMueller({ dow, hour, day, lang, memory }) {
+  const isSunday = dow === 0;
+  const tb = getTimeBucket(hour);
+  const isFirst = !memory?.met;
+  const ret = getReturnHint(lang, memory, day);
+
+  const openings = [];
+  if (isFirst) {
+    openings.push({
+      id: 'mueller_first',
+      text: loc(
+        lang,
+        'Guten Morgen يا عزيزي! أنا Frau Müller، أسكن في 3. OG بالبناية 14 وأفتح المخبز باكراً. البريتزل والقهوة عندي بـ 4 € فقط!',
+        'Guten Morgen! Ich bin Frau Müller aus dem 3. OG von Nr. 14. Frische Brezel und Kaffee gibt’s bei mir für 4 €!',
+        'Guten Morgen! I’m Frau Müller from the 3rd floor of Nr. 14. Fresh pretzel and coffee are just €4!'
+      )
+    });
+  } else if (isSunday) {
+    openings.push({
+      id: 'mueller_sun_1',
+      text: loc(
+        lang,
+        `${ret} يوم أحد مبارك! نفتح اليوم فقط من 07:00 إلى 12:00 — لحّق على الخبز الطازج قبل ما يخلص.`,
+        `${ret} Schönen Sonntag! Heute nur von 07:00 bis 12:00 geöffnet — die Brötchen sind noch warm!`,
+        `${ret} Happy Sunday! Open 07:00–12:00 only today — rolls are still warm!`
+      )
+    });
+    openings.push({
+      id: 'mueller_sun_2',
+      text: loc(
+        lang,
+        `${ret} ريحة المخبز صباح الأحد أحلى شيء بالحي. Alles klar معك اليوم؟`,
+        `${ret} Der Duft am Sonntagmorgen macht das ganze Viertel gemütlich. Alles klar?`,
+        `${ret} The Sunday morning bakery smell warms up the whole block. All good?`
+      )
+    });
+  } else {
+    openings.push({
+      id: 'mueller_wk_1',
+      text: loc(
+        lang,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen يا جار!' : 'أهلاً يا جار!'} الفرن طالع منه بريتزل طازج وقهوة دافية بـ 4 € عند الشباك.`,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hallo!'} Frische Brezel und Kaffee für 4 € direkt am Schalter.`,
+        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hello!'} Fresh pretzel and warm coffee for €4 right at the counter.`
+      )
+    });
+    openings.push({
+      id: 'mueller_wk_2',
+      text: loc(
+        lang,
+        `${ret} الجو برّا يخليك تحتاج فطور سريع! أنا آخذ استراحة قصيرة بين 13:00 و14:00 ثم نكمّل حتى 18:30.`,
+        `${ret} Zwischen 13:00 und 14:00 mache ich kurz Pause, danach sind wir bis 18:30 wieder da.`,
+        `${ret} I take a short break 13:00–14:00, then we’re open again until 18:30.`
+      )
+    });
+  }
+
+  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
+
+  const choices = [
+    {
+      topicKey: 'bakery_hours',
+      label: loc(lang, 'شكراً على المعلومة حول المواعيد', 'Danke für die Öffnungszeiten!', 'Thanks for the hours!'),
+      reply: loc(
+        lang,
+        'أهلاً وسهلاً بأي وقت! لا تنسَ إننا نفتح الأحد صباحاً فقط 07:00–12:00.',
+        'Immer gerne! Denken Sie dran: Sonntags nur 07:00–12:00.',
+        'Anytime! Just remember Sundays are 07:00–12:00 only.'
+      )
+    },
+    {
+      topicKey: 'warm_pretzel',
+      label: loc(lang, 'ريحة البريتزل تفتح النفس (4 €)!', 'Die Brezeln riechen super (4 €)!', 'The pretzels smell great (€4)!'),
+      reply: loc(
+        lang,
+        'بالعافية مقدماً! اضغط على شباك المخبز متى ما حبيت تطلب فطورك.',
+        'Lass es dir schmecken! Einfach am Schalter zugreifen.',
+        'Enjoy! Just step up to the bakery counter whenever you want breakfast.'
+      )
+    },
+    {
+      topicKey: 'neighbor_wish',
+      label: loc(lang, 'يومك سعيد Frau Müller!', 'Schönen Tag, Frau Müller!', 'Have a lovely day, Frau Müller!'),
+      reply: loc(
+        lang,
+        'تسلم يا جارنا العزيز! بالتوفيق في يومك وSchönen Tag!',
+        'Danke sehr, lieber Nachbar! Einen wunderschönen Tag!',
+        'Thank you, dear neighbor! Wishing you a wonderful day!'
+      )
+    }
+  ];
+
+  return { openingId: chosen.id, text: chosen.text, choices };
+}
+
+/**
+ * Builds a contextual short dialogue payload for any of the 5 recurring characters.
+ */
+export function buildCharacterDialogue(charId, context = {}) {
+  const def = RECURRING_CHARACTERS[charId];
+  if (!def) return null;
+
+  const lang = context.lang === 'de' ? 'de' : context.lang === 'en' ? 'en' : 'ar';
+  const dow = Number.isFinite(context.dow) ? context.dow : 1;
+  const hour = Number.isFinite(context.hour) ? context.hour : 9;
+  const rain = Number.isFinite(context.rain) ? context.rain : 0;
+  const day = Number.isFinite(context.day) && context.day >= 1 ? Math.floor(context.day) : 1;
+  const sceneId = context.sceneId || 'street';
+  const memory = context.memory || { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+
+  const args = { sceneId, dow, hour, rain, day, lang, memory };
+  let payload = null;
+  if (charId === 'herr_becker') payload = buildHerrBecker(args);
+  else if (charId === 'tobias') payload = buildTobias(args);
+  else if (charId === 'lukas') payload = buildLukas(args);
+  else if (charId === 'anna') payload = buildAnna(args);
+  else if (charId === 'frau_mueller') payload = buildFrauMueller(args);
+  if (!payload) return null;
+
+  const role = lang === 'de' ? def.roleDe : lang === 'en' ? def.roleEn : def.roleAr;
+  const badge = memory.met
+    ? loc(lang, `لقاء #${memory.encounterCount + 1}`, `Begegnung #${memory.encounterCount + 1}`, `Meet #${memory.encounterCount + 1}`)
+    : loc(lang, 'أول لقاء', 'Erstes Treffen', 'First meeting');
+
+  return {
+    charId,
+    name: def.name,
+    role,
+    badge,
+    lang,
+    isRtl: lang === 'ar',
+    openingId: payload.openingId,
+    text: payload.text,
+    choices: payload.choices,
+    closeLabel: loc(lang, 'إغلاق', 'Schließen', 'Close')
+  };
+}
 

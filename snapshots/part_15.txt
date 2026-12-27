@@ -154,7 +154,7 @@ function injectGtaPhoneStyles() {
       border: none;
       border-radius: 9px;
       padding: 5px 1px;
-      font-size: 0.58rem;
+      font-size: 0.64rem;
       font-weight: 800;
       cursor: pointer;
       display: flex;
@@ -198,7 +198,7 @@ function injectGtaPhoneStyles() {
       .gtap-head { padding: 4px 8px; }
       .gtap-body { padding: 6px 8px 4px; }
       .gtap-dock { padding: 3px 4px 4px; }
-      .gtap-tab { padding: 2px 1px; font-size: 0.56rem; }
+      .gtap-tab { padding: 2px 1px; font-size: 0.6rem; }
       .gtap-homebar { margin: 0 auto 2px; }
     }
   `;
@@ -341,31 +341,19 @@ class AudioAndPhoneSystem {
     const ctx = this._ctx;
     if (!ctx) return;
 
+    // Subtle filtered ambient room tone (no harsh sawtooth buzz/drone)
     const street = ctx.createBufferSource();
     street.buffer = this._noiseBuffer;
     street.loop = true;
     const streetFilter = ctx.createBiquadFilter();
     streetFilter.type = 'lowpass';
-    streetFilter.frequency.value = 520;
+    streetFilter.frequency.value = 340;
     const streetGain = ctx.createGain();
-    streetGain.gain.value = 0.5;
+    streetGain.gain.value = 0.28;
     street.connect(streetFilter);
     streetFilter.connect(streetGain);
     streetGain.connect(this._ambientGain);
     street.start();
-
-    const hum = ctx.createOscillator();
-    hum.type = 'sawtooth';
-    hum.frequency.value = 120;
-    const humFilter = ctx.createBiquadFilter();
-    humFilter.type = 'lowpass';
-    humFilter.frequency.value = 260;
-    const humGain = ctx.createGain();
-    humGain.gain.value = 0.12;
-    hum.connect(humFilter);
-    humFilter.connect(humGain);
-    humGain.connect(this._ambientGain);
-    hum.start();
 
     this.syncVolumes();
   }
@@ -373,7 +361,7 @@ class AudioAndPhoneSystem {
   syncVolumes() {
     if (!this._ctx || !this._ambientGain) return;
     const { music } = this._getVolumes();
-    this._ambientGain.gain.setTargetAtTime(music * 0.16, this._ctx.currentTime, 0.15);
+    this._ambientGain.gain.setTargetAtTime(music * 0.08, this._ctx.currentTime, 0.15);
   }
 
   /* ---------------- sound helpers ---------------- */
@@ -484,17 +472,7 @@ class AudioAndPhoneSystem {
       window.addEventListener(ev, this._unlockHandler, { passive: true })
     );
 
-    let lastStepAt = 0;
     this._unsubs.push(
-      eventBus.on('input:move', ({ x, y }) => {
-        if (Math.hypot(x || 0, y || 0) > 0.25) {
-          const now = performance.now();
-          if (now - lastStepAt > 420) {
-            lastStepAt = now;
-            this.playTone('step');
-          }
-        }
-      }),
       eventBus.on('laptop:open', () => this.playTone('typing')),
       eventBus.on('interaction:trigger', (t) => {
         if (!t) return;
@@ -848,15 +826,17 @@ class AudioAndPhoneSystem {
           </button>
         </div>
 
+        ${useCareerPath && actionsHtml ? `
         <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px; margin-bottom:7px;">
           <div style="font-size:0.68rem; font-weight:900; color:#7dd3fc; margin-bottom:5px;">⚡ مهام وعقود المسار الحالي</div>
           <div style="display:flex; flex-direction:column; gap:4px;">${actionsHtml}</div>
-        </div>
+        </div>` : ''}
 
+        ${useCareerPath && branchesHtml ? `
         <div style="background:#162032; border:1px solid #334155; border-radius:10px; padding:7px;">
           <div style="font-size:0.68rem; font-weight:900; color:#fde68a; margin-bottom:5px;">🧭 مسارات التطور المفتوحة</div>
           <div style="display:flex; flex-direction:column; gap:5px;">${branchesHtml}</div>
-        </div>
+        </div>` : ''}
       `;
     } else if (this._activeTab === 'budget') {
       const meals = getFridgeMeals();
@@ -1478,6 +1458,10 @@ class AudioAndPhoneSystem {
       }
     }
 
+    const prevBodyScroll = this._phoneShell.querySelector('.gtap-body')?.scrollTop || 0;
+    const prevTab = this._lastRenderedTab;
+    this._lastRenderedTab = this._activeTab;
+
     this._phoneShell.innerHTML = `
       <div class="gtap-status">
         <span>${timeSystem.getFormattedTime()}</span>
@@ -1504,6 +1488,11 @@ class AudioAndPhoneSystem {
       </div>
       <div class="gtap-homebar"></div>
     `;
+
+    if (prevTab === this._activeTab && prevBodyScroll > 0) {
+      const nextBody = this._phoneShell.querySelector('.gtap-body');
+      if (nextBody) nextBody.scrollTop = prevBodyScroll;
+    }
 
     this._phoneShell.querySelector('#phone-close')?.addEventListener('click', () => this.closeModal());
 
