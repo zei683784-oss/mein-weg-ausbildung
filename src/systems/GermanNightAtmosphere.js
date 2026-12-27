@@ -259,13 +259,30 @@ export function attachGermanNightAtmosphere(scene, renderer = null, { preset = '
 
   const tick = (now) => {
     if (disposed) return;
+    if (document.hidden) {
+      rafId = null;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
-    if (document.hidden || isFullScreenUIOverlayOpen() || document.querySelector('.ed-root')) return;
+    if (isFullScreenUIOverlayOpen() || document.querySelector('.ed-root')) return;
     applyAtmosphere(now, false);
   };
 
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (document.hidden) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else if (!rafId) {
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
   applyAtmosphere(performance.now(), true);
-  rafId = requestAnimationFrame(tick);
+  if (!document.hidden) rafId = requestAnimationFrame(tick);
 
   return {
     setMode(next) {
@@ -277,6 +294,7 @@ export function attachGermanNightAtmosphere(scene, renderer = null, { preset = '
     dispose() {
       if (disposed) return;
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = null;

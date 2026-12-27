@@ -3,6 +3,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { settingsSystem } from './SettingsSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
  * GermanWeatherSystem.js
@@ -359,7 +360,16 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
 
   const tick = (now) => {
     if (disposed) return;
+    if (document.hidden) {
+      rafId = null;
+      lastTime = now;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
+    if (isFullScreenUIOverlayOpen()) {
+      lastTime = now;
+      return;
+    }
     const dt = Math.min((now - lastTime) / 1000, 0.05);
     lastTime = now;
 
@@ -409,8 +419,22 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
     posAttr.needsUpdate = true;
   };
 
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (document.hidden) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else if (!rafId) {
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
   setMode(pickInitialWeather());
-  rafId = requestAnimationFrame(tick);
+  if (!document.hidden) rafId = requestAnimationFrame(tick);
 
   return {
     setMode,
@@ -418,6 +442,7 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
     dispose() {
       if (disposed) return;
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = null;

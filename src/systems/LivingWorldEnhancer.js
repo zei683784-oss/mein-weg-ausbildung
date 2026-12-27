@@ -370,8 +370,13 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
 
   const tick = (now) => {
     if (disposed) return;
+    if (document.hidden) {
+      rafId = null;
+      lastNow = now;
+      return;
+    }
     rafId = requestAnimationFrame(tick);
-    if (document.hidden || isFullScreenUIOverlayOpen() || (preset === 'street' && document.querySelector('.ed-root'))) {
+    if (isFullScreenUIOverlayOpen() || (preset === 'street' && document.querySelector('.ed-root'))) {
       lastNow = now;
       return;
     }
@@ -384,12 +389,27 @@ export function attachLivingWorld(scene, { preset = 'interior' } = {}) {
     if (skyLife) skyLife.update(dt, elapsed);
   };
 
-  rafId = requestAnimationFrame(tick);
+  const onVisibilityChange = () => {
+    if (disposed) return;
+    if (document.hidden) {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    } else if (!rafId) {
+      lastNow = performance.now();
+      rafId = requestAnimationFrame(tick);
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilityChange);
+
+  if (!document.hidden) rafId = requestAnimationFrame(tick);
 
   return {
     dispose() {
       if (disposed) return;
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = null;

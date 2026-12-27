@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 const _box = new THREE.Box3();
 const _size = new THREE.Vector3();
@@ -296,23 +297,45 @@ export function attachGermanArchitectureKit(scene, { preset = 'interior' } = {})
     // Graceful non-fatal fallback
   }
 
+  let onVisibilityChange = null;
   if (skyDome) {
     const tick = (now) => {
       if (disposed) return;
+      if (document.hidden) {
+        rafId = null;
+        return;
+      }
       rafId = requestAnimationFrame(tick);
+      if (isFullScreenUIOverlayOpen()) return;
       if (now - lastSync >= 180) {
         lastSync = now;
         skyDome.syncWithSceneBg(scene.background);
       }
     };
+    onVisibilityChange = () => {
+      if (disposed) return;
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      } else if (!rafId) {
+        lastSync = 0;
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     skyDome.syncWithSceneBg(scene.background);
-    rafId = requestAnimationFrame(tick);
+    if (!document.hidden) rafId = requestAnimationFrame(tick);
   }
 
   return {
     dispose() {
       if (disposed) return;
       disposed = true;
+      if (onVisibilityChange) {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = null;
