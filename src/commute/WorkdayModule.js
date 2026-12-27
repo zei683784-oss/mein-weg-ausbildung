@@ -373,7 +373,9 @@ function handleShiftWrapUp(destination, score, onClose) {
 
     const finishRound = (bonusResult) => {
       backdrop.classList.remove('wd-visible');
-      setTimeout(() => {
+      clearTimeout(activeAutoTimer);
+      activeAutoTimer = setTimeout(() => {
+        activeAutoTimer = null;
         clearActiveOverlay();
         renderFeierabendSummary(destination, score, onClose, bonusResult || {});
       }, 280);
@@ -426,19 +428,19 @@ function showFeierabendStampCard(report, onContinue) {
 
       <div class="wd-summary-grid" style="${showDebt ? '' : 'grid-template-columns:repeat(3,1fr);'}">
         <div class="wd-stat">
-          <div class="wd-stat-val gold">+${report.earnedMoney} €</div>
+          <div class="wd-stat-val gold"><span dir="ltr" style="unicode-bidi:isolate;">+${report.earnedMoney} €</span></div>
           <div class="wd-stat-lbl">المكافأة</div>
         </div>
         <div class="wd-stat">
-          <div class="wd-stat-val pos">+${report.earnedXp}</div>
+          <div class="wd-stat-val pos"><span dir="ltr" style="unicode-bidi:isolate;">+${report.earnedXp}</span></div>
           <div class="wd-stat-lbl">XP</div>
         </div>
         <div class="wd-stat">
-          <div class="wd-stat-val ${report.moodDelta >= 0 ? 'pos' : 'warn'}">${moodSign}${report.moodDelta}</div>
+          <div class="wd-stat-val ${report.moodDelta >= 0 ? 'pos' : 'warn'}"><span dir="ltr" style="unicode-bidi:isolate;">${moodSign}${report.moodDelta}</span></div>
           <div class="wd-stat-lbl">المزاج</div>
         </div>
         ${showDebt ? `<div class="wd-stat">
-          <div class="wd-stat-val ${report.debtDelta <= 4 ? '' : 'warn'}">${debtSign}${report.debtDelta}</div>
+          <div class="wd-stat-val ${report.debtDelta <= 4 ? '' : 'warn'}"><span dir="ltr" style="unicode-bidi:isolate;">${debtSign}${report.debtDelta}</span></div>
           <div class="wd-stat-lbl">إرهاق ذهني</div>
         </div>` : ''}
       </div>
@@ -456,7 +458,9 @@ function showFeierabendStampCard(report, onContinue) {
     if (done) return;
     done = true;
     backdrop.classList.remove('wd-visible');
-    setTimeout(() => {
+    clearTimeout(activeAutoTimer);
+    activeAutoTimer = setTimeout(() => {
+      activeAutoTimer = null;
       clearActiveOverlay();
       onContinue?.();
     }, 280);

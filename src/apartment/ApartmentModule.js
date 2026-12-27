@@ -267,7 +267,7 @@ export class ApartmentModule {
       ceiling: S({ color: '#f1f0ec', roughness: 0.92, side: THREE.DoubleSide }),
       trim: S({ color: '#f2f1ed', roughness: 0.58 }),
       oak: S({ map: oakTex, color: 0xffffff, roughness: 0.72 }),
-      oakDark: S({ color: '#2d3138', roughness: 0.76 }),
+      oakDark: S({ color: '#6b4c35', roughness: 0.76 }),
       darkMetal: S({ color: '#1f2937', roughness: 0.4, metalness: 0.55 }),
       chrome: S({ color: '#cbd5e1', roughness: 0.22, metalness: 0.8 }),
       black: S({ color: '#111827', roughness: 0.5 }),

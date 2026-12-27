@@ -397,6 +397,31 @@ export class GermanStreetScene {
         text-align: center;
         max-width: 60%;
       }
+      @media (max-height: 520px) {
+        .gs-top-stack {
+          top: calc(6px + env(safe-area-inset-top, 0px));
+          left: calc(10px + env(safe-area-inset-left, 0px));
+          right: calc(10px + env(safe-area-inset-right, 0px));
+          gap: 3px;
+        }
+        .gs-chip {
+          padding: 4px 9px;
+          font-size: 0.7rem;
+          border-radius: 10px;
+        }
+        .gs-objective {
+          position: fixed;
+          top: calc(40px + env(safe-area-inset-top, 0px));
+          left: 50%;
+          transform: translateX(-50%);
+          max-width: min(56vw, 420px);
+          padding: 3px 10px;
+          font-size: 0.65rem;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+      }
 
       .gs-crosshair {
         position: absolute;

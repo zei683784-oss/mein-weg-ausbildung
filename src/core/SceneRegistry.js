@@ -87,10 +87,20 @@ export function ensureGlobalUILayers() {
       gap: 6px;
       pointer-events: none;
     }
+    @media (max-height: 520px) {
+      .azubi-action-stack {
+        bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+      }
+      .azubi-action-stack button {
+        padding: 5px 12px !important;
+        font-size: 0.72rem !important;
+      }
+    }
     body.azubi-menu-open #fps-inv-btn,
     body.azubi-menu-open #fps-inv-panel,
     body.azubi-menu-open .sch-dock,
     body.azubi-menu-open .azubi-action-stack,
+    body.azubi-menu-open #azubi-routine-box,
     body.azubi-menu-open .gp-carry-chip {
       display: none !important;
       opacity: 0 !important;
