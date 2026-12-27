@@ -931,6 +931,7 @@ function _injectJuiceStyles() {
       font-weight: 900;
       line-height: 1.1;
       white-space: nowrap;
+      unicode-bidi: isolate;
       color: #f8fafc;
       background: rgba(15, 23, 42, 0.94);
       border: 1.5px solid rgba(56, 189, 248, 0.72);

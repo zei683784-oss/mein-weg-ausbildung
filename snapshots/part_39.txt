@@ -167,12 +167,20 @@ import {
   shouldRenderFrame
 } from './SmartThermalOptimizer.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from './AudioAndPhone.js';
+import {
+  SCOOTER_RENT_FEE,
+  SCOOTER_BUY_PRICE,
+  ownsPersonalScooter,
+  buyPersonalScooter
+} from './ScooterRideSystem.js';
+
+export { SCOOTER_RENT_FEE, SCOOTER_BUY_PRICE, ownsPersonalScooter, buyPersonalScooter };
 
 /* ============================================================================
  * VehicleDriveSystem.js
  * Full 3D First-Person Cockpit Driving Simulator for Germany!
  * Supports direct 3D diegetic mounting from parked vehicles (NO 2D garage modal):
- *  - Mode 1: E-Scooter (25 km/h electric ride — rent 2 € or own 180 €)
+ *  - Mode 1: E-Scooter (single source of truth in ScooterRideSystem: rent 1 € / own 180 €)
  *  - Mode 2: German Luxury Sedan (130 km/h cockpit with rotating steering
  *    wheel, live km/h digital cluster, headlights & horn — owned via first_car
  *    OR instant Fahrschule Probefahrt test drive!)
@@ -186,29 +194,6 @@ function ensureVehicleMeta() {
   if (typeof meta.ownsScooter !== 'boolean') meta.ownsScooter = false;
   if (typeof meta.driveTripsDone !== 'number') meta.driveTripsDone = 0;
   return meta;
-}
-
-export function ownsPersonalScooter() {
-  return Boolean(ensureVehicleMeta().ownsScooter);
-}
-
-export function buyPersonalScooter() {
-  const meta = ensureVehicleMeta();
-  if (meta.ownsScooter) {
-    eventBus.emit('ui:toast', '🛴 أنت تمتلك الـ E-Scooter بالفعل!');
-    return true;
-  }
-  const p = gameState.state.player;
-  if ((p.money || 0) < 180) {
-    eventBus.emit('ui:toast', '💸 تحتاج 180 € لشراء E-Scooter شخصي');
-    return false;
-  }
-  p.money = Math.round(((p.money || 0) - 180) * 100) / 100;
-  meta.ownsScooter = true;
-  ausbildungSystem.addTransaction('🛴 شراء E-Scooter شخصي', -180);
-  eventBus.emit('hud:refresh');
-  eventBus.emit('ui:toast', '🎉 مبروك! صار عندك E-Scooter شخصي تركبه مجاناً!');
-  return true;
 }
 
 function injectDriveStyles() {

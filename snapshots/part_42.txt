@@ -74,11 +74,11 @@ export function computeDailyObjectiveState({
       target = { x: -1.85, z: -2.0 };
     } else if (isWeekend) {
       tone = 'optional';
-      text = tr('🌿 اختياري: انزل للشارع لـ EDEKA أو توصيل طلبات', '🌿 Optional: EDEKA oder Lieferung starten', '🌿 Optional: Grab supplies at EDEKA or run a delivery');
+      text = tr('🌿 اختياري: انزل للشارع لـ \u2066EDEKA\u2069 أو توصيل طلبات', '🌿 Optional: EDEKA oder Lieferung starten', '🌿 Optional: Grab supplies at EDEKA or run a delivery');
       target = { x: -0.1, z: 3.65 };
     } else {
       tone = 'work';
-      text = tr('🚪 انطلق إلى مقر عمل Ausbildung (TechNova / المعهد)', '🚪 Geh zum Ausbildung-Arbeitsplatz', '🚪 Go to Ausbildung workplace');
+      text = tr('🚪 انطلق إلى مقر عمل \u2066Ausbildung\u2069 (\u2066TechNova IT\u2069 / المعهد)', '🚪 Geh zum Ausbildung-Arbeitsplatz', '🚪 Go to Ausbildung workplace');
       target = { x: -0.1, z: 3.65 };
     }
   } else {
@@ -95,7 +95,7 @@ export function computeDailyObjectiveState({
       target = px > 95 ? { x: 152.0, z: 4.0 } : { x: 10.6, z: 0.62 };
     } else {
       tone = 'optional';
-      text = tr('🛒 اختياري: تسلّم أغراض من EDEKA أو ابدأ توصيل طلبات', '🛒 Optional: EDEKA oder Liefer-Schicht', '🛒 Optional: Grab supplies at EDEKA or run a delivery');
+      text = tr('🛒 اختياري: تسلّم أغراض من \u2066EDEKA\u2069 أو ابدأ توصيل طلبات', '🛒 Optional: EDEKA oder Liefer-Schicht', '🛒 Optional: Grab supplies at EDEKA or run a delivery');
       target = { x: 10.8, z: -9.5 };
     }
   }
@@ -249,8 +249,8 @@ export class HUD {
     this.container.innerHTML = `
       <div id="hud-top-stack">
         <div class="hud-top">
-          <div class="hud-pill" dir="${textDir}" style="unicode-bidi: plaintext;">
-            <div style="font-weight: 700; unicode-bidi: plaintext;">${playerName} • ${roomLabel}</div>
+          <div class="hud-pill" dir="${textDir}" style="unicode-bidi: isolate;">
+            <div style="font-weight: 700;"><bdi>${playerName}</bdi> • <bdi>${roomLabel}</bdi></div>
             <div style="font-size: 0.78rem; color: var(--text-muted);" id="hud-clock">
               <span style="color: #38bdf8; font-weight: 700;">${seasonIcon} ${weekdayLabel}</span>
               <span> • </span>
@@ -1383,7 +1383,7 @@ export class SettingsScreen {
 
   render() {
     const s = settingsSystem.settings || settingsSystem.all || {
-      language: 'de',
+      language: 'ar',
       graphicsQuality: 'medium',
       fpsLimit: 60,
       showFps: false,
@@ -1405,8 +1405,8 @@ export class SettingsScreen {
           <div class="field">
             <label>${i18n.t('settings.language')}</label>
             <select class="select" id="set-lang">
-              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
               <option value="ar" ${s.language === 'ar' ? 'selected' : ''}>العربية</option>
+              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
               <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
             </select>
           </div>

@@ -122,7 +122,7 @@ src/world/WeatherModule.js
 [part_4.txt] (70.2 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (131.8 KB):
+[part_5.txt] (132.0 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (61.5 KB):
@@ -166,7 +166,7 @@ src/world/WeatherModule.js
 [part_15.txt] (95.3 KB):
   - src/systems/AudioAndPhone.js
 
-[part_16.txt] (40.6 KB):
+[part_16.txt] (40.7 KB):
   - src/systems/AusbildungSystem.js
 
 [part_17.txt] (44.7 KB):
@@ -202,7 +202,7 @@ src/world/WeatherModule.js
   - src/systems/IHKExamModule.js
   - src/systems/ImmersionRealismSystem.js
 
-[part_24.txt] (36.2 KB):
+[part_24.txt] (36.3 KB):
   - src/systems/InnerLifeSystem.js
   - src/systems/JuiceFeedbackSystem.js
 
@@ -255,14 +255,14 @@ src/world/WeatherModule.js
   - src/systems/SimulatorCleanHUD.js
   - src/systems/SimulatorCompassHUD.js
 
-[part_37.txt] (26.1 KB):
+[part_37.txt] (25.0 KB):
   - src/systems/SimulatorEffectsSystem.js
   - src/systems/SmartThermalOptimizer.js
 
 [part_38.txt] (62.8 KB):
   - src/systems/SocialGraphSystem.js
 
-[part_39.txt] (55.7 KB):
+[part_39.txt] (55.1 KB):
   - src/systems/TimeSystem.js
   - src/systems/VehicleDriveSystem.js
   - src/systems/VisualUpgradePipeline.js
