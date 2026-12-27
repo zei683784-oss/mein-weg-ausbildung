@@ -7,7 +7,6 @@ function createDefaultCareerState() {
     warnings: 0,
     xp: 0,
     totalShifts: 0,
-    overdueBills: 0,
     berichtsheftWeek: 0,
     lastFreelanceDay: 0,
     upgrades: [],
@@ -407,11 +406,11 @@ class GameState {
     if (!data || typeof data !== 'object') return false;
     const base = createDefaultState();
     const currentSettings = this.state?.settings || base.settings;
-    const rawCareer = data.career && typeof data.career === 'object' ? data.career : {};
-    const rawEconomy = data.economy && typeof data.economy === 'object' ? data.economy : {};
+    const rawCareer = data.career && typeof data.career === 'object' && !Array.isArray(data.career) ? data.career : {};
+    const rawEconomy = data.economy && typeof data.economy === 'object' && !Array.isArray(data.economy) ? data.economy : {};
     const baseEconomy = createDefaultEconomyState();
     const stripNullish = (obj) => {
-      if (!obj || typeof obj !== 'object') return {};
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
       const out = {};
       for (const [k, v] of Object.entries(obj)) {
         if (v !== null && v !== undefined) out[k] = v;
@@ -419,7 +418,10 @@ class GameState {
       return out;
     };
 
-    const saveDay = Math.max(1, Math.floor(Number(data.time?.day) || 1));
+    const rawTime = data.time && typeof data.time === 'object' && !Array.isArray(data.time) ? data.time : {};
+    const saveDay = Number.isFinite(Number(rawTime.day)) && Number(rawTime.day) >= 1
+      ? Math.floor(Number(rawTime.day))
+      : 1;
     const minTabs = computeUnlockedPhoneTabsForDay(saveDay);
     const rawTabs = Array.isArray(data.meta?.unlockedPhoneTabs)
       ? data.meta.unlockedPhoneTabs.filter((t) => ALL_PHONE_TABS.includes(t))
@@ -428,6 +430,67 @@ class GameState {
     const rawStagger = data.meta?.day1StaggerSent && typeof data.meta.day1StaggerSent === 'object'
       ? data.meta.day1StaggerSent
       : {};
+
+    const validBillStatuses = new Set(['pending', 'mahnung1', 'mahnung2', 'abmahnung', 'paid']);
+    const rawBillsSource = Array.isArray(rawEconomy.bills)
+      ? rawEconomy.bills
+      : (Array.isArray(rawCareer.bills) ? rawCareer.bills : []);
+    const seenBillIds = new Set();
+    const sanitizedBills = [];
+    for (const item of rawBillsSource) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const id = typeof item.id === 'string' && item.id.trim() ? item.id.trim().slice(0, 80) : '';
+      if (!id || seenBillIds.has(id)) continue;
+      seenBillIds.add(id);
+      const amount = Number.isFinite(Number(item.amount)) ? Math.max(0, Math.round(Number(item.amount) * 100) / 100) : 0;
+      const lateFee = Number.isFinite(Number(item.lateFee)) ? Math.max(0, Math.round(Number(item.lateFee) * 100) / 100) : 0;
+      const mahnstufe = Number.isFinite(Number(item.mahnstufe)) ? Math.max(0, Math.min(3, Math.floor(Number(item.mahnstufe)))) : 0;
+      const issuedDay = Number.isFinite(Number(item.issuedDay)) && Number(item.issuedDay) >= 1 ? Math.floor(Number(item.issuedDay)) : saveDay;
+      const dueDay = Number.isFinite(Number(item.dueDay)) && Number(item.dueDay) >= 1 ? Math.floor(Number(item.dueDay)) : saveDay + 3;
+      const cycle = Number.isFinite(Number(item.cycle)) && Number(item.cycle) >= 1 ? Math.floor(Number(item.cycle)) : Math.floor((issuedDay - 1) / 7) + 1;
+      const status = validBillStatuses.has(item.status) ? item.status : 'pending';
+      sanitizedBills.push({
+        id,
+        category: typeof item.category === 'string' && item.category.trim() ? item.category.trim().slice(0, 32) : 'other',
+        titleAr: typeof item.titleAr === 'string' ? item.titleAr : 'فاتورة',
+        titleDe: typeof item.titleDe === 'string' ? item.titleDe : 'Rechnung',
+        senderDe: typeof item.senderDe === 'string' ? item.senderDe : '',
+        amount,
+        issuedDay,
+        dueDay,
+        status,
+        mahnstufe,
+        lateFee,
+        paidDay: item.paidDay !== null && item.paidDay !== undefined && Number.isFinite(Number(item.paidDay))
+          ? Math.floor(Number(item.paidDay))
+          : null,
+        cycle,
+        ...(item.paidBySurety ? { paidBySurety: true } : {})
+      });
+    }
+
+    // One-time safe migration: move legacy career.overdueBills into economy.bills (never double-charge)
+    const legacyOverdue = Number.isFinite(Number(rawCareer.overdueBills))
+      ? Math.max(0, Math.round(Number(rawCareer.overdueBills) * 100) / 100)
+      : 0;
+    if (legacyOverdue > 0 && !seenBillIds.has('bill_legacy_overdue')) {
+      seenBillIds.add('bill_legacy_overdue');
+      sanitizedBills.push({
+        id: 'bill_legacy_overdue',
+        category: 'legacy',
+        titleAr: 'فواتير متأخرة مرحلة (حفظ سابق)',
+        titleDe: 'Übertragene Alt-Forderungen',
+        senderDe: 'Ausbildung-Übertrag',
+        amount: legacyOverdue,
+        issuedDay: saveDay,
+        dueDay: saveDay + 3,
+        status: 'pending',
+        mahnstufe: 0,
+        lateFee: 0,
+        paidDay: null,
+        cycle: Math.floor((saveDay - 1) / 7) + 1
+      });
+    }
 
     this.state = {
       meta: {
@@ -456,7 +519,18 @@ class GameState {
         laptopStudyCount: Number.isFinite(Number(data.meta?.laptopStudyCount)) ? Math.max(0, Math.floor(Number(data.meta.laptopStudyCount))) : 0
       },
       settings: { ...base.settings, ...currentSettings },
-      time: { ...base.time, ...stripNullish(data.time) },
+      time: {
+        ...base.time,
+        ...stripNullish(rawTime),
+        day: saveDay,
+        month: Number.isFinite(Number(rawTime.month)) && Number(rawTime.month) >= 1 && Number(rawTime.month) <= 12
+          ? Math.floor(Number(rawTime.month))
+          : base.time.month,
+        year: Number.isFinite(Number(rawTime.year)) && Number(rawTime.year) >= 2000
+          ? Math.floor(Number(rawTime.year))
+          : base.time.year,
+        minutes: Number.isFinite(Number(rawTime.minutes)) ? Number(rawTime.minutes) : base.time.minutes
+      },
       player: {
         ...base.player,
         ...stripNullish(data.player),
@@ -472,6 +546,7 @@ class GameState {
       career: {
         ...base.career,
         ...stripNullish(rawCareer),
+        overdueBills: 0,
         upgrades: Array.isArray(rawCareer.upgrades) ? rawCareer.upgrades : [],
         transactions: Array.isArray(rawCareer.transactions) ? rawCareer.transactions : base.career.transactions,
         messages: Array.isArray(rawCareer.messages) ? rawCareer.messages : [],
@@ -483,15 +558,13 @@ class GameState {
         salaryRaiseUnlocked: Boolean(rawCareer.salaryRaiseUnlocked)
       },
       economy: {
-        schufa: Number.isFinite(Number(rawEconomy.schufa ?? data.career?.schufa))
-          ? Number(rawEconomy.schufa ?? data.career?.schufa)
+        schufa: Number.isFinite(Number(rawEconomy.schufa ?? rawCareer.schufa))
+          ? Number(rawEconomy.schufa ?? rawCareer.schufa)
           : baseEconomy.schufa,
-        neighborReputation: Number.isFinite(Number(rawEconomy.neighborReputation ?? data.career?.neighborReputation))
-          ? Number(rawEconomy.neighborReputation ?? data.career?.neighborReputation)
+        neighborReputation: Number.isFinite(Number(rawEconomy.neighborReputation ?? rawCareer.neighborReputation))
+          ? Number(rawEconomy.neighborReputation ?? rawCareer.neighborReputation)
           : baseEconomy.neighborReputation,
-        bills: Array.isArray(rawEconomy.bills)
-          ? rawEconomy.bills
-          : (Array.isArray(data.career?.bills) ? data.career.bills : []),
+        bills: sanitizedBills,
         mailbox: Array.isArray(rawEconomy.mailbox)
           ? rawEconomy.mailbox
           : (Array.isArray(data.meta?.mailbox) ? data.meta.mailbox : []),

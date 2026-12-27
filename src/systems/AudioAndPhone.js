@@ -855,7 +855,7 @@ class AudioAndPhoneSystem {
                 <div style="background:#0f172a; border:1px solid ${statusColor}; border-radius:8px; padding:7px 8px; margin-bottom:5px;">
                   <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
                     <div>
-                      <div style="font-weight:800; font-size:0.73rem; color:#f8fafc;">${b.category === 'rent' ? '🏠' : b.category === 'gez' ? '📺' : '⚡'} ${b.titleAr}</div>
+                      <div style="font-weight:800; font-size:0.73rem; color:#f8fafc;">${b.category === 'rent' ? '🏠' : b.category === 'gez' ? '📺' : b.category === 'ticket' ? '🎫' : b.category === 'legacy' ? '📌' : '⚡'} ${b.titleAr}</div>
                       <div style="font-size:0.63rem; color:#94a3b8;" dir="ltr">${b.titleDe}</div>
                       <div style="font-size:0.64rem; font-weight:800; color:${statusColor}; margin-top:2px;">${statusText}</div>
                     </div>
@@ -1681,18 +1681,6 @@ class AudioAndPhoneSystem {
         eventBus.emit('ui:toast', res.msg);
         this._renderPhone();
       });
-    });
-
-    this._phoneShell.querySelector('[data-act="payOverdue"]')?.addEventListener('click', () => {
-      const res = ausbildungSystem.payOverdueBills();
-      if (res.ok) {
-        playCash();
-        spawnFloatingPop('🏦 تسوية المتأخرات ✓', { tone: 'ok', y: 98 });
-      } else {
-        this.playTone('click');
-      }
-      eventBus.emit('ui:toast', res.msg);
-      this._renderPhone();
     });
 
     this._phoneShell.querySelectorAll('[data-buy]').forEach((btn) => {

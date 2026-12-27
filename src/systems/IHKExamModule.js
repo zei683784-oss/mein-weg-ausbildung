@@ -940,7 +940,6 @@ export function openCrisisRescueModal({ onClose = () => {} } = {}) {
       c.monthCount = 1;
       c.warnings = 0;
       c.trust = 50;
-      c.overdueBills = 0;
       c.xp = Math.floor((c.xp || 0) * 0.5);
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
 

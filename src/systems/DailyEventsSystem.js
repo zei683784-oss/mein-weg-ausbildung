@@ -300,8 +300,9 @@ const EVENT_POOL = [
         {
           label: '📥 أؤجلها مع فواتير الشهر (+18,36 € متأخرات)',
           addOverdue: 18.36,
+          overdueCategory: 'gez',
           stress: 6,
-          resultText: '⚠️ أضيفت 18,36 € لقسم الفواتير المتأخرة بالميزانية.'
+          resultText: '⚠️ تم التحويل لمتابعة فاتورة GEZ داخل تطبيق Sparkasse.'
         }
       ]
     })

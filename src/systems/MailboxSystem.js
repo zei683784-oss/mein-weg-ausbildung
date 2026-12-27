@@ -297,6 +297,7 @@ class MailboxSystem {
       let stampColor = '#0f766e';
       if (bill.category === 'rent') stampColor = '#1e3a8a';
       else if (bill.category === 'gez') stampColor = '#dc2626';
+      else if (bill.category === 'ticket') stampColor = '#7c3aed';
 
       letters.push({
         id: `letter_${bill.id}`,
@@ -306,7 +307,7 @@ class MailboxSystem {
         subjectDe: bill.titleDe,
         subjectAr: bill.titleAr,
         stampColor,
-        icon: bill.category === 'rent' ? '🏠' : bill.category === 'gez' ? '📺' : '⚡',
+        icon: bill.category === 'rent' ? '🏠' : bill.category === 'gez' ? '📺' : bill.category === 'ticket' ? '🎫' : bill.category === 'legacy' ? '📌' : '⚡',
         unlockDay: bill.issuedDay,
         amount: bill.amount,
         lateFee: bill.lateFee,
@@ -441,6 +442,13 @@ class MailboxSystem {
     if (bill.category === 'gez') {
       return `رسوم البث العام الإذاعي والتلفزيوني الإلزامية في ألمانيا (ARD, ZDF, Deutschlandradio).
 الرسم 18,36 € شهرياً لكل شقة ككل، وبما أنك تسكن في سكن مشترك (WG) يمكنك مشاركة الحساب أو دفعه لحماية سجلك الضريبي.`;
+    }
+    if (bill.category === 'ticket') {
+      return `اشتراك تذكرة المواصلات الشهرية في عموم ألمانيا (Deutschlandticket — 49,00 €).
+تتيح لك ركوب الباصات وقطارات الـ U-Bahn و S-Bahn و Regionalbahn طوال الفترة بدون تذاكر منفصلة.`;
+    }
+    if (bill.category === 'legacy') {
+      return `فواتير متأخرة تم ترحيلها تلقائياً من حفظ سابق إلى نظام Sparkasse SEPA لمنع فقدانها أو خصمها مرتين.`;
     }
     return `فاتورة دورية مستحقة للسداد عبر التحويل البنكي SEPA.`;
   }

@@ -9,13 +9,17 @@ import { isFeatureEnabled } from '../core/FeatureFlags.js';
  * GermanEconomySystem.js
  * Comprehensive German Economy, SCHUFA Credit Score, Bills & Daily Rules:
  *  - Real days of the week synced to game date (Sonntagsruhe & Saturday reminder)
- *  - Realistic recurring German bills: Warmmiete, Strom & WLAN, ARD ZDF GEZ
+ *  - Realistic recurring German bills: Warmmiete, Strom & WLAN, Deutschlandticket, ARD ZDF GEZ
  *  - SCHUFA score tracking (0–100, default 72) with Mahnungen & late fees
  *  - One-tap SEPA Überweisung execution with audio feedback
  *  - Ruhezeit quiet hours monitoring (22:00–07:00) with neighborReputation (0–100)
  * ============================================================================ */
 
 const CYCLE_DAYS = 7; // 1 full German week = 1 billing cycle / month
+export const BASE_RENT_EUR = 420.00;
+export const BASE_STROM_EUR = 55.00;
+export const TICKET_EUR = 49.00;
+export const GEZ_EUR = 18.36;
 
 export const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 export const WEEKDAYS_DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -109,6 +113,10 @@ class GermanEconomySystem {
     eventBus.on('state:reset', () => {
       this.ensure();
     });
+
+    eventBus.on('economy:deferBill', (payload) => {
+      this.addDeferredBill(payload || {});
+    });
   }
 
   ensure() {
@@ -142,55 +150,71 @@ class GermanEconomySystem {
   }
 
   _seedInitialBills() {
-    const currentDay = Number(gameState.state.time?.day) || 1;
+    const currentDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const cycleNum = Math.floor((currentDay - 1) / CYCLE_DAYS) + 1;
     const eco = gameState.state.economy;
     if (!eco) return;
 
     eco.bills = [
       {
-        id: 'bill_rent_c1',
+        id: `bill_rent_c${cycleNum}`,
         category: 'rent',
         titleAr: 'إيجار الشقة الشهري (Warmmiete)',
         titleDe: 'Warmmiete (Lindenstraße 14, WG)',
         senderDe: 'Hausverwaltung Lindenstraße 14',
-        amount: 420.00,
-        issuedDay: 1,
-        dueDay: 5,
+        amount: BASE_RENT_EUR,
+        issuedDay: currentDay,
+        dueDay: currentDay + 4,
         status: 'pending',
         mahnstufe: 0,
         lateFee: 0,
         paidDay: null,
-        cycle: 1
+        cycle: cycleNum
       },
       {
-        id: 'bill_strom_c1',
+        id: `bill_strom_c${cycleNum}`,
         category: 'strom',
         titleAr: 'فاتورة الكهرباء والإنترنت (Strom & WLAN)',
         titleDe: 'Abschlagsrechnung Strom & Highspeed-WLAN',
         senderDe: 'Stadtwerke Berlin GmbH',
-        amount: 55.00,
-        issuedDay: 1,
-        dueDay: 4,
+        amount: BASE_STROM_EUR,
+        issuedDay: currentDay,
+        dueDay: currentDay + 3,
         status: 'pending',
         mahnstufe: 0,
         lateFee: 0,
         paidDay: null,
-        cycle: 1
+        cycle: cycleNum
       },
       {
-        id: 'bill_gez_c1',
+        id: `bill_ticket_c${cycleNum}`,
+        category: 'ticket',
+        titleAr: 'تذكرة المواصلات الشهرية (Deutschlandticket)',
+        titleDe: 'Deutschlandticket (ÖPNV-Abo)',
+        senderDe: 'BVG / Deutsche Bahn Abo-Center',
+        amount: TICKET_EUR,
+        issuedDay: currentDay,
+        dueDay: currentDay + 3,
+        status: 'pending',
+        mahnstufe: 0,
+        lateFee: 0,
+        paidDay: null,
+        cycle: cycleNum
+      },
+      {
+        id: `bill_gez_c${cycleNum}`,
         category: 'gez',
         titleAr: 'رسوم البث الإذاعي والتلفزيوني (ARD ZDF / GEZ)',
         titleDe: 'Rundfunkbeitrag (Beitragsservice Köln)',
         senderDe: 'ARD ZDF Deutschlandradio Beitragsservice',
-        amount: 18.36,
-        issuedDay: 1,
-        dueDay: 3,
+        amount: GEZ_EUR,
+        issuedDay: currentDay,
+        dueDay: currentDay + 2,
         status: 'pending',
         mahnstufe: 0,
         lateFee: 0,
         paidDay: null,
-        cycle: 1
+        cycle: cycleNum
       }
     ];
   }
@@ -450,6 +474,54 @@ class GermanEconomySystem {
     return this.getBills().filter((b) => b.status === 'mahnung1' || b.status === 'mahnung2' || b.status === 'abmahnung');
   }
 
+  getOverdueTotal() {
+    return Math.round(
+      this.getOverdueBills().reduce((sum, b) => sum + (Number(b.amount) || 0) + (Number(b.lateFee) || 0), 0) * 100
+    ) / 100;
+  }
+
+  addDeferredBill({ amount, category = 'other', titleAr = 'فاتورة مؤجلة', titleDe = 'Gestundete Rechnung', senderDe = 'Zahlungserinnerung' } = {}) {
+    const eco = this.ensure();
+    const safeAmount = Math.round(Math.max(0, Number(amount) || 0) * 100) / 100;
+    if (safeAmount <= 0) return null;
+
+    const currentDay = Math.max(1, Math.floor(Number(gameState.state.time?.day) || 1));
+    const cycleNum = Math.floor((currentDay - 1) / CYCLE_DAYS) + 1;
+
+    // Avoid duplicating a GEZ bill that already exists unpaid in the current cycle
+    if (category === 'gez') {
+      const existingGez = eco.bills.find((b) => b && b.category === 'gez' && b.cycle === cycleNum && b.status !== 'paid');
+      if (existingGez) {
+        eventBus.emit('ui:toast', '📌 فاتورة GEZ لهذا الشهر موجودة مسبقاً في Sparkasse — لن تُحتسب مرتين.');
+        return existingGez;
+      }
+    }
+
+    const billId = `bill_deferred_${category}_d${currentDay}`;
+    const existing = eco.bills.find((b) => b && b.id === billId);
+    if (existing) return existing;
+
+    const newBill = {
+      id: billId,
+      category,
+      titleAr,
+      titleDe,
+      senderDe,
+      amount: safeAmount,
+      issuedDay: currentDay,
+      dueDay: currentDay + 3,
+      status: 'pending',
+      mahnstufe: 0,
+      lateFee: 0,
+      paidDay: null,
+      cycle: cycleNum
+    };
+    eco.bills.push(newBill);
+    eventBus.emit('hud:refresh');
+    eventBus.emit('phone:badge');
+    return newBill;
+  }
+
   payBill(billId) {
     const eco = this.ensure();
     const bill = eco.bills.find((b) => b.id === billId);
@@ -570,11 +642,11 @@ class GermanEconomySystem {
           : 1.0;
         const rentAmount = isFeatureEnabled('dynamicEconomyPulseSystem')
           ? dynamicEconomyPulseSystem.getCurrentCycleRent()
-          : 420.00;
+          : BASE_RENT_EUR;
         const housingMeta = isFeatureEnabled('dynamicEconomyPulseSystem')
           ? dynamicEconomyPulseSystem.getHousingMeta()
           : { id: 'wg_room', titleDe: 'Warmmiete (Lindenstraße 14, WG)' };
-        const stromAmount = Math.round(55.00 * (econMod.stromMultiplier || 1) * pulseUtilMult * 100) / 100;
+        const stromAmount = Math.round(BASE_STROM_EUR * (econMod.stromMultiplier || 1) * pulseUtilMult * 100) / 100;
         const notes = [];
         if (econMod.season === 'winter') notes.push('تدفئة شتوية +12%');
         if (pulseUtilMult > 1.05) notes.push(`غلاء السوق +${Math.round((pulseUtilMult - 1) * 100)}%`);
@@ -611,12 +683,12 @@ class GermanEconomySystem {
             cycle: cycleNum
           },
           {
-            id: `bill_gez_c${cycleNum}`,
-            category: 'gez',
-            titleAr: 'رسوم البث التلفزيوني (ARD ZDF / GEZ)',
-            titleDe: `Rundfunkbeitrag (Monat ${cycleNum})`,
-            senderDe: 'ARD ZDF Deutschlandradio Beitragsservice',
-            amount: 18.36,
+            id: `bill_ticket_c${cycleNum}`,
+            category: 'ticket',
+            titleAr: 'تذكرة المواصلات الشهرية (Deutschlandticket)',
+            titleDe: `Deutschlandticket (Monat ${cycleNum})`,
+            senderDe: 'BVG / Deutsche Bahn Abo-Center',
+            amount: TICKET_EUR,
             issuedDay: currentDay,
             dueDay: currentDay + 3,
             status: 'pending',
@@ -624,9 +696,24 @@ class GermanEconomySystem {
             lateFee: 0,
             paidDay: null,
             cycle: cycleNum
+          },
+          {
+            id: `bill_gez_c${cycleNum}`,
+            category: 'gez',
+            titleAr: 'رسوم البث التلفزيوني (ARD ZDF / GEZ)',
+            titleDe: `Rundfunkbeitrag (Monat ${cycleNum})`,
+            senderDe: 'ARD ZDF Deutschlandradio Beitragsservice',
+            amount: GEZ_EUR,
+            issuedDay: currentDay,
+            dueDay: currentDay + 2,
+            status: 'pending',
+            mahnstufe: 0,
+            lateFee: 0,
+            paidDay: null,
+            cycle: cycleNum
           }
         );
-        eventBus.emit('ui:toast', `📬 صدرت فواتير الشهر الجديد (Warmmiete ${rentAmount.toFixed(0)}€, Strom ${stromAmount.toFixed(2)}€, GEZ) — تفقّد Sparkasse!`);
+        eventBus.emit('ui:toast', `📬 صدرت فواتير الشهر الجديد (Warmmiete ${rentAmount.toFixed(0)}€, Strom ${stromAmount.toFixed(2)}€, Ticket ${TICKET_EUR.toFixed(0)}€, GEZ ${GEZ_EUR.toFixed(2)}€) — تفقّد Sparkasse!`);
       }
     }
 

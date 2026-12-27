@@ -133,7 +133,6 @@ export function createDefaultCareer() {
     warnings: 0,           // Abmahnungen (max 3)
     xp: 0,
     totalShifts: 0,
-    overdueBills: 0,
     berichtsheftWeek: 0,
     lastFreelanceDay: 0,
     upgrades: [],
@@ -330,7 +329,6 @@ class AusbildungSystem {
   }
 
   getMonthlyBillSummary() {
-    const c = this.ensure();
     const rank = this.getRankInfo();
     const day = Number(gameState.state.time?.day) || 1;
     const dayInCycle = ((day - 1) % CYCLE_DAYS) + 1;
@@ -341,20 +339,28 @@ class AusbildungSystem {
       : 420;
     const ticket = 49;
     const utilities = isFeatureEnabled('dynamicEconomyPulseSystem')
-      ? Math.round(55 * dynamicEconomyPulseSystem.getPriceMultiplier('utilities'))
+      ? Math.round(55 * dynamicEconomyPulseSystem.getPriceMultiplier('utilities') * 100) / 100
       : 55;
-    const totalBills = rent + ticket + utilities;
-    const net = rank.monthlySalary - totalBills;
+    const gez = 18.36;
+    const totalBills = Math.round((rent + ticket + utilities + gez) * 100) / 100;
+    const net = Math.round((rank.monthlySalary - totalBills) * 100) / 100;
+    const ecoBills = Array.isArray(gameState.state.economy?.bills) ? gameState.state.economy.bills : [];
+    const overdueBills = Math.round(
+      ecoBills
+        .filter((b) => b && b.status !== 'paid' && (b.status === 'mahnung1' || b.status === 'mahnung2' || b.status === 'abmahnung'))
+        .reduce((sum, b) => sum + (Number(b.amount) || 0) + (Number(b.lateFee) || 0), 0) * 100
+    ) / 100;
 
     return {
       salary: rank.monthlySalary,
       rent,
       ticket,
       utilities,
+      gez,
       totalBills,
       net,
       daysUntilPayday,
-      overdueBills: Math.round((c.overdueBills || 0) * 100) / 100
+      overdueBills
     };
   }
 
@@ -387,7 +393,8 @@ class AusbildungSystem {
     const unreadMsgs = c.messages.filter((m) => !m.answered).length;
     const week = this.getCurrentWeek();
     const reportDue = c.berichtsheftWeek < week ? 1 : 0;
-    const overdue = (c.overdueBills || 0) > 0 ? 1 : 0;
+    const ecoBills = Array.isArray(gameState.state.economy?.bills) ? gameState.state.economy.bills : [];
+    const overdue = ecoBills.some((b) => b && b.status !== 'paid' && (b.status === 'mahnung1' || b.status === 'mahnung2' || b.status === 'abmahnung')) ? 1 : 0;
     return unreadMsgs + reportDue + overdue;
   }
 
@@ -509,20 +516,12 @@ class AusbildungSystem {
   }
 
   payOverdueBills() {
-    const c = this.ensure();
-    const due = Math.round((c.overdueBills || 0) * 100) / 100;
-    if (due <= 0) return { ok: false, msg: 'لا توجد فواتير متأخرة' };
-    const p = gameState.state.player;
-    if ((p.money || 0) < due) {
-      return { ok: false, msg: `💸 تحتاج ${due} € لتسديد المتأخرات` };
-    }
-    p.money = Math.round((p.money - due) * 100) / 100;
-    c.overdueBills = 0;
-    this.addTransaction('🏠 تسديد إيجار وفواتير متأخرة', -due);
-    if (p.needs) p.needs.stress = Math.max(0, (p.needs.stress ?? 20) - 15);
-    eventBus.emit('hud:refresh');
-    eventBus.emit('phone:badge');
-    return { ok: true, msg: `✅ تم تسديد المتأخرات (-${due} €)` };
+    const ecoBills = Array.isArray(gameState.state.economy?.bills) ? gameState.state.economy.bills : [];
+    const overdueCount = ecoBills.filter(
+      (b) => b && b.status !== 'paid' && (b.status === 'mahnung1' || b.status === 'mahnung2' || b.status === 'abmahnung')
+    ).length;
+    if (overdueCount <= 0) return { ok: false, msg: 'لا توجد فواتير متأخرة' };
+    return { ok: false, msg: '🏦 لتسديد الفواتير المتأخرة، استخدم التحويل البنكي SEPA من تطبيق Sparkasse.' };
   }
 
   _addPfandBottles(qty) {
@@ -559,7 +558,12 @@ class AusbildungSystem {
       this.addTransaction(msg.from, ch.money);
     }
     if (ch.addOverdue) {
-      c.overdueBills = Math.round(((c.overdueBills || 0) + ch.addOverdue) * 100) / 100;
+      eventBus.emit('economy:deferBill', {
+        amount: ch.addOverdue,
+        category: ch.overdueCategory || 'other',
+        titleAr: msg.from,
+        titleDe: msg.from
+      });
     }
     if (ch.trust) {
       c.trust = Math.max(0, Math.min(100, c.trust + ch.trust));
@@ -723,44 +727,25 @@ class AusbildungSystem {
         });
       }
 
-      // 3. Monthly Payday & Bills every CYCLE_DAYS
+      // 3. Monthly Payday every CYCLE_DAYS (bills are issued & paid solely via GermanEconomySystem / Sparkasse SEPA)
       if (finishedDay % CYCLE_DAYS === 0) {
         const bills = this.getMonthlyBillSummary();
         p.money = Math.round(((p.money || 0) + bills.salary) * 100) / 100;
         this.addTransaction(`💶 راتب الشهر ${c.monthCount} (Ausbildungsvergütung)`, bills.salary);
 
-        if (p.money >= bills.totalBills) {
-          p.money = Math.round((p.money - bills.totalBills) * 100) / 100;
-          this.addTransaction('🏠 فواتير الشهر (إيجار + تذكرة + إنترنت)', -bills.totalBills);
-          this.pushMessage({
-            from: '💶 TechNova & Vermieter',
-            text: `تم تحويل راتبك (+${bills.salary} €) وخصم الإيجار والفواتير (-${bills.totalBills} €). الصافي: +${bills.net} €!`,
-            choices: [
-              {
-                label: 'ممتاز! (+6 مزاج)',
-                trust: 0,
-                mood: 6,
-                money: 0,
-                resultText: `💶 تم تحديث رصيدك البنكي — صافي الشهر +${bills.net} €!`
-              }
-            ]
-          });
-        } else {
-          c.overdueBills = Math.round(((c.overdueBills || 0) + bills.totalBills) * 100) / 100;
-          this.pushMessage({
-            from: '🏠 Vermieter (Haus Nr. 14)',
-            text: `تنبيه: لم يكفِ رصيدك لخصم فواتير الشهر (${bills.totalBills} €). يرجى التسديد من تبويب الميزانية.`,
-            choices: [
-              {
-                label: 'سأسدّدها قريباً (-6 مزاج)',
-                trust: 0,
-                mood: -6,
-                money: 0,
-                resultText: '⚠️ افتح تبويب الميزانية فور توفر الرصيد لتسديد المتأخرات.'
-              }
-            ]
-          });
-        }
+        this.pushMessage({
+          from: '💶 TechNova IT (Gehalt)',
+          text: `تم تحويل راتبك الشهري (+${bills.salary} €)! تفقّد تطبيق Sparkasse لتسديد فواتير الدورة عبر SEPA (الإيجار + الكهرباء + التذكرة + GEZ = ${bills.totalBills.toFixed(2)} €).`,
+          choices: [
+            {
+              label: 'ممتاز! (+6 مزاج)',
+              trust: 0,
+              mood: 6,
+              money: 0,
+              resultText: `💶 تم إيداع راتبك (+${bills.salary} €) — سدّد الفواتير من Sparkasse.`
+            }
+          ]
+        });
 
         c.monthCount += 1;
         if (c.monthCount === 2) {
