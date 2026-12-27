@@ -7,7 +7,6 @@ import { i18n } from './systems/I18nSystem.js';
 import { saveSystem } from './systems/SaveSystem.js';
 import { gameState } from './core/GameState.js';
 import { BedroomScene } from './scenes/BedroomScene.js';
-import { CharacterPreviewScene } from './scenes/CharacterPreviewScene.js';
 import { MainMenu } from './ui/MainMenu.js';
 import { SettingsScreen } from './ui/SettingsScreen.js';
 import { CharacterCreation } from './ui/CharacterCreation.js';
@@ -345,7 +344,7 @@ class App {
       this.activeUI.render();
     } else if (screen === 'creation') {
       this.activeUI = new CharacterCreation(this.uiRoot);
-      this.activeScene = new CharacterPreviewScene(this.activeUI.getAppearance());
+      this.activeScene = null;
       this.activeUI.render();
     } else if (screen === 'gameplay') {
       this.activeScene = new BedroomScene(this.renderer);
