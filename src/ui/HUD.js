@@ -24,6 +24,12 @@ function _computeBearingCue(px, pz, yaw, tx, tz) {
   return { arrow: DIR_ARROWS[idx], dist };
 }
 
+function _getMoodMeta(val) {
+  if (val >= 70) return { icon: '😊', color: '#34d399' };
+  if (val >= 40) return { icon: '😐', color: '#fbbf24' };
+  return { icon: '😟', color: '#f87171' };
+}
+
 function _isDay1HintDismissed() {
   try {
     return typeof localStorage !== 'undefined' && localStorage.getItem(DAY1_HINT_STORAGE_KEY) === '1';
@@ -185,7 +191,8 @@ export class HUD {
       energy: 90,
       hygiene: 85,
       stress: 15,
-      focus: 75
+      focus: 75,
+      mood: 80
     };
 
     const uiLang = getUiLang();
@@ -194,6 +201,9 @@ export class HUD {
     const EN_WEEKDAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
     const needKeys = ['hunger', 'energy', 'hygiene', 'stress', 'focus'];
+    const moodVal = Math.max(0, Math.min(100, Math.round(needs.mood ?? 80)));
+    const moodMeta = _getMoodMeta(moodVal);
+    const moodLabel = tr('المزاج', 'Laune', 'Mood');
     const needsHtml = needKeys
       .map((k) => {
         const val = Math.max(0, Math.min(100, Math.round(needs[k] ?? 50)));
@@ -206,7 +216,17 @@ export class HUD {
           </div>
         `;
       })
-      .join('');
+      .join('') + `
+          <div class="need-item need-item-mood" title="${moodLabel}: ${moodVal}%" aria-label="${moodLabel}: ${moodVal}%">
+            <span class="need-label-row" dir="${textDir}" style="unicode-bidi: plaintext;">
+              <span data-mood-icon>${moodMeta.icon}</span>
+              <span>${moodLabel}</span>
+            </span>
+            <div class="need-bar">
+              <div class="need-fill" data-need="mood" style="width: ${moodVal}%; background: ${moodMeta.color};"></div>
+            </div>
+          </div>
+        `;
 
     const playerName = String(p.name || 'Azubi');
     const roomLabel = String(i18n.t('hud.locationBedroom'));
@@ -494,8 +514,23 @@ export class HUD {
     const needs = gameState.state.player.needs;
     if (!needs) return;
     this.container.querySelectorAll('.need-fill').forEach((el) => {
-      const v = Math.max(0, Math.min(100, Math.round(needs[el.dataset.need] ?? 50)));
+      const k = el.dataset.need;
+      const v = Math.max(0, Math.min(100, Math.round(needs[k] ?? (k === 'mood' ? 80 : 50))));
       el.style.width = v + '%';
+      if (k === 'mood') {
+        const moodMeta = _getMoodMeta(v);
+        el.style.background = moodMeta.color;
+        const moodIcon = this.container.querySelector('[data-mood-icon]');
+        if (moodIcon && moodIcon.textContent !== moodMeta.icon) moodIcon.textContent = moodMeta.icon;
+        const moodItem = el.closest('.need-item-mood');
+        if (moodItem) {
+          const title = `${tr('المزاج', 'Laune', 'Mood')}: ${v}%`;
+          if (moodItem.title !== title) {
+            moodItem.title = title;
+            moodItem.setAttribute('aria-label', title);
+          }
+        }
+      }
     });
   }
 
