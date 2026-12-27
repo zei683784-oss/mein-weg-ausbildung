@@ -250,20 +250,20 @@ class AusbildungSystem {
     const dayNameDe = WEEKDAYS_DE[weekday] || 'Heute';
 
     let type = 'work';
-    let labelAr = '🏢 دوام شركة TechNova IT';
+    let labelAr = '🏢 دوام شركة \u2066TechNova IT\u2069';
     let labelDe = '🏢 Betrieb (TechNova IT)';
 
     if (weekday === 0 || weekday === 6) {
       type = 'weekend';
-      labelAr = '🌿 عطلة نهاية الأسبوع (Wochenende)';
+      labelAr = '🌿 عطلة نهاية الأسبوع (\u2066Wochenende\u2069)';
       labelDe = '🌿 Wochenende (Frei)';
     } else if (weekday === 1 || weekday === 3) {
       type = 'school';
-      labelAr = '🏫 مدرسة مهنية (Berufsschule IT)';
+      labelAr = '🏫 مدرسة مهنية (\u2066Berufsschule IT\u2069)';
       labelDe = '🏫 Berufsschule IT';
     } else if (weekday === 5) {
       type = 'work';
-      labelAr = '🏢 دوام شركة + موعد Berichtsheft';
+      labelAr = '🏢 دوام شركة + موعد \u2066Berichtsheft\u2069';
       labelDe = '🏢 Betrieb + Berichtsheft-Abgabe';
     }
 

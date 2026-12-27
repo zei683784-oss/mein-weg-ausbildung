@@ -2,7 +2,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem, SALARY_TIERS } from './AusbildungSystem.js';
-import { openPCBenchModal, closePCBenchModal } from './PCBenchMiniGame.js';
+import { openPCBench3D, closePCBench3D } from './PCBench3DMode.js';
 
 /* ============================================================================
  * MeinWegJourneySystem.js
@@ -446,7 +446,7 @@ export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () =>
     shell.querySelector('#mw-close')?.addEventListener('click', closeMeinWegModal);
     shell.querySelector('#mw-open-bench')?.addEventListener('click', () => {
       closeMeinWegModal();
-      openPCBenchModal({
+      openPCBench3D({
         onComplete: () => onBadgeChange()
       });
     });
@@ -546,7 +546,7 @@ export function attachMeinWegHUD(scene, renderer = null, { preset = 'interior' }
 
   benchBtn.addEventListener('click', (e) => {
     e.stopPropagation();
-    openPCBenchModal({ onComplete: syncBadge });
+    openPCBench3D({ onComplete: syncBadge });
   });
 
   const unsub = eventBus.on('hud:refresh', syncBadge);
@@ -556,7 +556,7 @@ export function attachMeinWegHUD(scene, renderer = null, { preset = 'interior' }
     dispose() {
       unsub?.();
       closeMeinWegModal();
-      closePCBenchModal();
+      closePCBench3D();
       dock.remove();
     }
   };

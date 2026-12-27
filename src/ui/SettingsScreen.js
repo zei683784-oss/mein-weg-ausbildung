@@ -13,7 +13,7 @@ export class SettingsScreen {
 
   render() {
     const s = settingsSystem.settings || settingsSystem.all || {
-      language: 'de',
+      language: 'ar',
       graphicsQuality: 'medium',
       fpsLimit: 60,
       showFps: false,
@@ -35,8 +35,8 @@ export class SettingsScreen {
           <div class="field">
             <label>${i18n.t('settings.language')}</label>
             <select class="select" id="set-lang">
-              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
               <option value="ar" ${s.language === 'ar' ? 'selected' : ''}>العربية</option>
+              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
               <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
             </select>
           </div>

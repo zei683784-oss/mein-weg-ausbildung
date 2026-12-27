@@ -11,7 +11,7 @@ export function normalizeFpsLimit(val) {
 }
 
 export const DEFAULT_SETTINGS = {
-  language: 'de', // 'de' | 'ar' | 'en'
+  language: 'ar', // 'ar' | 'de' | 'en'
   graphicsQuality: 'medium', // 'low' | 'medium' | 'high'
   fpsLimit: 60, // 30 | 60
   showFps: false,

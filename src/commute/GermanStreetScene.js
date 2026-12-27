@@ -613,15 +613,15 @@ export class GermanStreetScene {
     const isRtl = this._lang() === 'ar';
     const destLabel =
       this.destination === 'work'
-        ? this._tr('شركة TechNova IT', 'TechNova IT-Park', 'TechNova IT')
-        : this._tr('المدرسة المهنية (Berufsschule)', 'Berufsschule IT', 'Vocational School');
+        ? this._tr('شركة \u2066TechNova IT\u2069', 'TechNova IT-Park', 'TechNova IT')
+        : this._tr('المدرسة المهنية (\u2066Berufsschule\u2069)', 'Berufsschule IT', 'Vocational School');
 
     const objText =
       this.mode === 'return'
         ? this._tr('🚌 انزل من الباص 42 وارجع لبنايتك (رقم 14)', '🚌 Steig aus Bus 42 aus & geh nach Hause (Nr. 14)', '🚌 Step off Bus 42 & walk home (Nr. 14)')
         : this.mode === 'freewalk'
           ? this._tr('🚶 جولة حرة بالشارع — أنهيت دوامك اليوم!', '🚶 Freier Spaziergang — Schicht erledigt!', '🚶 Free Street Walk — Shift done!')
-          : this._tr(`🚌 امشِ لموقف الباص 42 واصعد إليه (${destLabel})`, `🚌 Geh zu Bus 42 & steig ein (${destLabel})`, `🚌 Walk to Bus 42 & board (${destLabel})`);
+          : this._tr(`🚌 امشِ لموقف الباص 42 واصعد إليه — ${destLabel}`, `🚌 Geh zu Bus 42 & steig ein (${destLabel})`, `🚌 Walk to Bus 42 & board (${destLabel})`);
 
     this.root = document.createElement('div');
     this.root.className = 'gs-root';
@@ -634,13 +634,13 @@ export class GermanStreetScene {
           <div class="gs-chip">
             <span id="gs-clock">🕒 ${timeSystem.getWeekdayInfo().nameAr} ${timeSystem.getFormattedTime()}</span>
             <span>·</span>
-            <span id="gs-money">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
+            <span id="gs-money" dir="ltr" style="unicode-bidi:isolate;">💶 ${Number(gameState.state.player.money || 0).toFixed(2).replace('.00', '')} €</span>
           </div>
-          <div class="gs-objective" id="gs-objective" style="display:none;">${objText}</div>
+          <div class="gs-objective" id="gs-objective" dir="${isRtl ? 'rtl' : 'ltr'}" style="display:none; unicode-bidi:plaintext;">${objText}</div>
         </div>
         <div id="gs-obj-bar" class="hud-obj-bar work" dir="${isRtl ? 'rtl' : 'ltr'}">
           <div class="hud-obj-row">
-            <span id="gs-obj-text">${objText}</span>
+            <span id="gs-obj-text" dir="${isRtl ? 'rtl' : 'ltr'}" style="unicode-bidi:isolate;">${objText}</span>
             <span id="gs-obj-dist" class="hud-obj-dist">↑ --m</span>
           </div>
           <div id="gs-day1-hint" class="hud-day1-hint" style="display:none;">
@@ -2199,7 +2199,7 @@ export class GermanStreetScene {
     this._setEngineSound(false, 0);
 
     const destLabel = this.destination === 'work'
-      ? this._tr('شركة TechNova IT', 'TechNova IT', 'TechNova IT')
+      ? this._tr('شركة \u2066TechNova IT\u2069', 'TechNova IT', 'TechNova IT')
       : this._tr('المدرسة المهنية', 'Berufsschule IT', 'Vocational School');
     this._setObjective(this._tr(`🚶 انزل من الباص وامشِ لمدخل ${destLabel}`, `🚶 Aussteigen & zu ${destLabel} gehen`, `🚶 Exit bus & walk to ${destLabel}`));
   }

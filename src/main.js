@@ -87,12 +87,12 @@ class App {
   async init() {
     const loaded = await settingsSystem.load();
     const s = settingsSystem.settings || loaded || {
-      language: 'de',
+      language: 'ar',
       graphicsQuality: 'medium',
       fpsLimit: 60,
       showFps: false
     };
-    i18n.setLanguage(s.language || 'de');
+    i18n.setLanguage(s.language || 'ar');
     this._applyGraphicsSettings(s);
 
     window.addEventListener('resize', () => this._onResize());

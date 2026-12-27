@@ -9,7 +9,7 @@ const RTL_LANGS = new Set(['ar']);
 
 class I18nSystem {
   constructor() {
-    this._lang = 'de';
+    this._lang = 'ar';
   }
 
   get lang() {
@@ -21,7 +21,7 @@ class I18nSystem {
   }
 
   setLanguage(lang) {
-    if (!LOCALES[lang]) lang = 'de';
+    if (!LOCALES[lang]) lang = 'ar';
     this._lang = lang;
 
     const dir = this.isRTL ? 'rtl' : 'ltr';
@@ -33,7 +33,7 @@ class I18nSystem {
   }
 
   t(key, params = {}) {
-    const dict = LOCALES[this._lang] || LOCALES.de;
+    const dict = LOCALES[this._lang] || LOCALES.ar;
     let value = this._resolve(dict, key);
 
     if (value === undefined) {

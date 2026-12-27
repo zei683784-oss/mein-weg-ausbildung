@@ -2,12 +2,13 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { spawnFloatingPop } from './JuiceFeedbackSystem.js';
 
 /* ============================================================================
  * SimulatorEffectsSystem.js
  * Tactile Simulator Feedback & Progression Polish (Zero edits to scenes):
- *  1. Floating Delta Popups (+75 €, -13 €, +35 XP, +5% ثقة) whenever player
- *     stats change across ANY system in the game!
+ *  1. Delegates floating delta popups (+75 €, -13 €, +35 XP, +5% ثقة) to
+ *     JuiceFeedbackSystem.spawnFloatingPop() as the single popup engine!
  *  2. Cinematic Promotion / Rank-Up Banner when reaching a new Ausbildung rank
  *  3. German End-of-Day Report ("Tagesbericht") on new day or on-demand tap
  * ============================================================================ */
@@ -19,33 +20,6 @@ function injectFxStyles() {
   const s = document.createElement('style');
   s.id = 'azubi-simfx-styles';
   s.textContent = `
-    .sfx-layer {
-      position: fixed; inset: 0; z-index: 9850;
-      pointer-events: none; overflow: hidden;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-    }
-    .sfx-float {
-      position: absolute;
-      left: 50%;
-      top: 44%;
-      transform: translate(-50%, 0);
-      font-size: 1.05rem;
-      font-weight: 900;
-      padding: 4px 12px;
-      border-radius: 999px;
-      background: rgba(2, 6, 23, 0.78);
-      border: 1px solid currentColor;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.48);
-      white-space: nowrap;
-      animation: sfxFloatUp 1.35s cubic-bezier(0.2, 0.85, 0.25, 1) forwards;
-    }
-    @keyframes sfxFloatUp {
-      0%   { opacity: 0; transform: translate(-50%, 14px) scale(0.84); }
-      18%  { opacity: 1; transform: translate(-50%, -6px) scale(1.06); }
-      78%  { opacity: 1; transform: translate(-50%, -44px) scale(1); }
-      100% { opacity: 0; transform: translate(-50%, -68px) scale(0.95); }
-    }
-
     .sfx-promo {
       position: fixed;
       top: 22%; left: 50%; transform: translateX(-50%);
@@ -217,24 +191,10 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
   if (!scene) return { dispose() {} };
   injectFxStyles();
 
-  const layer = document.createElement('div');
-  layer.className = 'sfx-layer';
-  document.body.appendChild(layer);
-
   let prevMoney = Number(gameState.state.player?.money ?? 0);
   let prevXp = Number(gameState.state.career?.xp ?? 0);
   let prevTrust = Number(gameState.state.career?.trust ?? 50);
   let prevRankTitle = ausbildungSystem.getRankInfo().titleAr;
-
-  const spawnFloat = (text, color, offsetY = 0) => {
-    const el = document.createElement('div');
-    el.className = 'sfx-float';
-    el.style.color = color;
-    el.style.top = `calc(44% + ${offsetY}px)`;
-    el.textContent = text;
-    layer.appendChild(el);
-    setTimeout(() => el.remove(), 1400);
-  };
 
   const showPromoBanner = (newTitle) => {
     const b = document.createElement('div');
@@ -257,17 +217,32 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
     const dXp = Math.round(curXp - prevXp);
     const dTrust = Math.round(curTrust - prevTrust);
 
-    let stack = 0;
+    let stackY = 128;
     if (Math.abs(dMoney) >= 0.2) {
-      spawnFloat(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, dMoney > 0 ? '#4ade80' : '#f87171', stack);
-      stack += 32;
+      spawnFloatingPop(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, {
+        tone: dMoney > 0 ? 'cash' : 'err',
+        dir: 'ltr',
+        y: stackY,
+        duration: 1350
+      });
+      stackY += 32;
     }
     if (dXp > 0) {
-      spawnFloat(`+${dXp} XP`, '#38bdf8', stack);
-      stack += 32;
+      spawnFloatingPop(`+${dXp} XP`, {
+        tone: 'info',
+        dir: 'ltr',
+        y: stackY,
+        duration: 1350
+      });
+      stackY += 32;
     }
     if (dTrust !== 0) {
-      spawnFloat(dTrust > 0 ? `+${dTrust}% ثقة` : `${dTrust}% ثقة`, dTrust > 0 ? '#fbbf24' : '#f87171', stack);
+      spawnFloatingPop(dTrust > 0 ? `+${dTrust}% ثقة` : `${dTrust}% ثقة`, {
+        tone: dTrust > 0 ? 'gold' : 'err',
+        dir: 'rtl',
+        y: stackY,
+        duration: 1350
+      });
     }
 
     prevMoney = curMoney;
@@ -304,7 +279,6 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
       unsubHud?.();
       closeDaySummaryModal();
       dayBtn?.remove();
-      layer.remove();
     }
   };
 }

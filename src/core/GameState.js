@@ -328,7 +328,7 @@ function createDefaultState() {
       laptopStudyCount: 0
     },
     settings: {
-      language: 'de',
+      language: 'ar',
       graphics: 'medium',
       shadows: true,
       showFps: false,
