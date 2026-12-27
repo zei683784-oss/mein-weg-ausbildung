@@ -137,7 +137,7 @@ src/world/WeatherModule.js
 [part_9.txt] (51.9 KB):
   - src/commute/WorkdayMiniGames.js
 
-[part_10.txt] (57.4 KB):
+[part_10.txt] (61.1 KB):
   - src/commute/WorkdayModule.js
   - src/core/EventBus.js
   - src/core/FeatureFlags.js
@@ -274,14 +274,14 @@ src/world/WeatherModule.js
   - src/ui/CharacterCreation.js
   - src/ui/Feedback.js
 
-[part_41.txt] (57.9 KB):
+[part_41.txt] (58.3 KB):
   - src/ui/HUD.js
   - src/ui/LaptopUI.js
   - src/ui/MainMenu.js
   - src/ui/Polish.js
   - src/ui/SettingsScreen.js
 
-[part_42.txt] (41.6 KB):
+[part_42.txt] (41.8 KB):
   - src/ui/styles.css
   - src/world/AtmosphereModule.js
   - src/world/AudioModule.js
