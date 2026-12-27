@@ -1074,7 +1074,7 @@ function injectCameraFeelStyles() {
   document.head.appendChild(s);
 }
 
-export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'interior' } = {}) {
+export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'interior', showDock = false } = {}) {
   if (!scene) return { dispose() {} };
 
   injectCameraFeelStyles();
@@ -1108,18 +1108,16 @@ export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'in
     return camera;
   };
 
-  // Mount unobtrusive simulator utility buttons (Inspect Zoom + Clean HUD)
+  // Mount simulator utility buttons only when explicitly requested
   const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
   const dock = document.createElement('div');
   dock.className = 'cf-dock';
   dock.id = `cf-dock-${preset}`;
 
   if (preset === 'interior') {
-    // Sits cleanly right beneath the top-left Phone button in Apartment
     dock.style.left = 'calc(14px + env(safe-area-inset-left, 0px))';
     dock.style.top = '116px';
   } else {
-    // Sits neatly beside the left joystick with zero overlap
     dock.style.left = 'calc(146px + env(safe-area-inset-left, 0px))';
     dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
   }
@@ -1136,8 +1134,10 @@ export function attachSimulatorCameraFeel(scene, renderer = null, { preset = 'in
   hudBtn.title = 'إخفاء/إظهار الواجهة';
   hudBtn.textContent = '👁️';
 
-  dock.append(zoomBtn, hudBtn);
-  hostParent.appendChild(dock);
+  if (showDock) {
+    dock.append(zoomBtn, hudBtn);
+    hostParent.appendChild(dock);
+  }
 
   const zoomVeil = document.createElement('div');
   zoomVeil.className = 'cf-zoom-veil';
@@ -1311,7 +1311,7 @@ function injectCleanHudStyles() {
       left: 50%;
       bottom: calc(10px + env(safe-area-inset-bottom, 0px));
       transform: translateX(-50%);
-      z-index: 16;
+      z-index: 9520;
       display: inline-flex;
       align-items: center;
       gap: 7px;
@@ -1424,7 +1424,7 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
   };
   const unsubReticle = eventBus.on('reticle:mode', onReticleMode);
 
-  if (preset !== 'interior') {
+  if (preset !== 'interior' && preset !== 'street') {
     return {
       dispose() {
         disposed = true;
@@ -1503,7 +1503,7 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
   const syncVisibility = () => {
     if (disposed) return;
     hideLegacyNeedsBar();
-    const blocked = isUIBlocking('interior', document.body, ownEls);
+    const blocked = isUIBlocking(preset, document.body, ownEls);
     dock.classList.toggle('sch-hidden', blocked);
     if (blocked) reticleRing.classList.remove('grab', 'place');
     else syncGauges();

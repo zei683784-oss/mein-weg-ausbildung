@@ -203,7 +203,7 @@ function closeDecorModal() {
   }
 }
 
-export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior' } = {}) {
+export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior', showLaunchButton = false } = {}) {
   if (!scene || preset !== 'interior') return { dispose() {} };
 
   injectDecorStyles();
@@ -543,21 +543,25 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
     render();
   };
 
-  /* ---------------- Launch Button & Animation Loop ---------------- */
+  /* ---------------- Launch Button (Optional) & Event Hook ---------------- */
 
-  const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
-  const launchBtn = document.createElement('button');
-  launchBtn.type = 'button';
-  launchBtn.className = 'rd-launch-btn';
-  launchBtn.dir = 'rtl';
-  launchBtn.textContent = '🛋️ ديكور الاستوديو';
-  launchBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
-  launchBtn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    openDecorModal();
-  });
-  hostParent.appendChild(launchBtn);
+  let launchBtn = null;
+  if (showLaunchButton) {
+    const hostParent = renderer?.domElement?.parentElement?.parentElement || document.body;
+    launchBtn = document.createElement('button');
+    launchBtn.type = 'button';
+    launchBtn.className = 'rd-launch-btn';
+    launchBtn.dir = 'rtl';
+    launchBtn.textContent = '🛋️ ديكور الاستوديو';
+    launchBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+    launchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDecorModal();
+    });
+    hostParent.appendChild(launchBtn);
+  }
 
+  const unsubOpen = eventBus.on('roomDecor:open', openDecorModal);
   const unsub = eventBus.on('hud:refresh', sync3D);
   sync3D();
 
@@ -604,6 +608,7 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
 
   return {
     sync3D,
+    openDecorModal,
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -612,9 +617,10 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
         cancelAnimationFrame(rafId);
         rafId = null;
       }
+      unsubOpen?.();
       unsub?.();
       closeDecorModal();
-      launchBtn.remove();
+      launchBtn?.remove();
       root.parent?.remove(root);
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());
