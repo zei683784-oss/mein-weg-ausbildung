@@ -2,20 +2,20 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { showSceneToast } from '../core/SceneRegistry.js';
+import { germanEconomySystem, RUHEZEIT_START, RUHEZEIT_END } from './GermanEconomySystem.js';
 
-const SHOP_CLOSE_HOUR = 22;
-const SHOP_OPEN_HOUR = 6;
-const RUHZEIT_START = 22;
-const RUHZEIT_END = 6;
+const SHOP_CLOSE_HOUR = RUHEZEIT_START;
+const SHOP_OPEN_HOUR = RUHEZEIT_END;
+const RUHEZEIT_LABEL = `${String(RUHEZEIT_START).padStart(2, '0')}:00–${String(RUHEZEIT_END).padStart(2, '0')}:00`;
 
 class GermanLifeModule {
   constructor() {
     this._initialized = false;
-    this._lastNoiseCheck = 0;
     this._noiseAccum = 0;
     this._lastPos = null;
     this._lastComplaintNight = null;
     this._captureHandler = null;
+    this._unsubTick = null;
   }
 
   init() {
@@ -23,8 +23,7 @@ class GermanLifeModule {
     this._initialized = true;
     this._captureHandler = (e) => this._onCaptureClick(e);
     document.addEventListener('click', this._captureHandler, true);
-    this._loop = this._loop.bind(this);
-    requestAnimationFrame(this._loop);
+    this._unsubTick = eventBus.on('time:tick', () => this._checkNoise());
   }
 
   _isSunday() {
@@ -41,8 +40,8 @@ class GermanLifeModule {
   _getNightDay() {
     const h = timeSystem.getNormalizedDayTime() * 24;
     const day = gameState.state.time?.day || 1;
-    if (h >= RUHZEIT_START) return day;
-    if (h < RUHZEIT_END) return day - 1;
+    if (h >= RUHEZEIT_START) return day;
+    if (h < RUHEZEIT_END) return day - 1;
     return null;
   }
 
@@ -51,8 +50,22 @@ class GermanLifeModule {
     if (!target || !target.classList.contains('visible')) return;
 
     const txt = target.textContent || '';
-    // Späti & Sparkasse 24h ATM remain open; regular shops close on Sunday & after 22:00
-    const isRegularShop = /قهوة|بريتزل|بريتسل|صيدلية|دونر|مقهى|سوبرماركت|Kaffee|Brezel|Brot|Apotheke|Döner|Café|EDEKA|Coffee|Pretzel|Pharmacy|Doner|Groceries/i.test(txt);
+    // Bakery hours (including Sunday 07:00–12:00) follow GermanEconomySystem.isBakeryOpen()
+    const isBakery = /Bäckerei|Bakery|بريتزل|بريتسل|Brezel|Brot|Pretzel/i.test(txt);
+    if (isBakery) {
+      if (germanEconomySystem.isBakeryOpen()) return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      if (this._isSunday()) {
+        showSceneToast('🚫 مخبز Bäckerei مغلق الآن (يفتح الأحد صباحاً فقط 07:00–12:00)');
+      } else {
+        showSceneToast('🚫 مخبز Bäckerei مغلق الآن (يفتح أيام الأسبوع 06:30–18:30)');
+      }
+      return;
+    }
+
+    // Späti & Sparkasse 24h ATM remain open; regular shops close on Sunday & during Ruhezeit (22:00–07:00)
+    const isRegularShop = /قهوة|صيدلية|دونر|مقهى|سوبرماركت|Kaffee|Apotheke|Döner|Café|EDEKA|Coffee|Pharmacy|Doner|Groceries/i.test(txt);
     if (!isRegularShop) return;
 
     if (this._isShopOpen()) return;
@@ -61,19 +74,10 @@ class GermanLifeModule {
     e.preventDefault();
 
     if (this._isSunday()) {
-      showSceneToast('🚫 اليوم أحد (Sonntag)! المحلات مغلقة — فقط Späti و Sparkasse ATM مفتوحان');
+      showSceneToast('🚫 اليوم أحد (Sonntag)! المحلات مغلقة — فقط Späti و Sparkasse ATM والمخبز (07:00–12:00)');
     } else {
-      showSceneToast('🚫 المحلات أغلقت (22:00–06:00) — يمكنك الشراء من Späti أو الصراف الآلي');
+      showSceneToast(`🚫 المحلات أغلقت (${RUHEZEIT_LABEL}) — يمكنك الشراء من Späti أو الصراف الآلي`);
     }
-  }
-
-  _loop() {
-    if (!this._initialized) return;
-    requestAnimationFrame(this._loop);
-    const now = performance.now();
-    if (now - this._lastNoiseCheck < 600) return;
-    this._lastNoiseCheck = now;
-    this._checkNoise();
   }
 
   _checkNoise() {
@@ -111,13 +115,7 @@ class GermanLifeModule {
     if (this._noiseAccum > 10 && this._lastComplaintNight !== nightDay) {
       this._lastComplaintNight = nightDay;
       this._noiseAccum = 0;
-      showSceneToast('🔊 الجار يطرق الباب: "Es ist Ruhezeit (22:00–06:00)! هدوء من فضلك!"');
-      const needs = gameState.state.player.needs;
-      if (needs) {
-        needs.stress = Math.min(100, (needs.stress ?? 15) + 12);
-        needs.mood = Math.max(0, (needs.mood ?? 80) - 8);
-      }
-      eventBus.emit('hud:refresh');
+      germanEconomySystem.triggerRuhezeitNoise('apartment_movement');
     }
   }
 }

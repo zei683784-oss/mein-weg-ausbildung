@@ -20,6 +20,8 @@ export const BASE_RENT_EUR = 420.00;
 export const BASE_STROM_EUR = 55.00;
 export const TICKET_EUR = 49.00;
 export const GEZ_EUR = 18.36;
+export const RUHEZEIT_START = 22;
+export const RUHEZEIT_END = 7;
 
 export const WEEKDAYS_AR = ['الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 export const WEEKDAYS_DE_SHORT = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -351,7 +353,7 @@ class GermanEconomySystem {
     const h = Number.isFinite(hourOverride)
       ? hourOverride
       : (timeSystem.getNormalizedDayTime() * 24);
-    return h >= 22.0 || h < 7.0;
+    return h >= RUHEZEIT_START || h < RUHEZEIT_END;
   }
 
   isLateRuhezeit(hourOverride = null) {
