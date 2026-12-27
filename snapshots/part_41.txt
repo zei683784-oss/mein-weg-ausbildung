@@ -601,7 +601,7 @@ export class CharacterCreation {
                 ([val, lbl, sub]) => `
               <button type="button" class="cc-chip ${d.living === val ? 'active' : ''}" data-living="${val}">
                 <span>${lbl}</span>
-                <span class="cc-chip-sub">${sub}</span>
+                <span class="cc-chip-sub" dir="ltr" style="unicode-bidi:isolate;">${sub}</span>
               </button>`
               )
               .join('')}

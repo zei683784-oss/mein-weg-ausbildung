@@ -106,7 +106,7 @@ export function computeDailyObjectiveState({
   const showDay1Hint = Math.floor(Number(day) || 1) === 1 && !_isDay1HintDismissed();
   const hintText = showDay1Hint
     ? tr(
-        'تلميح اليوم 1: القهوة اختيارية (+12% سرعة) — يمكنك الخروج فوراً!',
+        'تلميح اليوم 1: القهوة اختيارية (\u200E+12%\u200E سرعة) — يمكنك الخروج فوراً!',
         'Tag-1-Tipp: Kaffee ist optional (+12% Tempo) — einfach loslegen!',
         'Day-1 tip: Coffee is optional (+12% speed) — head out anytime!'
       )

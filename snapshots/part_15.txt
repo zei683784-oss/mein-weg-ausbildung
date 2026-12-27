@@ -181,10 +181,10 @@ function injectGtaPhoneStyles() {
     /* Compact mobile landscape mode: dock cleanly on right side without covering left joystick or top HUD */
     @media (max-height: 520px) {
       #azubi-phone-btn {
-        top: calc(64px + env(safe-area-inset-top, 0px));
-        right: calc(12px + env(safe-area-inset-right, 0px));
-        padding: 5px 10px;
-        font-size: 0.72rem;
+        top: calc(46px + env(safe-area-inset-top, 0px));
+        right: calc(10px + env(safe-area-inset-right, 0px));
+        padding: 4px 9px;
+        font-size: 0.68rem;
       }
       .gtap-shell {
         left: auto;

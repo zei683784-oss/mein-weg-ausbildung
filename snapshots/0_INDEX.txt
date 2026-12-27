@@ -123,7 +123,7 @@ src/world/WeatherModule.js
 [part_4.txt] (70.8 KB):
   - src/commute/EdekaShopScene.js
 
-[part_5.txt] (135.7 KB):
+[part_5.txt] (136.5 KB):
   - src/commute/GermanStreetScene.js
 
 [part_6.txt] (62.7 KB):
@@ -138,13 +138,13 @@ src/world/WeatherModule.js
 [part_9.txt] (51.9 KB):
   - src/commute/WorkdayMiniGames.js
 
-[part_10.txt] (52.8 KB):
+[part_10.txt] (53.2 KB):
   - src/commute/WorkdayModule.js
   - src/core/EventBus.js
   - src/core/FeatureFlags.js
   - src/core/GameState.js
 
-[part_11.txt] (56.6 KB):
+[part_11.txt] (56.8 KB):
   - src/core/GraphicsCache.js
   - src/core/ModelAssetManager.js
   - src/core/PBRTextureLoader.js
@@ -210,7 +210,7 @@ src/world/WeatherModule.js
 [part_25.txt] (38.7 KB):
   - src/systems/KitchenCook3DMode.js
 
-[part_26.txt] (62.1 KB):
+[part_26.txt] (63.1 KB):
   - src/systems/LaptopHubModule.js
   - src/systems/LifeCompassSystem.js
   - src/systems/LifeEconomyModule.js
@@ -284,7 +284,7 @@ src/world/WeatherModule.js
   - src/ui/MainMenu.js
   - src/ui/Polish.js
 
-[part_43.txt] (51.6 KB):
+[part_43.txt] (54.0 KB):
   - src/ui/SettingsScreen.js
   - src/ui/styles.css
   - src/world/AtmosphereModule.js
