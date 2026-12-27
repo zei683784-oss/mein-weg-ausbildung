@@ -1,1665 +1,1480 @@
 ==========================================
-=== FILE: src/world/RecurringCharacters.js ===
+=== FILE: src/world/GermanBuildingsV2.js ===
 ==========================================
-import { gameState } from '../core/GameState.js';
-import { timeSystem } from '../systems/TimeSystem.js';
-import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { AtmosphereModule } from './AtmosphereModule.js';
+import { loadPBRSet, loadCachedTexture } from '../core/PBRTextureLoader.js';
+import { markShared, createCachedCanvasTex } from '../core/GraphicsCache.js';
+import {
+  createShopSignTexture,
+  createStorefrontWindowTexture
+} from './GermanWorldTextures.js';
 
 /* ============================================================================
- * RecurringCharacters.js
- * Phase 2A — Lightweight Human Layer Registry
- *  - Single deterministic source of truth for the 5 recognizable recurring NPCs.
- *  - Zero new WebGLRenderers, zero polling loops, zero per-frame allocations.
- *  - Does NOT import or activate any frozen FEATURE_FLAGS system.
- *  - Reuses existing lore, StylizedNPCBuilder options, ped_*.glb tints,
- *    TimeSystem weekday/clock, and GermanEconomySystem opening hours.
- *  - Currency references (if any) strictly use Euro (€).
+ * GermanBuildingsV2.js
+ * Authentic medium-sized German city street architecture (Altbau / Gründerzeit
+ * + Fachwerk accent houses):
+ *  - Real CC0 1K Poly Haven PBR textures (`public/textures/arch/`):
+ *      * Neutral bright stucco (`arch/plaster`) tinted into muted Altbau colors
+ *      * Sandstone ashlar blocks (`arch/plinth`) for Sockel & corner quoins
+ *      * Clay terracotta roof tiles (`arch/roof`) + dark slate variant sharing
+ *        the same normal/roughness maps (`arch/roof_slate_diff.jpg`)
+ *  - Varied 3–4 story skylines, pitched gable (`Satteldach`) & Mansard roofs
+ *    (`Mansarddach`), dormers (`Gauben`), eaves, gutters, downspouts, chimneys
+ *  - Recessed 3D `Sprossenfenster` with stone sills, pediments, balconies, and
+ *    flower boxes (`Blumenkästen`)
+ *  - 2 classic half-timbered (`Fachwerk`) accent buildings with oak beams and
+ *    diagonal braces
+ *  - Building Nr. 14 entrance canopy/pilasters/brass Klingelschild & projecting
+ *    red German `Apotheken-A` pharmacy blade sign
+ *  - Batched via `mergeGeometries` (~1 draw call per shared material across all
+ *    buildings) for locked 60 FPS on mobile. All dark trims stay >= #2a2624.
  * ============================================================================ */
 
-export const RECURRING_CHARACTERS = Object.freeze({
-  herr_becker: Object.freeze({
-    id: 'herr_becker',
-    name: 'Herr Becker',
-    gender: 'male',
-    roleAr: 'جار البناية · Haus Nr. 14',
-    roleDe: 'Nachbar · Hausgemeinschaft Nr. 14',
-    roleEn: 'Neighbor · Building 14',
-    personalityTag: 'orderly',
-    backgroundAr: 'جار منظّم في Lindenstraße 14؛ يحب الالتزام بساعات الهدوء (Ruhezeit) والنظافة ويقدّر الجيران الملتزمين.',
-    backgroundDe: 'Ordnungsliebender Nachbar in Nr. 14. Achtet auf Ruhezeit und Mülltrennung.',
-    backgroundEn: 'Tidy neighbor in Building 14 who values quiet hours (Ruhezeit) and clear hallways.',
-    primaryLocation: 'stairwell / street (Nr. 14)',
-    appearance: Object.freeze({
-      idx: 11,
-      shirtCol: '#374151',
-      pantsCol: '#1e293b',
-      skinCol: '#ebc3a1',
-      hairCol: '#64748b',
-      collarCol: '#cbd5e1',
-      hairStyle: 1,
-      glasses: true,
-      hasBackpack: false,
-      hasLaptopBag: false,
-      glbTint: '#424852'
-    })
-  }),
+// Authentic muted German Altbau facade palette (multiplied over bright neutral plaster_diff.jpg)
+const FACADE_COLORS = [
+  '#ebe1cc', // Warm cream
+  '#dfc795', // Soft ochre
+  '#d9b098', // Pale terracotta
+  '#bac4b2', // Muted sage
+  '#cdc8bf', // Warm grey
+  '#d6c4a8', // Gründerzeit sand
+  '#e4d8c3', // Ivory lime
+  '#c7beb4'  // Taupe stone
+];
 
-  tobias: Object.freeze({
-    id: 'tobias',
-    name: 'Tobias',
-    gender: 'male',
-    roleAr: 'عامل الكاشير · EDEKA Kasse 1',
-    roleDe: 'Kassierer · EDEKA Kasse 1',
-    roleEn: 'Cashier · EDEKA Checkout 1',
-    personalityTag: 'practical',
-    backgroundAr: 'يعمل في سوبرماركت EDEKA طوال أيام الإثنين–السبت؛ عملي وسريع ويذكّر الزبائن بقناني Pfand وعطلة الأحد.',
-    backgroundDe: 'Freundlicher, flotter Kassierer bei EDEKA (Mo–Sa). Sonntags ist geschlossen.',
-    backgroundEn: 'Practical, upbeat cashier at EDEKA (Mon–Sat). Closed on Sundays.',
-    primaryLocation: 'edeka (Kasse 1)',
-    appearance: Object.freeze({
-      idx: 17,
-      shirtCol: '#1d4ed8',
-      pantsCol: '#1e293b',
-      skinCol: '#f1c7a6',
-      hairCol: '#5c3a21',
-      capCol: '#1d4ed8',
-      collarCol: '#facc15',
-      hairStyle: 3,
-      glasses: false,
-      hasBackpack: false,
-      hasLaptopBag: false,
-      glbTint: '#2f4159'
-    })
-  }),
-
-  lukas: Object.freeze({
-    id: 'lukas',
-    name: 'Lukas',
-    gender: 'male',
-    roleAr: 'زميل التدريب Azubi · TechNova IT',
-    roleDe: 'Azubi-Kollege · TechNova IT',
-    roleEn: 'Apprentice Colleague · TechNova IT',
-    personalityTag: 'helpful',
-    backgroundAr: 'زميلك في الأوسبيلدونغ؛ يمر بنفس ضغط الدراسة والعمل، ويركب الباص 42 صباحاً ومساءً.',
-    backgroundDe: 'Dein Azubi-Kollege bei TechNova IT und in der Berufsschule. Pendelt mit Linie 42.',
-    backgroundEn: 'Your fellow IT apprentice at TechNova IT and vocational school. Takes Bus 42.',
-    primaryLocation: 'work / school / street (Bus 42 & Café)',
-    appearance: Object.freeze({
-      idx: 5,
-      shirtCol: '#0369a1',
-      pantsCol: '#1e293b',
-      skinCol: '#e3b28e',
-      hairCol: '#78350f',
-      collarCol: '#e2e8f0',
-      hairStyle: 0,
-      glasses: false,
-      hasBackpack: true,
-      hasLaptopBag: false,
-      glbTint: '#4f6780'
-    })
-  }),
-
-  anna: Object.freeze({
-    id: 'anna',
-    name: 'Anna',
-    gender: 'female',
-    roleAr: 'جارة الحي ومرتادة موقف الباص 42',
-    roleDe: 'Nachbarin · Haltestelle 42',
-    roleEn: 'Neighborhood Regular · Bus Stop 42',
-    personalityTag: 'calm',
-    backgroundAr: 'جارة هادئة تدرس التصميم في الحي؛ تلتقيها غالباً عند موقف الباص 42 أو أمام مقهى Café am Markt.',
-    backgroundDe: 'Ruhige Nachbarin und Designstudentin. Häufig an Haltestelle 42 oder beim Café.',
-    backgroundEn: 'Calm design student living nearby. Often seen waiting for Bus 42 or near the café.',
-    primaryLocation: 'street (Bus 42 & Café)',
-    appearance: Object.freeze({
-      idx: 2,
-      shirtCol: '#1f4d3a',
-      pantsCol: '#111827',
-      skinCol: '#f1c7a6',
-      hairCol: '#3b2416',
-      collarCol: '#e2e8f0',
-      hairStyle: 1,
-      glasses: false,
-      hasPhone: true,
-      hasBackpack: false,
-      glbTint: '#5c6e58'
-    })
-  }),
-
-  frau_mueller: Object.freeze({
-    id: 'frau_mueller',
-    name: 'Frau Müller',
-    gender: 'female',
-    roleAr: 'صاحبة المخبز · Bäckerei Müller · 3. OG',
-    roleDe: 'Inhaberin · Bäckerei Müller · 3. OG',
-    roleEn: 'Bakery Owner · Bäckerei Müller',
-    personalityTag: 'warm',
-    backgroundAr: 'تسكن في الطابق الثالث من البناية 14 وتفتح مخبزها باكراً؛ الأحد صباحاً فقط (07:00–12:00).',
-    backgroundDe: 'Wohnt im 3. OG von Nr. 14 und führt die Bäckerei (Sonntags nur 07:00–12:00).',
-    backgroundEn: 'Lives on the 3rd floor of Building 14 and runs the bakery (Sundays 07:00–12:00 only).',
-    primaryLocation: 'street (Bäckerei Müller)',
-    appearance: Object.freeze({
-      idx: 4,
-      shirtCol: '#7f1d1d',
-      pantsCol: '#292524',
-      skinCol: '#ebc3a1',
-      hairCol: '#5c4033',
-      collarCol: '#fef3c7',
-      hairStyle: 2,
-      glasses: false,
-      hasBag: true,
-      hasBackpack: false,
-      glbTint: '#6e3440'
-    })
-  })
-});
-
-export const RECURRING_CHARACTER_LIST = Object.freeze(Object.values(RECURRING_CHARACTERS));
-
-export const RECURRING_CHARACTER_NAMES = new Set(
-  RECURRING_CHARACTER_LIST.flatMap((c) => [c.name, `${c.name} (Azubi)`])
-);
-
-export const STREET_RECURRING_IDS = Object.freeze([
-  'herr_becker',
-  'frau_mueller',
-  'lukas',
-  'anna'
-]);
-
-/**
- * Reads the current deterministic game clock snapshot without allocating heavy objects.
- */
-export function getScheduleClockSnapshot(overrides = null) {
-  const dow = Number.isFinite(overrides?.dow)
-    ? overrides.dow
-    : timeSystem.getWeekdayInfo().index;
-  const hour = Number.isFinite(overrides?.hour)
-    ? overrides.hour
-    : timeSystem.getNormalizedDayTime() * 24;
-  return { dow, hour, isSunday: dow === 0, isWeekend: dow === 0 || dow === 6 };
-}
-
-/**
- * Returns the deterministic physical presence slot for a recurring character
- * in a specific scene (`street` | `stairwell` | `edeka` | `work` | `school`),
- * or `null` if the character is believably absent (home, off-shift, break, Ruhezeit).
- */
-export function getRecurringCharacterSlot(charId, sceneId, clockOverrides = null) {
-  const { dow, hour, isSunday, isWeekend } = getScheduleClockSnapshot(clockOverrides);
-
-  if (charId === 'herr_becker') {
-    if (sceneId === 'stairwell' && !isSunday && hour >= 8.5 && hour < 10.5) {
-      return {
-        charId,
-        sceneId,
-        slotKey: 'stairwell_eg',
-        role: 'stand',
-        x: -0.78,
-        y: -2.8,
-        z: -3.95,
-        yaw: Math.PI / 2 - 0.25,
-        hasBag: false,
-        hasPhone: false,
-        hasBackpack: false,
-        boardsBus: false
-      };
-    }
-    if (sceneId === 'street') {
-      if (!isSunday && hour >= 10.5 && hour < 12.5) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'nr14_weekday',
-          role: 'recurringWait',
-          x: -12.8,
-          y: 0.14,
-          z: 4.55,
-          yaw: Math.PI + 0.35,
-          hasBag: true,
-          hasPhone: false,
-          hasBackpack: false,
-          boardsBus: false
-        };
-      }
-      if (isSunday && hour >= 10.0 && hour < 11.5) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'nr14_sunday',
-          role: 'recurringWait',
-          x: -12.8,
-          y: 0.14,
-          z: 4.55,
-          yaw: Math.PI + 0.28,
-          hasBag: false,
-          hasPhone: false,
-          hasBackpack: false,
-          boardsBus: false
-        };
-      }
-    }
-    return null;
-  }
-
-  if (charId === 'tobias') {
-    if (sceneId === 'edeka') {
-      const open = Number.isFinite(clockOverrides?.dow)
-        ? (!isSunday && hour >= 7.0 && hour < 22.0)
-        : germanEconomySystem.isEdekaOpen(null, hour);
-      if (open) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'kasse_1',
-          role: 'cashier',
-          // Local coordinates inside Kasse 1 group at (3.55, 0, 2.55)
-          x: 0.68,
-          y: 0,
-          z: 0.75,
-          yaw: -Math.PI / 2,
-          hasBag: false,
-          hasPhone: false,
-          hasBackpack: false,
-          boardsBus: false
-        };
-      }
-    }
-    return null;
-  }
-
-  if (charId === 'lukas') {
-    if (!isWeekend) {
-      if (sceneId === 'street' && hour >= 7.25 && hour < 8.5) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'bus_morning',
-          role: 'busWait',
-          x: 12.1,
-          y: 0.14,
-          z: 4.45,
-          yaw: Math.PI - 0.22,
-          hasBag: false,
-          hasPhone: false,
-          hasBackpack: true,
-          boardsBus: true
-        };
-      }
-      if (sceneId === 'street' && hour >= 16.5 && hour < 18.5) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'bus_evening',
-          role: 'busWait',
-          x: 12.1,
-          y: 0.14,
-          z: 4.45,
-          yaw: Math.PI - 0.22,
-          hasBag: false,
-          hasPhone: false,
-          hasBackpack: true,
-          boardsBus: true
-        };
-      }
-      if (sceneId === 'work' && hour >= 8.5 && hour < 16.5) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'technova_coffee',
-          role: 'stand',
-          x: 4.95,
-          y: 0,
-          z: 4.05,
-          yaw: -Math.PI * 0.72,
-          hasBag: false,
-          hasPhone: false,
-          hasBackpack: false,
-          boardsBus: false
-        };
-      }
-      if (sceneId === 'school' && hour >= 8.5 && hour < 16.5) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'room204_desk',
-          role: 'seated',
-          x: 3.45,
-          y: 0,
-          z: -1.86,
-          yaw: Math.PI,
-          seated: true,
-          hasBag: false,
-          hasPhone: false,
-          hasBackpack: false,
-          boardsBus: false
-        };
-      }
-    } else if (sceneId === 'street' && hour >= 13.0 && hour < 18.5) {
-      return {
-        charId,
-        sceneId,
-        slotKey: 'cafe_weekend',
-        role: 'recurringWait',
-        x: 3.55,
-        y: 0.14,
-        z: -8.65,
-        yaw: 0.35,
-        hasBag: false,
-        hasPhone: false,
-        hasBackpack: false,
-        boardsBus: false
-      };
-    }
-    return null;
-  }
-
-  if (charId === 'anna') {
-    if (sceneId !== 'street') return null;
-    if (!isSunday) {
-      if ((hour >= 7.5 && hour < 9.5) || (hour >= 17.0 && hour < 19.5)) {
-        return {
-          charId,
-          sceneId,
-          slotKey: hour < 12 ? 'bus_morning' : 'bus_evening',
-          role: 'busWait',
-          x: 10.2,
-          y: 0.14,
-          z: 4.55,
-          yaw: Math.PI,
-          hasBag: false,
-          hasPhone: true,
-          hasBackpack: false,
-          boardsBus: false
-        };
-      }
-      if (hour >= 14.5 && hour < 17.0) {
-        return {
-          charId,
-          sceneId,
-          slotKey: 'cafe_afternoon',
-          role: 'recurringWait',
-          x: -2.35,
-          y: 0.14,
-          z: -8.65,
-          yaw: 0.25,
-          hasBag: false,
-          hasPhone: true,
-          hasBackpack: false,
-          boardsBus: false
-        };
-      }
-    } else if (hour >= 11.0 && hour < 14.5) {
-      return {
-        charId,
-        sceneId,
-        slotKey: 'cafe_sunday',
-        role: 'recurringWait',
-        x: -2.35,
-        y: 0.14,
-        z: -8.65,
-        yaw: 0.22,
-        hasBag: false,
-        hasPhone: true,
-        hasBackpack: false,
-        boardsBus: false
-      };
-    }
-    return null;
-  }
-
-  if (charId === 'frau_mueller') {
-    if (sceneId !== 'street') return null;
-    const bakeryOpen = Number.isFinite(clockOverrides?.dow)
-      ? (isSunday ? (hour >= 7.0 && hour < 12.0) : (hour >= 6.5 && hour < 18.5))
-      : germanEconomySystem.isBakeryOpen(null, hour);
-    if (!bakeryOpen) return null;
-
-    // Short believable lunch break on Mon–Sat (13:00–14:00)
-    if (!isSunday && hour >= 13.0 && hour < 14.0) return null;
-
-    return {
-      charId,
-      sceneId,
-      slotKey: isSunday ? 'bakery_sunday' : 'bakery_shift',
-      role: 'recurringWait',
-      x: -2.2,
-      y: 0.14,
-      z: 4.75,
-      yaw: Math.PI + 0.42,
-      hasBag: true,
-      hasPhone: false,
-      hasBackpack: false,
-      boardsBus: false
-    };
-  }
-
-  return null;
-}
-
-/**
- * Brief single-line greeting (no full dialogue trees — Phase 2A scope).
- */
-export function getRecurringGreeting(charId, { dow = 1, hour = 9, rain = 0, lang = 'ar' } = {}) {
-  const isSunday = dow === 0;
-  const pick = (ar, de, en) => (lang === 'de' ? de : lang === 'en' ? en : ar);
-
-  if (charId === 'herr_becker') {
-    if (isSunday) {
-      return pick(
-        'Herr Becker: "Sonntag ist Ruhetag! يوم أحد هادئ للجميع."',
-        'Herr Becker: "Schönen ruhigen Sonntag!"',
-        'Herr Becker: "Have a quiet Sunday!"'
-      );
-    }
-    if (hour < 10.5) {
-      return pick(
-        'Herr Becker: "Guten Morgen! انتبه للهدوء بعد 22:00 وفرز النفايات تمام؟"',
-        'Herr Becker: "Guten Morgen! Alles ordentlich im Hausflur?"',
-        'Herr Becker: "Good morning! Hallway looks tidy today."'
-      );
-    }
-    return pick(
-      'Herr Becker: "Hallo Nachbar! طقس لطيف اليوم أمام Nr. 14."',
-      'Herr Becker: "Hallo Nachbar! Alles gut in Nr. 14?"',
-      'Herr Becker: "Hello neighbor! Everything good in Nr. 14?"'
-    );
-  }
-
-  if (charId === 'tobias') {
-    return pick(
-      'Tobias: "Hallo! تفضل عند Kasse 1 — لا تنسَ قناني Pfand (0,25 € لكل وحدة)."',
-      'Tobias: "Hallo! Bei Fragen einfach an Kasse 1 melden."',
-      'Tobias: "Hi! Drop by Checkout 1 — don’t forget Pfand (€0.25 each)."'
-    );
-  }
-
-  if (charId === 'lukas') {
-    if (dow === 0 || dow === 6) {
-      return pick(
-        'Lukas: "هلا! استراحة أسبوعية أخيراً بعيداً عن التذاكر والسيرفرات."',
-        'Lukas: "Endlich Wochenende — raus aus dem Serverraum!"',
-        'Lukas: "Weekend at last — break from the server room!"'
-      );
-    }
-    if (hour >= 8.5 && hour < 16.5) {
-      return pick(
-        'Lukas: "هلا! قهوة سريعة قبل ما نكمّل تذاكر اليوم؟"',
-        'Lukas: "Hey! Kurzer Kaffee bevor wir die Tickets machen?"',
-        'Lukas: "Hey! Quick coffee before tackling today’s tickets?"'
-      );
-    }
-    return pick(
-      'Lukas: "Guten Morgen! الباص 42 قرب يوصل — جاهز لدوام TechNova؟"',
-      'Lukas: "Bus 42 kommt gleich — bereit für TechNova?"',
-      'Lukas: "Bus 42 is almost here — ready for TechNova?"'
-    );
-  }
-
-  if (charId === 'anna') {
-    if (rain > 0.3) {
-      return pick(
-        'Anna: "مطر خفيف اليوم… الباص 42 أكيد بيتأخر دقيقتين!"',
-        'Anna: "Typischer Regen — Bus 42 hat bestimmt 2 Min. Verspätung!"',
-        'Anna: "Light rain today — Bus 42 is surely 2 mins late!"'
-      );
-    }
-    if (hour >= 14.5 && hour < 17.0 || (isSunday && hour >= 11.0)) {
-      return pick(
-        'Anna: "Hallo! القهوة هون عند Café am Markt ممتازة جداً."',
-        'Anna: "Hallo! Der Kaffee hier am Markt ist super."',
-        'Anna: "Hi! The coffee here at Café am Markt is great."'
-      );
-    }
-    return pick(
-      'Anna: "Hallo! أنتظر الباص 42 — يوم موفق!"',
-      'Anna: "Hallo! Ich warte auf Linie 42 — schönen Tag!"',
-      'Anna: "Hi! Waiting for Bus 42 — have a good day!"'
-    );
-  }
-
-  if (charId === 'frau_mueller') {
-    if (isSunday) {
-      return pick(
-        'Frau Müller: "Guten Morgen! نفتح الأحد فقط من 07:00 إلى 12:00 — بريتزل طازج!"',
-        'Frau Müller: "Sonntags nur 07:00–12:00 geöffnet — frische Brötchen!"',
-        'Frau Müller: "Sundays 07:00–12:00 only — fresh rolls while they last!"'
-      );
-    }
-    return pick(
-      'Frau Müller: "Guten Morgen يا جار! بريتزل طازج وقهوة دافية بـ 4 €."',
-      'Frau Müller: "Guten Morgen! Frische Brezel & Kaffee für 4 €."',
-      'Frau Müller: "Good morning! Fresh pretzel & coffee for €4."'
-    );
-  }
-
-  return pick('Hallo!', 'Hallo!', 'Hello!');
-}
-
-/* ============================================================================
- * Phase 2B — Persistent Encounter Memory Helpers (outside frozen FEATURE_FLAGS)
- * ============================================================================ */
-
-function _ensureEncounterBucket() {
-  const root = gameState.state || (gameState.state = {});
-  if (!root.encounterMemory || typeof root.encounterMemory !== 'object') {
-    root.encounterMemory = {};
-  }
-  return root.encounterMemory;
-}
-
-export function getEncounterRecord(charId) {
-  if (!charId || !RECURRING_CHARACTERS[charId]) {
-    return { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
-  }
-  const bucket = _ensureEncounterBucket();
-  const raw = bucket[charId];
-  if (!raw || typeof raw !== 'object') {
-    const clean = { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
-    bucket[charId] = clean;
-    return { ...clean };
-  }
-  const count = Number.isFinite(Number(raw.encounterCount)) ? Math.max(0, Math.floor(Number(raw.encounterCount))) : 0;
-  return {
-    met: Boolean(raw.met || count > 0),
-    encounterCount: count,
-    lastMetDay: Number.isFinite(Number(raw.lastMetDay)) ? Math.max(0, Math.floor(Number(raw.lastMetDay))) : 0,
-    lastTopic: typeof raw.lastTopic === 'string' ? raw.lastTopic : '',
-    lastOpeningId: typeof raw.lastOpeningId === 'string' ? raw.lastOpeningId : ''
+function makeRandom(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
   };
 }
 
-export function recordEncounterOpen(charId, { day = null, openingId = '' } = {}) {
-  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
-  const bucket = _ensureEncounterBucket();
-  const prev = getEncounterRecord(charId);
-  const resolvedDay = Number.isFinite(Number(day)) && Number(day) >= 1
-    ? Math.floor(Number(day))
-    : Math.max(1, Math.floor(Number(gameState.state?.time?.day) || 1));
-  const next = {
-    met: true,
-    encounterCount: prev.encounterCount + 1,
-    lastMetDay: resolvedDay,
-    lastTopic: prev.lastTopic,
-    lastOpeningId: typeof openingId === 'string' ? openingId.slice(0, 64) : prev.lastOpeningId
-  };
-  bucket[charId] = next;
-  return { ...next };
+function normalizeGeo(rawGeo) {
+  const g = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+  if (!g.attributes.normal) g.computeVertexNormals();
+  if (!g.attributes.uv) {
+    const count = g.attributes.position.count;
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  }
+  for (const key of Object.keys(g.attributes)) {
+    if (key !== 'position' && key !== 'normal' && key !== 'uv') {
+      g.deleteAttribute(key);
+    }
+  }
+  return g;
 }
 
-export function recordEncounterTopic(charId, topicKey) {
-  if (!charId || !RECURRING_CHARACTERS[charId]) return null;
-  const bucket = _ensureEncounterBucket();
-  const prev = getEncounterRecord(charId);
-  const next = {
-    ...prev,
-    met: true,
-    lastTopic: typeof topicKey === 'string' ? topicKey.slice(0, 64) : prev.lastTopic
-  };
-  bucket[charId] = next;
-  return { ...next };
-}
-
-==========================================
-=== FILE: src/world/RecurringDialogueUI.js ===
-==========================================
-/* ============================================================================
- * RecurringDialogueUI.js
- * Phase 2B — Lightweight Mobile-First Dialogue Card
- *  - Zero WebGLRenderers, zero setInterval loops, zero backdrop-filter blur.
- *  - Positioned at lower-center so it NEVER overlaps #gs-top-stack or any
- *    scene objective bar / top HUD chip.
- *  - Not registered in FULLSCREEN_MODAL_SELECTORS, so the 3D scene keeps
- *    rendering smoothly behind the dialogue while the NPC stays locked facing
- *    the player.
- *  - Smooth open/close transition (opacity + translateY), NO forced auto-close
- *    timer while reading, clean Escape/scrim/button dismissal, full destroy().
- * ============================================================================ */
-
-const STYLE_ID = 'rc-dialogue-ui-styles';
-const EXIT_MS = 190;
-
-function ensureStyles() {
-  if (typeof document === 'undefined' || !document.head) return;
-  if (document.getElementById(STYLE_ID)) return;
-  const s = document.createElement('style');
-  s.id = STYLE_ID;
-  s.textContent = `
-    .rc-dialogue-backdrop {
-      position: absolute;
-      inset: 0;
-      z-index: 22;
-      display: flex;
-      align-items: flex-end;
-      justify-content: center;
-      padding: 12px 12px calc(14px + env(safe-area-inset-bottom, 0px));
-      background: rgba(2, 6, 23, 0.22);
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity ${EXIT_MS}ms ease;
-    }
-    .rc-dialogue-backdrop.open {
-      opacity: 1;
-      pointer-events: auto !important;
-    }
-    .rc-dialogue-card {
-      width: min(460px, calc(100vw - 24px));
-      max-height: 54dvh;
-      overflow-y: auto;
-      background: rgba(15, 23, 42, 0.96);
-      border: 1.5px solid rgba(56, 189, 248, 0.58);
-      border-radius: 18px;
-      padding: 14px 16px;
-      color: #f8fafc;
-      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
-      transform: translateY(14px);
-      transition: transform ${EXIT_MS}ms ease;
-      font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-      pointer-events: auto !important;
-      touch-action: pan-y;
-    }
-    .rc-dialogue-backdrop.open .rc-dialogue-card {
-      transform: translateY(0);
-    }
-    .rc-dlg-head {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      padding-bottom: 8px;
-      margin-bottom: 10px;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.24);
-    }
-    .rc-dlg-title-wrap {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      min-width: 0;
-    }
-    .rc-dlg-name-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      flex-wrap: wrap;
-    }
-    .rc-dlg-name {
-      font-size: 0.98rem;
-      font-weight: 800;
-      color: #f8fafc;
-    }
-    .rc-dlg-badge {
-      font-size: 0.68rem;
-      font-weight: 800;
-      color: #bae6fd;
-      background: rgba(2, 132, 199, 0.28);
-      border: 1px solid rgba(56, 189, 248, 0.48);
-      border-radius: 999px;
-      padding: 2px 8px;
-      white-space: nowrap;
-    }
-    .rc-dlg-role {
-      font-size: 0.72rem;
-      color: #94a3b8;
-      font-weight: 600;
-    }
-    .rc-dlg-x {
-      min-width: 38px;
-      min-height: 38px;
-      border-radius: 10px;
-      border: 1px solid rgba(148, 163, 184, 0.35);
-      background: rgba(30, 41, 59, 0.9);
-      color: #e2e8f0;
-      font-size: 0.95rem;
-      font-weight: 800;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-    .rc-dlg-text {
-      font-size: 0.9rem;
-      line-height: 1.55;
-      color: #f1f5f9;
-      margin: 0 0 12px 0;
-      unicode-bidi: plaintext;
-    }
-    .rc-dlg-choices {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .rc-dlg-choice {
-      width: 100%;
-      min-height: 44px;
-      padding: 10px 14px;
-      border-radius: 12px;
-      border: 1px solid rgba(56, 189, 248, 0.45);
-      background: rgba(30, 41, 59, 0.92);
-      color: #e0f2fe;
-      font-size: 0.84rem;
-      font-weight: 700;
-      text-align: start;
-      cursor: pointer;
-      transition: background 120ms ease, transform 120ms ease;
-    }
-    .rc-dlg-choice:active {
-      background: rgba(2, 132, 199, 0.42);
-      transform: scale(0.99);
-    }
-    .rc-dlg-close {
-      width: 100%;
-      min-height: 44px;
-      padding: 10px 14px;
-      border-radius: 12px;
-      border: 1px solid rgba(148, 163, 184, 0.42);
-      background: rgba(14, 165, 233, 0.2);
-      color: #e0f2fe;
-      font-size: 0.86rem;
-      font-weight: 800;
-      cursor: pointer;
-    }
-    .rc-dlg-close:active {
-      background: rgba(14, 165, 233, 0.36);
-    }
-    /* Secondary compact talk button inside scene action stacks */
-    .rc-talk-btn {
-      display: none;
-      align-items: center;
-      gap: 7px;
-      min-height: 44px;
-      padding: 10px 15px;
-      border-radius: 14px;
-      border: 2px solid rgba(186, 230, 253, 0.8);
-      background: linear-gradient(135deg, #0ea5e9, #0369a1);
-      color: #f8fafc;
-      font-size: 0.84rem;
-      font-weight: 800;
-      box-shadow: 0 6px 18px rgba(2, 132, 199, 0.42);
-      cursor: pointer;
-      pointer-events: auto !important;
-      white-space: nowrap;
-    }
-    .rc-talk-btn.visible {
-      display: inline-flex;
-    }
-    @media (max-height: 500px) {
-      .rc-dialogue-card {
-        max-height: 68dvh;
-        padding: 10px 12px;
-      }
-      .rc-dlg-text {
-        font-size: 0.82rem;
-        margin-bottom: 8px;
-      }
-      .rc-dlg-choice, .rc-dlg-close {
-        min-height: 40px;
-        padding: 8px 12px;
-        font-size: 0.78rem;
-      }
-      .rc-talk-btn {
-        min-height: 40px;
-        padding: 8px 12px;
-        font-size: 0.78rem;
-      }
-    }
-  `;
-  document.head.appendChild(s);
-}
-
-export class RecurringDialogueUI {
-  constructor(parentEl) {
-    this._parent = parentEl;
-    this._root = null;
-    this._isOpen = false;
-    this._onClose = null;
-    this._exitTimer = null;
-    this._keyHandler = null;
-    ensureStyles();
+class GeometryBatcher {
+  constructor() {
+    this._buckets = new Map();
+    this._pos = new THREE.Vector3();
+    this._quat = new THREE.Quaternion();
+    this._euler = new THREE.Euler();
+    this._scale = new THREE.Vector3(1, 1, 1);
   }
 
-  isOpen() {
-    return this._isOpen;
+  add(material, rawGeo, matrix) {
+    const g = normalizeGeo(rawGeo);
+    rawGeo.dispose();
+    if (matrix) g.applyMatrix4(matrix);
+    let list = this._buckets.get(material);
+    if (!list) {
+      list = [];
+      this._buckets.set(material, list);
+    }
+    list.push(g);
   }
 
-  open(dialogue, { onChoice = null, onClose = null } = {}) {
-    if (!dialogue || !this._parent) return false;
-    this._clearExitTimer();
-    this._removeDomOnly();
+  addBox(material, w, h, d, x, y, z, rx = 0, ry = 0, rz = 0) {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    this._pos.set(x, y, z);
+    this._euler.set(rx, ry, rz);
+    this._quat.setFromEuler(this._euler);
+    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
+    this.add(material, geo, m);
+  }
 
-    this._isOpen = true;
-    this._onClose = typeof onClose === 'function' ? onClose : null;
+  addCyl(material, rt, rb, h, segs, x, y, z, rx = 0, ry = 0, rz = 0) {
+    const geo = new THREE.CylinderGeometry(rt, rb, h, segs);
+    this._pos.set(x, y, z);
+    this._euler.set(rx, ry, rz);
+    this._quat.setFromEuler(this._euler);
+    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
+    this.add(material, geo, m);
+  }
 
-    const backdrop = document.createElement('div');
-    backdrop.className = 'rc-dialogue-backdrop';
-    backdrop.setAttribute('role', 'dialog');
-    backdrop.setAttribute('aria-modal', 'true');
-    backdrop.setAttribute('dir', dialogue.isRtl ? 'rtl' : 'ltr');
+  addGable(material, halfW, h, thickness, x, y, z, ry = 0) {
+    const shape = new THREE.Shape();
+    shape.moveTo(-halfW, 0);
+    shape.lineTo(halfW, 0);
+    shape.lineTo(0, h);
+    shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
+    geo.translate(0, 0, -thickness / 2);
+    const uv = geo.attributes.uv;
+    if (uv) {
+      const spanX = Math.max(0.001, halfW * 2);
+      const spanY = Math.max(0.001, h);
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, (uv.getX(i) + halfW) / spanX, uv.getY(i) / spanY);
+      }
+      uv.needsUpdate = true;
+    }
+    this._pos.set(x, y, z);
+    this._euler.set(0, ry, 0);
+    this._quat.setFromEuler(this._euler);
+    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
+    this.add(material, geo, m);
+  }
 
-    const card = document.createElement('div');
-    card.className = 'rc-dialogue-card';
+  addMansardSide(material, halfBot, halfTop, h, thickness, x, y, z, ry = 0) {
+    const shape = new THREE.Shape();
+    shape.moveTo(-halfBot, 0);
+    shape.lineTo(halfBot, 0);
+    shape.lineTo(halfTop, h);
+    shape.lineTo(-halfTop, h);
+    shape.closePath();
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false });
+    geo.translate(0, 0, -thickness / 2);
+    const uv = geo.attributes.uv;
+    if (uv) {
+      const spanX = Math.max(0.001, halfBot * 2);
+      const spanY = Math.max(0.001, h);
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, (uv.getX(i) + halfBot) / spanX, uv.getY(i) / spanY);
+      }
+      uv.needsUpdate = true;
+    }
+    this._pos.set(x, y, z);
+    this._euler.set(0, ry, 0);
+    this._quat.setFromEuler(this._euler);
+    const m = new THREE.Matrix4().compose(this._pos, this._quat, this._scale);
+    this.add(material, geo, m);
+  }
 
-    const head = document.createElement('div');
-    head.className = 'rc-dlg-head';
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'rc-dlg-title-wrap';
-
-    const nameRow = document.createElement('div');
-    nameRow.className = 'rc-dlg-name-row';
-
-    const nameEl = document.createElement('span');
-    nameEl.className = 'rc-dlg-name';
-    nameEl.textContent = dialogue.name;
-
-    const badgeEl = document.createElement('span');
-    badgeEl.className = 'rc-dlg-badge';
-    badgeEl.textContent = dialogue.badge;
-
-    nameRow.append(nameEl, badgeEl);
-
-    const roleEl = document.createElement('div');
-    roleEl.className = 'rc-dlg-role';
-    roleEl.textContent = dialogue.role;
-
-    titleWrap.append(nameRow, roleEl);
-
-    const xBtn = document.createElement('button');
-    xBtn.type = 'button';
-    xBtn.className = 'rc-dlg-x';
-    xBtn.setAttribute('aria-label', dialogue.closeLabel || 'Close');
-    xBtn.textContent = '✕';
-    xBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.close();
-    });
-
-    head.append(titleWrap, xBtn);
-
-    const textEl = document.createElement('p');
-    textEl.className = 'rc-dlg-text';
-    textEl.textContent = dialogue.text;
-
-    const choicesWrap = document.createElement('div');
-    choicesWrap.className = 'rc-dlg-choices';
-
-    const renderCloseButton = () => {
-      choicesWrap.innerHTML = '';
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'rc-dlg-close';
-      closeBtn.textContent = dialogue.closeLabel || 'Close';
-      closeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.close();
-      });
-      choicesWrap.appendChild(closeBtn);
-    };
-
-    const list = Array.isArray(dialogue.choices) ? dialogue.choices : [];
-    if (list.length > 0) {
-      for (let i = 0; i < list.length; i++) {
-        const ch = list[i];
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'rc-dlg-choice';
-        btn.textContent = ch.label;
-        btn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (typeof onChoice === 'function') onChoice(ch);
-          textEl.textContent = ch.reply;
-          renderCloseButton();
+  flushInto(parent) {
+    for (const [mat, geos] of this._buckets.entries()) {
+      if (!geos.length) continue;
+      let merged = null;
+      try {
+        merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+      } catch {
+        merged = null;
+      }
+      if (merged) {
+        if (merged !== geos[0]) geos.forEach((g) => g.dispose());
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.frustumCulled = true;
+        mesh.receiveShadow = true;
+        mesh.castShadow = false;
+        parent.add(mesh);
+      } else {
+        geos.forEach((g) => {
+          const mesh = new THREE.Mesh(g, mat);
+          mesh.frustumCulled = true;
+          mesh.receiveShadow = true;
+          parent.add(mesh);
         });
-        choicesWrap.appendChild(btn);
       }
-    } else {
-      renderCloseButton();
+    }
+    this._buckets.clear();
+  }
+}
+
+let _sharedArchMats = null;
+
+function getSharedArchMaterials() {
+  if (_sharedArchMats) return _sharedArchMats;
+
+  // Real CC0 1K Poly Haven PBR sets via cached PBRTextureLoader (SRGB diff, linear nor/rough, _sharedCache = true)
+  const plasterSet = loadPBRSet('arch/plaster', { repeatX: 2.2, repeatY: 2.2, anisotropy: 4 });
+  const plinthSet = loadPBRSet('arch/plinth', { repeatX: 3.5, repeatY: 0.9, anisotropy: 4 });
+  const roofClaySet = loadPBRSet('arch/roof', { repeatX: 4.0, repeatY: 2.2, anisotropy: 4 });
+  const slateDiff = loadCachedTexture('arch/roof_slate_diff.webp', { srgb: true, repeatX: 4.0, repeatY: 2.2, anisotropy: 4 });
+
+  const mkMat = (opts) => markShared(new THREE.MeshStandardMaterial(opts));
+
+  const putzMats = FACADE_COLORS.map((hex) => mkMat({
+    color: hex,
+    map: plasterSet.map,
+    normalMap: plasterSet.normalMap,
+    normalScale: new THREE.Vector2(0.32, 0.32),
+    roughnessMap: plasterSet.roughnessMap,
+    roughness: 0.96,
+    metalness: 0.02,
+    envMapIntensity: 0.38
+  }));
+
+  // Striped awning CanvasTexture helper (cached shared)
+  const mkAwning = (key, c1, c2) => {
+    const tex = createCachedCanvasTex(key, 128, 64, (ctx, w, h) => {
+      for (let i = 0; i < 8; i++) {
+        ctx.fillStyle = i % 2 === 0 ? c1 : c2;
+        ctx.fillRect(i * (w / 8), 0, w / 8, h);
+      }
+      ctx.fillStyle = 'rgba(0,0,0,0.08)';
+      ctx.fillRect(0, h - 8, w, 8);
+    }, { isColor: true, anisotropy: 2 });
+    return mkMat({ map: tex, roughness: 0.86, metalness: 0.02, envMapIntensity: 0.25 });
+  };
+
+  // Classic German Apotheken-A blade sign texture
+  const apothekeATex = createCachedCanvasTex('apotheke-red-a', 128, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(6, 6, w - 12, h - 12);
+    ctx.fillStyle = '#dc2626';
+    ctx.font = 'bold 92px Georgia, serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('A', w / 2, h / 2 + 6);
+    // Subtle white cross inside the A arch
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(w / 2 - 4, 62, 8, 22);
+    ctx.fillRect(w / 2 - 11, 69, 22, 8);
+  }, { isColor: true, anisotropy: 2 });
+
+  // Brass Klingelschild / Intercom panel for Building Nr. 14
+  const klingelTex = createCachedCanvasTex('klingelschild-nr14', 96, 192, (ctx, w, h) => {
+    const grad = ctx.createLinearGradient(0, 0, w, h);
+    grad.addColorStop(0, '#c8a85e');
+    grad.addColorStop(0.5, '#e2c97e');
+    grad.addColorStop(1, '#a88743');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = '#6b5324';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+    // Speaker grille dots
+    ctx.fillStyle = '#4a3a18';
+    for (let r = 0; r < 5; r++) {
+      for (let c = 0; c < 6; c++) {
+        ctx.fillRect(18 + c * 10, 18 + r * 8, 4, 4);
+      }
+    }
+    // 6 apartment bell buttons + white nameplates
+    for (let i = 0; i < 6; i++) {
+      const y = 70 + i * 19;
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(12, y, 52, 13);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(16, y + 5, 34, 3);
+      ctx.fillStyle = '#3b3324';
+      ctx.beginPath();
+      ctx.arc(74, y + 6.5, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }, { isColor: true, anisotropy: 2 });
+
+  _sharedArchMats = {
+    putzMats,
+    base: mkMat({
+      color: '#e5ddd0',
+      map: plinthSet.map,
+      normalMap: plinthSet.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: plinthSet.roughnessMap,
+      roughness: 0.96,
+      metalness: 0.02,
+      envMapIntensity: 0.32
+    }),
+    roofClay: mkMat({
+      map: roofClaySet.map,
+      normalMap: roofClaySet.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: roofClaySet.roughnessMap,
+      roughness: 0.92,
+      metalness: 0.03,
+      envMapIntensity: 0.40
+    }),
+    roofSlate: mkMat({
+      map: slateDiff,
+      normalMap: roofClaySet.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: roofClaySet.roughnessMap,
+      roughness: 0.86,
+      metalness: 0.08,
+      envMapIntensity: 0.52
+    }),
+    // Dark trims kept strictly >= #2a2624 so nothing crushes pure black
+    timber: mkMat({ color: '#4c382a', roughness: 0.86, metalness: 0.03 }),
+    trim: mkMat({ color: '#f1ece2', roughness: 0.68, metalness: 0.02 }),
+    frame: mkMat({ color: '#f8f6f2', roughness: 0.46, metalness: 0.02 }),
+    sill: mkMat({ color: '#dfd8ca', roughness: 0.72, metalness: 0.02 }),
+    recess: mkMat({ color: '#33302d', roughness: 0.95, metalness: 0.0 }),
+    gutter: mkMat({ color: '#4c525c', roughness: 0.48, metalness: 0.42, envMapIntensity: 0.60 }),
+    railing: mkMat({ color: '#343840', roughness: 0.46, metalness: 0.40, envMapIntensity: 0.55 }),
+    chimney: mkMat({ color: '#8f523a', roughness: 0.92, metalness: 0.02 }),
+    cap: mkMat({ color: '#555b66', roughness: 0.56, metalness: 0.30 }),
+    balcFloor: mkMat({ color: '#cfc7b9', roughness: 0.80 }),
+    flowerBox: mkMat({ color: '#5b4232', roughness: 0.86 }),
+    foliage: mkMat({ color: '#3c6e37', roughness: 0.88 }),
+    geraniumRed: mkMat({ color: '#c8323c', roughness: 0.78 }),
+    geraniumPink: mkMat({ color: '#d96b82', roughness: 0.78 }),
+    darkGlass: mkMat({
+      color: '#283c52',
+      roughness: 0.14,
+      metalness: 0.35,
+      envMapIntensity: 0.85
+    }),
+    litGlass: mkMat({
+      color: '#fff1cc',
+      emissive: '#f59e0b',
+      emissiveIntensity: 0.85,
+      roughness: 0.16,
+      metalness: 0.18,
+      envMapIntensity: 0.65
+    }),
+    canopyGlass: mkMat({
+      color: '#b8d8e8',
+      roughness: 0.12,
+      metalness: 0.25,
+      transparent: true,
+      opacity: 0.62,
+      envMapIntensity: 0.82
+    }),
+    shopFrame: mkMat({ color: '#30343c', roughness: 0.48, metalness: 0.28 }),
+    apothekeA: mkMat({
+      map: apothekeATex,
+      emissive: '#fff5f5',
+      emissiveMap: apothekeATex,
+      emissiveIntensity: 0.42,
+      roughness: 0.3
+    }),
+    klingel: mkMat({ map: klingelTex, roughness: 0.35, metalness: 0.55, envMapIntensity: 0.70 }),
+    awnRed: mkAwning('awn-red-stripe', '#a32020', '#f7efe1'),
+    awnGreen: mkAwning('awn-green-stripe', '#1d6f3d', '#f5f2e9'),
+    awnBlue: mkAwning('awn-blue-stripe', '#1f4488', '#f2f5fa'),
+    awnAmber: mkAwning('awn-amber-stripe', '#9a4d12', '#f9eed9')
+  };
+  return _sharedArchMats;
+}
+
+function addSprossenWindow(batcher, mats, { wx, wy, winZ, winW, winH, facingSign, isLit, hasFlowerBox, hasPediment }) {
+  const gMat = isLit ? mats.litGlass : mats.darkGlass;
+
+  // Recessed shadow reveal opening
+  batcher.addBox(mats.recess, winW + 0.12, winH + 0.12, 0.10, wx, wy, winZ + facingSign * 0.005);
+  // Reflective glass pane set back inside the reveal
+  batcher.addBox(gMat, winW - 0.04, winH - 0.04, 0.06, wx, wy, winZ + facingSign * 0.025);
+
+  // Crisp white exterior outer frame (`Sprossenfenster` surround)
+  const ft = 0.07;
+  batcher.addBox(mats.frame, winW + 0.18, ft, 0.14, wx, wy + winH / 2 + ft / 2 - 0.02, winZ + facingSign * 0.045);
+  batcher.addBox(mats.frame, winW + 0.18, ft, 0.14, wx, wy - winH / 2 - ft / 2 + 0.02, winZ + facingSign * 0.045);
+  batcher.addBox(mats.frame, ft, winH + 0.04, 0.14, wx - winW / 2 - ft / 2 + 0.02, wy, winZ + facingSign * 0.045);
+  batcher.addBox(mats.frame, ft, winH + 0.04, 0.14, wx + winW / 2 + ft / 2 - 0.02, wy, winZ + facingSign * 0.045);
+
+  // Divided German window mullions (central post + upper transom Kämpfer + delicate crossbars)
+  batcher.addBox(mats.frame, 0.055, winH, 0.05, wx, wy, winZ + facingSign * 0.055);
+  batcher.addBox(mats.frame, winW, 0.055, 0.05, wx, wy + winH * 0.16, winZ + facingSign * 0.055);
+  batcher.addBox(mats.frame, winW, 0.028, 0.04, wx, wy - winH * 0.18, winZ + facingSign * 0.052);
+
+  // Exterior sandstone window sill (`Fensterbank`)
+  batcher.addBox(mats.sill, winW + 0.34, 0.11, 0.22, wx, wy - winH / 2 - 0.06, winZ + facingSign * 0.075);
+
+  // Subtle Gründerzeit upper lintel/pediment (`Verdachung`)
+  if (hasPediment) {
+    batcher.addBox(mats.trim, winW + 0.30, 0.12, 0.14, wx, wy + winH / 2 + 0.11, winZ + facingSign * 0.065);
+    batcher.addBox(mats.sill, winW + 0.38, 0.07, 0.18, wx, wy + winH / 2 + 0.18, winZ + facingSign * 0.08);
+  }
+
+  // Optional window flower box (`Blumenkasten`) with lush geranium accents
+  if (hasFlowerBox) {
+    const by = wy - winH / 2 + 0.06;
+    const bz = winZ + facingSign * 0.16;
+    batcher.addBox(mats.flowerBox, winW * 0.88, 0.14, 0.16, wx, by, bz);
+    batcher.addBox(mats.foliage, winW * 0.82, 0.11, 0.14, wx, by + 0.10, bz);
+    const flMat = ((Math.round(wx * 3 + wy)) % 2 === 0) ? mats.geraniumRed : mats.geraniumPink;
+    batcher.addBox(flMat, 0.12, 0.09, 0.12, wx - 0.22, by + 0.16, bz + facingSign * 0.02);
+    batcher.addBox(flMat, 0.13, 0.08, 0.12, wx + 0.02, by + 0.17, bz + facingSign * 0.01);
+    batcher.addBox(flMat, 0.11, 0.09, 0.11, wx + 0.24, by + 0.15, bz + facingSign * 0.02);
+  }
+}
+
+function addFachwerkTimber(batcher, mats, { cx, cz, width, depth, facingSign, startY, endY, cols, baseH, floorH, floorCount, winW, winH }) {
+  const faceZ = cz + facingSign * (depth / 2 + 0.085);
+  const beamT = 0.13;
+  const beamD = 0.085;
+  const h = endY - startY;
+  const bayW = width / (cols + 1);
+  const firstUpperFloor = 1;
+
+  // Horizontal oak wall-plate & floor-level sill beams (`Rähm` / `Schwelle`)
+  for (let r = firstUpperFloor; r < floorCount; r++) {
+    const floorBeamY = baseH + r * floorH;
+    if (floorBeamY >= startY - 0.12 && floorBeamY <= endY + 0.05) {
+      batcher.addBox(mats.timber, width + 0.16, beamT, beamD, cx, floorBeamY, faceZ);
+    }
+    // Lower breast beam (`Brüstungsriegel`) placed cleanly BELOW the window sill
+    const winBottom = baseH + 0.56 + r * floorH;
+    const riegelY = winBottom - 0.14;
+    if (riegelY > startY + 0.10 && riegelY < endY - 0.10) {
+      batcher.addBox(mats.timber, width + 0.10, beamT * 0.72, beamD * 0.92, cx, riegelY, faceZ);
+    }
+    // Upper lintel beam (`Sturzriegel`) cleanly ABOVE window top
+    const winTop = winBottom + winH;
+    const topRiegelY = winTop + 0.12;
+    if (topRiegelY > startY + 0.2 && topRiegelY < endY - 0.12) {
+      batcher.addBox(mats.timber, width + 0.10, beamT * 0.68, beamD * 0.9, cx, topRiegelY, faceZ);
+    }
+  }
+  // Top eaves beam (`Traufbalken`)
+  batcher.addBox(mats.timber, width + 0.16, beamT, beamD, cx, endY, faceZ);
+
+  // Outer corner posts
+  [-1, 1].forEach((side) => {
+    const px = cx + side * (width / 2 - 0.02);
+    batcher.addBox(mats.timber, beamT * 1.15, h + 0.12, beamD, px, startY + h / 2, faceZ);
+  });
+
+  // Inner vertical posts placed at exact midpoints BETWEEN windows (never intersecting glazing!)
+  for (let c = 0; c < cols - 1; c++) {
+    const wLeft = cx - width / 2 + bayW * (c + 1);
+    const wRight = cx - width / 2 + bayW * (c + 2);
+    const midX = (wLeft + wRight) / 2;
+    batcher.addBox(mats.timber, beamT * 0.92, h + 0.08, beamD * 0.96, midX, startY + h / 2, faceZ);
+  }
+
+  // Flanking window framing posts (`Fensterständer`) on outer sides of outer windows
+  const leftOuterEdge = cx - width / 2 + bayW - winW / 2 - 0.16;
+  const rightOuterEdge = cx - width / 2 + bayW * cols + winW / 2 + 0.16;
+  if (leftOuterEdge > cx - width / 2 + 0.25) {
+    batcher.addBox(mats.timber, beamT * 0.72, h + 0.06, beamD * 0.9, leftOuterEdge, startY + h / 2, faceZ);
+  }
+  if (rightOuterEdge < cx + width / 2 - 0.25) {
+    batcher.addBox(mats.timber, beamT * 0.72, h + 0.06, beamD * 0.9, rightOuterEdge, startY + h / 2, faceZ);
+  }
+
+  // Classic German diagonal braces (`Streben`) in outer corner piers + `Andreaskreuz` under window sills
+  for (let r = firstUpperFloor; r < floorCount; r++) {
+    const floorBeamY = Math.max(startY, baseH + r * floorH);
+    const winBottom = baseH + 0.56 + r * floorH;
+    const winTop = winBottom + winH;
+    const topY = Math.min(endY, baseH + (r + 1) * floorH);
+    const bandH = topY - floorBeamY;
+    if (bandH < 0.8) continue;
+
+    // Outer pier diagonal corner braces (clear of outer windows!)
+    const pierLeftW = leftOuterEdge - (cx - width / 2 + 0.04);
+    if (pierLeftW > 0.32) {
+      const lx = (cx - width / 2 + 0.04 + leftOuterEdge) / 2;
+      batcher.addBox(mats.timber, beamT * 0.65, Math.hypot(pierLeftW, bandH * 0.82), beamD * 0.82, lx, floorBeamY + bandH * 0.5, faceZ, 0, 0, -Math.atan2(pierLeftW, bandH * 0.82));
+      const rx = (cx + width / 2 - 0.04 + rightOuterEdge) / 2;
+      batcher.addBox(mats.timber, beamT * 0.65, Math.hypot(pierLeftW, bandH * 0.82), beamD * 0.82, rx, floorBeamY + bandH * 0.5, faceZ, 0, 0, Math.atan2(pierLeftW, bandH * 0.82));
     }
 
-    card.append(head, textEl, choicesWrap);
-    card.addEventListener('pointerdown', (e) => e.stopPropagation());
-    backdrop.appendChild(card);
-    backdrop.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      if (e.target === backdrop) this.close();
+    // Parapet `Andreaskreuz` (X-braces) beneath each upper window
+    const riegelY = winBottom - 0.14;
+    const paraH = riegelY - floorBeamY;
+    if (paraH > 0.24 && winTop < endY) {
+      const paraCenterY = floorBeamY + paraH / 2;
+      const diagLen = Math.hypot(winW * 0.88, paraH * 0.92);
+      const diagAng = Math.atan2(winW * 0.88, paraH * 0.92);
+      for (let c = 0; c < cols; c++) {
+        const wx = cx - width / 2 + bayW * (c + 1);
+        batcher.addBox(mats.timber, beamT * 0.52, diagLen, beamD * 0.78, wx, paraCenterY, faceZ, 0, 0, diagAng);
+        batcher.addBox(mats.timber, beamT * 0.52, diagLen, beamD * 0.78, wx, paraCenterY, faceZ, 0, 0, -diagAng);
+      }
+    }
+  }
+}
+
+function addAltbauToBatcher(batcher, mats, {
+  cx, cz,
+  width, height, depth,
+  facingSign,
+  litWindows,
+  seed,
+  colorIndex,
+  roofStyle = 'gable', // 'gable' | 'mansard'
+  roofType = 'clay',   // 'clay' | 'slate'
+  isFachwerk = false,
+  hasBalcony = false,
+  hasDormer = true,
+  hasQuoins = false,
+  shop = null,
+  skipGroundRange = null
+}) {
+  const rng = makeRandom(seed);
+  const facadeMat = mats.putzMats[colorIndex % mats.putzMats.length];
+  const roofMat = roofType === 'slate' ? mats.roofSlate : mats.roofClay;
+  const baseH = 1.45;
+  const bodyH = height - baseH;
+  const floorH = 2.85;
+  const floorCount = Math.max(2, Math.floor((bodyH - 0.35) / floorH));
+
+  // Ground-floor sandstone plinth (`Sockel`)
+  batcher.addBox(mats.base, width + 0.08, baseH, depth + 0.08, cx, baseH / 2, cz);
+
+  if (isFachwerk) {
+    // Classic German Fachwerk: solid sandstone/stucco ground floor + slightly overhanging timbered upper stories!
+    const gfH = Math.min(floorH, bodyH * 0.42);
+    const upperH = bodyH - gfH;
+    batcher.addBox(facadeMat, width, gfH, depth, cx, baseH + gfH / 2, cz);
+    batcher.addBox(facadeMat, width + 0.10, upperH, depth + 0.16, cx, baseH + gfH + upperH / 2, cz + facingSign * 0.08);
+    // Carved timber corbel moulding strip at overhang (`Vorkragung`)
+    batcher.addBox(mats.timber, width + 0.24, 0.20, depth + 0.28, cx, baseH + gfH, cz + facingSign * 0.08);
+  } else {
+    batcher.addBox(facadeMat, width, bodyH, depth, cx, baseH + bodyH / 2, cz);
+  }
+
+  // Moulded plaster floor belt courses (`Gesimse`) & cornice (`Traufgesims`)
+  for (let i = 1; i < floorCount; i++) {
+    if (!isFachwerk) {
+      batcher.addBox(mats.trim, width + 0.16, 0.11, depth + 0.16, cx, baseH + i * floorH - 0.02, cz);
+    }
+  }
+  batcher.addBox(mats.trim, width + 0.28, 0.18, depth + 0.28, cx, height, cz);
+
+  // Subtle Gründerzeit corner sandstone quoins (`Eckquaderung`)
+  if (hasQuoins && !isFachwerk) {
+    const quoinCount = Math.floor(bodyH / 0.62);
+    const qz = cz + facingSign * (depth / 2 + 0.03);
+    [-1, 1].forEach((side) => {
+      const qx = cx + side * (width / 2 - 0.18);
+      for (let q = 0; q < quoinCount; q++) {
+        const qw = q % 2 === 0 ? 0.38 : 0.26;
+        batcher.addBox(mats.base, qw, 0.42, 0.10, qx + (side * (0.18 - qw / 2)), baseH + 0.30 + q * 0.62, qz);
+      }
     });
+  }
 
-    this._keyHandler = (e) => {
-      if (e.code === 'Escape' && this._isOpen) {
-        e.preventDefault();
-        this.close();
-      }
-    };
-    window.addEventListener('keydown', this._keyHandler);
+  // Recessed 3D German `Sprossenfenster`
+  const winW = 1.02;
+  const winH = 1.56;
+  const cols = Math.max(2, Math.floor(width / 2.35));
+  const fwDepthOffset = isFachwerk ? 0.16 : 0;
+  const winZ = cz + facingSign * (depth / 2 + fwDepthOffset + 0.015);
 
-    this._parent.appendChild(backdrop);
-    this._root = backdrop;
-    // Trigger smooth CSS open transition on next frame
-    requestAnimationFrame(() => {
-      if (this._root === backdrop && this._isOpen) {
-        backdrop.classList.add('open');
-      }
+  if (isFachwerk) {
+    addFachwerkTimber(batcher, mats, {
+      cx, cz: cz + facingSign * 0.08,
+      width, depth: depth + 0.08, facingSign,
+      startY: baseH + Math.min(floorH, bodyH * 0.42) + 0.08,
+      endY: height - 0.08,
+      cols, baseH, floorH, floorCount, winW, winH
     });
-    return true;
   }
 
-  close() {
-    if (!this._isOpen) return;
-    this._isOpen = false;
-    this._detachKey();
+  for (let r = 0; r < floorCount; r++) {
+    for (let c = 0; c < cols; c++) {
+      const localX = -width / 2 + (width / (cols + 1)) * (c + 1);
+      const wx = cx + localX;
+      const wy = baseH + 0.56 + r * floorH + winH / 2;
+      if (wy + winH / 2 > height - 0.26) continue;
 
-    const cb = this._onClose;
-    this._onClose = null;
+      if (r === 0) {
+        if (shop) {
+          const shopCenterX = shop.x ?? cx;
+          if (Math.abs(wx - shopCenterX) < shop.w / 2 + 0.85) continue;
+        }
+        if (skipGroundRange && wx >= skipGroundRange[0] && wx <= skipGroundRange[1]) {
+          continue;
+        }
+      }
 
-    const el = this._root;
-    this._root = null;
-    if (el) {
-      el.classList.remove('open');
-      this._clearExitTimer();
-      this._exitTimer = setTimeout(() => {
-        el.remove();
-        this._exitTimer = null;
-      }, EXIT_MS + 20);
-    }
-
-    if (typeof cb === 'function') cb();
-  }
-
-  _clearExitTimer() {
-    if (this._exitTimer) {
-      clearTimeout(this._exitTimer);
-      this._exitTimer = null;
-    }
-  }
-
-  _detachKey() {
-    if (this._keyHandler) {
-      window.removeEventListener('keydown', this._keyHandler);
-      this._keyHandler = null;
+      const isLit = litWindows && rng() > 0.40;
+      const hasFlowerBox = (r === 1 || r === 2) && (rng() > 0.58);
+      addSprossenWindow(batcher, mats, {
+        wx, wy,
+        winZ: r === 0 ? cz + facingSign * (depth / 2 + 0.015) : winZ,
+        winW, winH, facingSign, isLit,
+        hasFlowerBox,
+        hasPediment: !isFachwerk && r > 0
+      });
     }
   }
 
-  _removeDomOnly() {
-    this._detachKey();
-    if (this._root) {
-      this._root.remove();
-      this._root = null;
+  // Authentic German pitched roofs (`Satteldach` / `Mansarddach`) with eaves overhang
+  const roofBaseY = height + 0.08;
+  const wallHalfD = depth / 2 + (isFachwerk ? 0.08 : 0.01);
+  const halfDepth = depth / 2 + 0.44;
+  const roofW = width + 0.62;
+  let roofPeakH = 3.0;
+
+  if (roofStyle === 'mansard') {
+    roofPeakH = 3.2;
+    const lowerH = 2.05;
+    const upperHalfD = halfDepth * 0.56;
+    const lowerSlopeLen = Math.hypot(lowerH, halfDepth - upperHalfD);
+    const lowerAng = Math.atan2(halfDepth - upperHalfD, lowerH);
+    const midZ = (halfDepth + upperHalfD) / 2;
+
+    [-1, 1].forEach((side) => {
+      // Steep lower Mansard tile/slate face
+      batcher.addBox(
+        roofMat,
+        roofW, 0.16, lowerSlopeLen,
+        cx, roofBaseY + lowerH / 2, cz + side * midZ,
+        side * (Math.PI / 2 - lowerAng), 0, 0
+      );
+      // Gable end fill flush with building masonry
+      batcher.addMansardSide(
+        facadeMat,
+        wallHalfD, upperHalfD, lowerH, 0.12,
+        cx + side * (width / 2 - 0.04), roofBaseY, cz,
+        Math.PI / 2
+      );
+    });
+    // Shallow upper cap
+    batcher.addBox(roofMat, roofW - 0.06, 0.22, upperHalfD * 2 + 0.12, cx, roofBaseY + lowerH + 0.10, cz);
+    batcher.addBox(mats.cap, roofW + 0.04, 0.10, upperHalfD * 2 + 0.16, cx, roofBaseY + lowerH + 0.22, cz);
+  } else {
+    roofPeakH = 2.85 + (rng() * 0.45);
+    const slopeAngle = Math.atan2(roofPeakH, halfDepth);
+    const slopeLen = Math.hypot(roofPeakH, halfDepth);
+
+    [-1, 1].forEach((side) => {
+      batcher.addBox(
+        roofMat,
+        roofW, 0.15, slopeLen,
+        cx, roofBaseY + roofPeakH / 2, cz + side * (halfDepth / 2),
+        side * slopeAngle, 0, 0
+      );
+      batcher.addGable(
+        facadeMat,
+        wallHalfD, roofPeakH, 0.12,
+        cx + side * (width / 2 - 0.04), roofBaseY, cz,
+        Math.PI / 2
+      );
+    });
+    // Ridge cap tile (`Firstziegel`)
+    batcher.addBox(mats.cap, roofW + 0.12, 0.18, 0.28, cx, roofBaseY + roofPeakH + 0.04, cz);
+  }
+
+  // Horizontal eave gutter (`Dachrinne`), collector box (`Wasserfangkasten`) & downspout (`Fallrohr`)
+  const eaveZ = cz + facingSign * halfDepth;
+  const pipeX = cx + width / 2 - 0.16;
+  const pipeZ = cz + facingSign * (depth / 2 + fwDepthOffset + 0.11);
+  batcher.addCyl(mats.gutter, 0.065, 0.065, roofW, 6, cx, roofBaseY - 0.02, eaveZ, 0, 0, Math.PI / 2);
+  batcher.addBox(mats.gutter, 0.16, 0.18, 0.18, pipeX, roofBaseY - 0.12, eaveZ - facingSign * 0.04);
+  batcher.addCyl(mats.gutter, 0.055, 0.055, height + 0.04, 8, pipeX, height / 2, pipeZ);
+  // Subtle zinc wall collar clamps (`Rohrschellen`) along the vertical downspout
+  for (let cy = 2.0; cy < height - 0.5; cy += 2.6) {
+    batcher.addBox(mats.gutter, 0.14, 0.05, 0.14, pipeX, cy, pipeZ);
+  }
+
+  // Pitched-roof dormers (`Satteldach-Gauben`)
+  if (hasDormer) {
+    const dormerCount = width > 9.4 ? 2 : 1;
+    for (let d = 0; d < dormerCount; d++) {
+      const dx = cx + (dormerCount === 1 ? 0 : d === 0 ? -width * 0.23 : width * 0.23);
+      const dW = 1.16;
+      const dH = 1.12;
+      const dD = 0.96;
+      const dormerY = roofBaseY + (roofStyle === 'mansard' ? 1.05 : roofPeakH * 0.36);
+      const dormerZ = cz + facingSign * (roofStyle === 'mansard' ? halfDepth * 0.72 : halfDepth * 0.50);
+      const dLit = litWindows && rng() > 0.45;
+
+      batcher.addBox(facadeMat, dW, dH, dD, dx, dormerY, dormerZ);
+      batcher.addBox(mats.frame, 0.88, 0.88, 0.08, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.01));
+      batcher.addBox(dLit ? mats.litGlass : mats.darkGlass, 0.72, 0.72, 0.09, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.02));
+      batcher.addBox(mats.frame, 0.04, 0.72, 0.06, dx, dormerY, dormerZ + facingSign * (dD / 2 + 0.05));
+      batcher.addBox(mats.sill, 1.00, 0.07, 0.16, dx, dormerY - 0.46, dormerZ + facingSign * (dD / 2 + 0.05));
+
+      // Plaster gable triangle + two thin overhanging pitched roof slopes
+      const dRoofH = 0.52;
+      const dSlopeW = Math.hypot(dW / 2 + 0.18, dRoofH);
+      const dSlopeAng = Math.atan2(dRoofH, dW / 2 + 0.18);
+      batcher.addGable(facadeMat, dW / 2, dRoofH, dD, dx, dormerY + dH / 2, dormerZ, 0);
+      [-1, 1].forEach((side) => {
+        batcher.addBox(
+          roofMat,
+          dSlopeW, 0.08, dD + 0.24,
+          dx + side * (dW / 4 + 0.09), dormerY + dH / 2 + dRoofH / 2 + 0.02, dormerZ,
+          0, 0, -side * dSlopeAng
+        );
+      });
+      batcher.addBox(mats.cap, 0.14, 0.08, dD + 0.26, dx, dormerY + dH / 2 + dRoofH + 0.05, dormerZ);
     }
   }
 
-  destroy() {
-    const cb = this._onClose;
-    this._onClose = null;
-    this._isOpen = false;
-    this._clearExitTimer();
-    this._removeDomOnly();
-    if (typeof cb === 'function') cb();
+  // Brick chimney (`Schornstein`) with stone cap
+  const chimX = cx + (colorIndex % 2 === 0 ? 1 : -1) * width * 0.26;
+  const chimY = height + (roofStyle === 'mansard' ? 2.45 : roofPeakH * 0.82);
+  batcher.addBox(mats.chimney, 0.58, 1.55, 0.58, chimX, chimY, cz - facingSign * 0.35);
+  batcher.addBox(mats.cap, 0.70, 0.12, 0.70, chimX, chimY + 0.80, cz - facingSign * 0.35);
+
+  // Subtle wrought-iron balcony + geranium flower box on selected Altbau floors
+  if (hasBalcony) {
+    const balcY = baseH + floorH + 0.28;
+    const balcW = 2.35;
+    const balcD = 0.96;
+    const balcX = cx - width / 2 + 2.75;
+    const balcZ = cz + facingSign * (depth / 2 + balcD / 2 + (isFachwerk ? 0.12 : 0));
+    const balcRailZ = cz + facingSign * (depth / 2 + balcD - 0.04 + (isFachwerk ? 0.12 : 0));
+
+    batcher.addBox(mats.balcFloor, balcW, 0.12, balcD, balcX, balcY, balcZ);
+    batcher.addBox(mats.railing, balcW, 0.055, 0.055, balcX, balcY + 0.94, balcRailZ);
+    for (let i = 0; i <= 8; i++) {
+      batcher.addBox(mats.railing, 0.032, 0.94, 0.032, balcX - balcW / 2 + i * (balcW / 8), balcY + 0.47, balcRailZ);
+    }
+    [-1, 1].forEach((side) => {
+      batcher.addBox(mats.railing, 0.055, 0.055, balcD, balcX + side * balcW / 2, balcY + 0.94, balcZ);
+    });
+    // Geranium planter hanging along balcony rail
+    batcher.addBox(mats.flowerBox, 1.15, 0.15, 0.18, balcX, balcY + 0.86, balcRailZ + facingSign * 0.08);
+    batcher.addBox(mats.foliage, 1.08, 0.12, 0.16, balcX, balcY + 0.98, balcRailZ + facingSign * 0.08);
+    batcher.addBox(mats.geraniumRed, 0.22, 0.10, 0.14, balcX - 0.30, balcY + 1.05, balcRailZ + facingSign * 0.09);
+    batcher.addBox(mats.geraniumPink, 0.20, 0.10, 0.14, balcX + 0.18, balcY + 1.06, balcRailZ + facingSign * 0.09);
   }
 }
 
-==========================================
-=== FILE: src/world/RecurringDialogues.js ===
-==========================================
-/* ============================================================================
- * RecurringDialogues.js
- * Phase 2B — Contextual, Non-Repetitive Short Dialogues for the 5 Recurring NPCs
- *  - Pure data + deterministic selection (zero WebGL, zero timers, zero loops).
- *  - Natural Arabic woven with authentic everyday German expressions (default),
- *    plus German (`de`) and English (`en`) matching existing scene `_lang()`.
- *  - Aware of: first meeting vs returning encounter, count/day, time-of-day,
- *    weekday vs weekend/Sunday, scene/location, light rain, and lastOpeningId
- *    so the exact same opening line is never repeated consecutively.
- *  - Currency strictly in Euros (€). No romance trees, no artificial rewards.
- * ============================================================================ */
+function addBuilding14EntranceDetails(parent, batcher, mats) {
+  // Architectural surround strictly framing Building Nr. 14 (-15.5, 0.14, 6.35) with ZERO overlap on door, mailbox, or Nr. 14 plaque!
+  const ex = -15.5;
+  const frontZ = 6.36;
 
-import { RECURRING_CHARACTERS } from './RecurringCharacters.js';
+  // Right sandstone pilaster (`-14.73..-14.55`, clear of door frame `-14.74` and Nr.14 plaque `-14.54`)
+  batcher.addBox(mats.base, 0.18, 2.82, 0.22, ex + 0.86, 1.55, frontZ);
+  // Left slender sandstone reveal (`-16.32..-16.26`, clear of mailbox `-16.325`) + framing blocks above/below mailbox
+  batcher.addBox(mats.base, 0.06, 2.82, 0.20, ex - 0.79, 1.55, frontZ);
+  batcher.addBox(mats.base, 0.22, 0.90, 0.22, ex - 0.90, 2.49, frontZ);
+  batcher.addBox(mats.base, 0.22, 0.82, 0.22, ex - 0.90, 0.55, frontZ);
+  // Sandstone & stucco lintel (`Türgewände`)
+  batcher.addBox(mats.trim, 2.22, 0.22, 0.28, ex, 2.98, frontZ - 0.02);
 
-function loc(lang, ar, de, en) {
-  if (lang === 'de') return de;
-  if (lang === 'en') return en;
-  return ar;
+  // Small steel & glass German entrance canopy (`Vordach`) sloping outward DOWNWARD to shed rain
+  batcher.addBox(mats.gutter, 2.34, 0.07, 1.04, ex, 3.04, frontZ - 0.52, -0.10, 0, 0);
+  batcher.addBox(mats.canopyGlass, 2.22, 0.04, 0.96, ex, 3.08, frontZ - 0.52, -0.10, 0, 0);
+  // Angled steel tension struts running from pilasters up to outer canopy corners
+  batcher.addBox(mats.gutter, 0.055, 0.055, 1.02, ex - 0.88, 2.84, frontZ - 0.50, 0.36, 0, 0);
+  batcher.addBox(mats.gutter, 0.055, 0.055, 1.02, ex + 0.88, 2.84, frontZ - 0.50, 0.36, 0, 0);
+
+  // Brass intercom / bell panel (`Klingelschild`) mounted neatly below the blue/white `14` plaque
+  const kMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.48), mats.klingel);
+  kMesh.rotation.y = Math.PI;
+  kMesh.position.set(ex + 1.15, 1.52, frontZ - 0.13);
+  kMesh.frustumCulled = true;
+  parent.add(kMesh);
+
+  // Classic small Haustürleuchte wall sconce centered beneath canopy
+  batcher.addBox(mats.gutter, 0.18, 0.10, 0.12, ex, 2.82, frontZ - 0.14);
+  batcher.addBox(mats.litGlass, 0.14, 0.06, 0.10, ex, 2.75, frontZ - 0.16);
 }
 
-function getTimeBucket(hour) {
-  if (hour < 11.5) return 'morning';
-  if (hour < 14.5) return 'midday';
-  if (hour < 18.0) return 'afternoon';
-  return 'evening';
-}
+function buildStorefrontSignage(parent, batcher, mats, texturesSink, shop) {
+  const { x, z, w, facingSign, title, subtitle, bg, fg, accent, awning, type } = shop;
+  const frontZ = z + facingSign * 0.08;
 
-function getReturnHint(lang, memory, currentDay) {
-  if (!memory?.met) return '';
-  if (memory.lastMetDay > 0 && memory.lastMetDay === currentDay) {
-    return loc(
-      lang,
-      'نلتقي مجدداً اليوم!',
-      'Wir sehen uns heute ja wieder!',
-      'Running into each other again today!'
-    );
-  }
-  if (memory.lastMetDay > 0 && currentDay - memory.lastMetDay === 1) {
-    return loc(
-      lang,
-      'شفتك أمس أيضاً — Alles klar?',
-      'Gestern haben wir uns schon gesehen — alles klar?',
-      'Saw you yesterday too — all good?'
-    );
-  }
-  return loc(
-    lang,
-    'أهلاً بعودتك، أعرف وجهك جيداً!',
-    'Schön, dich wiederzusehen!',
-    'Good to see you again!'
+  // Recessed shop surround framed cleanly by sandstone/dark trim
+  batcher.addBox(mats.shopFrame, w + 0.30, 2.42, 0.26, x, 1.35, frontZ);
+
+  const winTex = createStorefrontWindowTexture(type || 'bakery');
+  if (Array.isArray(texturesSink)) texturesSink.push(winTex);
+  const winMat = new THREE.MeshStandardMaterial({
+    map: winTex,
+    emissive: '#ffedd5',
+    emissiveMap: winTex,
+    emissiveIntensity: 0.36,
+    roughness: 0.18,
+    metalness: 0.10,
+    envMapIntensity: 0.65
+  });
+  const winMesh = new THREE.Mesh(new THREE.PlaneGeometry(w, 2.12), winMat);
+  winMesh.position.set(x, 1.33, frontZ + facingSign * 0.14);
+  winMesh.rotation.y = facingSign < 0 ? Math.PI : 0;
+  winMesh.frustumCulled = true;
+  parent.add(winMesh);
+
+  // Striped angled fabric German awning (`Markise`) sloping realistically DOWN toward the street
+  const awnMat =
+    awning === 'red' ? mats.awnRed
+      : awning === 'green' ? mats.awnGreen
+        : awning === 'blue' ? mats.awnBlue
+          : mats.awnAmber;
+  batcher.addBox(
+    awnMat,
+    w + 0.28, 0.11, 1.02,
+    x, 2.58, frontZ + facingSign * 0.48,
+    facingSign < 0 ? -0.26 : 0.26, 0, 0
   );
+
+  // Overhead German shop fascia sign
+  const signTex = createShopSignTexture(title, subtitle, bg, fg, accent);
+  if (Array.isArray(texturesSink)) texturesSink.push(signTex);
+  const signMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(w + 0.22, 0.66),
+    new THREE.MeshBasicMaterial({ map: signTex })
+  );
+  signMesh.position.set(x, 3.08, frontZ + facingSign * 0.16);
+  signMesh.rotation.y = facingSign < 0 ? Math.PI : 0;
+  signMesh.frustumCulled = true;
+  parent.add(signMesh);
+
+  // Projecting German red `Apotheken-A` blade sign high on the facade
+  if (type === 'apotheke') {
+    const bracketX = x - w / 2 - 0.18;
+    const bracketY = 3.85;
+    batcher.addBox(mats.railing, 0.06, 0.06, 0.85, bracketX, bracketY + 0.22, frontZ + facingSign * 0.42);
+    batcher.addBox(mats.railing, 0.06, 0.06, 0.85, bracketX, bracketY - 0.22, frontZ + facingSign * 0.42);
+    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.56, 0.56), mats.apothekeA);
+    blade.position.set(bracketX, bracketY, frontZ + facingSign * 0.58);
+    blade.frustumCulled = true;
+    parent.add(blade);
+  }
 }
 
-function pickNonRepeating(candidates, lastOpeningId, seed) {
-  if (!candidates.length) return null;
-  if (candidates.length === 1) return candidates[0];
-  const filtered = candidates.filter((c) => c.id !== lastOpeningId);
-  const pool = filtered.length ? filtered : candidates;
-  const idx = Math.abs(Math.floor(seed)) % pool.length;
-  return pool[idx];
+export function createAltbauBuilding(opts) {
+  const g = new THREE.Group();
+  const mats = getSharedArchMaterials();
+  const batcher = new GeometryBatcher();
+  addAltbauToBatcher(batcher, mats, { ...opts, cx: 0, cz: 0 });
+  batcher.flushInto(g);
+  return g;
 }
 
-function buildHerrBecker({ sceneId, dow, hour, rain, day, lang, memory }) {
-  const isSunday = dow === 0;
-  const tb = getTimeBucket(hour);
-  const isFirst = !memory?.met;
-  const ret = getReturnHint(lang, memory, day);
+export function buildGermanBoulevardBuildingsV2(parentGroup, litWindows = true) {
+  if (!parentGroup) return;
+  const mats = getSharedArchMaterials();
+  const batcher = new GeometryBatcher();
+  const heights = [10.4, 12.0, 9.8, 11.4, 12.2, 10.0, 11.6, 10.6];
 
-  const openings = [];
-  if (isFirst) {
-    openings.push({
-      id: 'becker_first',
-      text: loc(
-        lang,
-        'Guten Morgen يا جار جديد! أنا Herr Becker من الطابق الأرضي في Nr. 14. النظام والهدوء (Ruhezeit) أساس راحة الجميع هنا.',
-        'Guten Tag, neuer Nachbar! Ich bin Herr Becker aus dem EG in Nr. 14. Ruhezeit und Ordnung liegen mir am Herzen.',
-        'Good day, new neighbor! I’m Herr Becker from the ground floor in Nr. 14. Quiet hours (Ruhezeit) keep everyone happy.'
-      )
+  for (let i = 0; i < 8; i++) {
+    const bx = 60 + i * 10.6;
+    const hNear = heights[i % heights.length];
+    const hFar = heights[(i + 3) % heights.length];
+
+    addAltbauToBatcher(batcher, mats, {
+      cx: bx, cz: 9.5,
+      width: 10.65, height: hNear, depth: 6.2,
+      facingSign: -1, litWindows,
+      seed: 400 + i * 41, colorIndex: (i + 2) % FACADE_COLORS.length,
+      roofStyle: i % 3 === 0 ? 'mansard' : 'gable',
+      roofType: i % 2 === 0 ? 'clay' : 'slate',
+      isFachwerk: i === 2,
+      hasBalcony: i % 2 === 1,
+      hasDormer: i % 2 === 0,
+      hasQuoins: i % 3 === 0
     });
-  } else {
-    if (sceneId === 'stairwell') {
-      openings.push({
-        id: 'becker_stair_1',
-        text: loc(
-          lang,
-          `${ret} الدرج نظيف اليوم، لكن تذكّر الهدوء بعد 22:00 في Hausflur.`,
-          `${ret} Das Treppenhaus ist ordentlich — ab 22:00 gilt wie immer Ruhezeit.`,
-          `${ret} Stairwell looks clean today — just remember quiet hours after 22:00.`
-        )
-      });
-      openings.push({
-        id: 'becker_stair_2',
-        text: loc(
-          lang,
-          `${ret} فرز النفايات (Mülltrennung) في الفناء واضح؛ إذا احترت أسألني ولا تتردد.`,
-          `${ret} Denken Sie an die Mülltrennung im Hof — Papier, Gelber Sack und Restmüll.`,
-          `${ret} Don’t forget waste sorting (Mülltrennung) in the courtyard if you’re unsure.`
-        )
-      });
-    } else if (isSunday) {
-      openings.push({
-        id: 'becker_sun_1',
-        text: loc(
-          lang,
-          `${ret} Sonntag ist Ruhetag! يوم أحد هادئ تماماً أمام Nr. 14، بلا ضجيج أو مثقاب.`,
-          `${ret} Sonntag ist Ruhetag! Schön ruhig heute vor Haus Nr. 14.`,
-          `${ret} Sonntag ist Ruhetag! Nice and peaceful outside Nr. 14 today.`
-        )
-      });
-      openings.push({
-        id: 'becker_sun_2',
-        text: loc(
-          lang,
-          `${ret} الأحد أفضل وقت لمراجعة بريدك في Briefkasten بهدوء على مهل.`,
-          `${ret} Sonntags hat man endlich Ruhe für Post und Papierkram.`,
-          `${ret} Sunday is the calmest time to sort out mail and plans.`
-        )
-      });
-    } else {
-      openings.push({
-        id: 'becker_street_1',
-        text: loc(
-          lang,
-          rain > 0.3
-            ? `${ret} المطر اليوم شديد — امسح حذاءك جيداً عند مدخل Nr. 14 حتى لا تنزلق.`
-            : `${ret} Alles klar أمام البناية اليوم؟ ${tb === 'morning' ? 'صباح لطيف للانطلاق.' : 'طقس مناسب قبل الظهر.'}`,
-          rain > 0.3
-            ? `${ret} Bei dem Regen bitte im Hausflur gut abtreten.`
-            : `${ret} Alles klar vor Nr. 14? Angenehmer Tag heute.`,
-          rain > 0.3
-            ? `${ret} Heavy rain today — please wipe your shoes inside Nr. 14.`
-            : `${ret} Everything in order outside Nr. 14? Nice day today.`
-        )
-      });
-      openings.push({
-        id: 'becker_street_2',
-        text: loc(
-          lang,
-          `${ret} هل تفقّدت صندوق البريد (Briefkasten)؟ الأوراق الرسمية في ألمانيا لا تحب التأخير.`,
-          `${ret} Schon in den Briefkasten geschaut? Behördenpost duldet keinen Aufschub.`,
-          `${ret} Checked your mailbox (Briefkasten) yet? Official letters don’t like waiting.`
-        )
-      });
-    }
+
+    addAltbauToBatcher(batcher, mats, {
+      cx: bx, cz: -13.8,
+      width: 10.65, height: hFar, depth: 6.2,
+      facingSign: 1, litWindows,
+      seed: 520 + i * 47, colorIndex: (i + 5) % FACADE_COLORS.length,
+      roofStyle: i % 3 === 1 ? 'mansard' : 'gable',
+      roofType: i % 2 === 1 ? 'clay' : 'slate',
+      isFachwerk: false,
+      hasBalcony: i % 2 === 0,
+      hasDormer: i % 2 === 1,
+      hasQuoins: i % 3 === 1
+    });
   }
 
-  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'stairwell' ? 1 : 0));
+  batcher.flushInto(parentGroup);
+}
 
-  const choices = [
-    {
-      topicKey: 'ruhezeit',
-      label: loc(lang, 'أكيد، ملتزم بـ Ruhezeit', 'Klar, ich achte auf die Ruhezeit', 'Sure, I respect quiet hours'),
-      reply: loc(
-        lang,
-        'Sehr gut! هكذا نعيش جميعاً بارتياح في Lindenstraße 14. Schönen Tag noch!',
-        'Sehr gut! So klappt das Nachbarschaftsleben in Nr. 14. Schönen Tag!',
-        'Very good! That makes Building 14 pleasant for everyone. Have a good day!'
-      )
-    },
-    {
-      topicKey: 'mail_sorting',
-      label: loc(lang, 'شكراً، سأتفقد البريد وفرز النفايات', 'Danke, ich prüfe Post & Mülltrennung', 'Thanks, I’ll check mail & sorting'),
-      reply: loc(
-        lang,
-        'ممتاز! النظام يوفر عليك وجع رأس كبير هنا. Alles Gute في الأوسبيلدونغ!',
-        'Ausgezeichnet! Ordnung spart viel Ärger. Viel Erfolg in der Ausbildung!',
-        'Excellent! Staying organized saves a lot of trouble. Best of luck with your Ausbildung!'
-      )
-    },
-    {
-      topicKey: 'quick_greet',
-      label: loc(lang, 'يومك سعيد Herr Becker!', 'Schönen Tag, Herr Becker!', 'Have a nice day, Herr Becker!'),
-      reply: loc(
-        lang,
-        'Gleichfalls! نراك قريباً في البناية.',
-        'Gleichfalls! Bis bald im Hausflur.',
-        'Likewise! See you around the building.'
-      )
-    }
+export function buildGermanStreetBuildingsV2(
+  streetGroup,
+  litWindows = true,
+  texturesSink = null,
+  { autoAttachAtmosphere = true } = {}
+) {
+  if (!streetGroup) return;
+
+  // Guard: prevent any legacy auto-injector from spawning a second copy of the street!
+  let rootScene = streetGroup;
+  while (rootScene && !rootScene.isScene && rootScene.parent) {
+    rootScene = rootScene.parent;
+  }
+  if (rootScene && rootScene.isScene) {
+    if (rootScene.userData._buildingsV2Built) return;
+    rootScene.userData._buildingsV2Built = true;
+  }
+
+  const mats = getSharedArchMaterials();
+  const batcher = new GeometryBatcher();
+  const buildingsGroup = new THREE.Group();
+  buildingsGroup.name = 'german-buildings-v2';
+  streetGroup.add(buildingsGroup);
+
+  // Seamless varied 3 to 4 story Altbau skyline, pitched gable & Mansard roofs, clay & slate tiles, Fachwerk accent houses!
+  const nearSpecs = [
+    { x: -56.8, z: 9.5, w: 10.7, h: 12.2, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
+    { x: -46.4, z: 9.5, w: 10.5, h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay' },
+    { x: -35.8, z: 9.5, w: 10.9, h: 10.6, balcony: false, roofStyle: 'gable',   roofType: 'clay',  isFachwerk: true },
+    { x: -26.0, z: 9.5, w: 10.1, h: 11.8, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: -25.5, w: 4.6, type: 'spaeti',   title: 'SPÄTI & KIOSK', subtitle: 'Getränke • Snacks • 24h', bg: '#1e3a8a', fg: '#ffffff', accent: '#facc15', awning: 'blue' } },
+    { x: -15.5, z: 9.5, w: 11.0, h: 12.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  hasQuoins: true, skipGroundRange: [-17.8, -13.6] },
+    { x: -5.2,  z: 9.5, w: 10.4, h: 9.8,  balcony: true,  roofStyle: 'gable',   roofType: 'clay',  skipGroundRange: [-8.0, -2.2] },
+    { x: 6.5,   z: 9.5, w: 11.2, h: 11.6, balcony: false, roofStyle: 'mansard', roofType: 'slate', hasQuoins: true, shop: { x: 7.5,   w: 3.4, type: 'apotheke', title: 'APOTHEKE',      subtitle: 'Gesundheit & Pflege',    bg: '#f8fafc', fg: '#dc2626', accent: '#16a34a', awning: 'green' } },
+    { x: 17.5,  z: 9.5, w: 10.9, h: 10.0, balcony: true,  roofStyle: 'gable',   roofType: 'clay',  shop: { x: 19.2,  w: 4.0, type: 'doener',   title: 'DÖNER & IMBISS', subtitle: 'Frisch & Halal',        bg: '#7f1d1d', fg: '#fef08a', accent: '#f97316', awning: 'red' } },
+    { x: 28.5,  z: 9.5, w: 11.2, h: 10.8, balcony: false, roofStyle: 'gable',   roofType: 'clay',  isFachwerk: true },
+    { x: 39.0,  z: 9.5, w: 10.5, h: 12.2, balcony: true,  roofStyle: 'mansard', roofType: 'slate', hasQuoins: true },
+    { x: 49.6,  z: 9.5, w: 11.0, h: 11.4, balcony: false, roofStyle: 'gable',   roofType: 'clay',  hasQuoins: true }
   ];
 
-  return { openingId: chosen.id, text: chosen.text, choices };
+  nearSpecs.forEach((spec, i) => {
+    const shopCfg = spec.shop ? { ...spec.shop, z: spec.z - 3.1, facingSign: -1 } : null;
+    addAltbauToBatcher(batcher, mats, {
+      cx: spec.x, cz: spec.z,
+      width: spec.w, height: spec.h, depth: 6.2,
+      facingSign: -1, litWindows,
+      seed: 100 + i * 37, colorIndex: i,
+      roofStyle: spec.roofStyle || 'gable',
+      roofType: spec.roofType || 'clay',
+      isFachwerk: Boolean(spec.isFachwerk),
+      hasBalcony: spec.balcony, hasDormer: true,
+      hasQuoins: Boolean(spec.hasQuoins),
+      shop: shopCfg,
+      skipGroundRange: spec.skipGroundRange || null
+    });
+    if (shopCfg) {
+      buildStorefrontSignage(buildingsGroup, batcher, mats, texturesSink, shopCfg);
+    }
+  });
+
+  // Architectural entrance surround & brass Klingelschild for Building Nr. 14
+  addBuilding14EntranceDetails(buildingsGroup, batcher, mats);
+
+  const farShopsByX = {
+    '-19.8': { w: 5.2, type: 'sparkasse', title: 'SPARKASSE',     subtitle: 'Geldautomat • Finanzgruppe', bg: '#dc2626', fg: '#ffffff', accent: '#f8fafc', awning: 'red' },
+    '0.6':   { w: 4.8, type: 'cafe',      title: 'CAFÉ AM MARKT', subtitle: 'Espresso • Kuchen',          bg: '#451a03', fg: '#fef3c7', accent: '#f59e0b', awning: 'amber' },
+    '10.8':  { w: 5.4, type: 'edeka',     title: 'EDEKA MARKT',   subtitle: 'Wir lieben Lebensmittel',    bg: '#1e3a8a', fg: '#facc15', accent: '#fde047', awning: 'blue' }
+  };
+
+  for (let i = -2; i <= 8; i++) {
+    const x = Math.round((-30 + i * 10.2) * 10) / 10;
+    const key = String(x);
+    const shopDef = farShopsByX[key] || null;
+    const shopCfg = shopDef ? { ...shopDef, x, z: -13.8 + 3.1, facingSign: 1 } : null;
+    const isFachwerkFar = (key === '-9.6');
+    const hVar = [12.0, 9.8, 10.8, 12.2, 10.0][Math.abs(i + 2) % 5];
+
+    addAltbauToBatcher(batcher, mats, {
+      cx: x, cz: -13.8,
+      width: 10.25, height: isFachwerkFar ? 10.4 : hVar, depth: 6.2,
+      facingSign: 1, litWindows,
+      seed: 200 + (i + 3) * 53, colorIndex: Math.abs(i + 4),
+      roofStyle: (!isFachwerkFar && Math.abs(i) % 3 === 0) ? 'mansard' : 'gable',
+      roofType: (Math.abs(i) % 2 === 0) ? 'clay' : 'slate',
+      isFachwerk: isFachwerkFar,
+      hasBalcony: Math.abs(i) % 2 === 0,
+      hasDormer: true,
+      hasQuoins: !isFachwerkFar && Math.abs(i) % 2 === 1,
+      shop: shopCfg
+    });
+    if (shopCfg) {
+      buildStorefrontSignage(buildingsGroup, batcher, mats, texturesSink, shopCfg);
+    }
+  }
+
+  batcher.flushInto(buildingsGroup);
+
+  if (autoAttachAtmosphere && rootScene && rootScene.isScene) {
+    try {
+      AtmosphereModule.tryAttach(rootScene);
+    } catch {
+      // ignore
+    }
+  }
 }
 
-function buildTobias({ hour, day, lang, memory }) {
-  const tb = getTimeBucket(hour);
-  const isFirst = !memory?.met;
-  const ret = getReturnHint(lang, memory, day);
+==========================================
+=== FILE: src/world/GermanWorldTextures.js ===
+==========================================
+import * as THREE from 'three';
+import { markShared } from '../core/GraphicsCache.js';
 
-  const openings = [];
-  if (isFirst) {
-    openings.push({
-      id: 'tobias_first',
-      text: loc(
-        lang,
-        'Hallo! أنا Tobias على Kasse 1. خذ راحتك بالتسوق، وعندما تكون جاهزاً تعال هنا — لا تنسَ ماكينة Pfand!',
-        'Hallo! Ich bin Tobias an Kasse 1. Schau dich in Ruhe um — und denk an die Pfandflaschen!',
-        'Hi! I’m Tobias at Checkout 1. Take your time shopping — and don’t forget Pfand bottles!'
-      )
-    });
-  } else {
-    if (tb === 'morning') {
-      openings.push({
-        id: 'tobias_morn',
-        text: loc(
-          lang,
-          `${ret} Guten Morgen! الرفوف ممتلئة الآن وطازجة، والمخبز داخل المحل للتو أخرج خبز الصباح.`,
-          `${ret} Guten Morgen! Frisch eingeräumt, und der Backshop ist noch warm.`,
-          `${ret} Guten Morgen! Shelves are freshly stocked and the bakery corner is warm.`
-        )
-      });
-    }
-    if (tb === 'evening') {
-      openings.push({
-        id: 'tobias_eve',
-        text: loc(
-          lang,
-          `${ret} اقترب وقت الإغلاق (22:00) — Feierabend قريب! هل تحتاج شيئاً سريعاً قبل الدفع؟`,
-          `${ret} Bald ist Feierabend um 22:00! Brauchst du noch was Schnelles?`,
-          `${ret} Almost closing time (22:00) — Feierabend is near! Need anything quick?`
-        )
-      });
-    }
-    openings.push({
-      id: 'tobias_pfand',
-      text: loc(
-        lang,
-        `${ret} Alles klar؟ تذكّر أن كل قنينة بلاستيك أو علبة هنا ترجع لك 0,25 € في ماكينة Pfand.`,
-        `${ret} Alles klar? Jede Pfandflasche bringt dir 0,25 € am Automaten.`,
-        `${ret} All good? Every returnable bottle gives you €0.25 back at the Pfand machine.`
-      )
-    });
-    openings.push({
-      id: 'tobias_sunday',
-      text: loc(
-        lang,
-        `${ret} نصيحة سريعة: الأحد عطلة Sonntagsruhe وEDEKA مغلق، فاشترِ حاجتك قبل المساء.`,
-        `${ret} Kleiner Tipp: Sonntags ist wegen Sonntagsruhe zu — lieber vorher eindecken.`,
-        `${ret} Quick tip: EDEKA is closed Sundays (Sonntagsruhe), so stock up beforehand.`
-      )
-    });
-  }
+const _worldCanvasCache = new Map();
+const _worldTexCache = new Map();
 
-  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
-
-  const choices = [
-    {
-      topicKey: 'pfand_tip',
-      label: loc(lang, 'كيف أسترجع قناني Pfand؟', 'Wie funktioniert das Pfand?', 'How does Pfand return work?'),
-      reply: loc(
-        lang,
-        'سهلة! خذ القناني الفارغة إلى Pfandautomat الأخضر باليسار؛ كل وحدة تضيف 0,25 € مباشرة لرصيدك.',
-        'Ganz einfach: Leere Flaschen links in den Automaten — 0,25 € pro Stück!',
-        'Easy! Put empty bottles into the green machine on the left — €0.25 each!'
-      )
-    },
-    {
-      topicKey: 'checkout_rush',
-      label: loc(lang, 'أنهي تسوقي وأدفع عندك الآن', 'Ich zahle gleich hier an Kasse 1', 'I’ll pay at Checkout 1 right away'),
-      reply: loc(
-        lang,
-        'تمام! Kasse 1 مفتوحة دائماً — فقط اضغط زر الدفع عندما تنتهي من السلة.',
-        'Super! Kasse 1 ist frei — einfach bezahlen, sobald dein Korb voll ist.',
-        'Great! Checkout 1 is open — just hit pay whenever your basket is ready.'
-      )
-    },
-    {
-      topicKey: 'shift_chat',
-      label: loc(lang, 'كيف الشفت اليوم؟', 'Wie läuft die Schicht heute?', 'How’s the shift going?'),
-      reply: loc(
-        lang,
-        'ماشي حاله، الزبائن هادئين اليوم! بالتوفيق في الأوسبيلدونغ يا بطل.',
-        'Läuft entspannt heute! Dir noch viel Erfolg bei der Ausbildung.',
-        'Pretty smooth today! Good luck with your Ausbildung.'
-      )
-    }
-  ];
-
-  return { openingId: chosen.id, text: chosen.text, choices };
+function makeRng(seed) {
+  let s = seed;
+  return () => {
+    s = (s * 9301 + 49297) % 233280;
+    return s / 233280;
+  };
 }
 
-function buildLukas({ sceneId, dow, hour, day, lang, memory }) {
-  const isWeekend = dow === 0 || dow === 6;
-  const isFirst = !memory?.met;
-  const ret = getReturnHint(lang, memory, day);
-
-  const openings = [];
-  if (isFirst) {
-    openings.push({
-      id: 'lukas_first',
-      text: loc(
-        lang,
-        'هلا! أنا Lukas، زميلك في الـ Ausbildung بشركة TechNova IT وRaum 204. إذا ضغطتك التذاكر أو الباص 42، نكمّلها سوى!',
-        'Hey! Ich bin Lukas, dein Azubi-Kollege bei TechNova und in Raum 204. Wir rocken das zusammen!',
-        'Hey! I’m Lukas, your fellow IT apprentice at TechNova and Room 204. We’ve got this!'
-      )
-    });
-  } else if (sceneId === 'work') {
-    openings.push({
-      id: 'lukas_work_1',
-      text: loc(
-        lang,
-        `${ret} تذاكر السيرفر اليوم تحتاج تركيز! أخذت فنجان قهوة قبل ما ندخل بالمعمعة؟`,
-        `${ret} Die Server-Tickets heute haben’s in sich — erst mal einen Kaffee?`,
-        `${ret} Today’s server tickets need focus! Grabbed a coffee yet?`
-      )
-    });
-    openings.push({
-      id: 'lukas_work_2',
-      text: loc(
-        lang,
-        `${ret} Herr Schneider يقدّر لما نصلّح الأعطال بهدوء وبدون استعجال. بعدين Feierabend مريح!`,
-        `${ret} Herr Schneider mag saubere Arbeit ohne Hektik. Danach wartet der Feierabend!`,
-        `${ret} Herr Schneider appreciates clean troubleshooting without rushing. Then Feierabend!`
-      )
-    });
-  } else if (sceneId === 'school') {
-    openings.push({
-      id: 'lukas_school_1',
-      text: loc(
-        lang,
-        `${ret} في Raum 204 اليوم تركيز Herr Bergmann على الأساسيات: DNS وLinux وGit.`,
-        `${ret} In Raum 204 stehen heute wieder Grundlagen an: DNS, Linux und Git.`,
-        `${ret} In Room 204 today it’s fundamentals again: DNS, Linux, and Git.`
-      )
-    });
-    openings.push({
-      id: 'lukas_school_2',
-      text: loc(
-        lang,
-        `${ret} كل ما تحل تمريناً بهدوء يصير اختبار IHK أسهل بكتير. بالتوفيق!`,
-        `${ret} Jede gelöste Übung macht die IHK-Prüfung später entspannter.`,
-        `${ret} Every lab task we finish makes the IHK exam feel way easier.`
-      )
-    });
-  } else if (isWeekend) {
-    openings.push({
-      id: 'lukas_wknd_1',
-      text: loc(
-        lang,
-        `${ret} أخيراً Wochenende! بدون تذاكر وبدون شاشات أخطاء حمراء أمام Café am Markt.`,
-        `${ret} Endlich Wochenende — keine Tickets, keine roten Fehlermeldungen!`,
-        `${ret} Weekend at last — no tickets, no red error logs outside the café!`
-      )
-    });
-    openings.push({
-      id: 'lukas_wknd_2',
-      text: loc(
-        lang,
-        `${ret} القهوة هنا مريحة جداً! نسترجع طاقتنا قبل دوام الاثنين.`,
-        `${ret} Ein ruhiger Kaffee hier tut gut, bevor Montag wieder losgeht.`,
-        `${ret} Relaxing coffee here before Monday kicks off again.`
-      )
-    });
-  } else {
-    openings.push({
-      id: 'lukas_bus_1',
-      text: loc(
-        lang,
-        hour < 12
-          ? `${ret} Guten Morgen! الباص 42 قرب يوصل — لا تنسَ مسح بطاقة Deutschlandticket عند الصعود.`
-          : `${ret} Feierabend أخيراً! طريق الرجعة بالباص 42 أروق من الصبح.`,
-        hour < 12
-          ? `${ret} Guten Morgen! Linie 42 kommt gleich — Ticket nicht vergessen.`
-          : `${ret} Endlich Feierabend! Die Rückfahrt mit Bus 42 ist viel entspannter.`,
-        hour < 12
-          ? `${ret} Guten Morgen! Bus 42 is almost here — don’t forget to scan your ticket.`
-          : `${ret} Feierabend at last! The ride back on Bus 42 is much calmer.`
-      )
-    });
-    openings.push({
-      id: 'lukas_bus_2',
-      text: loc(
-        lang,
-        `${ret} Alles klar؟ كيف ماشية معك أمور التدريب والأوسبيلدونغ هذا الأسبوع؟`,
-        `${ret} Alles klar? Wie läuft die Ausbildung diese Woche so bei dir?`,
-        `${ret} Everything good? How’s your Ausbildung going this week?`
-      )
-    });
+export function createCanvasTexture(w, h, draw, repeatX = 1, repeatY = 1, sink = null) {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  draw(g, w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 2;
+  if (repeatX !== 1 || repeatY !== 1) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
   }
-
-  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day + (sceneId === 'school' ? 2 : 0));
-
-  const choices = [
-    {
-      topicKey: 'it_progress',
-      label: loc(lang, 'الأمور تمام وأتعلّم كل يوم', 'Läuft gut, ich lerne jeden Tag dazu', 'Going well, learning every day'),
-      reply: loc(
-        lang,
-        'كفو! الأهم الاستمرارية — خطوة بخطوة نخلّص الأوسبيلدونغ بثقة.',
-        'Stark! Dranbleiben ist alles — Schritt für Schritt klappt das.',
-        'Nice! Consistency is everything — step by step we’ll nail it.'
-      )
-    },
-    {
-      topicKey: 'tired_break',
-      label: loc(lang, 'اليوم متعب شوي، محتاج قهوة', 'Etwas müde, ein Kaffee hilft', 'A bit tired, need coffee'),
-      reply: loc(
-        lang,
-        'فاهمك تماماً! استراحة قصيرة ومشروب دافئ تعيد التركيز بسرعة. Mach langsam!',
-        'Versteh ich total! Kurze Pause, tief durchatmen und weiter geht’s.',
-        'Totally get it! A short break and warm drink reset your focus fast.'
-      )
-    },
-    {
-      topicKey: 'bus_timing',
-      label: loc(lang, 'شو وضع الباص 42؟', 'Kommt Bus 42 pünktlich?', 'Is Bus 42 on time?'),
-      reply: loc(
-        lang,
-        'كالعادة متأخر دقيقة أو دقيقتين — لكنه أحسن من المشي وقت المطر! Bis gleich!',
-        'Wie immer 1–2 Minuten zu spät — Hauptsache er kommt! Bis gleich!',
-        'Usually 1–2 minutes late — still beats walking in the rain!'
-      )
-    }
-  ];
-
-  return { openingId: chosen.id, text: chosen.text, choices };
+  if (sink) sink.push(t);
+  return t;
 }
 
-function buildAnna({ dow, hour, rain, day, lang, memory }) {
-  const isSunday = dow === 0;
-  const isCafe = (hour >= 14.5 && hour < 17.0) || (isSunday && hour >= 11.0);
-  const isFirst = !memory?.met;
-  const ret = getReturnHint(lang, memory, day);
+function getCachedWorldTex(baseKey, w, h, draw, repeatX = 1, repeatY = 1) {
+  const fullKey = `${baseKey}|${repeatX}|${repeatY}`;
+  const found = _worldTexCache.get(fullKey);
+  if (found) return found;
 
-  const openings = [];
-  if (isFirst) {
-    openings.push({
-      id: 'anna_first',
-      text: loc(
-        lang,
-        'Hallo! أنا Anna، أسكن قريباً من هنا وأدرس التصميم. أراك دائماً بين موقف الباص 42 وCafé am Markt.',
-        'Hallo! Ich bin Anna, ich studiere Design hier im Viertel. Man sieht sich sicher öfter an Haltestelle 42.',
-        'Hi! I’m Anna, a design student living nearby. I’m often at Bus Stop 42 or the café.'
-      )
-    });
-  } else if (rain > 0.3) {
-    openings.push({
-      id: 'anna_rain_1',
-      text: loc(
-        lang,
-        `${ret} هذا الطقس الألماني الكلاسيكي! صوت المطر هادئ، لكن الباص 42 أكيد يتأخر دقيقتين.`,
-        `${ret} Typischer Regen heute — der Bus 42 hat bestimmt zwei Minuten Verspätung.`,
-        `${ret} Classic rain today — Bus 42 is definitely two minutes late.`
-      )
-    });
+  let c = _worldCanvasCache.get(baseKey);
+  if (!c) {
+    c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    draw(c.getContext('2d'), w, h);
+    _worldCanvasCache.set(baseKey, c);
   }
-
-  if (!isFirst) {
-    if (isCafe) {
-      openings.push({
-        id: 'anna_cafe_1',
-        text: loc(
-          lang,
-          `${ret} أجواء Café am Markt هادئة اليوم. أرسم ملاحظات بسيطة مع فنجان قهوة.`,
-          `${ret} Schön ruhig hier beim Café am Markt — perfekt für eine kleine Pause.`,
-          `${ret} Calm atmosphere by Café am Markt today — nice for a quiet break.`
-        )
-      });
-      openings.push({
-        id: 'anna_cafe_2',
-        text: loc(
-          lang,
-          `${ret} ${isSunday ? 'أحد هادئ ومثالي لشرب قهوة بلا استعجال.' : 'بعد الظهر هو أحسن وقت تبتعد فيه قليلاً عن ضغط اليوم.'}`,
-          `${ret} ${isSunday ? 'Sonntags schmeckt der Kaffee irgendwie am besten.' : 'Nachmittags durchzuatmen tut richtig gut.'}`,
-          `${ret} ${isSunday ? 'Coffee somehow always tastes better on Sundays.' : 'Stepping back for a breather in the afternoon feels great.'}`
-        )
-      });
-    } else {
-      openings.push({
-        id: 'anna_bus_1',
-        text: loc(
-          lang,
-          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'مساء الخير!'} أنتظر الباص 42 — إن شاء الله يومك خفيف ومنظّم.`,
-          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Guten Abend!'} Ich warte auf Linie 42 — dir einen ruhigen Tag.`,
-          `${ret} ${hour < 12 ? 'Guten Morgen!' : 'Good evening!'} Waiting for Bus 42 — hope your day stays calm.`
-        )
-      });
-      openings.push({
-        id: 'anna_bus_2',
-        text: loc(
-          lang,
-          `${ret} أحب هذا الشارع في هذه الساعة قبل ما يزدحم. Alles klar معك؟`,
-          `${ret} Ich mag die Straße um diese Uhrzeit, wenn es noch ruhiger ist. Alles klar?`,
-          `${ret} I like this street at this hour before it gets busy. All good?`
-        )
-      });
-    }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 2;
+  if (repeatX !== 1 || repeatY !== 1) {
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(repeatX, repeatY);
   }
-
-  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
-
-  const choices = [
-    {
-      topicKey: 'weather_mood',
-      label: loc(lang, 'الأجواء فعلاً لطيفة هنا اليوم', 'Ja, die Stimmung ist heute angenehm', 'Yes, nice atmosphere today'),
-      reply: loc(
-        lang,
-        'صحيح! تفاصيل صغيرة مثل قهوة دافئة أو تحية سريعة تغيّر مزاج اليوم كله.',
-        'Stimmt! Kleine Dinge wie ein Kaffee oder ein kurzes Hallo machen den Tag besser.',
-        'True! Little moments like warm coffee or a quick hello make the whole day better.'
-      )
-    },
-    {
-      topicKey: 'cafe_note',
-      label: loc(lang, 'تنصحينني بأخذ استراحة في المقهى؟', 'Lohnt sich eine Pause beim Café?', 'Worth a break at the café?'),
-      reply: loc(
-        lang,
-        'أكيد، إسبريسو وكيك هنا بـ 4,50 € فقط — يستحق الاستراحة بعد الدوام!',
-        'Auf jeden Fall — Espresso & Kuchen für 4,50 € lohnen sich echt.',
-        'Definitely — espresso and cake are €4.50, well worth it after work!'
-      )
-    },
-    {
-      topicKey: 'polite_bye',
-      label: loc(lang, 'يوم موفق Anna!', 'Schönen Tag noch, Anna!', 'Have a good day, Anna!'),
-      reply: loc(
-        lang,
-        'شكراً، وأنت أيضاً! نلتقي عند الموقف أو المقهى.',
-        'Danke, dir auch! Bis demnächst an der Haltestelle.',
-        'Thanks, you too! See you around the stop or the café.'
-      )
-    }
-  ];
-
-  return { openingId: chosen.id, text: chosen.text, choices };
+  markShared(t);
+  _worldTexCache.set(fullKey, t);
+  return t;
 }
 
-function buildFrauMueller({ dow, hour, day, lang, memory }) {
-  const isSunday = dow === 0;
-  const tb = getTimeBucket(hour);
-  const isFirst = !memory?.met;
-  const ret = getReturnHint(lang, memory, day);
-
-  const openings = [];
-  if (isFirst) {
-    openings.push({
-      id: 'mueller_first',
-      text: loc(
-        lang,
-        'Guten Morgen يا عزيزي! أنا Frau Müller، أسكن في 3. OG بالبناية 14 وأفتح المخبز باكراً. البريتزل والقهوة عندي بـ 4 € فقط!',
-        'Guten Morgen! Ich bin Frau Müller aus dem 3. OG von Nr. 14. Frische Brezel und Kaffee gibt’s bei mir für 4 €!',
-        'Guten Morgen! I’m Frau Müller from the 3rd floor of Nr. 14. Fresh pretzel and coffee are just €4!'
-      )
-    });
-  } else if (isSunday) {
-    openings.push({
-      id: 'mueller_sun_1',
-      text: loc(
-        lang,
-        `${ret} يوم أحد مبارك! نفتح اليوم فقط من 07:00 إلى 12:00 — لحّق على الخبز الطازج قبل ما يخلص.`,
-        `${ret} Schönen Sonntag! Heute nur von 07:00 bis 12:00 geöffnet — die Brötchen sind noch warm!`,
-        `${ret} Happy Sunday! Open 07:00–12:00 only today — rolls are still warm!`
-      )
-    });
-    openings.push({
-      id: 'mueller_sun_2',
-      text: loc(
-        lang,
-        `${ret} ريحة المخبز صباح الأحد أحلى شيء بالحي. Alles klar معك اليوم؟`,
-        `${ret} Der Duft am Sonntagmorgen macht das ganze Viertel gemütlich. Alles klar?`,
-        `${ret} The Sunday morning bakery smell warms up the whole block. All good?`
-      )
-    });
-  } else {
-    openings.push({
-      id: 'mueller_wk_1',
-      text: loc(
-        lang,
-        `${ret} ${tb === 'morning' ? 'Guten Morgen يا جار!' : 'أهلاً يا جار!'} الفرن طالع منه بريتزل طازج وقهوة دافية بـ 4 € عند الشباك.`,
-        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hallo!'} Frische Brezel und Kaffee für 4 € direkt am Schalter.`,
-        `${ret} ${tb === 'morning' ? 'Guten Morgen!' : 'Hello!'} Fresh pretzel and warm coffee for €4 right at the counter.`
-      )
-    });
-    openings.push({
-      id: 'mueller_wk_2',
-      text: loc(
-        lang,
-        `${ret} الجو برّا يخليك تحتاج فطور سريع! أنا آخذ استراحة قصيرة بين 13:00 و14:00 ثم نكمّل حتى 18:30.`,
-        `${ret} Zwischen 13:00 und 14:00 mache ich kurz Pause, danach sind wir bis 18:30 wieder da.`,
-        `${ret} I take a short break 13:00–14:00, then we’re open again until 18:30.`
-      )
-    });
-  }
-
-  const chosen = pickNonRepeating(openings, memory?.lastOpeningId, (memory?.encounterCount || 0) + day);
-
-  const choices = [
-    {
-      topicKey: 'bakery_hours',
-      label: loc(lang, 'شكراً على المعلومة حول المواعيد', 'Danke für die Öffnungszeiten!', 'Thanks for the hours!'),
-      reply: loc(
-        lang,
-        'أهلاً وسهلاً بأي وقت! لا تنسَ إننا نفتح الأحد صباحاً فقط 07:00–12:00.',
-        'Immer gerne! Denken Sie dran: Sonntags nur 07:00–12:00.',
-        'Anytime! Just remember Sundays are 07:00–12:00 only.'
-      )
-    },
-    {
-      topicKey: 'warm_pretzel',
-      label: loc(lang, 'ريحة البريتزل تفتح النفس (4 €)!', 'Die Brezeln riechen super (4 €)!', 'The pretzels smell great (€4)!'),
-      reply: loc(
-        lang,
-        'بالعافية مقدماً! اضغط على شباك المخبز متى ما حبيت تطلب فطورك.',
-        'Lass es dir schmecken! Einfach am Schalter zugreifen.',
-        'Enjoy! Just step up to the bakery counter whenever you want breakfast.'
-      )
-    },
-    {
-      topicKey: 'neighbor_wish',
-      label: loc(lang, 'يومك سعيد Frau Müller!', 'Schönen Tag, Frau Müller!', 'Have a lovely day, Frau Müller!'),
-      reply: loc(
-        lang,
-        'تسلم يا جارنا العزيز! بالتوفيق في يومك وSchönen Tag!',
-        'Danke sehr, lieber Nachbar! Einen wunderschönen Tag!',
-        'Thank you, dear neighbor! Wishing you a wonderful day!'
-      )
+export function createAsphaltTexture(repeatX = 1, repeatY = 10) {
+  return getCachedWorldTex('asphalt', 256, 256, (g, w, h) => {
+    // Realistic medium-dark German asphalt so grain reads clearly in daylight
+    g.fillStyle = '#474c55';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(101);
+    for (let i = 0; i < 7000; i++) {
+      const v = 56 + Math.floor(rnd() * 38);
+      g.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+      g.fillRect(rnd() * w, rnd() * h, 1.8, 1.8);
     }
-  ];
+    // Subtle lighter tire-wear bands
+    g.fillStyle = 'rgba(255,255,255,0.04)';
+    g.fillRect(0, h * 0.18, w, h * 0.18);
+    g.fillRect(0, h * 0.64, w, h * 0.18);
+    // Fine tar cracks
+    g.strokeStyle = 'rgba(20,22,26,0.32)';
+    g.lineWidth = 1.2;
+    for (let i = 0; i < 8; i++) {
+      g.beginPath();
+      let x = rnd() * w;
+      let y = rnd() * h;
+      g.moveTo(x, y);
+      for (let k = 0; k < 4; k++) {
+        x += (rnd() - 0.5) * 42;
+        y += (rnd() - 0.5) * 42;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }, repeatX, repeatY);
+}
 
-  return { openingId: chosen.id, text: chosen.text, choices };
+export function createSidewalkTexture(repeatX = 3, repeatY = 24) {
+  return getCachedWorldTex('sidewalk', 256, 256, (g, w, h) => {
+    g.fillStyle = '#8b8780';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(202);
+    const rows = 4;
+    const cols = 2;
+    const rh = h / rows;
+    const cw = w / cols;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const base = 168 + Math.floor((rnd() - 0.5) * 14);
+        g.fillStyle = `rgb(${base},${base - 3},${base - 9})`;
+        g.fillRect(c * cw + 3, r * rh + 3, cw - 6, rh - 6);
+        for (let k = 0; k < 35; k++) {
+          const v = base - 12 - Math.floor(rnd() * 18);
+          g.fillStyle = `rgba(${v},${v},${v},0.45)`;
+          g.fillRect(c * cw + 4 + rnd() * (cw - 8), r * rh + 4 + rnd() * (rh - 8), 2, 2);
+        }
+      }
+    }
+    g.strokeStyle = 'rgba(55,52,48,0.55)';
+    g.lineWidth = 3;
+    for (let r = 0; r <= rows; r++) {
+      g.beginPath();
+      g.moveTo(0, r * rh);
+      g.lineTo(w, r * rh);
+      g.stroke();
+    }
+    for (let c = 0; c <= cols; c++) {
+      g.beginPath();
+      g.moveTo(c * cw, 0);
+      g.lineTo(c * cw, h);
+      g.stroke();
+    }
+  }, repeatX, repeatY);
+}
+
+export function createBikeLaneTexture(repeatX = 1, repeatY = 28) {
+  return getCachedWorldTex('bikelane', 128, 256, (g, w, h) => {
+    g.fillStyle = '#8c2626';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(303);
+    for (let i = 0; i < 2200; i++) {
+      const r = 112 + Math.floor(rnd() * 45);
+      g.fillStyle = `rgba(${r},${30 + Math.floor(rnd() * 18)},${30},0.55)`;
+      g.fillRect(rnd() * w, rnd() * h, 2, 2);
+    }
+    g.fillStyle = '#e5e7eb';
+    g.fillRect(2, 0, 4, h);
+    g.fillRect(w - 6, 0, 4, h);
+  }, repeatX, repeatY);
+}
+
+export function createCurbTexture(repeatX = 1, repeatY = 18) {
+  return getCachedWorldTex('curb', 128, 128, (g, w, h) => {
+    g.fillStyle = '#9ca3af';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#4b5563';
+    g.lineWidth = 4;
+    g.strokeRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.25)';
+    g.fillRect(4, 4, w - 8, 10);
+  }, repeatX, repeatY);
+}
+
+export function createPutzTexture(baseHex = '#d8c8a8', repeatX = 4, repeatY = 4) {
+  return getCachedWorldTex(`putz|${baseHex}`, 256, 256, (g, w, h) => {
+    g.fillStyle = baseHex;
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(404);
+    for (let i = 0; i < 3200; i++) {
+      const a = 0.04 + rnd() * 0.06;
+      g.fillStyle = rnd() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(0,0,0,${a})`;
+      g.fillRect(rnd() * w, rnd() * h, 2 + rnd() * 3, 2 + rnd() * 3);
+    }
+    for (let i = 0; i < 6; i++) {
+      const x = rnd() * w;
+      const gr = g.createLinearGradient(x, 0, x, h);
+      gr.addColorStop(0, 'rgba(40,35,30,0.08)');
+      gr.addColorStop(1, 'rgba(40,35,30,0)');
+      g.fillStyle = gr;
+      g.fillRect(x, 0, 6 + rnd() * 10, h);
+    }
+  }, repeatX, repeatY);
+}
+
+export function createRoofTileTexture(repeatX = 6, repeatY = 3) {
+  return getCachedWorldTex('rooftile', 256, 256, (g, w, h) => {
+    g.fillStyle = '#7c2d12';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(505);
+    const rows = 8;
+    const cols = 8;
+    const rh = h / rows;
+    const cw = w / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (cw / 2);
+      for (let c = -1; c <= cols; c++) {
+        const shade = 110 + Math.floor(rnd() * 35);
+        g.fillStyle = `rgb(${shade + 28},${shade - 35},${shade - 62})`;
+        g.fillRect(c * cw + off + 1, r * rh + 1, cw - 2, rh - 2);
+        g.fillStyle = 'rgba(0,0,0,0.22)';
+        g.fillRect(c * cw + off, r * rh + rh - 3, cw, 3);
+      }
+    }
+  }, repeatX, repeatY);
+}
+
+export function createStoneBaseTexture(repeatX = 4, repeatY = 1) {
+  return getCachedWorldTex('stonebase', 256, 128, (g, w, h) => {
+    g.fillStyle = '#6b665e';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(606);
+    const rows = 4;
+    const cols = 4;
+    const rh = h / rows;
+    const cw = w / cols;
+    for (let r = 0; r < rows; r++) {
+      const off = (r % 2) * (cw / 2);
+      for (let c = -1; c <= cols; c++) {
+        const v = 105 + Math.floor(rnd() * 25);
+        g.fillStyle = `rgb(${v},${v - 4},${v - 10})`;
+        g.fillRect(c * cw + off + 2, r * rh + 2, cw - 4, rh - 4);
+      }
+    }
+  }, repeatX, repeatY);
+}
+
+export function createShopSignTexture(title, subtitle, bg = '#1e293b', fg = '#f8fafc', accent = '#38bdf8') {
+  return createCanvasTexture(512, 128, (g, w, h) => {
+    g.fillStyle = bg;
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = accent;
+    g.fillRect(0, h - 12, w, 12);
+    g.strokeStyle = 'rgba(255,255,255,0.25)';
+    g.lineWidth = 4;
+    g.strokeRect(4, 4, w - 8, h - 20);
+    g.fillStyle = fg;
+    g.textAlign = 'center';
+    g.font = 'bold 46px sans-serif';
+    g.fillText(title, w / 2, 62);
+    if (subtitle) {
+      g.font = 'bold 22px sans-serif';
+      g.fillStyle = accent;
+      g.fillText(subtitle, w / 2, 96);
+    }
+  });
 }
 
 /**
- * Builds a contextual short dialogue payload for any of the 5 recurring characters.
+ * Rich procedural storefront interior window + glass reflection + entrance door.
+ * Types: 'bakery' | 'spaeti' | 'apotheke' | 'doener' | 'sparkasse' | 'cafe' | 'edeka'
  */
-export function buildCharacterDialogue(charId, context = {}) {
-  const def = RECURRING_CHARACTERS[charId];
-  if (!def) return null;
+export function createStorefrontWindowTexture(type = 'bakery') {
+  return createCanvasTexture(512, 256, (g, w, h) => {
+    // Warm or cool interior backdrop
+    const bgGr = g.createLinearGradient(0, 0, 0, h);
+    if (type === 'apotheke') {
+      bgGr.addColorStop(0, '#ecfdf5');
+      bgGr.addColorStop(1, '#bbf7d0');
+    } else if (type === 'sparkasse') {
+      bgGr.addColorStop(0, '#1e293b');
+      bgGr.addColorStop(1, '#334155');
+    } else if (type === 'edeka') {
+      bgGr.addColorStop(0, '#fefce8');
+      bgGr.addColorStop(1, '#e0f2fe');
+    } else if (type === 'spaeti') {
+      bgGr.addColorStop(0, '#1e3a5f');
+      bgGr.addColorStop(1, '#2d4b73');
+    } else {
+      // bakery, doener, cafe
+      bgGr.addColorStop(0, '#5a3418');
+      bgGr.addColorStop(0.55, '#8c5325');
+      bgGr.addColorStop(1, '#3b210e');
+    }
+    g.fillStyle = bgGr;
+    g.fillRect(0, 0, w, h);
 
-  const lang = context.lang === 'de' ? 'de' : context.lang === 'en' ? 'en' : 'ar';
-  const dow = Number.isFinite(context.dow) ? context.dow : 1;
-  const hour = Number.isFinite(context.hour) ? context.hour : 9;
-  const rain = Number.isFinite(context.rain) ? context.rain : 0;
-  const day = Number.isFinite(context.day) && context.day >= 1 ? Math.floor(context.day) : 1;
-  const sceneId = context.sceneId || 'street';
-  const memory = context.memory || { met: false, encounterCount: 0, lastMetDay: 0, lastTopic: '', lastOpeningId: '' };
+    // Ceiling hanging pendant lights inside the shop
+    for (let lx = 68; lx < 360; lx += 96) {
+      const glow = g.createRadialGradient(lx, 36, 4, lx, 36, 62);
+      glow.addColorStop(0, 'rgba(255, 245, 200, 0.95)');
+      glow.addColorStop(0.5, 'rgba(255, 215, 130, 0.32)');
+      glow.addColorStop(1, 'rgba(255, 215, 130, 0)');
+      g.fillStyle = glow;
+      g.fillRect(lx - 64, 0, 128, 105);
+      g.fillStyle = '#1f2937';
+      g.fillRect(lx - 2, 0, 4, 24);
+      g.fillStyle = '#fef3c7';
+      g.beginPath();
+      g.arc(lx, 28, 9, 0, Math.PI * 2);
+      g.fill();
+    }
 
-  const args = { sceneId, dow, hour, rain, day, lang, memory };
-  let payload = null;
-  if (charId === 'herr_becker') payload = buildHerrBecker(args);
-  else if (charId === 'tobias') payload = buildTobias(args);
-  else if (charId === 'lukas') payload = buildLukas(args);
-  else if (charId === 'anna') payload = buildAnna(args);
-  else if (charId === 'frau_mueller') payload = buildFrauMueller(args);
-  if (!payload) return null;
+    // Shop-specific interior shelves & counters (left 72% = display window, right 28% = glass door)
+    const dispW = Math.floor(w * 0.72);
 
-  const role = lang === 'de' ? def.roleDe : lang === 'en' ? def.roleEn : def.roleAr;
-  const badge = memory.met
-    ? loc(lang, `لقاء #${memory.encounterCount + 1}`, `Begegnung #${memory.encounterCount + 1}`, `Meet #${memory.encounterCount + 1}`)
-    : loc(lang, 'أول لقاء', 'Erstes Treffen', 'First meeting');
+    if (type === 'bakery') {
+      // Wooden bread shelves + pastry counter
+      for (let sy = 64; sy <= 144; sy += 40) {
+        g.fillStyle = '#5c3317';
+        g.fillRect(14, sy, dispW - 28, 7);
+        for (let bx = 26; bx < dispW - 36; bx += 38) {
+          g.fillStyle = bx % 76 === 26 ? '#d97706' : '#b45309';
+          g.beginPath();
+          g.ellipse(bx + 14, sy - 9, 15, 9, 0, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+      g.fillStyle = '#fef3c7';
+      g.fillRect(12, 174, dispW - 24, 72);
+      g.fillStyle = '#92400e';
+      g.fillRect(12, 174, dispW - 24, 12);
+    } else if (type === 'spaeti') {
+      // Lit drink fridges with colorful bottles
+      const drinkCols = ['#ef4444', '#22c55e', '#facc15', '#38bdf8', '#f97316', '#a855f7'];
+      for (let f = 0; f < 3; f++) {
+        const fx = 16 + f * 114;
+        g.fillStyle = '#e0f2fe';
+        g.fillRect(fx, 44, 102, 194);
+        g.strokeStyle = '#0f172a';
+        g.lineWidth = 4;
+        g.strokeRect(fx, 44, 102, 194);
+        for (let row = 0; row < 4; row++) {
+          const ry = 80 + row * 40;
+          g.fillStyle = '#94a3b8';
+          g.fillRect(fx + 4, ry, 94, 4);
+          for (let b = 0; b < 6; b++) {
+            g.fillStyle = drinkCols[(row + b + f) % drinkCols.length];
+            g.fillRect(fx + 10 + b * 14, ry - 22, 9, 22);
+          }
+        }
+      }
+    } else if (type === 'apotheke') {
+      // Clean white shelves + iconic German red/green pharmacy cross
+      for (let sy = 76; sy <= 186; sy += 36) {
+        g.fillStyle = '#94a3b8';
+        g.fillRect(14, sy, dispW - 28, 5);
+        for (let bx = 22; bx < dispW - 34; bx += 28) {
+          g.fillStyle = bx % 56 === 22 ? '#ffffff' : '#38bdf8';
+          g.fillRect(bx, sy - 20, 18, 20);
+        }
+      }
+      // Glowing green pharmacy cross decal on glass
+      g.fillStyle = '#16a34a';
+      g.fillRect(dispW / 2 - 14, 72, 28, 92);
+      g.fillRect(dispW / 2 - 46, 104, 92, 28);
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 4;
+      g.strokeRect(dispW / 2 - 14, 72, 28, 92);
+      g.strokeRect(dispW / 2 - 46, 104, 92, 28);
+    } else if (type === 'doener') {
+      // Menu board + warm counter + vertical spit silhouette
+      g.fillStyle = '#111827';
+      g.fillRect(22, 46, 210, 56);
+      g.fillStyle = '#fde047';
+      g.font = 'bold 20px sans-serif';
+      g.fillText('DÖNER 6€ · DÜRÜM 7€', 32, 80);
+      // Warm spit glow
+      g.fillStyle = '#f97316';
+      g.fillRect(256, 56, 78, 110);
+      g.fillStyle = '#7c2d12';
+      g.beginPath();
+      g.ellipse(295, 112, 24, 44, 0, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#d4d4d8';
+      g.fillRect(14, 174, dispW - 28, 72);
+    } else if (type === 'sparkasse') {
+      // Red Sparkasse accent wall + 2 glowing blue ATM screens
+      g.fillStyle = '#dc2626';
+      g.fillRect(0, 0, dispW, 56);
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 24px sans-serif';
+      g.fillText('Geldautomat · 24h', 24, 38);
+      for (let a = 0; a < 2; a++) {
+        const ax = 40 + a * 155;
+        g.fillStyle = '#cbd5e1';
+        g.fillRect(ax, 78, 116, 166);
+        g.fillStyle = '#0ea5e9';
+        g.fillRect(ax + 16, 98, 84, 54);
+        g.fillStyle = '#334155';
+        g.fillRect(ax + 24, 166, 68, 22);
+      }
+    } else if (type === 'cafe') {
+      // Cozy warm wall + round café tables + espresso bar
+      g.fillStyle = '#78350f';
+      g.fillRect(18, 138, dispW - 36, 18);
+      for (let tx = 65; tx < dispW - 40; tx += 115) {
+        g.fillStyle = '#fef3c7';
+        g.fillRect(tx - 32, 168, 64, 10);
+        g.fillStyle = '#1f2937';
+        g.fillRect(tx - 4, 178, 8, 68);
+        // Coffee cup on table
+        g.fillStyle = '#ffffff';
+        g.fillRect(tx - 8, 156, 14, 12);
+      }
+    } else {
+      // EDEKA supermarket aisles & produce crates
+      const prodCols = ['#ef4444', '#22c55e', '#facc15', '#fb923c', '#3b82f6'];
+      for (let a = 0; a < 3; a++) {
+        const ax = 18 + a * 112;
+        g.fillStyle = '#e2e8f0';
+        g.fillRect(ax, 54, 98, 188);
+        for (let r = 0; r < 4; r++) {
+          g.fillStyle = prodCols[(a + r) % prodCols.length];
+          g.fillRect(ax + 8, 68 + r * 42, 82, 24);
+        }
+      }
+    }
 
-  return {
-    charId,
-    name: def.name,
-    role,
-    badge,
-    lang,
-    isRtl: lang === 'ar',
-    openingId: payload.openingId,
-    text: payload.text,
-    choices: payload.choices,
-    closeLabel: loc(lang, 'إغلاق', 'Schließen', 'Close')
-  };
+    // Entrance glass door on right side (x = dispW .. w)
+    g.fillStyle = '#0f172a';
+    g.fillRect(dispW, 0, w - dispW, h);
+    g.fillStyle = 'rgba(148, 197, 255, 0.24)';
+    g.fillRect(dispW + 12, 14, w - dispW - 24, h - 42);
+    // Vertical steel push handle
+    g.fillStyle = '#e2e8f0';
+    g.fillRect(dispW + 22, 112, 7, 54);
+    // Small "OPEN / OFFEN" sign on door
+    g.fillStyle = '#16a34a';
+    g.fillRect(dispW + 44, 96, 56, 22);
+    g.fillStyle = '#ffffff';
+    g.font = 'bold 13px sans-serif';
+    g.fillText('OFFEN', dispW + 51, 112);
+
+    // Subtle diagonal glass reflections across entire storefront
+    g.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    g.beginPath();
+    g.moveTo(40, 0); g.lineTo(95, 0); g.lineTo(25, h); g.lineTo(-20, h);
+    g.closePath();
+    g.fill();
+    g.beginPath();
+    g.moveTo(220, 0); g.lineTo(260, 0); g.lineTo(190, h); g.lineTo(155, h);
+    g.closePath();
+    g.fill();
+
+    // Dark outer window border
+    g.strokeStyle = '#111827';
+    g.lineWidth = 10;
+    g.strokeRect(5, 5, w - 10, h - 10);
+  });
+}
+
+/**
+ * Classic German transit blue patterned upholstery texture (BVG/DB style).
+ */
+export function createBusSeatTexture() {
+  return createCanvasTexture(256, 256, (g, w, h) => {
+    g.fillStyle = '#1b3a7a';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(808);
+    const flecks = ['#2563eb', '#38bdf8', '#facc15', '#e2e8f0', '#0f2352'];
+    for (let i = 0; i < 650; i++) {
+      g.fillStyle = flecks[Math.floor(rnd() * flecks.length)];
+      g.globalAlpha = 0.45 + rnd() * 0.4;
+      const x = rnd() * w;
+      const y = rnd() * h;
+      const rw = 4 + rnd() * 10;
+      const rh = 2 + rnd() * 6;
+      g.fillRect(x, y, rw, rh);
+    }
+    g.globalAlpha = 1;
+  }, 2, 2);
+}
+
+/**
+ * Anti-slip speckled grey German city bus flooring.
+ */
+export function createBusFloorTexture() {
+  return createCanvasTexture(256, 256, (g, w, h) => {
+    g.fillStyle = '#334155';
+    g.fillRect(0, 0, w, h);
+    const rnd = makeRng(909);
+    for (let i = 0; i < 2400; i++) {
+      g.fillStyle = rnd() > 0.65 ? '#94a3b8' : rnd() > 0.3 ? '#1e293b' : '#cbd5e1';
+      g.fillRect(rnd() * w, rnd() * h, 2, 2);
+    }
+  }, 2, 6);
+}
+
+export function createStreetSignTexture(text, bg = '#1d4ed8', fg = '#ffffff') {
+  return createCanvasTexture(256, 128, (g, w, h) => {
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, w, h);
+    g.fillStyle = bg;
+    g.fillRect(6, 6, w - 12, h - 12);
+    g.fillStyle = fg;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = 'bold 34px sans-serif';
+    g.fillText(text, w / 2, h / 2);
+  });
+}
+
+export function createFloorPlaqueTexture(label) {
+  return createCanvasTexture(256, 128, (g, w, h) => {
+    g.fillStyle = '#e2e8f0';
+    g.fillRect(0, 0, w, h);
+    g.strokeStyle = '#334155';
+    g.lineWidth = 6;
+    g.strokeRect(3, 3, w - 6, h - 6);
+    g.fillStyle = '#0f172a';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.font = 'bold 64px monospace';
+    g.fillText(label, w / 2, h / 2);
+  });
 }
 
