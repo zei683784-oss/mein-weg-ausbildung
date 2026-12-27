@@ -1643,7 +1643,13 @@ export class WeatherModule {
     this._rafId = requestAnimationFrame(this._tick);
 
     const now = performance.now();
-    if (document.hidden || document.querySelector('.ed-root')) {
+    if (
+      document.hidden ||
+      document.querySelector('.ed-root, .wi-root, #pause-overlay')
+    ) {
+      if (this._rainSoundGain && this._rainSoundGain.gain) {
+        this._rainSoundGain.gain.value = 0;
+      }
       this._lastTick = now;
       return;
     }

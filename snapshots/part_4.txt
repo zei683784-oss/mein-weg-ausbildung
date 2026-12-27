@@ -529,7 +529,7 @@ export class EdekaShopScene {
       .ed-action-wrap {
         position: absolute;
         right: calc(18px + env(safe-area-inset-right, 0px));
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(80px + env(safe-area-inset-bottom, 0px));
         z-index: 7; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
         pointer-events: none;
       }
@@ -1339,6 +1339,14 @@ export class EdekaShopScene {
 
     const waitMs = itemsToScan.length * 240 + 420;
     this._later(() => {
+      if ((p.money || 0) < total) {
+        this._checkingOut = false;
+        this._sfx('warn');
+        this._refreshKasseScreen('FEHLER');
+        this._toast(`💸 تغيّر رصيدك وأصبح لا يكفي (${fmtEuro(total)} €)`);
+        this._updateHud();
+        return;
+      }
       p.money = roundEuro((p.money || 0) - total);
 
       let totalMeals = 0;
@@ -1481,16 +1489,21 @@ export class EdekaShopScene {
     window.addEventListener('pointercancel', onUp);
 
     const onKeyDown = (e) => {
+      if (this._dialogueOpen || isFullScreenUIOverlayOpen(this.root)) return;
       this._keys[e.code] = true;
-      if (this._dialogueOpen) return;
       if (e.code === 'KeyE') {
         if (this._currentInteract) this._triggerInteract(this._currentInteract);
         else if (this._tobiasTalkAvailable) this._openTobiasDialogue();
       }
     };
     const onKeyUp = (e) => { this._keys[e.code] = false; };
+    const onBlur = () => {
+      this._keys = {};
+      this._joyVec = { x: 0, y: 0 };
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
 
     const onResize = () => {
       if (!this._renderer || !this._camera) return;
@@ -1524,6 +1537,7 @@ export class EdekaShopScene {
       window.removeEventListener('pointercancel', onUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onResize);
     };
   }

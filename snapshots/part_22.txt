@@ -650,6 +650,10 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
+    if (typeof document !== 'undefined' && document.hidden) {
+      lastNow = now;
+      return;
+    }
 
     const dt = Math.min(Math.max((now - lastNow) / 1000, 0.001), 0.05);
     lastNow = now;

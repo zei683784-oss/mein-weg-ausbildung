@@ -10,6 +10,7 @@ import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubMod
 import { seasonAndCalendarSystem } from '../systems/SeasonAndCalendarSystem.js';
 import { isFeatureEnabled } from '../core/FeatureFlags.js';
 import { formatEuro, isFullscreenActive, toggleFullscreen } from './HudUtils.js';
+import { isFullScreenUIOverlayOpen } from '../systems/SmartThermalOptimizer.js';
 
 export const DAY1_HINT_STORAGE_KEY = 'mwa_day1_hint_dismissed_v1';
 
@@ -150,14 +151,35 @@ export class HUD {
 
     this._onKeyDown = (e) => this._handleKey(e, true);
     this._onKeyUp = (e) => this._handleKey(e, false);
+    this._onBlur = () => {
+      this._keys = { w: false, a: false, s: false, d: false };
+      this._resetJoystick();
+    };
     this._onFsChange = () => {
       const fsBtn = this.container.querySelector('#hud-fullscreen');
       if (fsBtn) fsBtn.classList.toggle('active', isFullscreenActive());
     };
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onBlur);
     document.addEventListener('fullscreenchange', this._onFsChange);
     document.addEventListener('webkitfullscreenchange', this._onFsChange);
+  }
+
+  _escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  _resetJoystick() {
+    if (!this._joyActive && this._joyPointerId === null) return;
+    this._joyActive = false;
+    this._joyPointerId = null;
+    eventBus.emit('input:move', { x: 0, y: 0 });
   }
 
   _getObjState() {
@@ -195,6 +217,9 @@ export class HUD {
   }
 
   render() {
+    // Detaching #joy-base during innerHTML replacement would otherwise drop pointerup/cancel
+    // and leave _joyActive stuck true, locking touch + WASD movement.
+    this._resetJoystick();
     const p = gameState.state.player;
     const needs = p.needs || {
       hunger: 80,
@@ -238,7 +263,7 @@ export class HUD {
           </div>
         `;
 
-    const playerName = String(p.name || 'Azubi');
+    const playerName = this._escapeHtml(p.name || 'Azubi');
     const roomLabel = String(i18n.t('hud.locationBedroom'));
     const formattedDate = String(timeSystem.getFormattedDate());
     const formattedTime = String(timeSystem.getFormattedTime());
@@ -251,6 +276,8 @@ export class HUD {
     const seasonIcon = isFeatureEnabled('seasonAndCalendarSystem')
       ? seasonAndCalendarSystem.getCalendarInfo().icon
       : '📅';
+    const fsLabel = tr('ملء الشاشة', 'Vollbild', 'Fullscreen');
+    const skipHintLabel = tr('تخطي التلميح', 'Hinweis überspringen', 'Skip hint');
     const obj = this._getObjState();
 
     this.container.innerHTML = `
@@ -271,7 +298,7 @@ export class HUD {
             <div class="hud-pill" dir="ltr" style="font-weight: 700; color: var(--success); unicode-bidi: isolate;">
               ${formatEuro(p.money)}
             </div>
-            <button type="button" class="hud-mini-btn ${isFullscreenActive() ? 'active' : ''}" id="hud-fullscreen" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
+            <button type="button" class="hud-mini-btn ${isFullscreenActive() ? 'active' : ''}" id="hud-fullscreen" title="${fsLabel}" aria-label="${fsLabel}">⛶</button>
             <button type="button" class="hud-mini-btn" id="hud-save" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.save'))}</button>
             <button type="button" class="hud-mini-btn" id="hud-menu" dir="${textDir}" style="unicode-bidi: plaintext;">${String(i18n.t('hud.menu'))}</button>
           </div>
@@ -284,7 +311,7 @@ export class HUD {
           </div>
           <div id="hud-day1-hint" class="hud-day1-hint" style="display: ${obj.showDay1Hint ? 'flex' : 'none'};">
             <span>💡 ${obj.hintText}</span>
-            <button type="button" id="hud-day1-skip" class="hud-day1-skip" aria-label="Skip hint">✕</button>
+            <button type="button" id="hud-day1-skip" class="hud-day1-skip" aria-label="${skipHintLabel}">✕</button>
           </div>
         </div>
       </div>
@@ -473,10 +500,13 @@ export class HUD {
   }
 
   _handleKey(e, isDown) {
-    if (document.getElementById('pause-overlay')) return;
-    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT')) return;
+    if (document.getElementById('pause-overlay') || isFullScreenUIOverlayOpen()) {
+      if (isDown) return;
+    }
+    if (e.target && (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
     const k = e.key.toLowerCase();
     if (k === 'e' && isDown && this._currentTarget) {
+      if (isFullScreenUIOverlayOpen()) return;
       eventBus.emit('interaction:trigger', this._currentTarget);
       return;
     }
@@ -568,6 +598,7 @@ export class HUD {
     closeLaptopHubModal();
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
+    window.removeEventListener('blur', this._onBlur);
     document.removeEventListener('fullscreenchange', this._onFsChange);
     document.removeEventListener('webkitfullscreenchange', this._onFsChange);
     eventBus.emit('input:move', { x: 0, y: 0 });
@@ -581,7 +612,7 @@ export class HUD {
 ==========================================
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
-import { timeSystem } from '../systems/TimeSystem.js';
+import { tr } from '../systems/I18nSystem.js';
 
 /**
  * Shared Euro formatting — consistent across Apartment, Street & HUD.
@@ -602,12 +633,7 @@ export function setTimeSpeed(nextSpeed) {
   const speed = nextSpeed === 2 || nextSpeed === 5 ? nextSpeed : 1;
   gameState.state.meta = gameState.state.meta || {};
   gameState.state.meta.timeSpeed = speed;
-  timeSystem._tickMs = Math.max(200, Math.round(1000 / speed));
-  if (timeSystem._timer) {
-    timeSystem.stop();
-    timeSystem.start();
-  }
-  eventBus.emit('ui:toast', `⏱️ سرعة الوقت ${speed}x`);
+  eventBus.emit('ui:toast', tr(`⏱️ سرعة الوقت ${speed}x`, `⏱️ Zeitgeschwindigkeit ${speed}x`, `⏱️ Time speed ${speed}x`));
   eventBus.emit('time:speedChanged', { speed });
   return speed;
 }
@@ -629,7 +655,11 @@ export function isFullscreenActive() {
 
 export async function toggleFullscreen() {
   if (!isFullscreenSupported()) {
-    eventBus.emit('ui:toast', '⚠️ هذا المتصفح لا يدعم ملء الشاشة تلقائياً');
+    eventBus.emit('ui:toast', tr(
+      '⚠️ هذا المتصفح لا يدعم ملء الشاشة تلقائياً',
+      '⚠️ Dieser Browser unterstützt keinen Vollbildmodus',
+      '⚠️ This browser does not support fullscreen'
+    ));
     return false;
   }
   try {
@@ -643,7 +673,11 @@ export async function toggleFullscreen() {
     await reqFn?.call(el, { navigationUI: 'hide' });
     return true;
   } catch {
-    eventBus.emit('ui:toast', '⚠️ تعذّر تبديل وضع ملء الشاشة حالياً');
+    eventBus.emit('ui:toast', tr(
+      '⚠️ تعذّر تبديل وضع ملء الشاشة حالياً',
+      '⚠️ Vollbildmodus konnte nicht umgeschaltet werden',
+      '⚠️ Could not toggle fullscreen mode'
+    ));
     return isFullscreenActive();
   }
 }
@@ -1048,22 +1082,38 @@ export class LaptopUI {
 import { i18n, tr } from '../systems/I18nSystem.js';
 import { saveSystem } from '../systems/SaveSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { formatEuro } from './HudUtils.js';
+
+function _escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 export class MainMenu {
   constructor(container) {
     this.container = container;
     this._mode = 'main'; // 'main' | 'load'
+    this._destroyed = false;
+    this._renderToken = 0;
     this._unsubLang = eventBus.on('i18n:changed', () => this.render());
   }
 
   async render() {
+    if (this._destroyed) return;
+    const token = ++this._renderToken;
     if (this._mode === 'load') {
-      await this._renderLoadMenu();
+      await this._renderLoadMenu(token);
       return;
     }
 
     const hasSave = await saveSystem.hasAnySave();
+    if (this._destroyed || token !== this._renderToken) return;
     const latestSlot = hasSave ? await saveSystem.getLatestSlot() : null;
+    if (this._destroyed || token !== this._renderToken) return;
 
     this.container.innerHTML = `
       <div class="screen overlay-bg">
@@ -1080,7 +1130,7 @@ export class MainMenu {
             <button class="btn" id="btn-load">${i18n.t('menu.loadGame')}</button>
             <button class="btn" id="btn-settings">${i18n.t('menu.settings')}</button>
           </div>
-          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+          <div id="menu-error" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
         </div>
       </div>
     `;
@@ -1128,20 +1178,27 @@ export class MainMenu {
     try {
       const ok = await saveSystem.load(slot);
       if (ok === false) {
-        this._showError(
-          `Load failed (slot ${slot}). Save is empty or incompatible. Start a new game and save again.`
-        );
+        this._showError(tr(
+          `فشل تحميل الحفظ (خانة ${slot}). الملف فارغ أو غير متوافق.`,
+          `Laden fehlgeschlagen (Slot ${slot}). Spielstand leer oder inkompatibel.`,
+          `Load failed (slot ${slot}). Save is empty or incompatible.`
+        ));
         return;
       }
       eventBus.emit('ui:navigate', { screen: 'gameplay' });
     } catch (err) {
       console.error('[MainMenu] load/navigate error:', err);
-      this._showError(`Error: ${err && err.message ? err.message : err}`);
+      this._showError(tr(
+        `خطأ: ${err && err.message ? err.message : err}`,
+        `Fehler: ${err && err.message ? err.message : err}`,
+        `Error: ${err && err.message ? err.message : err}`
+      ));
     }
   }
 
-  async _renderLoadMenu() {
+  async _renderLoadMenu(token = this._renderToken) {
     const slots = await saveSystem.listSlots();
+    if (this._destroyed || token !== this._renderToken) return;
 
     const slotsHtml = slots
       .map((s) => {
@@ -1158,9 +1215,9 @@ export class MainMenu {
         return `
           <div class="row" style="padding: 10px 0; border-bottom: 1px solid var(--panel-border);">
             <div>
-              <strong>${s.playerName}</strong>
+              <strong><bdi>${_escapeHtml(s.playerName)}</bdi></strong>
               <div style="font-size: 0.8rem; color: var(--text-muted);">
-                ${i18n.t('menu.day', { day: s.day })} • ${s.money} €
+                ${i18n.t('menu.day', { day: s.day })} • <span dir="ltr" style="unicode-bidi:isolate;">${formatEuro(s.money)}</span>
               </div>
             </div>
             <div class="row">
@@ -1178,7 +1235,7 @@ export class MainMenu {
           <h2 class="title">${i18n.t('menu.loadGame')}</h2>
           <div style="margin: 14px 0 18px;">${slotsHtml}</div>
           <button class="btn" id="btn-back">${i18n.t('menu.back')}</button>
-          <div id="menu-error" dir="ltr" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
+          <div id="menu-error" style="display:none; margin-top:12px; padding:10px; border-radius:10px; background:rgba(127,29,29,0.85); color:#fecaca; font-size:0.78rem; word-break:break-word;"></div>
         </div>
       </div>
     `;
@@ -1241,6 +1298,8 @@ export class MainMenu {
   }
 
   destroy() {
+    this._destroyed = true;
+    this._renderToken++;
     if (this._unsubLang) this._unsubLang();
     this.container.innerHTML = '';
   }
@@ -1252,6 +1311,7 @@ export class MainMenu {
 import * as THREE from 'three';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { eventBus } from '../core/EventBus.js';
+import { getUiLang, tr } from '../systems/I18nSystem.js';
 
 // مكان المعيّن فوق كل غرض (x, y, z) حسب مجسمات الشقة
 const MARKERS = {
@@ -1289,9 +1349,9 @@ class Polish {
     eventBus.on('ui:navigate', () => {
       this._target = null;
     });
-    // بعد النوم بتطلع رسالة "نمت جيداً"، منستغلها لعرض بطاقة الصباح
-    eventBus.on('ui:toast', (msg) => {
-      if (typeof msg === 'string' && msg.includes('نمت جيداً')) this._showWake();
+    // عرض بطاقة الصباح عند اكتمال النوم الفعلي
+    eventBus.on('sleep:completed', () => {
+      this._showWake();
     });
   }
 
@@ -1383,7 +1443,7 @@ class Polish {
       .pl-wake {
         position: fixed; top: 38%; left: 50%;
         min-width: 220px; padding: 16px 26px; text-align: center;
-        border-radius: 18px; z-index: 120; pointer-events: none;
+        border-radius: 18px; z-index: 9850; pointer-events: none;
         color: #f8fafc;
         background: linear-gradient(135deg, rgba(15, 23, 42, 0.94), rgba(30, 41, 59, 0.94));
         border: 1px solid rgba(251, 191, 36, 0.55);
@@ -1400,202 +1460,32 @@ class Polish {
     document.querySelectorAll('.pl-wake').forEach((n) => n.remove());
     clearTimeout(this._wakeTimer);
 
+    const lang = getUiLang();
+    const isRtl = lang === 'ar';
+    const locale = lang === 'de' ? 'de-DE' : lang === 'en' ? 'en-US' : 'ar';
+
     const dateStr = String(timeSystem.getFormattedDate());
-    let line = dateStr;
+    let line = `<span dir="ltr" style="unicode-bidi:isolate;">${dateStr}</span>`;
     const m = dateStr.match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
     if (m) {
       try {
         const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-        const wd = d.toLocaleDateString('ar', { weekday: 'long' });
-        line = `${wd} • ${dateStr}`;
+        const wd = d.toLocaleDateString(locale, { weekday: 'long' });
+        line = `${wd} • <span dir="ltr" style="unicode-bidi:isolate;">${dateStr}</span>`;
       } catch {
-        line = dateStr;
+        // fallback to raw date string
       }
     }
 
+    const title = tr('☀️ صباح الخير', '☀️ Guten Morgen', '☀️ Good Morning');
     const el = document.createElement('div');
     el.className = 'pl-wake';
-    el.setAttribute('dir', 'rtl');
-    el.innerHTML = `<div class="t1">☀️ صباح الخير</div><div class="t2" dir="rtl">${line}</div>`;
+    el.setAttribute('dir', isRtl ? 'rtl' : 'ltr');
+    el.innerHTML = `<div class="t1">${title}</div><div class="t2">${line}</div>`;
     document.body.appendChild(el);
     this._wakeTimer = setTimeout(() => el.remove(), 2900);
   }
 }
 
 export const polish = new Polish();
-
-==========================================
-=== FILE: src/ui/SettingsScreen.js ===
-==========================================
-import { settingsSystem, FPS_OPTIONS, normalizeFpsLimit } from '../systems/SettingsSystem.js';
-import { i18n } from '../systems/I18nSystem.js';
-import { eventBus } from '../core/EventBus.js';
-
-export class SettingsScreen {
-  constructor(container, returnTo = 'menu', options = {}) {
-    this.container = container;
-    this.returnTo = returnTo;
-    this._onClose = typeof options.onClose === 'function' ? options.onClose : null;
-    this._unsubLang = eventBus.on('i18n:changed', () => this.render());
-    this.render();
-  }
-
-  render() {
-    const s = settingsSystem.settings || settingsSystem.all || {
-      language: 'ar',
-      graphicsQuality: 'medium',
-      fpsLimit: 60,
-      showFps: false,
-      masterVolume: 0.8,
-      musicVolume: 0.6,
-      sfxVolume: 0.8,
-      vibration: true
-    };
-    const activeFps = normalizeFpsLimit(s.fpsLimit);
-    const fpsButtonsHtml = FPS_OPTIONS.map(
-      (v) => `<button type="button" class="fps-opt ${activeFps === v ? 'active' : ''}" data-fps="${v}">${v}</button>`
-    ).join('');
-
-    this.container.innerHTML = `
-      <div class="screen overlay-bg">
-        <div class="card">
-          <h2 class="title">${i18n.t('settings.title')}</h2>
-
-          <div class="field">
-            <label>${i18n.t('settings.language')}</label>
-            <select class="select" id="set-lang">
-              <option value="ar" ${s.language === 'ar' ? 'selected' : ''}>العربية</option>
-              <option value="de" ${s.language === 'de' ? 'selected' : ''}>Deutsch</option>
-              <option value="en" ${s.language === 'en' ? 'selected' : ''}>English</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.graphics')}</label>
-            <select class="select" id="set-graphics">
-              <option value="low" ${s.graphicsQuality === 'low' ? 'selected' : ''}>${i18n.t('settings.graphicsLow')}</option>
-              <option value="medium" ${s.graphicsQuality === 'medium' ? 'selected' : ''}>${i18n.t('settings.graphicsMedium')}</option>
-              <option value="high" ${s.graphicsQuality === 'high' ? 'selected' : ''}>${i18n.t('settings.graphicsHigh')}</option>
-            </select>
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.fpsLimit')}</label>
-            <div class="fps-selector" id="set-fps-limit">${fpsButtonsHtml}</div>
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.masterVolume')}: <span id="val-master">${Math.round((s.masterVolume ?? 0.8) * 100)}%</span></label>
-            <input type="range" min="0" max="100" value="${Math.round((s.masterVolume ?? 0.8) * 100)}" id="set-master" style="width:100%;" />
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.musicVolume')}: <span id="val-music">${Math.round((s.musicVolume ?? 0.6) * 100)}%</span></label>
-            <input type="range" min="0" max="100" value="${Math.round((s.musicVolume ?? 0.6) * 100)}" id="set-music" style="width:100%;" />
-          </div>
-
-          <div class="field">
-            <label>${i18n.t('settings.sfxVolume')}: <span id="val-sfx">${Math.round((s.sfxVolume ?? 0.8) * 100)}%</span></label>
-            <input type="range" min="0" max="100" value="${Math.round((s.sfxVolume ?? 0.8) * 100)}" id="set-sfx" style="width:100%;" />
-          </div>
-
-          <div class="field row">
-            <label style="margin:0;">${i18n.t('settings.showFps')}</label>
-            <input type="checkbox" id="set-fps" ${s.showFps ? 'checked' : ''} />
-          </div>
-
-          <div class="field row">
-            <label style="margin:0;">${i18n.t('settings.vibration')}</label>
-            <input type="checkbox" id="set-vib" ${s.vibration !== false ? 'checked' : ''} />
-          </div>
-
-          <div class="btn-stack" style="margin-top: 18px;">
-            <button class="btn btn-primary" id="btn-save">${i18n.t('settings.save')}</button>
-            <button class="btn btn-danger" id="btn-reset">${i18n.t('settings.reset')}</button>
-          </div>
-        </div>
-      </div>
-    `;
-
-    this._bindEvents();
-  }
-
-  _bindEvents() {
-    const langEl = this.container.querySelector('#set-lang');
-    const gfxEl = this.container.querySelector('#set-graphics');
-    const masterEl = this.container.querySelector('#set-master');
-    const musicEl = this.container.querySelector('#set-music');
-    const sfxEl = this.container.querySelector('#set-sfx');
-    const fpsEl = this.container.querySelector('#set-fps');
-    const vibEl = this.container.querySelector('#set-vib');
-
-    langEl.addEventListener('change', async () => {
-      const lang = langEl.value;
-      await settingsSystem.update({ language: lang });
-      i18n.setLanguage(lang);
-    });
-
-    gfxEl.addEventListener('change', async () => {
-      await settingsSystem.update({ graphicsQuality: gfxEl.value });
-    });
-
-    this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const fps = Number(btn.getAttribute('data-fps'));
-        this.container.querySelectorAll('#set-fps-limit [data-fps]').forEach((b) => {
-          b.classList.toggle('active', b === btn);
-        });
-        await settingsSystem.update({ fpsLimit: fps });
-      });
-    });
-
-    masterEl.addEventListener('input', () => {
-      this.container.querySelector('#val-master').textContent = `${masterEl.value}%`;
-    });
-    masterEl.addEventListener('change', async () => {
-      await settingsSystem.update({ masterVolume: Number(masterEl.value) / 100 });
-    });
-
-    musicEl.addEventListener('input', () => {
-      this.container.querySelector('#val-music').textContent = `${musicEl.value}%`;
-    });
-    musicEl.addEventListener('change', async () => {
-      await settingsSystem.update({ musicVolume: Number(musicEl.value) / 100 });
-    });
-
-    sfxEl.addEventListener('input', () => {
-      this.container.querySelector('#val-sfx').textContent = `${sfxEl.value}%`;
-    });
-    sfxEl.addEventListener('change', async () => {
-      await settingsSystem.update({ sfxVolume: Number(sfxEl.value) / 100 });
-    });
-
-    fpsEl.addEventListener('change', async () => {
-      await settingsSystem.update({ showFps: fpsEl.checked });
-    });
-
-    vibEl.addEventListener('change', async () => {
-      await settingsSystem.update({ vibration: vibEl.checked });
-    });
-
-    this.container.querySelector('#btn-reset').addEventListener('click', async () => {
-      await settingsSystem.reset();
-      i18n.setLanguage((settingsSystem.settings || settingsSystem.all).language);
-      this.render();
-    });
-
-    this.container.querySelector('#btn-save').addEventListener('click', () => {
-      if (this._onClose) {
-        this._onClose();
-        return;
-      }
-      eventBus.emit('ui:navigate', { screen: this.returnTo });
-    });
-  }
-
-  destroy() {
-    if (this._unsubLang) this._unsubLang();
-    this.container.innerHTML = '';
-  }
-}
 

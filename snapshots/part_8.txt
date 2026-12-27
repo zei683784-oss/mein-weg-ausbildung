@@ -9,7 +9,7 @@ import { timeSystem } from '../systems/TimeSystem.js';
 import { getUiLang, tr } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { openWorkdayMiniGame, getStationTaskMeta } from './WorkdayMiniGames.js';
+import { openWorkdayMiniGame, getStationTaskMeta, cleanupActiveMiniGame } from './WorkdayMiniGames.js';
 import { createContactShadowHelper } from '../systems/VisualUpgradePipeline.js';
 import { pickCrosshairTarget, createCrosshairHUD } from '../systems/CrosshairAimSystem.js';
 import { buildStylizedNPC } from '../world/StylizedNPCBuilder.js';
@@ -360,7 +360,7 @@ export class WorkdayInteriorScene {
       .wi-action-wrap {
         position: absolute;
         right: calc(18px + env(safe-area-inset-right, 0px));
-        bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(80px + env(safe-area-inset-bottom, 0px));
         z-index: 7; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
         pointer-events: none;
       }
@@ -380,6 +380,12 @@ export class WorkdayInteriorScene {
         background: linear-gradient(135deg, #22c55e, #15803d);
         color: #022c22;
         box-shadow: 0 8px 24px rgba(34, 197, 94, 0.5);
+      }
+      .wi-interact-btn.danger {
+        background: linear-gradient(135deg, #f87171, #dc2626);
+        color: #fef2f2;
+        border-color: rgba(254, 202, 202, 0.8);
+        box-shadow: 0 8px 24px rgba(220, 38, 38, 0.45);
       }
       @keyframes wiPulse {
         0%, 100% { transform: scale(1); }
@@ -1660,8 +1666,8 @@ export class WorkdayInteriorScene {
     window.addEventListener('pointercancel', onPointerUp);
 
     const onKeyDown = (e) => {
+      if (this._modalOpen || this._finishing || isFullScreenUIOverlayOpen(this.root)) return;
       this._keys[e.code] = true;
-      if (this._modalOpen || this._finishing) return;
       if (e.code === 'KeyE') {
         if (this._currentInteract) this._triggerInteract(this._currentInteract);
         else if (this._currentTalkNpc) this._openNpcDialogue(this._currentTalkNpc);
@@ -1670,8 +1676,13 @@ export class WorkdayInteriorScene {
     const onKeyUp = (e) => {
       this._keys[e.code] = false;
     };
+    const onBlur = () => {
+      this._keys = {};
+      this._joyVec = { x: 0, y: 0 };
+    };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
 
     const onResize = () => {
       if (!this._renderer || !this._camera) return;
@@ -1696,6 +1707,7 @@ export class WorkdayInteriorScene {
       window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', onResize);
     };
   }
@@ -1814,8 +1826,8 @@ export class WorkdayInteriorScene {
         return;
       }
 
-      // Non-blocking quick greeting for Herr Schneider (zero quiz popup!)
-      if (Math.hypot(this._playerPos.x - 4.25, this._playerPos.z + 4.35) < 2.3) {
+      // Non-blocking quick greeting for Herr Schneider (zero quiz popup!) — prevent talking through glass wall
+      if (this._playerPos.z < -3.4 && Math.hypot(this._playerPos.x - 4.25, this._playerPos.z + 4.35) < 2.3) {
         this._setInteractBtn({
           id: 'greet_schneider',
           label: this._tr('👔 تحية Herr Schneider', '👔 Herr Schneider grüßen', '👔 Greet Herr Schneider')
@@ -2108,14 +2120,16 @@ export class WorkdayInteriorScene {
     }
 
     if (this._exitWarnCooldown > 0) this._exitWarnCooldown -= dt;
+    const rem = this._physicalIT
+      ? Math.max(0, (this._physicalIT.getTotalCount?.() || 0) - (this._physicalIT.getDoneCount?.() || 0))
+      : Math.max(0, this._taskQueue.length - this._step);
     if (
-      this._step < this._taskQueue.length &&
+      rem > 0 &&
       this._playerPos.z > ROOM_MAX_Z - 0.56 &&
       Math.abs(this._playerPos.x) < 1.4 &&
       this._exitWarnCooldown <= 0
     ) {
       this._exitWarnCooldown = 4.0;
-      const rem = this._taskQueue.length - this._step;
       this._toast(this._tr(`📋 لسا عليك ${rem} مهام قبل نهاية الدوام`, `📋 Noch ${rem} Aufgabe(n) bis Feierabend`, `📋 ${rem} task(s) left before shift ends`));
     }
 
@@ -2192,6 +2206,7 @@ export class WorkdayInteriorScene {
     }
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    cleanupActiveMiniGame();
     this._dialogueUI?.destroy();
     this._dialogueUI = null;
     this._dialogueOpen = false;

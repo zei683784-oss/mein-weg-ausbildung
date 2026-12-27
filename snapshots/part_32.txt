@@ -1077,6 +1077,8 @@ export class PhysicalITWorkSystem {
       c.probezeitWarnings = warnings;
       c.shiftsCompleted = shifts;
       c.salaryRaiseUnlocked = raiseUnlocked;
+      c.trust = Math.min(100, (Number(c.trust) || 55) + 6);
+      c.totalShifts = Math.max(Number(c.totalShifts) || 0, shifts);
       eventBus.emit('hud:refresh');
 
       return {
@@ -1099,6 +1101,8 @@ export class PhysicalITWorkSystem {
     if (n) n.stress = Math.min(100, (n.stress || 20) + 15);
     c.workReputation = rep;
     c.probezeitWarnings = warnings;
+    c.warnings = Math.min(3, Math.max(Number(c.warnings) || 0, warnings));
+    c.trust = Math.max(0, (Number(c.trust) || 55) - 10);
     eventBus.emit('hud:refresh');
 
     return {

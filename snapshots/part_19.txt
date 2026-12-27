@@ -1151,19 +1151,34 @@ class GermanLifeModule {
       return;
     }
 
-    // Späti & Sparkasse 24h ATM remain open; regular shops close on Sunday & during Ruhezeit (22:00–07:00)
-    const isRegularShop = /قهوة|صيدلية|دونر|مقهى|سوبرماركت|Kaffee|Apotheke|Döner|Café|EDEKA|Coffee|Pharmacy|Doner|Groceries/i.test(txt);
-    if (!isRegularShop) return;
+    // Späti & Sparkasse 24h ATM remain open; route shop hours through GermanEconomySystem.isShopOpen()
+    const shopChecks = [
+      { id: 'doener', re: /دونر|Döner|Doner/i },
+      { id: 'cafe', re: /قهوة|مقهى|Kaffee|Café|Cafe|Coffee/i },
+      { id: 'apotheke', re: /صيدلية|Apotheke|Pharmacy/i },
+      { id: 'edeka', re: /سوبرماركت|EDEKA|Groceries/i }
+    ];
+    const matched = shopChecks.find((s) => s.re.test(txt));
+    if (!matched) return;
 
-    if (this._isShopOpen()) return;
+    const status = typeof germanEconomySystem.isShopOpen === 'function'
+      ? germanEconomySystem.isShopOpen(matched.id)
+      : { open: this._isShopOpen() };
+    if (typeof status === 'boolean' ? status : status.open) return;
 
     e.stopImmediatePropagation();
     e.preventDefault();
 
     if (this._isSunday()) {
-      showSceneToast('🚫 اليوم أحد (Sonntag)! المحلات مغلقة — فقط Späti و Sparkasse ATM والمخبز (07:00–12:00)');
+      showSceneToast(
+        (status && status.reasonAr) ||
+        '🚫 اليوم أحد (Sonntag)! المحلات الكبرى مغلقة — المتاح: Späti، الصراف الآلي، المخبز (07:00–12:00)، المقهى والدونر'
+      );
     } else {
-      showSceneToast(`🚫 المحلات أغلقت (${RUHEZEIT_LABEL}) — يمكنك الشراء من Späti أو الصراف الآلي`);
+      showSceneToast(
+        (status && status.reasonAr) ||
+        `🚫 المحل مغلق الآن (${RUHEZEIT_LABEL}) — يمكنك الشراء من Späti أو الصراف الآلي`
+      );
     }
   }
 

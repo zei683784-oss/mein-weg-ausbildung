@@ -638,6 +638,9 @@ class MuellTrennungModule {
   _addXp(amount) {
     gameState.state.meta = gameState.state.meta || {};
     gameState.state.meta.ausbildungXp = (gameState.state.meta.ausbildungXp || 0) + amount;
+    if (gameState.state.career) {
+      gameState.state.career.xp = (gameState.state.career.xp || 0) + amount;
+    }
   }
 
   _pickRandomItems(count) {

@@ -326,7 +326,8 @@ class AusbildungSystem {
       nextMonthTarget = 4;
     }
 
-    const monthlySalary = Math.round(baseSalary * b2Bonus);
+    const raiseBonus = c.salaryRaiseUnlocked ? 80 : 0;
+    const monthlySalary = Math.round(baseSalary * b2Bonus) + raiseBonus;
     return {
       stageKey,
       titleAr,
@@ -865,8 +866,13 @@ class AusbildungSystem {
         spawnFloatingPop('🏦 تم فتح Sparkasse!', { tone: 'gold', y: 98 });
         eventBus.emit('ui:toast', '🏦 اليوم 2: تم فتح تطبيق Sparkasse لمتابعة الفواتير وSCHUFA!');
       } else if (newlyUnlocked.includes('career') || newlyUnlocked.includes('compass')) {
-        spawnFloatingPop('🧭 انفتحت كل تطبيقات الهاتف!', { tone: 'ok', y: 98 });
-        eventBus.emit('ui:toast', '🎉 اليوم 3: تم فتح المسار المهني وبوصلة الحياة بالكامل!');
+        spawnFloatingPop('📱 انفتحت كل تطبيقات الهاتف!', { tone: 'ok', y: 98 });
+        eventBus.emit(
+          'ui:toast',
+          isFeatureEnabled('lifeCompassSystem')
+            ? '🎉 اليوم 3: تم فتح المسار المهني وبوصلة الحياة بالكامل!'
+            : '🎉 اليوم 3: تم فتح تطبيق المسار المهني (Ausbildung) بالكامل!'
+        );
       }
       eventBus.emit('phone:tabUnlocked', { day, newlyUnlocked, all: meta.unlockedPhoneTabs });
     }
