@@ -257,13 +257,11 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
   put(new THREE.BoxGeometry(1.56, 0.024, 0.024), rgbStripMat, 0.05, 0.77, -0.44, rgbGroup);
   put(new THREE.BoxGeometry(0.024, 0.024, 0.62), rgbStripMat, -0.73, 0.77, -0.14, rgbGroup);
 
-  const rgbLight = new THREE.PointLight('#0ea5e9', 1.35, 3.8, 1.8);
-  rgbLight.position.set(0.05, 1.05, -0.32);
-  rgbGroup.add(rgbLight);
+  const rgbLight = { color: new THREE.Color('#0ea5e9') };
 
   /* ---------------- 2. Tempered-Glass RGB Gaming/Dev PC Tower ---------------- */
   const pcGroup = new THREE.Group();
-  pcGroup.position.set(-0.78, 0.76, -0.06);
+  pcGroup.position.set(-0.78, 0.76, 0.12);
   deskSpace.add(pcGroup);
 
   const mCase = mTrack({ color: '#0f172a', roughness: 0.35, metalness: 0.6 });
@@ -339,8 +337,8 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
     g.textAlign = 'center';
     g.fillText('BERLIN · MEIN WEG', w / 2, h - 14);
   });
-  put(new THREE.BoxGeometry(0.92, 0.66, 0.03), mFrame, -0.55, 1.72, -3.38, audioArtGroup);
-  put(new THREE.PlaneGeometry(0.84, 0.58), bTrack({ map: berlinTex }), -0.55, 1.72, -3.362, audioArtGroup);
+  put(new THREE.BoxGeometry(0.92, 0.66, 0.03), mFrame, 1.85, 1.72, -3.38, audioArtGroup);
+  put(new THREE.PlaneGeometry(0.84, 0.58), bTrack({ map: berlinTex }), 1.85, 1.72, -3.362, audioArtGroup);
 
   // Framed Minimalist Developer Poster on West Wall (x ≈ -3.36)
   const devTex = canvasTex(256, 320, (g, w, h) => {
@@ -385,23 +383,23 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
     }
   });
   put(
-    new THREE.PlaneGeometry(2.15, 1.65),
+    new THREE.PlaneGeometry(1.45, 1.15),
     mTrack({ map: rugTex, roughness: 0.94 }),
-    0.15, 0.014, 0.25, cozyGroup, [-Math.PI / 2, 0, 0]
+    -0.08, 0.029, -0.15, cozyGroup, [-Math.PI / 2, 0, 0]
   );
 
-  // Tall Warm Scandinavian Standing Lamp tucked cleanly in NW corner (-2.95, -2.95)
+  // Tall Warm Scandinavian Standing Lamp placed clear of the nightstand (-2.70, -2.55)
   const lampGroup = new THREE.Group();
-  lampGroup.position.set(-2.95, 0, -2.95);
+  lampGroup.position.set(-2.70, 0, -2.55);
   cozyGroup.add(lampGroup);
 
   const mBrass = mTrack({ color: '#b48a3c', roughness: 0.3, metalness: 0.78 });
-  const mShade = mTrack({ color: '#fef3c7', emissive: '#f59e0b', emissiveIntensity: 0.9, roughness: 0.8 });
+  const mShade = mTrack({ color: '#fef3c7', emissive: '#f59e0b', emissiveIntensity: 0.9, roughness: 0.8, side: THREE.DoubleSide });
   put(new THREE.CylinderGeometry(0.18, 0.2, 0.03, 18), mBrass, 0, 0.015, 0, lampGroup);
   put(new THREE.CylinderGeometry(0.018, 0.022, 1.56, 10), mBrass, 0, 0.79, 0, lampGroup);
   put(new THREE.CylinderGeometry(0.14, 0.21, 0.28, 18, 1, true), mShade, 0, 1.62, 0, lampGroup);
 
-  const warmLampLight = new THREE.PointLight('#fbbf24', 1.25, 5.8, 1.6);
+  const warmLampLight = new THREE.PointLight('#fbbf24', 0.75, 3.6, 1.6);
   warmLampLight.position.set(0, 1.58, 0);
   lampGroup.add(warmLampLight);
 
@@ -586,7 +584,7 @@ export function attachRoomLifestyle(scene, renderer = null, { preset = 'interior
       }
     }
     if (rgbGroup.visible) {
-      rgbLight.intensity = 1.2 + Math.sin(now * 0.0025) * 0.18;
+      rgbStripMat.emissiveIntensity = 1.9 + Math.sin(now * 0.0025) * 0.35;
     }
   };
 

@@ -1247,7 +1247,11 @@ class ServerPatch3DSession {
     if (this._pingCap) {
       this._pingBtnPress = Math.max(0, this._pingBtnPress - dt * 5.5);
       this._pingCap.position.z = 0.062 - this._pingBtnPress * 0.022;
-      const ready = Object.keys(this._links).length === this._contract.topPorts.length && !this._completed;
+      let linkCount = 0;
+      for (const k in this._links) {
+        if (Object.prototype.hasOwnProperty.call(this._links, k)) linkCount++;
+      }
+      const ready = linkCount === this._contract.topPorts.length && !this._completed;
       this._pingBtnMat.emissiveIntensity = ready ? 1.1 + Math.sin(t * 5.5) * 0.55 : this._completed ? 0.5 : 0.65;
     }
 

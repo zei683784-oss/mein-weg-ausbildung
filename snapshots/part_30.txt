@@ -1188,9 +1188,7 @@ class PfandModule {
     } else if (!gsRoot && this._scene) {
       this._detachFromStreet();
     }
-    if (this._scene && this._camera) {
-      this._checkProximity();
-    }
+    // Interaction on the street is handled cleanly by LifeEconomyModule (#gs-interact-btn + 3D deposit animation + XP).
   }
 
   _attachToStreet() {

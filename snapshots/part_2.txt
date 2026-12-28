@@ -1059,10 +1059,10 @@ export class ApartmentModule {
     this._put(box(0.02, 0.72, 0.54), M.trim, -3.375, 1.65, -2.3);
     this._addBox(new THREE.PlaneGeometry(0.5, 0.68), M.poster, [-3.362, 1.65, -2.3], [0, PI / 2, 0], false, false);
 
-    this._put(cyl(0.16, 0.16, 0.03, 24), M.darkMetal, -1.15, 2.1, -3.375, this.group, [PI / 2, 0, 0]);
-    this._addBox(new THREE.CircleGeometry(0.145, 24), M.clockFace, [-1.15, 2.1, -3.358], null, false, false);
-    this._put(box(0.012, 0.1, 0.004), M.black, -1.15 + 0.043, 2.1 + 0.025, -3.355, this.group, [0, 0, -PI / 3], false);
-    this._put(box(0.014, 0.07, 0.004), M.black, -1.15 - 0.029, 2.1 + 0.02, -3.355, this.group, [0, 0, -5.323], false);
+    this._put(cyl(0.16, 0.16, 0.03, 24), M.darkMetal, -1.9, 2.1, -3.375, this.group, [PI / 2, 0, 0]);
+    this._addBox(new THREE.CircleGeometry(0.145, 24), M.clockFace, [-1.9, 2.1, -3.358], null, false, false);
+    this._put(box(0.012, 0.1, 0.004), M.black, -1.9 + 0.043, 2.1 + 0.025, -3.355, this.group, [0, 0, -PI / 3], false);
+    this._put(box(0.014, 0.07, 0.004), M.black, -1.9 - 0.029, 2.1 + 0.02, -3.355, this.group, [0, 0, -5.323], false);
 
     this._addBox(new THREE.PlaneGeometry(0.22, 0.26), M.calendar, [3.372, 1.6, -0.2], [0, -PI / 2, 0], false, false);
   }

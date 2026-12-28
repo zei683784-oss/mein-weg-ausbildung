@@ -857,6 +857,7 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
 
   let lastPromptKey = '';
 
+  let lastCamScan = -1000;
   const tick = (now) => {
     if (disposed) return;
     if (document.hidden) {
@@ -902,6 +903,8 @@ export function attachWorldStations(scene, renderer = null, { preset = 'interior
     }
 
     if (!camera) {
+      if (now - (lastCamScan || 0) < 600) return;
+      lastCamScan = now;
       scene.traverse((o) => {
         if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
       });

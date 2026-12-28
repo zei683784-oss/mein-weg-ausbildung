@@ -272,6 +272,7 @@ export function attachSimulatorCleanHUD(scene, renderer = null, { preset = 'inte
 === FILE: src/systems/SimulatorCompassHUD.js ===
 ==========================================
 import * as THREE from 'three';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
  * SimulatorCompassHUD.js
@@ -549,7 +550,7 @@ export function attachSimulatorCompass(scene, renderer = null, { preset = 'stree
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
-    if (typeof document !== 'undefined' && document.hidden) return;
+    if ((typeof document !== 'undefined' && document.hidden) || isFullScreenUIOverlayOpen()) return;
 
     scanDynamicTargets(now);
     if (!camera) return;
@@ -1098,29 +1099,58 @@ function isElementGenuinelyVisible(el) {
  * overlays, sleep reflection card, or another 3D overlay scene) is covering the view.
  * Pass `excludeElement = this.root` from stacked 3D mini-scenes so they never pause themselves.
  */
+let _overlayCacheVal = false;
+let _overlayCacheTs = -1;
+let _overlayCacheEventsBound = false;
+
+function _invalidateOverlayCache() {
+  _overlayCacheTs = -1;
+}
+
 export function isFullScreenUIOverlayOpen(excludeElement = null) {
   if (typeof document === 'undefined') return false;
   if (document.hidden) return true;
 
+  if (!_overlayCacheEventsBound && typeof window !== 'undefined') {
+    _overlayCacheEventsBound = true;
+    document.addEventListener('click', _invalidateOverlayCache, true);
+    document.addEventListener('pointerup', _invalidateOverlayCache, true);
+    document.addEventListener('keyup', _invalidateOverlayCache, true);
+    document.addEventListener('visibilitychange', _invalidateOverlayCache);
+  }
+
+  const now = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+  if (!excludeElement && _overlayCacheTs >= 0 && now - _overlayCacheTs < 110) {
+    return _overlayCacheVal;
+  }
+
+  let result = false;
   if (typeof document.querySelectorAll === 'function') {
     const nodes = document.querySelectorAll(FULLSCREEN_MODAL_QUERY);
     for (let i = 0; i < nodes.length; i++) {
       const el = nodes[i];
       if (!el || el === excludeElement) continue;
-      if (isElementGenuinelyVisible(el)) return true;
+      if (isElementGenuinelyVisible(el)) {
+        result = true;
+        break;
+      }
     }
-    return false;
-  }
-
-  if (typeof document.querySelector === 'function') {
+  } else if (typeof document.querySelector === 'function') {
     for (let i = 0; i < FULLSCREEN_MODAL_SELECTORS.length; i++) {
       const el = document.querySelector(FULLSCREEN_MODAL_SELECTORS[i]);
       if (!el || el === excludeElement) continue;
-      if (isElementGenuinelyVisible(el)) return true;
+      if (isElementGenuinelyVisible(el)) {
+        result = true;
+        break;
+      }
     }
   }
 
-  return false;
+  if (!excludeElement) {
+    _overlayCacheVal = result;
+    _overlayCacheTs = now;
+  }
+  return result;
 }
 
 function injectNoBlurStyle() {

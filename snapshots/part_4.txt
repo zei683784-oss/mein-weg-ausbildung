@@ -1288,7 +1288,10 @@ export class EdekaShopScene {
 
   _run3DCheckout() {
     if (this._checkingOut || this._cart.length === 0) return;
-    const total = this._cartTotal();
+    const rawTotal = this._cartTotal();
+    const couponVal = Math.max(0, Number(gameState.state.meta?.edekaCouponValue) || 0);
+    const appliedDiscount = Math.min(rawTotal, couponVal);
+    const total = roundEuro(Math.max(0, rawTotal - appliedDiscount));
     const p = gameState.state.player;
 
     if ((p.money || 0) < total) {
@@ -1348,6 +1351,9 @@ export class EdekaShopScene {
         return;
       }
       p.money = roundEuro((p.money || 0) - total);
+      if (appliedDiscount > 0 && gameState.state.meta) {
+        gameState.state.meta.edekaCouponValue = 0;
+      }
 
       let totalMeals = 0;
       let totalPfand = 0;
@@ -1368,7 +1374,12 @@ export class EdekaShopScene {
       if (totalMeals > 0) addFridgeMeals(totalMeals);
       if (totalPfand > 0) addPfandBottles(totalPfand);
 
-      ausbildungSystem.addTransaction(`🛒 EDEKA Kasse (${itemsToScan.length} أغراض)`, -total);
+      ausbildungSystem.addTransaction(
+        appliedDiscount > 0
+          ? `🛒 EDEKA Kasse (${itemsToScan.length} أغراض · خصم قسيمة -${fmtEuro(appliedDiscount)} €)`
+          : `🛒 EDEKA Kasse (${itemsToScan.length} أغراض)`,
+        -total
+      );
       eventBus.emit('hud:refresh');
 
       this._cart = [];
@@ -1379,6 +1390,7 @@ export class EdekaShopScene {
       this._updateHud();
 
       const parts = [`-${fmtEuro(total)} €`];
+      if (appliedDiscount > 0) parts.push(`🎟️ خصم قسيمة -${fmtEuro(appliedDiscount)} €`);
       if (totalMeals) parts.push(`+${totalMeals} وجبات للثلاجة`);
       if (totalPfand) parts.push(`+${totalPfand} Pfand`);
       this._toast(`🧾 تم الدفع بنجاح (${parts.join(' · ')}) — اخرج من الباب الزجاجي!`);
@@ -1742,8 +1754,15 @@ export class EdekaShopScene {
     const veil = document.createElement('div');
     veil.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b0e13;opacity:0;pointer-events:none;transition:opacity 0.14s ease;';
     document.body.appendChild(veil);
+    this._exitVeil = veil;
     requestAnimationFrame(() => { veil.style.opacity = '0.7'; });
-    setTimeout(() => {
+    clearTimeout(this._exitTimer);
+    this._exitTimer = setTimeout(() => {
+      this._exitTimer = null;
+      if (!this._active) {
+        veil.remove();
+        return;
+      }
       this.destroy();
       cb({ bought: paid });
       veil.style.opacity = '0';
@@ -1889,6 +1908,10 @@ export class EdekaShopScene {
     this._audioCtx = null;
     this._crosshairHud?.destroy();
     this._crosshairHud = null;
+    clearTimeout(this._exitTimer);
+    this._exitTimer = null;
+    this._exitVeil?.remove();
+    this._exitVeil = null;
     this._shadows?.dispose();
     this._heldItem?.dispose();
     this._hands?.dispose();

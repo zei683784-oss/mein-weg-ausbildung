@@ -833,8 +833,13 @@ export function runTicketTriageMode({
 
   const meterColor = (v) => (v >= 65 ? '#22c55e' : v >= 40 ? '#f59e0b' : '#ef4444');
 
+  const sideSwap = cards.map(() => Math.random() < 0.5);
+
   const render = (quip = '', qCls = '') => {
-    const c = cards[idx] || cards[0];
+    const rawCard = cards[idx] || cards[0];
+    const c = sideSwap[idx]
+      ? { ...rawCard, left: rawCard.right, right: rawCard.left }
+      : rawCard;
     cardEl.innerHTML = `
       <div class="mg2-wrap">
         <div class="mg2-head">
@@ -864,8 +869,8 @@ export function runTicketTriageMode({
         </div>
 
         <div class="mg2-btn-duo">
-          <button type="button" class="mg2-btn right" id="mg2-opt-left">${c.left.label}</button>
-          <button type="button" class="mg2-btn left" id="mg2-opt-right">${c.right.label}</button>
+          <button type="button" class="mg2-btn left" id="mg2-opt-left">${c.left.label}</button>
+          <button type="button" class="mg2-btn right" id="mg2-opt-right">${c.right.label}</button>
         </div>
 
         <div class="mg2-quip ${qCls}">${quip || '🎯 قرار سريع (~8 ثوانٍ) — راقب المؤشرات!'}</div>

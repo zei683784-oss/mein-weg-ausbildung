@@ -2022,9 +2022,11 @@ export class WorkdayInteriorScene {
     this._crosshairHud?.setVisible(false);
     this._sfx('door');
     let score = this._score;
+    let earlyExit = false;
     if (this._physicalIT) {
       score = this._physicalIT.getDoneCount();
       const outcome = this._physicalIT.applyShiftOutcome();
+      earlyExit = score < 3;
       eventBus.emit('ui:toast', outcome.msg);
     }
     const cb = this.onComplete;
@@ -2032,11 +2034,18 @@ export class WorkdayInteriorScene {
     const veil = document.createElement('div');
     veil.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b0e13;opacity:0;pointer-events:none;transition:opacity 0.3s ease;';
     document.body.appendChild(veil);
+    this._finishVeil = veil;
     requestAnimationFrame(() => { veil.style.opacity = '1'; });
-    setTimeout(() => {
+    clearTimeout(this._finishTimer);
+    this._finishTimer = setTimeout(() => {
+      this._finishTimer = null;
+      if (!this._active) {
+        veil.remove();
+        return;
+      }
       try {
         this.destroy();
-        cb({ score });
+        cb({ score, earlyExit });
       } finally {
         veil.style.opacity = '0';
         setTimeout(() => veil.remove(), 320);
@@ -2206,6 +2215,10 @@ export class WorkdayInteriorScene {
     }
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    clearTimeout(this._finishTimer);
+    this._finishTimer = null;
+    this._finishVeil?.remove();
+    this._finishVeil = null;
     cleanupActiveMiniGame();
     this._dialogueUI?.destroy();
     this._dialogueUI = null;

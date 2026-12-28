@@ -1126,7 +1126,6 @@ import { attachCinematicPostFX } from './CinematicPostFX.js';
 import { attachRoomDepthAndDetails } from './RoomDepthAOSystem.js';
 import { attachGermanPBRMaterials } from './GermanPBRMaterials.js';
 import { attachGermanArchitectureKit } from './GermanArchitectureKit.js';
-import { attachGermanWeather } from './GermanWeatherSystem.js';
 import { attachSimulatorCameraFeel } from './SimulatorCameraFeel.js';
 import { attachSimulatorCompass } from './SimulatorCompassHUD.js';
 import { attachLivingWorld } from './LivingWorldEnhancer.js';
@@ -1422,9 +1421,7 @@ export function applyVisualUpgrade(
   let nightAtmo = null;
   let vehicleDrive = null;
   if (preset === 'street') {
-    weather = safeAttach(() => attachGermanWeather(scene, renderer, { postFX }));
-    // AtmosphereModule already manages the street sky dome, moon, stars, and lamps;
-    // skipping duplicate GermanNightAtmosphere stops the 180ms color/light fight.
+    // AtmosphereModule already manages the street sky dome, moon, stars, lamps, and WeatherModule rain/snow.
     vehicleDrive = safeAttach(() => attachVehicleDrive(scene, renderer, { preset }));
   }
 
@@ -1484,9 +1481,10 @@ function normalizeAndFitModel(root, { targetHeight = null, targetWidth = null, e
   root.position.z -= center.z;
   root.position.y -= box.min.y;
 
+  const allowShadow = (size.x * scale > 0.25 || size.y * scale > 0.25 || size.z * scale > 0.25);
   root.traverse((obj) => {
     if (!obj.isMesh) return;
-    obj.castShadow = true;
+    obj.castShadow = allowShadow;
     obj.receiveShadow = true;
     const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
     mats.forEach((m) => {
