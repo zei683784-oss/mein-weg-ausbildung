@@ -424,7 +424,13 @@ function getStudyStateToday() {
   return { today, count: Number(meta.laptopStudyCount) || 0, max: 2 };
 }
 
+let activeQuizTimer = null;
+
 export function closeLaptopHubModal() {
+  if (activeQuizTimer) {
+    clearTimeout(activeQuizTimer);
+    activeQuizTimer = null;
+  }
   if (activeLaptopEl) {
     activeLaptopEl.remove();
     activeLaptopEl = null;
@@ -553,7 +559,11 @@ export function openLaptopHubModal({
       const pay = perfect ? ct.pay : 0;
       const xpGain = Math.round((perfect ? ct.xp : 6) * mult);
 
-      c.lastFreelanceDay = Number(gameState.state.time?.day) || 1;
+      const todayNum = Number(gameState.state.time?.day) || 1;
+      c.lastFreelanceDay = todayNum;
+      if (timeSystem.getDayOfWeek?.() === 0 && gameState.state.meta) {
+        gameState.state.meta.sundayHeavyHustleDay = todayNum;
+      }
       c.xp += xpGain;
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
       if (pay > 0) {
@@ -888,7 +898,9 @@ export function openLaptopHubModal({
             shell.querySelector(`[data-qopt="${rightIdx}"]`)?.classList.add('correct');
           }
 
-          setTimeout(() => {
+          if (activeQuizTimer) clearTimeout(activeQuizTimer);
+          activeQuizTimer = setTimeout(() => {
+            activeQuizTimer = null;
             if (!activeLaptopEl || !activeQuiz) return;
             activeQuiz.idx++;
             activeQuiz.locked = false;
@@ -927,11 +939,6 @@ export function openLaptopHubModal({
       }
       const res = ausbildungSystem.submitBerichtsheft();
       if (res.ok) {
-        if (ausbildungSystem.hasUpgrade('dual_monitor')) {
-          const c = ausbildungSystem.ensure();
-          c.xp += 6;
-          if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
-        }
         onTaskCompleted();
         playLapSfx('cash');
       } else {

@@ -703,7 +703,15 @@ class AudioAndPhoneSystem {
         : { bg: 'rgba(15,23,42,0.55)', border: 'rgba(148,163,184,0.2)', color: '#cbd5e1', pillText: 'مستقر', freelanceMultiplier: 1.0, freelanceDeltaPct: 0, utilitiesDeltaPct: 0 };
       const activePathMeta = useCareerPath
         ? careerPathSystem.getActivePathMeta()
-        : { id: 'ausbildung', titleAr: 'Ausbildung', icon: '🎓' };
+        : {
+            id: 'ausbildung',
+            titleAr: 'Ausbildung',
+            icon: '🎓',
+            badgeAr: 'مسار التدريب',
+            color: '#38bdf8',
+            bg: 'rgba(56,189,248,0.16)',
+            border: 'rgba(56,189,248,0.38)'
+          };
       const foundationStage = useCareerPath
         ? careerPathSystem.getFoundationStage()
         : { labelAr: 'الأساس', progressPct: 0 };

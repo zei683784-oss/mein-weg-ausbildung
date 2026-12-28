@@ -476,7 +476,14 @@ class MailboxSystem {
     }
   }
 
+  _bindNavClose() {
+    if (this._navCloseBound) return;
+    this._navCloseBound = true;
+    eventBus.on('ui:navigate', () => this.closeModal());
+  }
+
   openLetterViewerModal() {
+    this._bindNavClose();
     this.closeModal();
     injectMailboxStyles();
 
@@ -540,7 +547,7 @@ class MailboxSystem {
               </div>
 
               <div class="mb-din-recipient">
-                <strong>Empfänger:</strong> ${playerName} · Lindenstraße 14 · 10115 Berlin (WG 2. OG)
+                <strong>Empfänger:</strong> ${String(playerName ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')} · Lindenstraße 14 · 10115 Berlin (WG 2. OG)
               </div>
 
               ${(() => {
@@ -636,15 +643,22 @@ class MailboxSystem {
         shell.querySelector('#mb-save-bill-btn')?.addEventListener('click', () => {
           this.markAsRead(letter.id);
           playPaperSfx('stamp');
-          eventBus.emit('ui:toast', '📥 تم حفظ الفاتورة في تطبيق Sparkasse!');
+          eventBus.emit('ui:toast', '✓ تم تأشير الفاتورة كمقروءة — جاهزة للسداد في Sparkasse');
           selectedLetterId = null;
           render();
         });
 
         shell.querySelector('#mb-archive-btn')?.addEventListener('click', () => {
+          const alreadyRead = readSet.has(letter.id);
           this.markAsRead(letter.id);
           playPaperSfx('stamp');
-          eventBus.emit('ui:toast', '📁 تم أرشفة الرسالة بنجاح.');
+          if (letter.couponValue > 0 && !alreadyRead) {
+            const meta = (gameState.state.meta = gameState.state.meta || {});
+            meta.edekaCouponValue = Math.max(Number(meta.edekaCouponValue) || 0, Number(letter.couponValue) || 2);
+            eventBus.emit('ui:toast', `🎟️ تم حفظ قسيمة خصم EDEKA (${Number(letter.couponValue).toFixed(2).replace('.', ',')} €) لعملية التسوق القادمة!`);
+          } else {
+            eventBus.emit('ui:toast', '📁 تم أرشفة الرسالة بنجاح.');
+          }
           selectedLetterId = null;
           render();
         });

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
 
 /* ============================================================================
  * SimulatorCompassHUD.js
@@ -276,7 +277,7 @@ export function attachSimulatorCompass(scene, renderer = null, { preset = 'stree
   const tick = (now) => {
     if (disposed) return;
     rafId = requestAnimationFrame(tick);
-    if (typeof document !== 'undefined' && document.hidden) return;
+    if ((typeof document !== 'undefined' && document.hidden) || isFullScreenUIOverlayOpen()) return;
 
     scanDynamicTargets(now);
     if (!camera) return;

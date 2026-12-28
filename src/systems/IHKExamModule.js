@@ -279,7 +279,7 @@ export function openIHKCertificateModal({ onClose = () => {} } = {}) {
       <div class="ihk-cert-org">Industrie- und Handelskammer · Deutschland</div>
       <div class="ihk-cert-title">PRÜFUNGSZEUGNIS</div>
       <div style="font-size:0.78rem; color:#475569;">Hiermit wird bescheinigt, dass</div>
-      <div class="ihk-cert-name">${p.name || 'Azubi'}</div>
+      <div class="ihk-cert-name">${String(p.name || 'Azubi').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}</div>
       <div style="font-size:0.8rem; color:#1e293b; margin-top:4px; font-weight:700;">
         die Abschlussprüfung im Ausbildungsberuf<br>
         <span style="color:#0369a1;">Fachinformatiker (IT-Systeme & Entwicklung)</span><br>
@@ -920,6 +920,7 @@ export function openCrisisRescueModal({ onClose = () => {} } = {}) {
     if (saved) {
       playExamSfx('fanfare');
       c.warnings = 0;
+      c.probezeitWarnings = 0;
       c.trust = 52;
       c.xp += 25;
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
@@ -939,6 +940,7 @@ export function openCrisisRescueModal({ onClose = () => {} } = {}) {
       playExamSfx('wrong');
       c.monthCount = 1;
       c.warnings = 0;
+      c.probezeitWarnings = 0;
       c.trust = 50;
       c.xp = Math.floor((c.xp || 0) * 0.5);
       if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;

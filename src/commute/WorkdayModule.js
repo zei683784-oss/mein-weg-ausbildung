@@ -334,11 +334,11 @@ function openWorkdaySession(destination, onClose) {
   activeInterior = new WorkdayInteriorScene({
     destination,
     tasks,
-    onComplete: ({ score = 0 } = {}) => {
+    onComplete: ({ score = 0, earlyExit = false } = {}) => {
       activeInteriorVisual?.dispose?.();
       activeInteriorVisual = null;
       activeInterior = null;
-      handleShiftWrapUp(destination, score, onClose);
+      handleShiftWrapUp(destination, score, onClose, earlyExit);
     }
   });
 
@@ -351,13 +351,13 @@ function openWorkdaySession(destination, onClose) {
   }
 }
 
-function handleShiftWrapUp(destination, score, onClose) {
+function handleShiftWrapUp(destination, score, onClose, earlyExit = false) {
   const isWork = destination === 'work';
   const day = Number(gameState.state.time?.day) || 1;
 
-  // On Betrieb workdays where the player finished at least 1 3D fault, trigger one snappy
-  // character-driven IT round (alternating Mode A/B/C) inside .wd-backdrop (pauses 3D behind it!)
-  if (isWork && score >= 1 && typeof document !== 'undefined' && document.body) {
+  // On Betrieb workdays where the player finished cleanly (>= 1 fault and no early exit Abmahnung),
+  // trigger one snappy character-driven IT round (alternating Mode A/B/C)
+  if (isWork && !earlyExit && score >= 1 && typeof document !== 'undefined' && document.body) {
     injectWorkdayStyles();
     clearActiveOverlay();
 
@@ -377,7 +377,7 @@ function handleShiftWrapUp(destination, score, onClose) {
       activeAutoTimer = setTimeout(() => {
         activeAutoTimer = null;
         clearActiveOverlay();
-        renderFeierabendSummary(destination, score, onClose, bonusResult || {});
+        renderFeierabendSummary(destination, score, onClose, bonusResult || {}, false);
       }, 280);
     };
 
@@ -392,7 +392,7 @@ function handleShiftWrapUp(destination, score, onClose) {
     return;
   }
 
-  renderFeierabendSummary(destination, score, onClose, null);
+  renderFeierabendSummary(destination, score, onClose, null, earlyExit);
 }
 
 function showFeierabendStampCard(report, onContinue) {
@@ -472,23 +472,24 @@ function showFeierabendStampCard(report, onContinue) {
   requestAnimationFrame(() => backdrop.classList.add('wd-visible'));
 }
 
-function renderFeierabendSummary(destination, score, onClose, bonusResult = null) {
+function renderFeierabendSummary(destination, score, onClose, bonusResult = null, earlyExit = false) {
   const isWork = destination === 'work';
   const sched = ausbildungSystem.getTodaySchedule();
 
-  advanceTimeSafe(390);
+  advanceTimeSafe(earlyExit ? 120 : 390);
 
-  const baseXp = 20 + score * 15;
-  const baseMoney = isWork ? 28 + score * 6 : 12 + score * 4;
+  const effectiveScore = earlyExit ? Math.min(1, score) : score;
+  const baseXp = earlyExit ? score * 8 : 20 + score * 15;
+  const baseMoney = earlyExit ? (isWork ? score * 8 : 0) : (isWork ? 28 + score * 6 : 12 + score * 4);
   const res = ausbildungSystem.recordShiftResult({
     destination,
-    score,
+    score: effectiveScore,
     baseMoney,
     baseXp
   });
 
   // Track cognitive debt gently only when innerLifeSystem is enabled
-  const debtBump = score >= 3 ? 4 : score === 2 ? 7 : 10;
+  const debtBump = earlyExit ? 12 : (score >= 3 ? 4 : score === 2 ? 7 : 10);
   let cognitiveDebt = 15;
   if (isFeatureEnabled('innerLifeSystem')) {
     try { innerLifeSystem?.addCognitiveDebt?.(debtBump, isWork ? 'work_shift' : 'school_shift'); } catch { /* ignore */ }
@@ -499,15 +500,19 @@ function renderFeierabendSummary(destination, score, onClose, bonusResult = null
 
   const report = computeFeierabendReport({
     destination,
-    score,
+    score: effectiveScore,
     bonusResult,
     cognitiveDebt,
     repNow,
-    earnedMoney: res?.earnedMoney || baseMoney,
-    earnedXp: res?.earnedXp || baseXp,
-    moodDelta: score >= 2 ? 8 : -5,
+    earnedMoney: earlyExit ? baseMoney : (res?.earnedMoney || baseMoney),
+    earnedXp: earlyExit ? baseXp : (res?.earnedXp || baseXp),
+    moodDelta: earlyExit ? -10 : (score >= 2 ? 8 : -5),
     debtDelta: debtBump
   });
+  if (earlyExit) {
+    report.stampTitle = 'خروج مبكر (Abmahnung)';
+    report.stampTone = 'warn';
+  }
 
   const trustSign = (res?.trustDelta ?? 0) >= 0 ? '+' : '';
   const reportDueFriday = sched.isFriday && !ausbildungSystem.isBerichtsheftDoneThisWeek();

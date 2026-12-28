@@ -984,6 +984,7 @@ export class PhysicalITWorkSystem {
           }
           const c = (gameState.state.career = gameState.state.career || {});
           c.xp = Math.max(0, (Number(c.xp) || 0) + flow.xp);
+          if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
           germanEconomySystem.addTransaction(`🔧 إصلاح IT: ${flow.id}`, flow.payoutEur);
           spawnFloatingPop(`+${flow.payoutEur} € · +${flow.xp} XP`, { tone: 'gold', y: 92 });
           eventBus.emit('hud:refresh');

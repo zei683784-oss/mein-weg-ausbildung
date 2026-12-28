@@ -370,7 +370,7 @@ export function openMeinWegModal({ initialTab = 'journey', onBadgeChange = () =>
               <div style="font-size:0.68rem; color:#475569;">Arbeitgeber: TechNova IT GmbH · Direktzahlung (1:1 ins Konto)</div>
             </div>
             <div style="text-align:right; font-size:0.68rem; color:#334155;">
-              <strong>${pName}</strong><br>${timeSystem.getFormattedDate()}
+              <strong>${String(pName ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}</strong><br>${timeSystem.getFormattedDate()}
             </div>
           </div>
 

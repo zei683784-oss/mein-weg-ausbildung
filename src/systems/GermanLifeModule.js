@@ -24,6 +24,8 @@ class GermanLifeModule {
     this._captureHandler = (e) => this._onCaptureClick(e);
     document.addEventListener('click', this._captureHandler, true);
     this._unsubTick = eventBus.on('time:tick', () => this._checkNoise());
+    this._unsubReset = eventBus.on('state:reset', () => { this._lastComplaintNight = null; this._noiseAccum = 0; this._lastPos = null; });
+    this._unsubLoaded = eventBus.on('state:loaded', () => { this._lastComplaintNight = null; this._noiseAccum = 0; this._lastPos = null; });
   }
 
   _isSunday() {
@@ -50,6 +52,9 @@ class GermanLifeModule {
     if (!target || !target.classList.contains('visible')) return;
 
     const txt = target.textContent || '';
+    // Never block DeliveryGigSystem drop-off/pick-up buttons (e.g. "تسليم الطلب عند ساحة EDEKA")
+    if (/تسليم الطلب|استلام الطلب|Lieferung|Abholen|Deliver|Pick ?up/i.test(txt)) return;
+
     // Bakery hours (including Sunday 07:00–12:00) follow GermanEconomySystem.isBakeryOpen()
     const isBakery = /Bäckerei|Bakery|بريتزل|بريتسل|Brezel|Brot|Pretzel/i.test(txt);
     if (isBakery) {
@@ -76,22 +81,16 @@ class GermanLifeModule {
 
     const status = typeof germanEconomySystem.isShopOpen === 'function'
       ? germanEconomySystem.isShopOpen(matched.id)
-      : { open: this._isShopOpen() };
+      : this._isShopOpen();
     if (typeof status === 'boolean' ? status : status.open) return;
 
     e.stopImmediatePropagation();
     e.preventDefault();
 
     if (this._isSunday()) {
-      showSceneToast(
-        (status && status.reasonAr) ||
-        '🚫 اليوم أحد (Sonntag)! المحلات الكبرى مغلقة — المتاح: Späti، الصراف الآلي، المخبز (07:00–12:00)، المقهى والدونر'
-      );
+      showSceneToast('🚫 اليوم أحد (Sonntag)! المحلات الكبرى مغلقة — المتاح: Späti، الصراف الآلي، المخبز (07:00–12:00)، المقهى والدونر');
     } else {
-      showSceneToast(
-        (status && status.reasonAr) ||
-        `🚫 المحل مغلق الآن (${RUHEZEIT_LABEL}) — يمكنك الشراء من Späti أو الصراف الآلي`
-      );
+      showSceneToast(`🚫 المحل مغلق الآن (${RUHEZEIT_LABEL}) — يمكنك الشراء من Späti أو الصراف الآلي`);
     }
   }
 

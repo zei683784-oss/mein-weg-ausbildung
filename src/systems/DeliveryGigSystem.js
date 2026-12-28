@@ -311,8 +311,12 @@ export class DeliveryGigSystem {
       shop = pickFrom[Math.floor(Math.random() * pickFrom.length)];
     }
 
+    const isShopOpen = (id) => {
+      if (id !== 'edeka' && id !== 'apotheke') return true;
+      return typeof germanEconomySystem.isShopOpen === 'function' ? Boolean(germanEconomySystem.isShopOpen(id)) : true;
+    };
     const dropCandidates = DROPOFF_DOORS.filter(
-      (d) => d.id !== this._lastDropId && Math.hypot(d.x - shop.x, d.z - shop.z) > 10
+      (d) => d.id !== this._lastDropId && isShopOpen(d.id) && Math.hypot(d.x - shop.x, d.z - shop.z) > 10
     );
     const drop = dropCandidates[Math.floor(Math.random() * dropCandidates.length)] || DROPOFF_DOORS[0];
 

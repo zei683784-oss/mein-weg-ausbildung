@@ -352,6 +352,7 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
     }
   };
 
+  let lastCamScan = -1000;
   const tick = (now) => {
     if (disposed) return;
     if (document.hidden) {
@@ -369,6 +370,8 @@ export function attachImmersionRealism(scene, renderer = null, { preset = 'inter
     lastNow = now;
 
     if (!camera) {
+      if (now - lastCamScan < 600) return;
+      lastCamScan = now;
       scene.traverse((o) => {
         if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
       });

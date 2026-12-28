@@ -7,7 +7,7 @@ import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
 import { getUiLang, tr } from '../systems/I18nSystem.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
-import { safeDisposeGeo, safeDisposeMat, safeDisposeTex } from '../core/GraphicsCache.js';
+import { safeDisposeGeo, safeDisposeMat, safeDisposeTex, disposeRendererPMREM } from '../core/GraphicsCache.js';
 import {
   getRendererThermalConfig,
   isFullScreenUIOverlayOpen,
@@ -196,8 +196,15 @@ export class StairwellScene {
       transition: opacity 0.28s ease;
     `;
     document.body.appendChild(veil);
+    this._swapVeil = veil;
     requestAnimationFrame(() => { veil.style.opacity = '1'; });
-    setTimeout(() => {
+    clearTimeout(this._swapTimer);
+    this._swapTimer = setTimeout(() => {
+      this._swapTimer = null;
+      if (!this._active) {
+        veil.remove();
+        return;
+      }
       try { fn(); } finally {
         veil.style.opacity = '0';
         setTimeout(() => veil.remove(), 300);
@@ -1656,6 +1663,10 @@ export class StairwellScene {
     }
     clearTimeout(this._toastTimer);
     this._toastTimer = null;
+    clearTimeout(this._swapTimer);
+    this._swapTimer = null;
+    this._swapVeil?.remove();
+    this._swapVeil = null;
     this._dialogueUI?.destroy();
     this._dialogueUI = null;
     this._dialogueOpen = false;
@@ -1666,10 +1677,6 @@ export class StairwellScene {
       this._unbind = null;
     }
     this._audioCtx = null;
-    if (this._dialogueUI) {
-      this._dialogueUI.destroy?.();
-      this._dialogueUI = null;
-    }
     this._hands?.dispose();
     if (this._scene) {
       this._scene.traverse((obj) => {
@@ -1688,6 +1695,7 @@ export class StairwellScene {
     this._recurringLockTimer = 0;
     this._recurringScheduleAccum = 0;
     if (this._renderer) {
+      disposeRendererPMREM(this._renderer);
       this._renderer.dispose();
       this._renderer.forceContextLoss();
       this._renderer = null;

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { isFullScreenUIOverlayOpen } from './SmartThermalOptimizer.js';
+import { timeSystem } from './TimeSystem.js';
 
 const _box = new THREE.Box3();
 const _size = new THREE.Vector3();
@@ -231,13 +232,16 @@ function buildGermanApartmentDetails(root, helpers) {
   helpers.mats.push(beamMat);
 
   const beamGeo = gTrack(new THREE.PlaneGeometry(1.3, 2.8));
+  const beams = [];
   for (let i = 0; i < 2; i++) {
     const beam = new THREE.Mesh(beamGeo, beamMat);
     beam.position.set(-0.35 + i * 0.65, 1.45, -2.55);
     beam.rotation.set(-0.48, 0.08 * (i === 0 ? -1 : 1), 0);
     beam.renderOrder = 3;
     root.add(beam);
+    beams.push(beam);
   }
+  return { beamMat, beams };
 }
 
 export function attachGermanArchitectureKit(scene, { preset = 'interior' } = {}) {
@@ -284,21 +288,30 @@ export function attachGermanArchitectureKit(scene, { preset = 'interior' } = {})
   root.name = `azubi-german-arch-${preset}`;
   scene.add(root);
 
-  let skyDome = null;
+  let beamState = null;
 
   try {
     if (preset === 'street') {
-      skyDome = createGermanSkyDome(root, helpers);
+      // AtmosphereModule already renders the dynamic day/night/stars sky dome on the street.
       buildCleanStreetLandmarks(root, helpers);
     } else if (preset === 'interior') {
-      buildGermanApartmentDetails(root, helpers);
+      beamState = buildGermanApartmentDetails(root, helpers);
     }
   } catch {
     // Graceful non-fatal fallback
   }
 
   let onVisibilityChange = null;
-  if (skyDome) {
+  if (beamState) {
+    const syncSunbeams = () => {
+      const h = (timeSystem.getNormalizedDayTime?.() ?? 0.4) * 24;
+      const dayFactor = h >= 7 && h <= 18
+        ? Math.min(1, Math.min((h - 7) / 1.5, (18 - h) / 1.5))
+        : 0;
+      beamState.beamMat.uniforms.uOpacity.value = 0.065 * dayFactor;
+      const show = dayFactor > 0.01;
+      for (let i = 0; i < beamState.beams.length; i++) beamState.beams[i].visible = show;
+    };
     const tick = (now) => {
       if (disposed) return;
       if (document.hidden) {
@@ -307,9 +320,9 @@ export function attachGermanArchitectureKit(scene, { preset = 'interior' } = {})
       }
       rafId = requestAnimationFrame(tick);
       if (isFullScreenUIOverlayOpen()) return;
-      if (now - lastSync >= 180) {
+      if (now - lastSync >= 450) {
         lastSync = now;
-        skyDome.syncWithSceneBg(scene.background);
+        syncSunbeams();
       }
     };
     onVisibilityChange = () => {
@@ -325,7 +338,7 @@ export function attachGermanArchitectureKit(scene, { preset = 'interior' } = {})
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
-    skyDome.syncWithSceneBg(scene.background);
+    syncSunbeams();
     if (!document.hidden) rafId = requestAnimationFrame(tick);
   }
 

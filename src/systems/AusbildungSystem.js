@@ -427,9 +427,11 @@ class AusbildungSystem {
       return { ok: false, msg: '😴 طاقتك منخفضة جداً للكتابة — ارتح أو اشرب قهوة أولاً.' };
     }
 
+    const bonusXp = this.hasUpgrade('dual_monitor') ? 6 : 0;
+    const totalXp = 18 + bonusXp;
     c.berichtsheftWeek = week;
     c.trust = Math.min(100, c.trust + 6);
-    c.xp += 18;
+    c.xp += totalXp;
     if (gameState.state.meta) gameState.state.meta.ausbildungXp = c.xp;
 
     if (needs) {
@@ -441,7 +443,10 @@ class AusbildungSystem {
     eventBus.emit('career:berichtsheftSubmitted', { week });
     eventBus.emit('hud:refresh');
     eventBus.emit('phone:badge');
-    return { ok: true, msg: '📝 تم تسليم Berichtsheft للأسبوع! (+6 ثقة الشركة · +18 XP)' };
+    return {
+      ok: true,
+      msg: `📝 تم تسليم Berichtsheft للأسبوع! (+6 ثقة الشركة · +${totalXp} XP${bonusXp ? ' شاملة مكافأة Dual Monitor' : ''})`
+    };
   }
 
   doFreelanceGig() {

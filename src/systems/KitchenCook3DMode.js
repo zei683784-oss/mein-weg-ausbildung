@@ -833,6 +833,11 @@ class KitchenCook3DSession {
       this._progress = Math.max(0, this._progress - 6.5);
       this._sfx('flip');
     } else if (hit.kind === 'plate' && this._state === 'cooking') {
+      if (this._progress < 20) {
+        this._sfx('knob');
+        this._updateTopAndHint('⏳ ما زالت الوجبة نيئة — انتظر حتى تدخل المنطقة الخضراء!', '');
+        return;
+      }
       this._finishCooking(false);
     }
   }
@@ -1019,6 +1024,11 @@ class KitchenCook3DSession {
     if (this._rafId) {
       cancelAnimationFrame(this._rafId);
       this._rafId = null;
+    }
+    if (this._state === 'cooking' && this._progress < 20) {
+      addFridgeMeals(1);
+      eventBus.emit('ui:toast', '🧊 تم إلغاء الطبخ وإعادة الوجبة إلى الثلاجة');
+      eventBus.emit('hud:refresh');
     }
     this._unbind?.();
     this._stopSizzle();

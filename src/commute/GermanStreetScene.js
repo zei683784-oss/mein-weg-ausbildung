@@ -1962,7 +1962,7 @@ export class GermanStreetScene {
       body.innerHTML = `
         <div class="gs-atm-row">
           <span>${this._tr('صاحب الحساب', 'Kontoinhaber', 'Account Holder')}</span>
-          <strong>${p.name || 'Azubi'}</strong>
+          <strong>${String(p.name || 'Azubi').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')}</strong>
         </div>
         <div class="gs-atm-row">
           <span>${this._tr('الرصيد الحالي (Girokonto)', 'Aktueller Kontostand', 'Current Balance')}</span>
@@ -2595,7 +2595,9 @@ export class GermanStreetScene {
       this._sfx('scan');
       this._busRig.finishInspectorWalk();
       const meta = (gameState.state.meta = gameState.state.meta || {});
-      meta.ausbildungXp = (meta.ausbildungXp || 0) + 10;
+      const career = (gameState.state.career = gameState.state.career || {});
+      career.xp = Math.max(Number(career.xp) || 0, Number(meta.ausbildungXp) || 0) + 10;
+      meta.ausbildungXp = career.xp;
       if (n) n.mood = Math.min(100, (n.mood || 70) + 6);
       this._toast(this._tr('✅ المفتّش: "Danke! Alles in Ordnung!" (+10 XP)', '✅ Kontrolleur: "Danke, gute Weiterfahrt!" (+10 XP)', '✅ Inspector: "All good, thanks!" (+10 XP)'));
       return;

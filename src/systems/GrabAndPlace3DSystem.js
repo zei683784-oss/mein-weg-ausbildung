@@ -665,6 +665,13 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       }
     }
 
+    if (modalBlocked || (preset === 'office' && isBerufsschule) || items.length === 0) {
+      promptBar.classList.remove('show');
+      carryChip.classList.remove('show');
+      setReticle('');
+      return;
+    }
+
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       if (it.puffs) {
@@ -680,13 +687,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       }
     }
 
-    if (modalBlocked || (preset === 'office' && isBerufsschule) || items.length === 0) {
-      promptBar.classList.remove('show');
-      carryChip.classList.remove('show');
-      setReticle('');
-      return;
-    }
-
     if (!camera) {
       scene.traverse((o) => {
         if (!camera && o && o.isCamera && o.isPerspectiveCamera) camera = o;
@@ -694,7 +694,6 @@ export function attachGrabAndPlace3D(scene, renderer = null, { preset = 'interio
       if (!camera) return;
     }
 
-    camera.updateMatrixWorld(true);
     camera.getWorldPosition(_camPos);
     camera.getWorldQuaternion(_camQuat);
     camera.getWorldDirection(_camDir);

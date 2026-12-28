@@ -99,6 +99,8 @@ class MuellTrennungModule {
   }
 
   close() {
+    clearTimeout(this._autoCloseTimer);
+    this._autoCloseTimer = null;
     if (!this._isOpen) return;
     this._isOpen = false;
     this._overlayEl?.remove();
@@ -351,12 +353,17 @@ class MuellTrennungModule {
     }
 
     this._markDoneToday();
+    eventBus.emit('world:trashSorted');
 
     const perfect = this._wrongCount === 0;
     const perfectTxt = perfect ? 'Perfekt! 🌟' : `${this._wrongCount} Fehler`;
     this._showFeedback(`🎉 Fertig! +${totalXp} XP · ${perfectTxt}`, 'done');
 
-    setTimeout(() => this.close(), 2400);
+    clearTimeout(this._autoCloseTimer);
+    this._autoCloseTimer = setTimeout(() => {
+      this._autoCloseTimer = null;
+      this.close();
+    }, 2400);
   }
 }
 

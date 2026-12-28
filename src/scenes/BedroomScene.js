@@ -11,6 +11,7 @@ import { launchStairwell, destroyStairwell } from '../commute/StairwellScene.js'
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { addFridgeMeals, addPfandBottles, getFridgeMeals, closeLifeEconomyModals } from '../systems/LifeEconomyModule.js';
 import { germanEconomySystem } from '../systems/GermanEconomySystem.js';
+import { ausbildungSystem } from '../systems/AusbildungSystem.js';
 import { openLaptopHubModal, closeLaptopHubModal } from '../systems/LaptopHubModule.js';
 import { HeldItemRig, ApartmentPropsManager } from '../systems/HeldItemAndPropsModule.js';
 import { Fridge3DController } from '../apartment/Fridge3DController.js';
@@ -1580,6 +1581,10 @@ export class BedroomScene {
     }
 
     if (targetId === 'espresso') {
+      if (!ausbildungSystem.hasUpgrade('espresso')) {
+        eventBus.emit('ui:toast', '🔒 ماكينة الإسبريسو غير مشتراة بعد — اشترِها من متجر الهاتف (140 €)!');
+        return;
+      }
       if (germanEconomySystem.isRuhezeit()) {
         germanEconomySystem.triggerRuhezeitNoise('espresso');
       }
@@ -1660,9 +1665,17 @@ export class BedroomScene {
     }
 
     if (targetId === 'sink') {
-      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 12);
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '🪥 تم تفريش الأسنان');
+      const today = Number(gameState.state.time?.day) || 1;
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      if (meta.lastSinkBonusDay !== today) {
+        meta.lastSinkBonusDay = today;
+        needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 12);
+        timeSystem.advanceMinutes(3);
+        eventBus.emit('hud:refresh');
+        eventBus.emit('ui:toast', '🪥 تم تفريش الأسنان (+12 نظافة)');
+      } else {
+        eventBus.emit('ui:toast', '🪥 أسنانك نظيفة بالفعل اليوم!');
+      }
       return;
     }
 
@@ -1674,18 +1687,22 @@ export class BedroomScene {
 
     if (targetId === 'wardrobe') {
       this._apartment.toggleLamp();
-      needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+      const today = Number(gameState.state.time?.day) || 1;
+      const meta = (gameState.state.meta = gameState.state.meta || {});
+      if (meta.lastWardrobeBonusDay !== today) {
+        meta.lastWardrobeBonusDay = today;
+        needs.mood = Math.min(100, (needs.mood ?? 80) + 5);
+        eventBus.emit('hud:refresh');
+        eventBus.emit('ui:toast', '👔 غيّرت ملابسك وضبطت الإضاءة (+5 مزاج)');
+      } else {
+        eventBus.emit('ui:toast', '💡 بدّلت إضاءة الغرفة');
+      }
       this._updateAtmosphere();
-      eventBus.emit('ui:toast', '👔 غيّرت ملابسك وضبطت الإضاءة');
       return;
     }
 
     if (targetId === 'trash') {
-      needs.mood = Math.min(100, (needs.mood ?? 80) + 8);
-      needs.hygiene = Math.min(100, (needs.hygiene ?? 85) + 5);
-      eventBus.emit('world:trashSorted');
-      eventBus.emit('hud:refresh');
-      eventBus.emit('ui:toast', '♻️ أخرجت النفايات (Mülltrennung)');
+      // MuellTrennungModule listens on interaction:trigger and awards XP/mood/hygiene + emits world:trashSorted on finish
       return;
     }
 

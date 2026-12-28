@@ -19,6 +19,7 @@ import { pfandModule } from './systems/PfandModule.js';
 import { germanLifeModule } from './systems/GermanLifeModule.js';
 import { germanEconomySystem } from './systems/GermanEconomySystem.js';
 import { mailboxSystem } from './systems/MailboxSystem.js';
+import { closeLaptopHubModal } from './systems/LaptopHubModule.js';
 import { worldMemorySystem } from './systems/WorldMemorySystem.js';
 import { socialGraphSystem } from './systems/SocialGraphSystem.js';
 import { lifeCompassSystem } from './systems/LifeCompassSystem.js';
@@ -220,12 +221,16 @@ class App {
     autoSave.save(true, true);
 
     this._setPaused(true);
+    document.body.classList.add('azubi-menu-open');
+    closeLaptopHubModal();
+    mailboxSystem.closeModal();
     this._stopLoop();
     this._renderPauseOverlay();
   }
 
   _closePauseMenu() {
     this._clearPauseOverlay();
+    document.body.classList.remove('azubi-menu-open');
     this._setPaused(false);
     this._startLoop();
   }
@@ -305,6 +310,7 @@ class App {
 
   _clearActive() {
     this._clearPauseOverlay();
+    document.body.classList.remove('azubi-menu-open');
     this._setPaused(false);
     if (this.activeUI) {
       this.activeUI.destroy();
@@ -328,6 +334,27 @@ class App {
     // If paused during active gameplay and returning to gameplay, resume without resetting!
     if (screen === 'gameplay' && this._paused && this._currentScreen === 'gameplay' && this.activeScene) {
       this._closePauseMenu();
+      return;
+    }
+
+    const prevScreen = this._currentScreen;
+    const reuseBackdrop =
+      (prevScreen === 'menu' || prevScreen === 'settings') &&
+      (screen === 'menu' || screen === 'settings') &&
+      this.activeScene instanceof BedroomScene;
+
+    if (reuseBackdrop) {
+      this.activeUI?.destroy?.();
+      this.activeUI = null;
+      this.uiRoot.innerHTML = '';
+      this._currentScreen = screen;
+      if (screen === 'menu') {
+        this.activeUI = new MainMenu(this.uiRoot);
+        this.activeUI.render();
+      } else {
+        this.activeUI = new SettingsScreen(this.uiRoot, options.returnTo || 'menu');
+      }
+      this._startLoop();
       return;
     }
 
@@ -386,7 +413,8 @@ class App {
     }
 
     const elapsedSinceRender = now - this._lastRenderTime;
-    if (elapsedSinceRender < 16.67 || !shouldRenderFrame(this._lastRenderTime, now, this._fpsLimit)) {
+    const minFrameMs = this._fpsLimit <= 30 ? 31.5 : 15.0;
+    if (this._lastRenderTime > 0 && (elapsedSinceRender < minFrameMs || !shouldRenderFrame(this._lastRenderTime, now, this._fpsLimit))) {
       return;
     }
     this._lastRenderTime = now;
