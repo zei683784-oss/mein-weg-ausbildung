@@ -99,3 +99,19 @@ class SettingsSystem {
 }
 
 export const settingsSystem = new SettingsSystem();
+
+export function getEffectiveSfxVolume() {
+  const s = settingsSystem?.settings || DEFAULT_SETTINGS;
+  if (s.muted) return 0;
+  const master = Number.isFinite(Number(s.masterVolume)) ? Number(s.masterVolume) : 0.8;
+  const sfx = Number.isFinite(Number(s.sfxVolume)) ? Number(s.sfxVolume) : 0.8;
+  return Math.max(0, Math.min(1, master * sfx));
+}
+
+export function getEffectiveAmbienceVolume() {
+  const s = settingsSystem?.settings || DEFAULT_SETTINGS;
+  if (s.muted) return 0;
+  const master = Number.isFinite(Number(s.masterVolume)) ? Number(s.masterVolume) : 0.8;
+  const music = Number.isFinite(Number(s.musicVolume)) ? Number(s.musicVolume) : 0.6;
+  return Math.max(0, Math.min(1, master * music));
+}

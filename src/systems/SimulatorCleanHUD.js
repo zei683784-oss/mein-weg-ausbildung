@@ -7,7 +7,8 @@ const NEEDS_SPEC = [
   { key: 'energy',  icon: '⚡', label: 'الطاقة',  invert: false },
   { key: 'hygiene', icon: '🧼', label: 'النظافة', invert: false },
   { key: 'stress',  icon: '🧠', label: 'التوتر',  invert: true  },
-  { key: 'focus',   icon: '🎯', label: 'التركيز', invert: false }
+  { key: 'focus',   icon: '🎯', label: 'التركيز', invert: false },
+  { key: 'mood',    icon: '😊', label: 'المزاج',  invert: false }
 ];
 
 const RING_R = 16;

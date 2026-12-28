@@ -195,8 +195,8 @@ function injectSP3DStyles() {
     .sp3d-top {
       position: absolute;
       top: calc(10px + env(safe-area-inset-top, 0px));
-      left: 12px;
-      right: 12px;
+      left: calc(12px + env(safe-area-inset-left, 0px));
+      right: calc(12px + env(safe-area-inset-right, 0px));
       z-index: 5;
       display: flex;
       justify-content: space-between;

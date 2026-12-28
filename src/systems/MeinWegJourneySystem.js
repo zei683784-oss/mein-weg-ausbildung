@@ -501,13 +501,15 @@ export function attachMeinWegHUD(scene, renderer = null, { preset = 'interior' }
   dock.dir = 'rtl';
 
   if (preset === 'interior') {
-    // Sits cleanly next to CameraFeel's 🔍/👁️ dock on top-left
-    dock.style.left = '98px';
-    dock.style.top = '116px';
+    // Sits cleanly below the Phone button on the right, clear of top-left CameraFeel & RoomLifestyle docks
+    dock.style.right = 'calc(10px + env(safe-area-inset-right, 0px))';
+    dock.style.top = 'calc(90px + env(safe-area-inset-top, 0px))';
+    dock.style.flexDirection = 'column';
+    dock.style.alignItems = 'flex-end';
   } else {
-    // Sits cleanly beside CameraFeel's bottom-left buttons in TechNova / School
-    dock.style.left = '230px';
-    dock.style.bottom = 'calc(20px + env(safe-area-inset-bottom, 0px))';
+    // Safe on both portrait and landscape inside TechNova / Berufsschule
+    dock.style.left = 'calc(12px + env(safe-area-inset-left, 0px))';
+    dock.style.bottom = 'calc(116px + env(safe-area-inset-bottom, 0px))';
   }
 
   const journeyBtn = document.createElement('button');

@@ -4,6 +4,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { getEffectiveSfxVolume } from './SettingsSystem.js';
 import {
   getRendererThermalConfig,
   isFullScreenUIOverlayOpen,
@@ -259,6 +260,8 @@ class GermanDriveSession {
 
   _sfx(type) {
     try {
+      const volScale = getEffectiveSfxVolume();
+      if (volScale <= 0.001) return;
       this._initAudio();
       const ctx = this._audioCtx;
       if (!ctx) return;
@@ -269,26 +272,30 @@ class GermanDriveSession {
         o.type = wave;
         o.frequency.setValueAtTime(freq, now + delay);
         g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol * volScale), now + delay + 0.01);
         g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
         o.connect(g).connect(ctx.destination);
+        o.onended = () => {
+          try { o.disconnect(); } catch { /* ignore */ }
+          try { g.disconnect(); } catch { /* ignore */ }
+        };
         o.start(now + delay);
         o.stop(now + delay + dur + 0.02);
       };
 
       if (type === 'horn') {
         if (this._isCar) {
-          tone(392, 0.24, 0.1, 'sawtooth', 0);
-          tone(494, 0.24, 0.09, 'sawtooth', 0);
+          tone(392, 0.22, 0.085, 'triangle', 0);
+          tone(494, 0.22, 0.075, 'triangle', 0);
         } else {
-          tone(1760, 0.14, 0.09, 'sine', 0);
-          tone(2217, 0.14, 0.07, 'sine', 0.06);
+          tone(1760, 0.14, 0.08, 'sine', 0);
+          tone(2217, 0.14, 0.06, 'sine', 0.06);
         }
       } else if (type === 'blitzer') {
-        tone(1280, 0.08, 0.11, 'square', 0);
-        tone(880, 0.16, 0.1, 'sawtooth', 0.09);
+        tone(1280, 0.08, 0.08, 'sine', 0);
+        tone(880, 0.16, 0.08, 'triangle', 0.09);
       } else if (type === 'bump') {
-        tone(110, 0.18, 0.14, 'sawtooth', 0);
+        tone(110, 0.16, 0.11, 'triangle', 0);
       } else if (type === 'win') {
         tone(523, 0.12, 0.09, 'triangle', 0);
         tone(659, 0.12, 0.09, 'triangle', 0.1);
@@ -854,7 +861,7 @@ class GermanDriveSession {
     if (this._audioCtx && this._engOsc && this._engGain) {
       const baseHz = this._isCar ? 52 + kmh * 1.45 : 165 + kmh * 6.5;
       this._engOsc.frequency.setTargetAtTime(baseHz, this._audioCtx.currentTime, 0.06);
-      const vol = this._speed > 0.2 ? (this._isCar ? 0.055 : 0.03) : 0.014;
+      const vol = (this._speed > 0.2 ? (this._isCar ? 0.055 : 0.03) : 0.014) * getEffectiveSfxVolume();
       this._engGain.gain.setTargetAtTime(vol, this._audioCtx.currentTime, 0.08);
     }
 

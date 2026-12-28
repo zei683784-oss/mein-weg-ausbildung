@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { ausbildungSystem } from '../systems/AusbildungSystem.js';
+import { getEffectiveSfxVolume } from '../systems/SettingsSystem.js';
 import { HeldItemRig } from '../systems/HeldItemAndPropsModule.js';
 import {
   addFridgeMeals,
@@ -253,6 +254,8 @@ export class EdekaShopScene {
 
   _sfx(type) {
     try {
+      const volScale = getEffectiveSfxVolume();
+      if (volScale <= 0.001) return;
       const ctx = this._ensureAudio();
       if (!ctx) return;
       const now = ctx.currentTime;
@@ -263,9 +266,13 @@ export class EdekaShopScene {
         osc.frequency.setValueAtTime(freq, now + delay);
         if (freqEnd) osc.frequency.exponentialRampToValueAtTime(freqEnd, now + delay + dur);
         g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.01);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol * volScale), now + delay + 0.01);
         g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
         osc.connect(g).connect(ctx.destination);
+        osc.onended = () => {
+          try { osc.disconnect(); } catch { /* ignore */ }
+          try { g.disconnect(); } catch { /* ignore */ }
+        };
         osc.start(now + delay);
         osc.stop(now + delay + dur + 0.02);
       };
@@ -275,16 +282,16 @@ export class EdekaShopScene {
       } else if (type === 'pickup') {
         tone(540, 0.07, 0.07, 'triangle', 0, 760);
       } else if (type === 'beep') {
-        tone(2200, 0.085, 0.09, 'square', 0);
+        tone(1850, 0.075, 0.06, 'sine', 0);
       } else if (type === 'cash') {
         tone(784, 0.09, 0.09, 'triangle', 0);
         tone(1046.5, 0.12, 0.09, 'triangle', 0.09);
         tone(1318.5, 0.2, 0.1, 'triangle', 0.19);
       } else if (type === 'bottle') {
         tone(1520, 0.07, 0.08, 'triangle', 0, 1140);
-        tone(140, 0.16, 0.045, 'sawtooth', 0.04, 110);
+        tone(140, 0.14, 0.04, 'triangle', 0.04, 110);
       } else if (type === 'warn') {
-        tone(230, 0.15, 0.08, 'sawtooth', 0, 175);
+        tone(230, 0.15, 0.07, 'triangle', 0, 175);
       } else if (type === 'door') {
         tone(320, 0.18, 0.04, 'sine', 0, 480);
       }

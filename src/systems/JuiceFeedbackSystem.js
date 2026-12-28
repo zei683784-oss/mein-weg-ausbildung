@@ -104,7 +104,9 @@ function _tone(ctx, { when = 0, dur = 0.09, freq = 640, freqEnd = null, type = '
     if (freqEnd != null) {
       osc.frequency.exponentialRampToValueAtTime(Math.max(40, freqEnd), now + dur);
     }
-    const peak = Math.max(0.0002, gain);
+    const volScale = getJuiceSfxVolume();
+    if (volScale <= 0.001) return;
+    const peak = Math.max(0.0002, gain * volScale);
     g.gain.setValueAtTime(0.0001, now);
     g.gain.linearRampToValueAtTime(peak, now + Math.min(0.012, dur * 0.25));
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
@@ -120,6 +122,8 @@ function _tone(ctx, { when = 0, dur = 0.09, freq = 640, freqEnd = null, type = '
 
 function _noiseBurst(ctx, { when = 0, dur = 0.12, filterType = 'bandpass', freq = 1800, freqEnd = null, q = 1.2, gain = 0.12 }) {
   try {
+    const volScale = getJuiceSfxVolume();
+    if (volScale <= 0.001) return;
     const buf = _getNoiseBuffer(ctx);
     if (!buf) return;
     const now = ctx.currentTime + when;
@@ -133,7 +137,7 @@ function _noiseBurst(ctx, { when = 0, dur = 0.12, filterType = 'bandpass', freq 
     }
     if (flt.Q) flt.Q.value = q;
     const g = ctx.createGain();
-    const peak = Math.max(0.0002, gain);
+    const peak = Math.max(0.0002, gain * volScale);
     g.gain.setValueAtTime(0.0001, now);
     g.gain.linearRampToValueAtTime(peak, now + Math.min(0.015, dur * 0.22));
     g.gain.exponentialRampToValueAtTime(0.0001, now + dur);

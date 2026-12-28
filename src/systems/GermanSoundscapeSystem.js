@@ -68,7 +68,7 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
       const delay = minMs + Math.random() * (maxMs - minMs);
       const id = setTimeout(() => {
         if (disposed) return;
-        if (ctx && ctx.state === 'running' && getAmbienceGain() > 0.01) {
+        if (!document.hidden && ctx && ctx.state === 'running' && getAmbienceGain() > 0.01) {
           try { fn(); } catch { /* ignore */ }
         }
         run();
@@ -90,7 +90,7 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
   };
 
   const playTone = (freq, dur, vol, wave = 'sine', delay = 0, freqEnd = null) => {
-    if (!ctx || !masterGain) return;
+    if (!ctx || !masterGain || document.hidden) return;
     const t0 = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
@@ -101,12 +101,16 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol), t0 + Math.min(0.04, dur * 0.25));
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(g).connect(masterGain);
+    osc.onended = () => {
+      try { osc.disconnect(); } catch { /* ignore */ }
+      try { g.disconnect(); } catch { /* ignore */ }
+    };
     osc.start(t0);
     osc.stop(t0 + dur + 0.03);
   };
 
   const playNoiseBurst = ({ dur = 0.06, freq = 1400, q = 1.2, vol = 0.12, delay = 0, type = 'bandpass', freqEnd = null }) => {
-    if (!ctx || !masterGain || !noiseBuf) return;
+    if (!ctx || !masterGain || !noiseBuf || document.hidden) return;
     const t0 = ctx.currentTime + delay;
     const src = ctx.createBufferSource();
     src.buffer = noiseBuf;
@@ -120,11 +124,16 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
     g.gain.linearRampToValueAtTime(Math.max(0.0002, vol), t0 + Math.min(0.02, dur * 0.2));
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     src.connect(f).connect(g).connect(masterGain);
+    src.onended = () => {
+      try { src.disconnect(); } catch { /* ignore */ }
+      try { f.disconnect(); } catch { /* ignore */ }
+      try { g.disconnect(); } catch { /* ignore */ }
+    };
     src.start(t0, Math.random() * 1.5);
     src.stop(t0 + dur + 0.04);
   };
 
-  const addContinuousBed = ({ noiseFreq = 420, noiseQ = 0.7, noiseGain = 0.28, humFreq = 0, humGain = 0 }) => {
+  const addContinuousBed = ({ noiseFreq = 420, noiseQ = 0.7, noiseGain = 0.22 }) => {
     const src = ctx.createBufferSource();
     src.buffer = noiseBuf;
     src.loop = true;
@@ -136,18 +145,7 @@ export function attachGermanSoundscape(scene, renderer = null, { preset = 'inter
     g.gain.value = noiseGain;
     src.connect(flt).connect(g).connect(masterGain);
     src.start();
-    activeNodes.push(src);
-
-    if (humFreq > 0 && humGain > 0) {
-      const osc = ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.value = humFreq;
-      const hg = ctx.createGain();
-      hg.gain.value = humGain;
-      osc.connect(hg).connect(masterGain);
-      osc.start();
-      activeNodes.push(osc);
-    }
+    activeNodes.push(src, flt, g);
   };
 
   const startSoundscape = () => {

@@ -217,7 +217,7 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
     const dXp = Math.round(curXp - prevXp);
     const dTrust = Math.round(curTrust - prevTrust);
 
-    let stackY = 128;
+    let stackY = 168;
     if (Math.abs(dMoney) >= 0.2) {
       spawnFloatingPop(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, {
         tone: dMoney > 0 ? 'cash' : 'err',

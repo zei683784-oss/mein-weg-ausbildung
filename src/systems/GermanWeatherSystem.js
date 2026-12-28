@@ -241,7 +241,7 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
   pill.dir = 'rtl';
   pill.style.cssText = `
     position: absolute;
-    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
     left: 50%;
     transform: translateX(-50%);
     z-index: 9;
@@ -426,6 +426,7 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
         cancelAnimationFrame(rafId);
         rafId = null;
       }
+      if (rainGain && audioCtx) rainGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.08);
     } else if (!rafId) {
       lastTime = performance.now();
       rafId = requestAnimationFrame(tick);
@@ -471,6 +472,10 @@ export function attachGermanWeather(scene, renderer = null, { postFX = null } = 
         try { rainSource.stop(); } catch { /* ignore */ }
         try { rainSource.disconnect(); } catch { /* ignore */ }
         rainSource = null;
+      }
+      if (rainGain) {
+        try { rainGain.disconnect(); } catch { /* ignore */ }
+        rainGain = null;
       }
       audioCtx = null;
     }

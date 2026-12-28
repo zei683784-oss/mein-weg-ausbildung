@@ -60,7 +60,7 @@ function injectGtaPhoneStyles() {
       right: calc(12px + env(safe-area-inset-right, 0px));
       bottom: calc(12px + env(safe-area-inset-bottom, 0px));
       z-index: 9595;
-      width: min(312px, 46vw);
+      width: min(340px, calc(100vw - 24px));
       height: min(500px, calc(100dvh - 104px));
       display: flex;
       flex-direction: column;
@@ -379,6 +379,11 @@ class AudioAndPhoneSystem {
     src.connect(filter);
     filter.connect(g);
     g.connect(this._sfxBus);
+    src.onended = () => {
+      try { src.disconnect(); } catch { /* ignore */ }
+      try { filter.disconnect(); } catch { /* ignore */ }
+      try { g.disconnect(); } catch { /* ignore */ }
+    };
     src.start(t0, Math.random() * 1.5);
     src.stop(t0 + dur + 0.05);
   }
@@ -394,6 +399,10 @@ class AudioAndPhoneSystem {
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
     osc.connect(g);
     g.connect(this._sfxBus);
+    osc.onended = () => {
+      try { osc.disconnect(); } catch { /* ignore */ }
+      try { g.disconnect(); } catch { /* ignore */ }
+    };
     osc.start(t0);
     osc.stop(t0 + dur + 0.02);
   }
@@ -485,7 +494,9 @@ class AudioAndPhoneSystem {
       }),
       eventBus.on('hud:refresh', () => {
         this._updateBadge();
-        if (this._phoneShell) this._renderPhone();
+        if (this._phoneShell && this._phoneShell.classList.contains('open') && !this._phoneShell.matches(':active')) {
+          this._renderPhone();
+        }
       })
     );
 

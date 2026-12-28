@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { createPlasterTexture, createWoodTexture } from '../assets/ProceduralTextures.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
+import { getEffectiveSfxVolume } from '../systems/SettingsSystem.js';
 import { getUiLang, tr } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
@@ -161,6 +162,8 @@ export class WorkdayInteriorScene {
 
   _sfx(type) {
     try {
+      const volScale = getEffectiveSfxVolume();
+      if (volScale <= 0.001) return;
       const ctx = this._ensureAudio();
       if (!ctx) return;
       const now = ctx.currentTime;
@@ -170,9 +173,13 @@ export class WorkdayInteriorScene {
         osc.type = wave;
         osc.frequency.setValueAtTime(freq, now + delay);
         g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(vol, now + delay + 0.015);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, vol * volScale), now + delay + 0.015);
         g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
         osc.connect(g).connect(ctx.destination);
+        osc.onended = () => {
+          try { osc.disconnect(); } catch { /* ignore */ }
+          try { g.disconnect(); } catch { /* ignore */ }
+        };
         osc.start(now + delay);
         osc.stop(now + delay + dur + 0.02);
       };
@@ -183,9 +190,13 @@ export class WorkdayInteriorScene {
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(118, now);
         osc.frequency.exponentialRampToValueAtTime(70, now + 0.06);
-        g.gain.setValueAtTime(0.03, now);
+        g.gain.setValueAtTime(Math.max(0.0002, 0.03 * volScale), now);
         g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
         osc.connect(g).connect(ctx.destination);
+        osc.onended = () => {
+          try { osc.disconnect(); } catch { /* ignore */ }
+          try { g.disconnect(); } catch { /* ignore */ }
+        };
         osc.start(now);
         osc.stop(now + 0.09);
       } else if (type === 'ok') {
@@ -193,8 +204,8 @@ export class WorkdayInteriorScene {
         tone(659.25, 0.11, 0.09, 'triangle', 0.08);
         tone(783.99, 0.2, 0.1, 'triangle', 0.16);
       } else if (type === 'wrong') {
-        tone(220, 0.14, 0.09, 'sawtooth', 0);
-        tone(175, 0.2, 0.08, 'sawtooth', 0.11);
+        tone(220, 0.14, 0.08, 'triangle', 0);
+        tone(175, 0.2, 0.07, 'triangle', 0.11);
       } else if (type === 'coffee') {
         tone(620, 0.08, 0.06, 'sine', 0);
         tone(840, 0.14, 0.07, 'sine', 0.09);
