@@ -10,7 +10,8 @@ const NEEDS_SPEC = [
   { key: 'energy',  icon: '⚡', label: 'الطاقة',  invert: false },
   { key: 'hygiene', icon: '🧼', label: 'النظافة', invert: false },
   { key: 'stress',  icon: '🧠', label: 'التوتر',  invert: true  },
-  { key: 'focus',   icon: '🎯', label: 'التركيز', invert: false }
+  { key: 'focus',   icon: '🎯', label: 'التركيز', invert: false },
+  { key: 'mood',    icon: '😊', label: 'المزاج',  invert: false }
 ];
 
 const RING_R = 16;
@@ -857,7 +858,7 @@ export function attachSimulatorEffects(scene, renderer = null, { preset = 'inter
     const dXp = Math.round(curXp - prevXp);
     const dTrust = Math.round(curTrust - prevTrust);
 
-    let stackY = 128;
+    let stackY = 168;
     if (Math.abs(dMoney) >= 0.2) {
       spawnFloatingPop(dMoney > 0 ? `+${dMoney} €` : `${dMoney} €`, {
         tone: dMoney > 0 ? 'cash' : 'err',

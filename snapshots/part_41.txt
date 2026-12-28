@@ -602,7 +602,7 @@ export class AtmosphereModule {
 ==========================================
 import { timeSystem } from '../systems/TimeSystem.js';
 import { getSharedAudioContext, resumeSharedAudioContext } from '../systems/AudioAndPhone.js';
-import { settingsSystem } from '../systems/SettingsSystem.js';
+import { getEffectiveAmbienceVolume } from '../systems/SettingsSystem.js';
 
 class AudioModule {
   constructor() {
@@ -617,10 +617,7 @@ class AudioModule {
   }
 
   _getEffectiveGain() {
-    const s = settingsSystem?.settings || {};
-    const master = Number.isFinite(Number(s.masterVolume)) ? Number(s.masterVolume) : 0.8;
-    const sfx = Number.isFinite(Number(s.sfxVolume)) ? Number(s.sfxVolume) : 0.8;
-    return Math.max(0, Math.min(1, master * sfx * 0.65));
+    return Math.max(0, Math.min(1, getEffectiveAmbienceVolume() * 0.55));
   }
 
   init() {
@@ -712,6 +709,7 @@ class AudioModule {
       } catch (e) {}
       try {
         if (n.src) n.src.disconnect();
+        if (n.filter) n.filter.disconnect();
         if (n.gain) n.gain.disconnect();
       } catch (e) {}
     });

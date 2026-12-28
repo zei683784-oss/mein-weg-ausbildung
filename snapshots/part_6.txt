@@ -8,6 +8,7 @@ import {
 } from '../assets/ProceduralTextures.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
+import { getEffectiveSfxVolume } from '../systems/SettingsSystem.js';
 import { getUiLang, tr } from '../systems/I18nSystem.js';
 import { FPSHandsModule } from '../player/FPSHandsModule.js';
 import { safeDisposeGeo, safeDisposeMat, safeDisposeTex, disposeRendererPMREM } from '../core/GraphicsCache.js';
@@ -159,6 +160,8 @@ export class StairwellScene {
       this._audioCtx = ctx;
       const now = ctx.currentTime;
 
+      const volScale = getEffectiveSfxVolume();
+      if (volScale <= 0.001) return;
       if (type === 'door') {
         const len = Math.floor(ctx.sampleRate * 0.45);
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -170,9 +173,14 @@ export class StairwellScene {
         filt.type = 'bandpass';
         filt.frequency.value = 1600;
         const g = ctx.createGain();
-        g.gain.setValueAtTime(0.07, now);
+        g.gain.setValueAtTime(Math.max(0.0002, 0.07 * volScale), now);
         g.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
         src.connect(filt).connect(g).connect(ctx.destination);
+        src.onended = () => {
+          try { src.disconnect(); } catch { /* ignore */ }
+          try { filt.disconnect(); } catch { /* ignore */ }
+          try { g.disconnect(); } catch { /* ignore */ }
+        };
         src.start(now);
       } else if (type === 'step') {
         const osc = ctx.createOscillator();
@@ -180,9 +188,13 @@ export class StairwellScene {
         osc.type = 'triangle';
         osc.frequency.setValueAtTime(120, now);
         osc.frequency.exponentialRampToValueAtTime(70, now + 0.07);
-        g.gain.setValueAtTime(0.045, now);
+        g.gain.setValueAtTime(Math.max(0.0002, 0.045 * volScale), now);
         g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
         osc.connect(g).connect(ctx.destination);
+        osc.onended = () => {
+          try { osc.disconnect(); } catch { /* ignore */ }
+          try { g.disconnect(); } catch { /* ignore */ }
+        };
         osc.start(now);
         osc.stop(now + 0.1);
       }
@@ -235,7 +247,8 @@ export class StairwellScene {
 
       .st-hud-top {
         position: absolute; top: calc(10px + env(safe-area-inset-top, 0px));
-        left: 12px; right: 12px; z-index: 5;
+        left: calc(12px + env(safe-area-inset-left, 0px));
+        right: calc(12px + env(safe-area-inset-right, 0px)); z-index: 5;
         display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;
         pointer-events: none;
       }
@@ -270,11 +283,19 @@ export class StairwellScene {
         background: rgba(15, 23, 42, 0.92);
         border: 1px solid rgba(56, 189, 248, 0.5);
         color: #f8fafc; padding: 8px 16px; border-radius: 999px;
-        font-size: 0.82rem; font-weight: 700;
+        font-size: 0.8rem; font-weight: 700;
         opacity: 0; transition: opacity 0.25s ease;
-        pointer-events: none; white-space: nowrap;
+        pointer-events: none;
+        max-width: calc(100vw - 28px);
+        white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
       }
       .st-toast.show { opacity: 1; }
+      @media (max-height: 520px) {
+        .st-hud-top { top: calc(6px + env(safe-area-inset-top, 0px)); }
+        .st-chip { padding: 5px 10px; font-size: 0.72rem; }
+        .st-objective { padding: 4px 10px; font-size: 0.72rem; max-width: 52%; }
+        .st-toast { top: calc(44px + env(safe-area-inset-top, 0px)); font-size: 0.72rem; padding: 5px 12px; }
+      }
 
       .st-joy-zone {
         position: absolute; left: 18px;

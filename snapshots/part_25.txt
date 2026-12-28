@@ -7,6 +7,7 @@ import { gameState } from '../core/GameState.js';
 import { eventBus } from '../core/EventBus.js';
 import { timeSystem } from './TimeSystem.js';
 import { ausbildungSystem } from './AusbildungSystem.js';
+import { getEffectiveSfxVolume } from './SettingsSystem.js';
 import { getFridgeMeals, addFridgeMeals } from './LifeEconomyModule.js';
 import {
   getRendererThermalConfig,
@@ -108,8 +109,8 @@ function injectCook3DStyles() {
     .kc3d-top {
       position: absolute;
       top: calc(10px + env(safe-area-inset-top, 0px));
-      left: 12px;
-      right: 12px;
+      left: calc(12px + env(safe-area-inset-left, 0px));
+      right: calc(12px + env(safe-area-inset-right, 0px));
       z-index: 5;
       display: flex;
       justify-content: space-between;
@@ -129,6 +130,9 @@ function injectCook3DStyles() {
       gap: 7px;
       pointer-events: auto;
       white-space: nowrap;
+      max-width: min(68vw, 320px);
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .kc3d-btn {
       border: 1px solid rgba(148, 163, 184, 0.42);
@@ -277,12 +281,15 @@ class KitchenCook3DSession {
       this._sizzleSrc.buffer = buf;
       this._sizzleSrc.loop = true;
 
+      const volScale = getEffectiveSfxVolume();
+      if (volScale <= 0.001) return;
       const hp = ctx.createBiquadFilter();
-      hp.type = 'highpass';
-      hp.frequency.value = 2400;
+      hp.type = 'bandpass';
+      hp.frequency.value = 1800;
+      hp.Q.value = 0.7;
 
       this._sizzleGain = ctx.createGain();
-      this._sizzleGain.gain.value = 0.065;
+      this._sizzleGain.gain.value = 0.048 * volScale;
 
       this._sizzleFilter = hp;
       this._sizzleSrc.connect(hp).connect(this._sizzleGain).connect(ctx.destination);
@@ -920,9 +927,15 @@ class KitchenCook3DSession {
     this._rafId = requestAnimationFrame(() => this._loop());
     const now = performance.now();
     if (document.hidden || isFullScreenUIOverlayOpen(this.root)) {
+      if (this._sizzleGain && this._audioCtx) {
+        this._sizzleGain.gain.setTargetAtTime(0.0001, this._audioCtx.currentTime, 0.08);
+      }
       this._clock.getDelta();
       this._lastRenderTime = 0;
       return;
+    }
+    if (this._sizzleGain && this._audioCtx) {
+      this._sizzleGain.gain.setTargetAtTime(0.048 * getEffectiveSfxVolume(), this._audioCtx.currentTime, 0.12);
     }
     if (!shouldRenderFrame(this._lastRenderTime || 0, now)) return;
     this._lastRenderTime = now;

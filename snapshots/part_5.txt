@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { gameState } from '../core/GameState.js';
 import { timeSystem } from '../systems/TimeSystem.js';
+import { getEffectiveSfxVolume } from '../systems/SettingsSystem.js';
 import { getUiLang, tr } from '../systems/I18nSystem.js';
 import { eventBus } from '../core/EventBus.js';
 import { saveSystem } from '../systems/SaveSystem.js';
@@ -269,6 +270,7 @@ export class GermanStreetScene {
         osc.connect(filt).connect(gain).connect(ctx.destination);
         osc.start();
         this._engineOsc = osc;
+        this._engineFilt = filt;
         this._engineGain = gain;
       } catch {
         return;
@@ -276,13 +278,15 @@ export class GermanStreetScene {
     }
     const now = ctx.currentTime;
     const targetFreq = 44 + Math.min(16, speed) * 2.4;
-    const targetGain = 0.022 + Math.min(1, speed / 12) * 0.025;
+    const targetGain = (0.022 + Math.min(1, speed / 12) * 0.025) * getEffectiveSfxVolume();
     this._engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.15);
     this._engineGain.gain.setTargetAtTime(targetGain, now, 0.18);
   }
 
   _sfx(type) {
     try {
+      const volScale = getEffectiveSfxVolume();
+      if (volScale <= 0.001) return;
       const ctx = this._ensureAudio();
       if (!ctx) return;
       const now = ctx.currentTime;
@@ -293,9 +297,13 @@ export class GermanStreetScene {
         osc.type = wave;
         osc.frequency.setValueAtTime(freq, now + delay);
         g.gain.setValueAtTime(0.0001, now + delay);
-        g.gain.exponentialRampToValueAtTime(gainVal, now + delay + 0.015);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gainVal * volScale), now + delay + 0.015);
         g.gain.exponentialRampToValueAtTime(0.0001, now + delay + dur);
         osc.connect(g).connect(ctx.destination);
+        osc.onended = () => {
+          try { osc.disconnect(); } catch { /* ignore */ }
+          try { g.disconnect(); } catch { /* ignore */ }
+        };
         osc.start(now + delay);
         osc.stop(now + delay + dur + 0.02);
       };
@@ -313,16 +321,16 @@ export class GermanStreetScene {
         tone(587, 0.08, 0.07, 'sine', 0);
         tone(784, 0.12, 0.07, 'sine', 0.07);
       } else if (type === 'horn') {
-        tone(400, 0.34, 0.11, 'sawtooth', 0);
-        tone(505, 0.34, 0.1, 'sawtooth', 0);
+        tone(400, 0.3, 0.09, 'triangle', 0);
+        tone(505, 0.3, 0.08, 'triangle', 0);
       } else if (type === 'bell') {
         tone(2280, 0.14, 0.09, 'sine', 0);
         tone(3420, 0.12, 0.05, 'sine', 0);
         tone(2280, 0.16, 0.09, 'sine', 0.13);
         tone(3420, 0.14, 0.05, 'sine', 0.13);
       } else if (type === 'warn') {
-        tone(320, 0.16, 0.09, 'sawtooth', 0);
-        tone(250, 0.2, 0.09, 'sawtooth', 0.15);
+        tone(320, 0.16, 0.08, 'triangle', 0);
+        tone(250, 0.2, 0.08, 'triangle', 0.15);
       } else if (type === 'door') {
         const len = Math.floor(ctx.sampleRate * 0.45);
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -3451,6 +3459,10 @@ export class GermanStreetScene {
       try { this._engineOsc.stop(); } catch {}
       try { this._engineOsc.disconnect(); } catch {}
       this._engineOsc = null;
+    }
+    if (this._engineFilt) {
+      try { this._engineFilt.disconnect(); } catch {}
+      this._engineFilt = null;
     }
     if (this._engineGain) {
       try { this._engineGain.disconnect(); } catch {}

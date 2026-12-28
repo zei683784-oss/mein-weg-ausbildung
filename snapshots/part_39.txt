@@ -461,7 +461,7 @@ export class CharacterCreation {
     const isRtl = this._lang() === 'ar';
 
     this.container.innerHTML = `
-      <div class="cc-studio-root" id="cc-studio-root">
+      <div class="cc-studio-root" id="cc-studio-root" dir="${isRtl ? 'rtl' : 'ltr'}">
         <div class="cc-stage" id="cc-stage">
           <div class="cc-stage-badge">
             <span class="cc-stage-dot"></span>
@@ -473,7 +473,7 @@ export class CharacterCreation {
               🔍 <span id="cc-zoom-lbl">${this._tr('الوجه', 'Gesicht', 'Face')}</span>
             </button>
             <button type="button" class="cc-pill-btn" id="cc-rand-btn">
-              🎲 <span>${this._tr('عشوائي', 'Zufällig', 'Random')}</span>
+              🎲 <span id="cc-rand-lbl">${this._tr('عشوائي', 'Zufällig', 'Random')}</span>
             </button>
           </div>
           <div class="cc-drag-hint" id="cc-drag-hint">↔ ${this._tr('اسحب لتدوير الشخصية', 'Ziehen zum Drehen', 'Drag to rotate')}</div>
