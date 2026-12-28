@@ -187,7 +187,7 @@ function injectGtaPhoneStyles() {
         left: auto;
         right: calc(10px + env(safe-area-inset-right, 0px));
         bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-        width: min(300px, 42vw);
+        width: min(280px, 38vw);
         height: calc(100dvh - 82px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
         border-radius: 18px;
       }
